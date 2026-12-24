@@ -34,6 +34,7 @@ const samples: Record<string, string[]> = {
 const ordinary = [
   'const key = "status";',
   'const tokenCount = countTokensOfTheLongestSentence(text);',
+  'cache-key: node-modules-node-modules-22',
   'password: process.env.DATABASE_PASSWORD_2,',
   'SESSION_SECRET=',
   'SESSION_SECRET=replace-me',
