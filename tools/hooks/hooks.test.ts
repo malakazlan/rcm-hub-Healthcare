@@ -98,6 +98,12 @@ test("hooks: staged generated file is refused; its generator's run is not", asyn
   const byGenerator = await commit(repo);
   assert.equal(byGenerator.code, 0, byGenerator.output);
 
+  repo.write('apps/sample/generate.ts', "throw new Error('broken');\n");
+  repo.write('apps/sample/routes.json', '["/by-hand"]\n');
+  const unproven = await commit(repo);
+  assert.equal(unproven.code, 1, unproven.output);
+  repo.mustGit('reset', '--quiet', '--hard');
+
   repo.write('apps/sample/client.generated.ts', 'export {};\n');
   const unlisted = await commit(repo);
   assert.equal(unlisted.code, 1, unlisted.output);
@@ -122,6 +128,17 @@ test('hooks: changing a migration that is on main is refused; adding one succeed
   repo.write('packages/db/migrations/0002_second.sql', 'select 2;\n');
   const added = await commit(repo);
   assert.equal(added.code, 0, added.output);
+
+  // A merge from main stages the migrations of others, unchanged.
+  repo.mustGit('switch', '--quiet', 'main');
+  repo.write('packages/db/migrations/0003_third.sql', 'select 3;\n');
+  repo.mustGit('add', '--all');
+  repo.mustGit('commit', '--quiet', '--no-verify', '--message', 'Third');
+  repo.mustGit('push', '--quiet', '--no-verify', 'origin', 'main');
+  repo.mustGit('switch', '--quiet', 'work/sample');
+  repo.mustGit('merge', '--quiet', '--no-commit', 'main');
+  const merged = await repo.git('commit', '--message', 'Merge main');
+  assert.equal(merged.code, 0, merged.output);
 });
 
 test('guard-edit: a generated file and an applied migration exit 2; other files exit 0', async (t) => {
