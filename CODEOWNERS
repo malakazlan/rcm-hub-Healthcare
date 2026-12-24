@@ -1,0 +1,5 @@
+# A change to the rules, or to what enforces them, needs the owner's review.
+/tools/              @malakazlan
+/.github/            @malakazlan
+/CODEOWNERS          @malakazlan
+/pnpm-workspace.yaml @malakazlan
