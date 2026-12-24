@@ -1,0 +1,25 @@
+{
+  "name": "rcm-hub",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Billing operations platform for medical billing companies",
+  "license": "UNLICENSED",
+  "type": "module",
+  "packageManager": "pnpm@10.34.5",
+  "engines": {
+    "node": ">=22.18.0 <23",
+    "pnpm": ">=10.34.5 <11"
+  },
+  "scripts": {
+    "check": "node tools/check/main.ts",
+    "prepare": "git config core.hooksPath tools/hooks"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "22.20.8",
+    "eslint": "10.17.0",
+    "prettier": "3.10.3",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.76.0"
+  }
+}

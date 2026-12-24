@@ -1,0 +1,17 @@
+# Installed and produced
+node_modules/
+dist/
+coverage/
+*.log
+
+# Local only: these never go to the code host
+CLAUDE.md
+RESUME.md
+.claude/
+design/
+context/
+docs-local/
+*.local.*
+.env
+.env.*
+!.env.example
