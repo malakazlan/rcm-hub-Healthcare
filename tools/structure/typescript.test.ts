@@ -13,7 +13,8 @@ const notErasable = [
   'export namespace Money { export const cents = 100; }',
   'export class Claim { constructor(readonly id: string) {} }',
 ];
-const decorated = 'const log = (value: unknown): unknown => value;\n@log\nexport class Claim {}\n';
+const decorated =
+  'const log = (value: unknown): unknown => value;\n@log\nexport class Claim {\n  id = 1;\n}\n';
 
 test('structure: erasable syntax only, no decorators [ADR-001]', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'erasable '));

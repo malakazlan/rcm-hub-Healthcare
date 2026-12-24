@@ -22,7 +22,7 @@ test('structure: every dependency is on the list of section 11 [NFR-MNT-06]', ()
     for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies']) {
       assert.equal(manifest[field], undefined, `${path}: move ${field} to devDependencies`);
     }
-    for (const name of Object.keys(manifest['devDependencies'] ?? {})) {
+    for (const name of Object.keys(manifest.devDependencies ?? {})) {
       assert.ok(
         name in allowed,
         `${path}: remove ${name}, or have it approved and add it to tools/structure/dependencies.test.ts`,

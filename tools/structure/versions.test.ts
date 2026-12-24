@@ -14,7 +14,7 @@ test('structure: every pinned line has an end date; check warns within 6 months 
     assert.match(manifest.engines[name] ?? '', new RegExp(`^>=${line}\\.`));
     assert.match(end, /^\d{4}-\d{2}-\d{2}$/);
   }
-  assert.ok(manifest.packageManager.startsWith(`pnpm@${lines['pnpm']?.line ?? '?'}.`));
+  assert.ok(manifest.packageManager.startsWith(`pnpm@${lines.pnpm?.line ?? '?'}.`));
 
   const node = { node: { line: '22', end: '2027-04-30' } };
   assert.deepEqual(versionWarnings(node, new Date('2026-10-29')), []);

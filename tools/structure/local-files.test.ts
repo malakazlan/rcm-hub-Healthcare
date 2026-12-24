@@ -20,7 +20,10 @@ const localOnly = [
 test('structure: CLAUDE.md, when present, is under 100 lines', () => {
   if (!existsSync(join(root, 'CLAUDE.md'))) return;
   const lines = readText('CLAUDE.md').trimEnd().split('\n').length;
-  assert.ok(lines < 100, `CLAUDE.md has ${String(lines)} lines: replace prose with a test or a lint rule`);
+  assert.ok(
+    lines < 100,
+    `CLAUDE.md has ${String(lines)} lines: replace prose with a test or a lint rule`,
+  );
 });
 
 test('structure: no tracked file matches the local-only list', () => {

@@ -9,7 +9,10 @@ const commit = (repo: ThrowawayRepo): ReturnType<ThrowawayRepo['git']> => {
   return repo.git('commit', '--message', 'Change');
 };
 const stamp = (repo: ThrowawayRepo): void => {
-  writeFileSync(join(repo.dir, '.git/check-passed'), `${repo.mustGit('rev-parse', 'HEAD^{tree}')}\n`);
+  writeFileSync(
+    join(repo.dir, '.git/check-passed'),
+    `${repo.mustGit('rev-parse', 'HEAD^{tree}')}\n`,
+  );
 };
 
 test('hooks: commit on main is refused; on a branch it succeeds', async (t) => {
@@ -60,7 +63,7 @@ test('hooks: push to main is refused', async (t) => {
 
 test('hooks: secret-shaped text in the staged content is refused', async (t) => {
   const repo = throwawayRepo(t);
-  const secret = `${'ghp'}_${'a1B2'.repeat(9)}`;
+  const secret = `ghp_${'a1B2'.repeat(9)}`;
   repo.write('note.txt', `${secret}\n`);
   repo.mustGit('add', '--all');
   // What will be committed counts, not what is in the folder.

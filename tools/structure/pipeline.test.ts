@@ -21,7 +21,11 @@ test('structure: pipeline runs only check, actions pinned', () => {
   const texts = workflows();
   assert.ok(texts.length > 0, 'add .github/workflows/ci.yml');
   for (const text of texts) {
-    assert.deepEqual(unpinned(text), [], 'pin each action: owner/name@<40-character commit> # v1.2.3');
+    assert.deepEqual(
+      unpinned(text),
+      [],
+      'pin each action: owner/name@<40-character commit> # v1.2.3',
+    );
     assert.deepEqual(otherCommands(text), [], `run only "${install}" and "${check}"`);
   }
   assert.ok(texts.some((text) => valuesOf('run', text).includes(check)));

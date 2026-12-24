@@ -16,34 +16,39 @@ const seeds: Record<string, { path: string; text: string }> = {
   types: { path: 'tools/sample/a.ts', text: `export const count: number = 'text';\n` },
   tests: { path: 'tools/sample/a.test.ts', text: failingTest('sample') },
   structure: { path: 'tools/structure/a.test.ts', text: failingTest('shape') },
-  secrets: { path: 'notes.txt', text: `${'ghp'}_${'a1B2'.repeat(9)}\n` },
+  secrets: { path: 'notes.txt', text: `ghp_${'a1B2'.repeat(9)}\n` },
 };
 
-test('check: a seeded failure in each step exits 1 [NFR-MNT-02]', async (t) => {
-  assert.deepEqual(Object.keys(seeds), steps);
-  await Promise.all(
-    Object.entries(seeds).map(([step, seed]) =>
-      t.test(step, async (t) => {
-        const repo = throwawayRepo(t);
-        repo.write(seed.path, seed.text);
-        const { code, output } = await repo.node('tools/check/main.ts', '--all');
-        assert.equal(code, 1, output);
-        for (const each of steps) {
-          const verdict = each === step ? 'FAIL' : 'PASS';
-          assert.match(output, new RegExp(`^${verdict} ${each} \\d`, 'm'), output);
-        }
-        assert.match(output, /^fix: \S/m);
-        assert.equal(existsSync(join(repo.dir, '.git/check-passed')), false);
-      }),
-    ),
-  );
-});
+test(
+  'check: a seeded failure in each step exits 1 [NFR-MNT-02]',
+  { concurrency: true },
+  async (t) => {
+    assert.deepEqual(Object.keys(seeds), steps);
+    await Promise.all(
+      Object.entries(seeds).map(([step, seed]) =>
+        t.test(step, async (t) => {
+          const repo = throwawayRepo(t);
+          repo.write(seed.path, seed.text);
+          const { code, output } = await repo.node('tools/check/main.ts');
+          assert.equal(code, 1, output);
+          for (const each of steps) {
+            const verdict = each === step ? 'FAIL' : 'PASS';
+            assert.match(output, new RegExp(`^${verdict} ${each} \\d`, 'm'), output);
+          }
+          assert.match(output, /^fix: \S/m);
+          assert.equal(existsSync(join(repo.dir, '.git/check-passed')), false);
+        }),
+      ),
+    );
+  },
+);
 
 test('check: prints the seconds of each step and the total [NFR-MNT-09]', async (t) => {
   const repo = throwawayRepo(t);
   const { code, output } = await repo.node('tools/check/main.ts');
   assert.equal(code, 0, output);
-  const timed = output.match(/^(PASS \w+|total) \d+\.\d+s$/gm)?.map((line) => line.split(' ')) ?? [];
+  const timed =
+    output.match(/^(PASS \w+|total) \d+\.\d+s$/gm)?.map((line) => line.split(' ')) ?? [];
   assert.deepEqual(
     timed.map((words) => words.at(-2)),
     [...steps, 'total'],

@@ -11,7 +11,10 @@ const mixed = (length: number): string => 'a1B2c3D4e5F6g7H8'.repeat(8).slice(0, 
 const join_ = (...parts: string[]): string => parts.join('');
 
 const samples: Record<string, string[]> = {
-  'private key': [join_('-----BEGIN ', 'RSA PRIVATE', ' KEY-----'), join_('-----BEGIN ', 'PRIVATE', ' KEY-----')],
+  'private key': [
+    join_('-----BEGIN ', 'RSA PRIVATE', ' KEY-----'),
+    join_('-----BEGIN ', 'PRIVATE', ' KEY-----'),
+  ],
   'AWS access key': [join_('AK', 'IA', 'ABCDEFGH23456789')],
   'GitHub token': [join_('gh', 'p_', mixed(36)), join_('github', '_pat_', mixed(82))],
   'Slack token': [join_('xo', 'xb-', mixed(24))],
@@ -51,7 +54,11 @@ test('secrets: each shape is refused; ordinary text and .env.example pass', () =
     }
   }
   for (const line of ordinary) assert.deepEqual(findSecrets('a.txt', line), [], line);
-  for (const file of ['.env.example', 'tools/check/secret-shapes.ts', 'tools/check/secrets.test.ts']) {
+  for (const file of [
+    '.env.example',
+    'tools/check/secret-shapes.ts',
+    'tools/check/secrets.test.ts',
+  ]) {
     assert.deepEqual(findSecrets(file, readFileSync(join(realRoot, file), 'utf8')), []);
   }
 });
