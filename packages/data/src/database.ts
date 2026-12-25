@@ -395,7 +395,9 @@ export function openDatabase({
                 // The attempt could not be undone, so the transaction cannot be kept, which
                 // this handle now knows. The first error says more than this one.
               }
-              record = before;
+              // Not when the handle around it is over: what undid that one put the record
+              // back already, and the copy made here is older than what was locked since.
+              if (!isOver(frame)) record = before;
               throw outcome.error;
             }),
         },

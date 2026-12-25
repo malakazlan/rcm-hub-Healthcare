@@ -793,6 +793,68 @@ test('inScope: an error of the database leaves as a kind and a code only [ADR-04
   assert.equal(mapped(own), own);
 });
 
+test('inScope: an attempt that ends after the one around it was undone leaves the lock record alone [ADR-055]', async () => {
+  /** Whether another transaction is kept from a row: it asks without waiting. */
+  const held = (id: string): boolean =>
+    (() => {
+      try {
+        return server.sql(name, `SELECT id FROM sample.item WHERE id = '${id}' FOR UPDATE NOWAIT`);
+      } catch (error) {
+        return String(error);
+      }
+    })().includes('could not obtain lock');
+  const item = [{ table: 'sample.item', ids: [item1] }];
+  const note = [{ table: 'sample.note', ids: [note1] }];
+  /**
+   * An attempt that fails while an attempt inside it is still running. The inner one ends
+   * later, when its handle is over, and is given back to be waited for.
+   */
+  const leftRunning = async (
+    tx: Transaction,
+    first: (outer: Transaction) => Promise<unknown>,
+  ): Promise<Promise<unknown>> => {
+    let late: Promise<unknown> = Promise.resolve();
+    await refused(
+      tx.attempt(async (outer) => {
+        await first(outer);
+        await new Promise<void>((started) => {
+          late = refused(
+            outer.attempt(async () => {
+              started();
+              await new Promise((resolve) => setTimeout(resolve, 100));
+              throw new Error('the inner attempt stops');
+            }),
+          );
+        });
+        throw new Error('the outer attempt stops');
+      }),
+    );
+    return late;
+  };
+
+  // A lock of the undone attempt is not remembered: asked again, the row is taken again.
+  await inside('adminA', async (tx) => {
+    await await leftRunning(tx, (outer) => outer.takeLocks(item));
+    assert.ok(!held(item1), 'the undone attempt gave its lock back');
+    assert.deepEqual(await tx.takeLocks(item), item);
+    assert.ok(held(item1), 'the record said the row was held, and nothing was sent');
+  });
+
+  // A lock taken after the undone attempt is not forgotten: a wrong order is still refused.
+  await inside('adminA', async (tx) => {
+    const late = await leftRunning(tx, () => Promise.resolve());
+    await tx.takeLocks(item);
+    await late;
+    assert.match(String(await refused(tx.takeLocks(note))), /locks are taken in ascending place/);
+  });
+
+  // And a right order is not refused for a lock that is no longer held.
+  await inside('adminA', async (tx) => {
+    await await leftRunning(tx, (outer) => outer.takeLocks(item));
+    assert.deepEqual(await tx.takeLocks(note), note);
+  });
+});
+
 test('inScope: locks follow the order, and a failed attempt gives its locks back [ADR-055]', async () => {
   /** Whether another transaction is kept from a row: it asks without waiting. */
   const held = (table: string, id: string): boolean =>
