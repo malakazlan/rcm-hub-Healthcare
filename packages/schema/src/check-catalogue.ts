@@ -160,7 +160,7 @@ const tablesQuery = `
                 WHERE t.attrelid = c.oid AND t.attnum > 0 AND NOT t.attisdropped
                   AND NOT (b.typtype = 'e'
                            OR (b.typnamespace = 'pg_catalog'::pg_catalog.regnamespace
-                               AND b.typtype = 'b' AND b.typname = ANY (${plainTypes})))
+                               AND b.typname = ANY (${plainTypes})))
                 ORDER BY 1) AS to_classify,
          ARRAY(SELECT t.attname::text FROM pg_catalog.pg_attribute t
                 WHERE t.attrelid = c.oid AND t.attnum > 0 AND NOT t.attisdropped) AS columns,
