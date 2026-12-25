@@ -1,0 +1,19 @@
+packages:
+  - apps/*
+  - packages/*
+  - workers/*
+
+# A version is installed only after it has been public for 7 days (in minutes).
+minimumReleaseAge: 10080
+# A version published with weaker proof of origin than an earlier one is refused.
+trustPolicy: no-downgrade
+# Dependencies come from the registry, never from a git address or a tarball link.
+blockExoticSubdeps: true
+# A dependency that wants to run a build script fails the install until it is listed here.
+strictDepBuilds: true
+onlyBuiltDependencies: []
+
+# @types/node 22 asks for undici-types 6.21, which was published without proof of origin
+# and which trustPolicy therefore refuses. This 6.x version carries the proof.
+overrides:
+  undici-types: 6.29.1

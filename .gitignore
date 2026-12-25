@@ -1,0 +1,18 @@
+# Installed and produced
+node_modules/
+dist/
+coverage/
+*.log
+
+# Local only: these never go to the code host
+*.md
+!README.md
+.*/
+!.github/
+design/
+context/
+docs-local/
+*.local.*
+.env
+.env.*
+!.env.example
