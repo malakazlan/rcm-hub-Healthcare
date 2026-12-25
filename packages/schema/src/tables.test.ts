@@ -3,13 +3,21 @@ import { after, test } from 'node:test';
 import { startServer } from '@rcm/test-db';
 import { Client, type DatabaseError } from 'pg';
 import { renderBootstrap } from './bootstrap.ts';
-import { catalogueDifferences } from './check-catalogue.ts';
+import { catalogueDifferences, functionBodies } from './check-catalogue.ts';
+import { functionId, functions } from './functions.ts';
 import { parseMigration } from './files.ts';
 import { declarationProblems, draftMigration, generate, render } from './generate.ts';
 import { logins, owners } from './roles.ts';
 import { checkMigration } from './rules.ts';
 import { tables, type Table } from './tables.ts';
 import { sampleColumns, samples, sampleSql } from './test-support/samples.ts';
+import {
+  migrationsSql,
+  openerDeclared,
+  openerSql,
+  opens,
+  type Stated,
+} from './test-support/scope.ts';
 
 const server = startServer();
 after(() => {
@@ -27,10 +35,15 @@ assert.ok(migrationRecord);
 const sorted = (lines: string[]): string[] => [...lines].sort();
 const notAnOwner = 'which is not an owner of roles.ts';
 
-/** A bootstrapped database with the sample tables as the generator makes them. */
+/**
+ * A bootstrapped database with the migrations of the product, the opener of the tests and
+ * the sample tables as the generator makes them.
+ */
 function database(): string {
   const name = server.createDatabase();
   server.sql(name, renderBootstrap(owners, logins));
+  server.sql(name, migrationsSql);
+  server.sql(name, openerSql);
   server.sql(name, sampleSql);
   return name;
 }
@@ -49,8 +62,15 @@ async function as<T>(role: string, name: string, work: (client: Client) => Promi
   }
 }
 
-const differences = (name: string, declared = all): Promise<string[]> =>
-  catalogueDifferences(server.url(name), declared);
+/** What the database differs in from the declarations, the opener of the tests declared with them. */
+async function differences(name: string, declared = all): Promise<string[]> {
+  const opener = openerDeclared('');
+  const bodies = await functionBodies(server.url(name));
+  return catalogueDifferences(server.url(name), declared, undefined, [
+    ...functions,
+    { ...opener, body: bodies[functionId(opener)] ?? '' },
+  ]);
+}
 
 /** The code PostgreSQL gave for refusing the statement, or the number of rows it reached. */
 async function outcome(client: Client, statement: string): Promise<string | number> {
@@ -72,21 +92,26 @@ const third = uuid('30');
 const me = uuid('c1');
 const other = uuid('c2');
 
-/** The scope a session of the test states: the stand-ins read these settings. */
-const scope = (settings: {
-  firm?: string;
-  practices?: string[];
-  all?: boolean;
-  permissions?: string;
-  account?: string;
-}): string =>
-  [
-    `SET test.firm = '${settings.firm ?? ''}'`,
-    `SET test.practices = '${(settings.practices ?? []).join(',')}'`,
-    `SET test.whole_firm = '${settings.all ? 'on' : 'off'}'`,
-    `SET test.permissions = '${settings.permissions ?? ''}'`,
-    `SET test.account = '${settings.account ?? ''}'`,
-  ].join('; ');
+/** One transaction under the stated scope. What it changes stays. */
+async function scoped(client: Client, stated: Stated, work: () => Promise<void>): Promise<void> {
+  await client.query('BEGIN');
+  try {
+    await client.query(opens(stated));
+    await work();
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  }
+}
+
+/** As `outcome`, inside a transaction, which goes on after a refusal. */
+async function attempt(client: Client, statement: string): Promise<string | number> {
+  await client.query('SAVEPOINT attempt');
+  const result = await outcome(client, statement);
+  await client.query(typeof result === 'number' ? 'RELEASE attempt' : 'ROLLBACK TO attempt');
+  return result;
+}
 
 test('kinds: the declarations are sound; a right outside the kind, an unknown role and an empty reason are refused', () => {
   assert.deepEqual(declarationProblems(all), []);
@@ -335,19 +360,19 @@ test('kinds: a fact refuses UPDATE, DELETE and TRUNCATE to every runtime role [A
   const name = database();
   for (const role of ['rcm_application', 'rcm_emergency']) {
     await as(role, name, async (client) => {
-      await client.query(
-        `SET default_transaction_read_only = off; ${scope({ firm: firmA, all: true })}`,
-      );
-      for (const statement of [
-        "UPDATE sample.claim_event SET note = 'changed'",
-        'DELETE FROM sample.claim_event',
-        'TRUNCATE sample.claim_event',
-        `INSERT INTO sample.claim_event (firm_id, made_by) VALUES ('${firmA}', 'somebody else')`,
-        `INSERT INTO sample.claim_state (firm_id) VALUES ('${firmA}')`,
-        'SELECT FROM sample.signing_key',
-      ]) {
-        assert.equal(await outcome(client, statement), notPermitted, `${role}: ${statement}`);
-      }
+      await client.query('SET default_transaction_read_only = off');
+      await scoped(client, { firm: firmA, all: true }, async () => {
+        for (const statement of [
+          "UPDATE sample.claim_event SET note = 'changed'",
+          'DELETE FROM sample.claim_event',
+          'TRUNCATE sample.claim_event',
+          `INSERT INTO sample.claim_event (firm_id, made_by) VALUES ('${firmA}', 'somebody else')`,
+          `INSERT INTO sample.claim_state (firm_id) VALUES ('${firmA}')`,
+          'SELECT FROM sample.signing_key',
+        ]) {
+          assert.equal(await attempt(client, statement), notPermitted, `${role}: ${statement}`);
+        }
+      });
     });
   }
 });
@@ -374,59 +399,66 @@ test('policies: on the test tables a role sees and writes only the rows of its s
   await as('rcm_application', name, async (client) => {
     assert.equal(await count(client, 'work_item'), 0, 'without a scope nothing is seen');
 
-    await client.query(scope({ firm: firmA, practices: [first] }));
-    assert.equal(await count(client, 'work_item'), 1, 'one practice of the firm');
-    assert.equal(await count(client, 'firm_setting'), 0, 'the permission is not held');
-    const insert = (firm: string, practice: string): string =>
-      `INSERT INTO sample.work_item (firm_id, practice_id, note) VALUES ('${firm}', '${practice}', 'new')`;
-    assert.equal(await outcome(client, insert(firmA, first)), 1);
-    assert.equal(await outcome(client, insert(firmA, second)), notPermitted, 'a practice not held');
-    assert.equal(await outcome(client, insert(firmB, third)), notPermitted, 'another firm');
-    assert.equal(
-      await outcome(
-        client,
-        `INSERT INTO sample.work_item (firm_id, practice_id, made_by) VALUES ('${firmA}', '${first}', 'somebody')`,
-      ),
-      notPermitted,
-      'a column the database writes',
-    );
-    assert.equal(
-      await outcome(client, "UPDATE sample.work_item SET note = 'mine'"),
-      2,
-      'its own rows only',
-    );
-    assert.equal(
-      await outcome(client, `UPDATE sample.work_item SET firm_id = '${firmB}'`),
-      notPermitted,
-      'a row may not leave the scope',
-    );
-    assert.equal(
-      await outcome(client, `UPDATE sample.work_item SET practice_id = '${second}'`),
-      notPermitted,
-    );
-    assert.equal(await outcome(client, 'DELETE FROM sample.work_item'), 2);
+    await scoped(client, { firm: firmA, practices: [first] }, async () => {
+      assert.equal(await count(client, 'work_item'), 1, 'one practice of the firm');
+      assert.equal(await count(client, 'firm_setting'), 0, 'the permission is not held');
+      const insert = (firm: string, practice: string): string =>
+        `INSERT INTO sample.work_item (firm_id, practice_id, note) VALUES ('${firm}', '${practice}', 'new')`;
+      assert.equal(await attempt(client, insert(firmA, first)), 1);
+      assert.equal(
+        await attempt(client, insert(firmA, second)),
+        notPermitted,
+        'a practice not held',
+      );
+      assert.equal(await attempt(client, insert(firmB, third)), notPermitted, 'another firm');
+      assert.equal(
+        await attempt(
+          client,
+          `INSERT INTO sample.work_item (firm_id, practice_id, made_by) VALUES ('${firmA}', '${first}', 'somebody')`,
+        ),
+        notPermitted,
+        'a column the database writes',
+      );
+      assert.equal(
+        await attempt(client, "UPDATE sample.work_item SET note = 'mine'"),
+        2,
+        'its own rows only',
+      );
+      assert.equal(
+        await attempt(client, `UPDATE sample.work_item SET firm_id = '${firmB}'`),
+        notPermitted,
+        'a row may not leave the scope',
+      );
+      assert.equal(
+        await attempt(client, `UPDATE sample.work_item SET practice_id = '${second}'`),
+        notPermitted,
+      );
+      assert.equal(await attempt(client, 'DELETE FROM sample.work_item'), 2);
+    });
 
-    await client.query(
-      scope({ firm: firmA, all: true, permissions: 'reports.read,settings.manage' }),
-    );
-    assert.equal(
-      await count(client, 'claim_event'),
-      2,
-      'every practice of the firm, and no other firm',
-    );
-    assert.equal(await count(client, 'firm_setting'), 2);
-    assert.equal(await count(client, 'preference'), 0, 'no account in the scope');
+    const everything = ['reports.read', 'settings.manage'];
+    await scoped(client, { firm: firmA, all: true, permissions: everything }, async () => {
+      assert.equal(
+        await count(client, 'claim_event'),
+        2,
+        'every practice of the firm, and no other firm',
+      );
+      assert.equal(await count(client, 'firm_setting'), 2);
+      assert.equal(await count(client, 'preference'), 0, 'no account in the scope');
+    });
 
-    await client.query(scope({ firm: firmA, account: me }));
-    assert.equal(await count(client, 'preference'), 1, 'the row of the account, in its firm');
-    assert.equal(await outcome(client, "UPDATE sample.preference SET note = 'mine'"), 1);
-    assert.equal(
-      await outcome(client, `UPDATE sample.preference SET account_id = '${other}'`),
-      notPermitted,
-    );
+    await scoped(client, { firm: firmA, account: me }, async () => {
+      assert.equal(await count(client, 'preference'), 1, 'the row of the account, in its firm');
+      assert.equal(await attempt(client, "UPDATE sample.preference SET note = 'mine'"), 1);
+      assert.equal(
+        await attempt(client, `UPDATE sample.preference SET account_id = '${other}'`),
+        notPermitted,
+      );
+    });
 
-    await client.query(scope({ firm: firmB, practices: [first, second] }));
-    assert.equal(await count(client, 'claim_event'), 0, 'practices of another firm open nothing');
+    await scoped(client, { firm: firmB, practices: [first, second] }, async () => {
+      assert.equal(await count(client, 'claim_event'), 0, 'practices of another firm open nothing');
+    });
   });
   assert.equal(
     server.sql(name, "SELECT string_agg(note, ',' ORDER BY note) FROM sample.work_item"),
@@ -520,7 +552,10 @@ test('catalogue: a right on a schema, a sequence, a view or on what is made late
   );
   server.sql(
     name,
-    `CREATE FOREIGN DATA WRAPPER nowhere;
+    `GRANT USAGE ON LANGUAGE plpgsql TO rcm_application;
+     GRANT CREATE ON SCHEMA sample TO rcm_owner_scope;
+     GRANT USAGE ON SCHEMA sample TO rcm_owner_scope WITH GRANT OPTION;
+     CREATE FOREIGN DATA WRAPPER nowhere;
      CREATE SERVER far FOREIGN DATA WRAPPER nowhere;
      CREATE FOREIGN TABLE sample.far_rows (id uuid) SERVER far;`,
   );
@@ -535,7 +570,10 @@ test('catalogue: a right on a schema, a sequence, a view or on what is made late
       'sample.far_rows: a table of another server is not allowed',
       `sample.far_rows: owned by postgres, ${notAnOwner}`,
       'schema platform: PUBLIC USAGE is held on it',
+      'language plpgsql: rcm_application USAGE is held on it',
       'schema sample: rcm_application CREATE is held on it',
+      'schema sample: rcm_owner_scope CREATE is held on it',
+      'schema sample: rcm_owner_scope USAGE WITH GRANT OPTION is held on it',
       'what rcm_owner_tables makes later in sample: rcm_application SELECT comes with it',
     ]),
   );
@@ -695,6 +733,7 @@ test('catalogue: whatever belongs to a role that is not an owner is reported', a
     await differences(name),
     sorted([
       'elsewhere.helper(): every role may run this function',
+      'elsewhere.helper(): not declared in functions.ts',
       `elsewhere.helper(): owned by postgres, ${notAnOwner}`,
       `sample.claim_state: owned by postgres, ${notAnOwner}`,
       `sample.signing_key: owned by rcm_application, ${notAnOwner}`,
@@ -719,7 +758,7 @@ test('catalogue: an owner-rights view, a materialised view, a public function an
      CREATE RULE swallow AS ON INSERT TO sample.claim_state DO INSTEAD NOTHING;
      GRANT EXECUTE ON FUNCTION sample.for_nobody() TO rcm_application WITH GRANT OPTION;`,
   );
-  // The owner of tables may not write in plpgsql, so the trigger function is handed to it.
+  // An event trigger is the superuser's to make; its functions are handed to the owner.
   server.sql(
     name,
     `CREATE FUNCTION sample.on_write() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END';
@@ -736,14 +775,18 @@ test('catalogue: an owner-rights view, a materialised view, a public function an
   assert.deepEqual(
     await differences(name),
     sorted([
-      "sample.as_owner(): runs with its owner's rights",
+      "sample.as_owner(): runs with its owner's rights and is not declared in functions.ts",
       'sample.claim_event: has the trigger asleep',
       'sample.claim_event: the trigger asleep is switched off',
       'sample.claim_state: has the rule swallow',
       "sample.events: the view does not read with its reader's rights: write security_invoker = true",
       'sample.events_kept: a materialised view is not allowed',
       'sample.for_all(): every role may run this function',
+      'sample.for_all(): not declared in functions.ts',
+      'sample.for_nobody(): not declared in functions.ts',
       'sample.for_nobody(): rcm_application EXECUTE WITH GRANT OPTION is held on it',
+      'sample.on_change(): not declared in functions.ts',
+      'sample.on_write(): not declared in functions.ts',
       'the event trigger watcher is not allowed',
       'sample.work_item: has the trigger watch',
       'sample.work_item: the policy open_door is not a generated one',

@@ -6,6 +6,8 @@ import { Client, type DatabaseError, type QueryConfig, type QueryResultRow } fro
 import { connectionCheck, renderBootstrap } from './bootstrap.ts';
 import { margin, renderPooler, renderPoolerUsers, type PoolerPlace } from './pooler.ts';
 import { logins, owners, type Login } from './roles.ts';
+import { sampleSql } from './test-support/samples.ts';
+import { migrationsSql, openerSql, opens } from './test-support/scope.ts';
 
 const place: PoolerPlace = {
   ...poolerPlace,
@@ -500,5 +502,75 @@ test('pooler: a pool made larger than the role may have is refused by PostgreSQL
     assert.match(pooler.log(), /too many connections for role "rcm_emergency"/);
   } finally {
     await Promise.all(clients.map((client) => client.end().catch(() => undefined)));
+  }
+});
+
+test('scope: the next transaction on a pooled connection has no scope [ADR-002]', async () => {
+  const firm = '0193a000-0000-7000-8000-00000000000a';
+  const scoped = server.createDatabase();
+  server.sql(scoped, renderBootstrap(owners, logins));
+  server.sql(scoped, migrationsSql);
+  server.sql(scoped, openerSql);
+  server.sql(scoped, sampleSql);
+  server.sql(
+    scoped,
+    `INSERT INTO sample.claim_event (firm_id, practice_id, note)
+     VALUES ('${firm}', '0193a000-0000-7000-8000-000000000010', 'kept')`,
+  );
+  interface Facts {
+    process: number;
+    firm: string | null;
+    rows: number;
+    head: string | null;
+  }
+  const facts = `SELECT pg_backend_pid() AS process, platform.scope_firm()::text AS firm,
+                        (SELECT count(*)::integer FROM sample.claim_event) AS rows,
+                        current_setting('rcm.scope_head', true) AS head`;
+  const one = async (client: Client): Promise<Facts> => {
+    const [row] = await ask<Facts>(client, facts);
+    assert.ok(row);
+    return row;
+  };
+  const caller = async (): Promise<Client> => {
+    const client = new Client({ connectionString: pooler.url(scoped, 'rcm_application') });
+    client.on('error', () => undefined);
+    await client.connect();
+    return client;
+  };
+
+  const client = await caller();
+  const other = await caller();
+  try {
+    await ask(client, 'BEGIN');
+    await client.query(opens({ firm, all: true }));
+    const inScope = await one(client);
+    assert.deepEqual([inScope.firm, inScope.rows], [firm, 1]);
+    await ask(client, 'COMMIT');
+
+    // The pool of the role holds one connection, so each of these is on the same one.
+    const without = { process: inScope.process, firm: null, rows: 0 };
+    await ask(client, 'BEGIN');
+    const next = await one(client);
+    assert.deepEqual({ ...next, head: undefined }, { ...without, head: undefined });
+    assert.ok(!next.head, 'the carrier went with its transaction');
+    // The head of the transaction before, put back by hand, opens nothing.
+    await client.query(`SELECT set_config('rcm.scope_head', $1, true)`, [inScope.head]);
+    assert.deepEqual([(await one(client)).firm, (await one(client)).rows], [null, 0]);
+    await ask(client, 'ROLLBACK');
+
+    const alone = await one(client);
+    assert.deepEqual([alone.process, alone.firm, alone.rows], [inScope.process, null, 0]);
+    const another = await one(other);
+    assert.deepEqual([another.process, another.firm, another.rows], [inScope.process, null, 0]);
+
+    // A scope with no practice in its list reads the firm and no row of a practice.
+    await ask(other, 'BEGIN');
+    await other.query(opens({ firm }));
+    const empty = await one(other);
+    assert.deepEqual([empty.firm, empty.rows], [firm, 0]);
+    await ask(other, 'COMMIT');
+  } finally {
+    await client.end();
+    await other.end();
   }
 });

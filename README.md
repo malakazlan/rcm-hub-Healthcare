@@ -4,7 +4,7 @@ RCM Hub is a billing operations platform for medical billing companies that serv
 
 ## Status
 
-Early development. The repository holds its tooling (the `check` command, the git hooks, the lint rules and the pipeline), the logger, a generator of invented people, the database roles and migrations, the declaration of every table with its generated rights and row policies, monthly tables made ahead by the migration run, the connection pooler's settings generated from the roles, the one helper that locks rows in one order, the interface server with its health route, and a web application with a start page. There is no product screen yet.
+Early development. The repository holds its tooling (the `check` command, the git hooks, the lint rules and the pipeline), the logger, a generator of invented people, the database roles and migrations, the declaration of every table with its generated rights and row policies, monthly tables made ahead by the migration run, the connection pooler's settings generated from the roles, the one helper that locks rows in one order, the signed scope that every row policy reads (its key, its readers, and the pinned list of every database function), the interface server with its health route, and a web application with a start page. There is no product screen yet.
 
 ## Stack
 
@@ -38,15 +38,15 @@ pnpm dev
 
 ## Commands
 
-| Command            | What it does                                                                  |
-| ------------------ | ----------------------------------------------------------------------------- |
-| `pnpm dev`         | Starts the interface server and the web application; ends both when one ends  |
-| `pnpm screens`     | With `pnpm dev` running, takes pictures of each page into `screens/`          |
-| `pnpm check`       | Checks what changed since `origin/main`; types and structure are always whole |
-| `pnpm check --all` | Checks everything, as the pipeline does                                       |
-| `pnpm check --fix` | Writes the format and lint fixes, then checks                                 |
-| `pnpm schema`      | Builds the database from nothing and rewrites `packages/schema/schema.sql`    |
-| `pnpm migration`   | Drafts a migration file: `pnpm migration <words> [schema.table ...]`          |
+| Command            | What it does                                                                                          |
+| ------------------ | ----------------------------------------------------------------------------------------------------- |
+| `pnpm dev`         | Starts the interface server and the web application; ends both when one ends                          |
+| `pnpm screens`     | With `pnpm dev` running, takes pictures of each page into `screens/`                                  |
+| `pnpm check`       | Checks what changed since `origin/main`; types and structure are always whole                         |
+| `pnpm check --all` | Checks everything, as the pipeline does                                                               |
+| `pnpm check --fix` | Writes the format and lint fixes, then checks                                                         |
+| `pnpm schema`      | Builds the database from nothing and rewrites `packages/schema/schema.sql` and `function-bodies.json` |
+| `pnpm migration`   | Drafts a migration file: `pnpm migration <words> [schema.table ...]`                                  |
 
 The steps are format, lint, types, tests, structure and secrets. The secrets step also reads every commit of the branch. Each failure ends with a line that says how to fix it.
 

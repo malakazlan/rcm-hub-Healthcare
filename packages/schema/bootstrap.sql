@@ -6,7 +6,7 @@ DO $$
 DECLARE
   wanted text;
 BEGIN
-  FOREACH wanted IN ARRAY ARRAY['rcm_owner_tables', 'rcm_migration', 'rcm_application', 'rcm_emergency'] LOOP
+  FOREACH wanted IN ARRAY ARRAY['rcm_owner_tables', 'rcm_owner_scope', 'rcm_migration', 'rcm_application', 'rcm_emergency'] LOOP
     IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = wanted) THEN
       EXECUTE pg_catalog.format('CREATE ROLE %I', wanted);
     END IF;
@@ -15,6 +15,7 @@ END
 $$;
 
 ALTER ROLE rcm_owner_tables NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD NULL;
+ALTER ROLE rcm_owner_scope NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD NULL;
 
 ALTER ROLE rcm_migration LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD NULL CONNECTION LIMIT 2;
 ALTER ROLE rcm_migration RESET ALL;
@@ -47,6 +48,8 @@ ALTER ROLE rcm_emergency SET default_transaction_read_only = on;
 -- The migration login acts as an owner only when it asks to, never by default.
 GRANT rcm_owner_tables TO rcm_migration WITH INHERIT FALSE, SET TRUE;
 REVOKE ADMIN OPTION FOR rcm_owner_tables FROM rcm_migration;
+GRANT rcm_owner_scope TO rcm_migration WITH INHERIT FALSE, SET TRUE;
+REVOKE ADMIN OPTION FOR rcm_owner_scope FROM rcm_migration;
 
 -- What every role would otherwise have without being given it.
 DO $$
@@ -56,7 +59,7 @@ DECLARE
   ours text;
 BEGIN
   -- A limit can also be set for one role in one database, where it wins over the role's own.
-  FOREACH ours IN ARRAY ARRAY['rcm_owner_tables', 'rcm_migration', 'rcm_application', 'rcm_emergency'] LOOP
+  FOREACH ours IN ARRAY ARRAY['rcm_owner_tables', 'rcm_owner_scope', 'rcm_migration', 'rcm_application', 'rcm_emergency'] LOOP
     EXECUTE pg_catalog.format('ALTER ROLE %I IN DATABASE %I RESET ALL', ours, pg_catalog.current_database());
   END LOOP;
   -- The other databases of the server are no way round: there the lists below are whole.
@@ -66,9 +69,9 @@ BEGIN
   LOOP
     EXECUTE pg_catalog.format('REVOKE CONNECT ON DATABASE %I FROM PUBLIC', other);
   END LOOP;
-  EXECUTE pg_catalog.format('REVOKE ALL ON DATABASE %I FROM PUBLIC, rcm_owner_tables, rcm_migration, rcm_application, rcm_emergency', pg_catalog.current_database());
+  EXECUTE pg_catalog.format('REVOKE ALL ON DATABASE %I FROM PUBLIC, rcm_owner_tables, rcm_owner_scope, rcm_migration, rcm_application, rcm_emergency', pg_catalog.current_database());
   EXECUTE pg_catalog.format('GRANT CONNECT ON DATABASE %I TO rcm_migration, rcm_application, rcm_emergency', pg_catalog.current_database());
-  EXECUTE pg_catalog.format('GRANT CREATE ON DATABASE %I TO rcm_owner_tables', pg_catalog.current_database());
+  EXECUTE pg_catalog.format('GRANT CREATE ON DATABASE %I TO rcm_owner_tables, rcm_owner_scope', pg_catalog.current_database());
   FOR found IN
     SELECT p.oid FROM pg_catalog.pg_proc p
      WHERE p.pronamespace = 'pg_catalog'::pg_catalog.regnamespace
@@ -80,7 +83,10 @@ END
 $$;
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
 REVOKE USAGE ON LANGUAGE plpgsql FROM PUBLIC;
+-- An owner writes functions in it; a role that logs in could run any block of it.
+GRANT USAGE ON LANGUAGE plpgsql TO rcm_owner_tables, rcm_owner_scope;
 ALTER DEFAULT PRIVILEGES FOR ROLE rcm_owner_tables REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
+ALTER DEFAULT PRIVILEGES FOR ROLE rcm_owner_scope REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
 
 -- Where the migration run records what it applied. One run at a time holds the lock.
 CREATE SCHEMA IF NOT EXISTS platform AUTHORIZATION rcm_owner_tables;
@@ -90,6 +96,8 @@ CREATE TABLE IF NOT EXISTS platform.schema_migration (
   applied_at timestamp with time zone NOT NULL DEFAULT pg_catalog.now()
 );
 ALTER TABLE platform.schema_migration OWNER TO rcm_owner_tables;
+-- Each other owner makes its own things in that schema, and owns nothing else there.
+GRANT USAGE, CREATE ON SCHEMA platform TO rcm_owner_scope;
 GRANT USAGE ON SCHEMA platform TO rcm_migration;
 GRANT SELECT, INSERT ON platform.schema_migration TO rcm_migration;
 GRANT EXECUTE ON FUNCTION pg_catalog.pg_advisory_lock(bigint), pg_catalog.pg_advisory_unlock(bigint) TO rcm_migration;

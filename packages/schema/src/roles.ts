@@ -44,7 +44,12 @@ const screen: Limits = {
   lockWait: 300,
 };
 
-export const owners: Owner[] = [{ name: 'rcm_owner_tables' }];
+/**
+ * The first owns the schema of the platform and every table of the product. The second
+ * owns the key of the scope and the functions that sign and read one (record 002): what
+ * the owner of the tables makes can therefore never read that key.
+ */
+export const owners: Owner[] = [{ name: 'rcm_owner_tables' }, { name: 'rcm_owner_scope' }];
 
 export const logins: Login[] = [
   {

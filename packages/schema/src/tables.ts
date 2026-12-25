@@ -92,4 +92,19 @@ export const tables: Table[] = [
     export: { not: 'nothing of a firm is in it' },
     text: { name: 'code', sha256: 'code' },
   },
+  {
+    name: 'platform.scope_key',
+    kind: 'key',
+    shape: {
+      by: 'platform',
+      reason: 'the key that signs a scope; it is of the server, and no firm has a row in it',
+    },
+    // No role that logs in: the functions of its owner read it (record 002).
+    rights: {},
+    // Nothing of a customer: what protects it is that its columns are secrets.
+    dataClass: 'C2',
+    erase: { kept: 'it is the key of the server, replaced at every release' },
+    export: { not: 'a secret of the server' },
+    text: { inner_pad: 'secret', outer_pad: 'secret' },
+  },
 ];

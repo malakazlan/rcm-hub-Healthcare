@@ -43,7 +43,8 @@ function fixture(t: TestContext): Fixture {
     write: (name, up, { owner = 'rcm_owner_tables', marker = '-- migrate:up' } = {}) => {
       writeFileSync(join(folder, name), `-- owner: ${owner}\n${marker}\n${up}\n-- migrate:down\n`);
     },
-    run: (options = {}) => migrate({ url, folder, pauseMs: 50, ...options }),
+    // The folders of these tests hold files of their own and no scope, so no key is made.
+    run: (options = {}) => migrate({ url, folder, pauseMs: 50, scopeKey: false, ...options }),
   };
 }
 

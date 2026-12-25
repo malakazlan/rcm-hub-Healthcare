@@ -102,6 +102,8 @@ END
 $$;
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
 REVOKE USAGE ON LANGUAGE plpgsql FROM PUBLIC;
+-- An owner writes functions in it; a role that logs in could run any block of it.
+GRANT USAGE ON LANGUAGE plpgsql TO ${ownerNames.join(', ')};
 ${ownerNames.map((name) => `ALTER DEFAULT PRIVILEGES FOR ROLE ${name} REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;`).join('\n')}
 
 -- Where the migration run records what it applied. One run at a time holds the lock.
@@ -112,6 +114,13 @@ CREATE TABLE IF NOT EXISTS platform.schema_migration (
   applied_at timestamp with time zone NOT NULL DEFAULT pg_catalog.now()
 );
 ALTER TABLE platform.schema_migration OWNER TO ${ownerNames[0] ?? ''};
+${ownerNames
+  .slice(1)
+  .map(
+    (name) =>
+      `-- Each other owner makes its own things in that schema, and owns nothing else there.\nGRANT USAGE, CREATE ON SCHEMA platform TO ${name};`,
+  )
+  .join('\n')}
 ${actors
   .map(
     (actor) => `GRANT USAGE ON SCHEMA platform TO ${actor};
