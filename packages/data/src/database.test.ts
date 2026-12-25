@@ -468,7 +468,12 @@ test('inScope: the handle sends statements that read or write rows, and no other
     `-- a remark\r${statement}`,
     `(${statement})`,
   ];
-  const nothing = ['', '  \n', '-- only a remark', '/* never closed', ';', '$1', '42', '()'];
+  // Nothing to send, or nothing that begins as a statement does: an empty statement
+  // before a good one is refused with the rest.
+  const nothing = ['', '  \n', '-- only a remark', '/* never closed', ';', '$1', '42', '()'].concat(
+    ';SELECT 1 AS one',
+    '( ; SELECT 1 AS one)',
+  );
   await inside('adminA', async (tx) => {
     for (const statement of [...words.flatMap(dressed), ...nothing]) {
       const error = await refused(tx.query(statement));
