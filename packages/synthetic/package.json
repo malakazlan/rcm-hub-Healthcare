@@ -1,0 +1,15 @@
+{
+  "name": "@rcm/synthetic",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Invented people, made from a seed, and the marker they all carry",
+  "license": "UNLICENSED",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@rcm/logger": "workspace:*"
+  },
+  "rcm": {
+    "kind": "core"
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "name": "@rcm/api",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The interface server",
+  "license": "UNLICENSED",
+  "type": "module",
+  "dependencies": {
+    "@rcm/logger": "workspace:*",
+    "fastify": "5.12.10"
+  },
+  "devDependencies": {
+    "@rcm/synthetic": "workspace:*"
+  },
+  "rcm": {
+    "kind": "server"
+  }
+}
