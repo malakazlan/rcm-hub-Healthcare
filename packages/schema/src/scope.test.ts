@@ -362,7 +362,7 @@ test('scope: each forged carrier reads as no scope [ADR-002]', async () => {
         await put(client, { ...held, head: held.head.toUpperCase() });
         await readsNothing('the head in another writing');
         // What cannot be a head at all is no scope, and no error.
-        await put(client, { ...held, head: held.head.slice(0, -1) });
+        await put(client, { ...held, head: `${held.head}0` });
         await readsNothing('a head of an odd number of digits');
         await put(client, { ...held, head: held.head.slice(0, 100) });
         await readsNothing('a head too short to hold its fields');
