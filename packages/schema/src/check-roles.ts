@@ -70,14 +70,24 @@ export async function roleDifferences(client: Client): Promise<string[]> {
       ...attributes,
       ...(role.connections === login.connections
         ? []
-        : [said(`connection limit is ${String(role.connections)}, declared ${String(login.connections)}`)]),
+        : [
+            said(
+              `connection limit is ${String(role.connections)}, declared ${String(login.connections)}`,
+            ),
+          ]),
       ...[...new Set([...Object.keys(wanted), ...set.keys()])]
         .sort()
         .filter((name) => set.get(name) !== wanted[name])
-        .map((name) => said(`${name} is ${set.get(name) ?? 'not set'}, declared ${wanted[name] ?? 'not set'}`)),
+        .map((name) =>
+          said(`${name} is ${set.get(name) ?? 'not set'}, declared ${wanted[name] ?? 'not set'}`),
+        ),
       ...role.owns.map((object) => said(`owns ${object}`)),
-      ...role.member_of.filter((group) => !allowed.has(group)).map((group) => said(`is a member of ${group}`)),
-      ...[...allowed].filter((group) => !role.member_of.includes(group)).map((group) => said(`is not a member of ${group}`)),
+      ...role.member_of
+        .filter((group) => !allowed.has(group))
+        .map((group) => said(`is a member of ${group}`)),
+      ...[...allowed]
+        .filter((group) => !role.member_of.includes(group))
+        .map((group) => said(`is not a member of ${group}`)),
     ];
   });
   return [...missing, ...found];

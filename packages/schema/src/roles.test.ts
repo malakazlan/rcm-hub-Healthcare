@@ -67,7 +67,10 @@ test('roles: the live limits of every role equal the declaration; an extra role 
 
 test('roles: a statement past its limit is ended by the database [NFR-RES-19]', async () => {
   const database = bootstrapped();
-  server.sql(database, 'CREATE TABLE platform.held (); GRANT SELECT ON platform.held TO rcm_application; GRANT USAGE ON SCHEMA platform TO rcm_application');
+  server.sql(
+    database,
+    'CREATE TABLE platform.held (); GRANT SELECT ON platform.held TO rcm_application; GRANT USAGE ON SCHEMA platform TO rcm_application',
+  );
   const cancelled = '57014';
   const lockNotAvailable = '55P03';
 
@@ -91,7 +94,10 @@ test('roles: no login role owns an object or holds a forbidden attribute [ADR-00
   const database = bootstrapped();
   server.sql(database, 'ALTER ROLE rcm_application CREATEROLE BYPASSRLS');
   server.sql(database, 'GRANT rcm_owner_tables TO rcm_emergency');
-  server.sql(database, 'CREATE TABLE platform.stray (); ALTER TABLE platform.stray OWNER TO rcm_application');
+  server.sql(
+    database,
+    'CREATE TABLE platform.stray (); ALTER TABLE platform.stray OWNER TO rcm_application',
+  );
   server.sql(database, 'ALTER ROLE rcm_owner_tables LOGIN');
   try {
     assert.deepEqual(await differences(database), [
@@ -118,7 +124,10 @@ test('roles: a runtime role is refused CREATE TABLE and CREATE TEMP TABLE [ADR-0
       assert.equal(await refusal(client, 'CREATE TEMP TABLE mine ()'), notPermitted);
       assert.equal(await refusal(client, 'CREATE SCHEMA mine'), notPermitted);
       assert.equal(
-        await refusal(client, 'CREATE FUNCTION public.mine() RETURNS int LANGUAGE sql AS $$ SELECT 1 $$'),
+        await refusal(
+          client,
+          'CREATE FUNCTION public.mine() RETURNS int LANGUAGE sql AS $$ SELECT 1 $$',
+        ),
         notPermitted,
       );
       assert.equal(await refusal(client, 'SET ROLE rcm_owner_tables'), notPermitted);
@@ -159,7 +168,7 @@ test('roles: the bootstrap file run twice leaves the same catalogue', async () =
   const catalogue = async () => ({
     schema: withoutRunMarks(server.dumpSchema(database)),
     roles: await as('postgres', database, async (client) => {
-      const { rows } = await client.query(
+      const { rows } = await client.query<Record<string, unknown>>(
         `SELECT rolname, rolcanlogin, rolconnlimit, rolconfig FROM pg_catalog.pg_roles
           WHERE rolname LIKE 'rcm\\_%' ORDER BY rolname`,
       );

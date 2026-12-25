@@ -3,3 +3,7 @@
 /.github/            @malakazlan
 /CODEOWNERS          @malakazlan
 /pnpm-workspace.yaml @malakazlan
+# An exception to the rules for migration files is the owner's approval of that file.
+/packages/schema/migrations/exceptions.json @malakazlan
+/packages/schema/src/roles.ts @malakazlan
+/packages/schema/src/rules.ts @malakazlan

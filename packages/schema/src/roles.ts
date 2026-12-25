@@ -52,6 +52,12 @@ export const logins: Login[] = [
     readOnly: false,
     actsAsOwners: true,
   },
-  { name: 'rcm_application', connections: 60, limits: screen, readOnly: false, actsAsOwners: false },
+  {
+    name: 'rcm_application',
+    connections: 60,
+    limits: screen,
+    readOnly: false,
+    actsAsOwners: false,
+  },
   { name: 'rcm_emergency', connections: 2, limits: screen, readOnly: true, actsAsOwners: false },
 ];
