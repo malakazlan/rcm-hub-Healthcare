@@ -196,6 +196,35 @@ test('inScope: the work runs under the scope of its token, and what it wrote is 
   assert.equal(notes('not kept'), 0);
 });
 
+test('inScope: the level of its transaction is stated, whatever the default of the connection [ADR-002]', async () => {
+  // The opener refuses every level but one. A default of the role or of the database is
+  // not relied on for it.
+  const other = await productDatabase(server);
+  server.sql(
+    other,
+    `${fixture}
+     ALTER ROLE rcm_application IN DATABASE ${other} SET default_transaction_isolation = 'serializable';`,
+  );
+  const elsewhere = openDatabase({
+    connectionString: pooler.url(other, 'rcm_application'),
+    tables: declared,
+    connections: 1,
+  });
+  opened.push(elsewhere);
+  const answer = await elsewhere.inScope(tokenOf('adminA'), async (tx) => [
+    await firmOf(tx),
+    (
+      await tx.query<{ level: string }>(`SELECT current_setting('transaction_isolation') AS level`)
+    )[0]?.level,
+    (
+      await tx.query<{ level: string }>(
+        `SELECT current_setting('default_transaction_isolation') AS level`,
+      )
+    )[0]?.level,
+  ]);
+  assert.deepEqual(answer, { opened: true, value: [firmA, 'read committed', 'serializable'] });
+});
+
 test('inScope: a token that opens nothing runs no work and leaves no transaction open [SR-P2-024]', async () => {
   let ran = 0;
   for (const token of [tokenOf('nobody'), '', 'not a token', hashOf(tokenOf('adminA'))]) {
@@ -230,9 +259,13 @@ test('inScope: a reused connection starts with no scope [SR-P2-006]', async () =
       }),
       one,
     );
+  const logins = (): number => (pooler.log().match(/login attempt/g) ?? []).length;
   const first = await visit('adminA');
+  const before = logins();
   const second = await visit('adminB');
   const third = await visit('billerA');
+  // A connection whose transaction ended well is kept for the next one, not made anew.
+  assert.equal(logins(), before);
   assert.deepEqual([first.firms, second.firms, third.firms], [[firmA], [firmB], [firmA]]);
   assert.deepEqual([second.pid, third.pid], [first.pid, first.pid]);
   assert.deepEqual(await one.inScope(tokenOf('nobody'), () => Promise.resolve(1)), {
