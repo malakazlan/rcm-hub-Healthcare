@@ -41,7 +41,7 @@ The steps are format, lint, types, tests, structure and secrets. Each failure en
 
 | Path              | Holds                                                             |
 | ----------------- | ----------------------------------------------------------------- |
-| `apps/`           | Programmes that run: the server and the web application           |
+| `apps/`           | Programs that run: the server and the web applications            |
 | `packages/`       | Libraries shared by the apps and the workers                      |
 | `workers/`        | Processes that do background work                                 |
 | `tools/check`     | The `check` command                                               |
@@ -54,7 +54,7 @@ The steps are format, lint, types, tests, structure and secrets. Each failure en
 1. Create a branch from an up-to-date `main`. Commits and pushes to `main` are refused.
 2. Write the test first, then the code.
 3. Commit, then run `pnpm check`. A push is refused until the commit has passed.
-4. Open a pull request. The pipeline runs `pnpm check --all`, and the owner reviews and merges.
+4. Open a pull request. The pipeline runs `pnpm check --all`; a change is merged only when it is green and reviewed.
 
 ## Data rule
 

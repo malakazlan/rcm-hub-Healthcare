@@ -5,9 +5,10 @@ coverage/
 *.log
 
 # Local only: these never go to the code host
-CLAUDE.md
-RESUME.md
-.claude/
+*.md
+!README.md
+.*/
+!.github/
 design/
 context/
 docs-local/
