@@ -6,7 +6,10 @@ import { readStatements } from './statements.ts';
 
 const name = '20270101000000_example.sql';
 
-function file(up: string, { marker = '-- migrate:up', down = '', owner = 'rcm_owner_tables' } = {}) {
+function file(
+  up: string,
+  { marker = '-- migrate:up', down = '', owner = 'rcm_owner_tables' } = {},
+) {
   return `-- owner: ${owner}\n${marker}\n${up}\n-- migrate:down\n${down}`;
 }
 
@@ -31,8 +34,18 @@ const cases: { rule: string; refused: string; passes: string; lone?: boolean }[]
     passes: 'CREATE TABLE platform.fresh (update_count integer NOT NULL);',
   },
   { rule: 'rows', refused: 'DELETE FROM platform.old;', passes: 'CREATE SCHEMA billing;' },
+  {
+    rule: 'rows',
+    refused: 'CREATE TABLE platform.copy AS SELECT * FROM platform.old;',
+    passes:
+      'CREATE TABLE platform.fresh (a integer, b integer GENERATED ALWAYS AS (a * 2) STORED);',
+  },
   { rule: 'rows', refused: 'TRUNCATE platform.old;', passes: 'CREATE SCHEMA billing;' },
-  { rule: 'rows', refused: "INSERT INTO platform.old VALUES ('x');", passes: 'CREATE SCHEMA billing;' },
+  {
+    rule: 'rows',
+    refused: "INSERT INTO platform.old VALUES ('x');",
+    passes: 'CREATE SCHEMA billing;',
+  },
   {
     rule: 'type-change',
     refused: 'ALTER TABLE platform.old ALTER COLUMN note TYPE varchar(10);',
@@ -41,7 +54,8 @@ const cases: { rule: string; refused: string; passes: string; lone?: boolean }[]
   {
     rule: 'index-not-online',
     refused: 'CREATE INDEX old_note ON platform.old (note);',
-    passes: 'CREATE TABLE platform.fresh (note text); CREATE INDEX fresh_note ON platform.fresh (note);',
+    passes:
+      'CREATE TABLE platform.fresh (note text); CREATE INDEX fresh_note ON platform.fresh (note);',
   },
   {
     rule: 'constraint-not-valid',
@@ -60,7 +74,8 @@ const cases: { rule: string; refused: string; passes: string; lone?: boolean }[]
   },
   {
     rule: 'second-lock',
-    refused: 'ALTER TABLE platform.old ADD COLUMN a text; ALTER TABLE platform.other ADD COLUMN b text;',
+    refused:
+      'ALTER TABLE platform.old ADD COLUMN a text; ALTER TABLE platform.other ADD COLUMN b text;',
     passes:
       'CREATE TABLE platform.fresh (a text); ALTER TABLE platform.fresh ENABLE ROW LEVEL SECURITY; ALTER TABLE platform.fresh FORCE ROW LEVEL SECURITY; ALTER TABLE platform.old ADD COLUMN a text;',
   },
@@ -76,12 +91,15 @@ const cases: { rule: string; refused: string; passes: string; lone?: boolean }[]
   },
   {
     rule: 'definer',
-    refused: 'CREATE FUNCTION platform.f() RETURNS integer LANGUAGE sql SECURITY DEFINER AS $$ SELECT 1 $$;',
-    passes: "CREATE FUNCTION platform.f() RETURNS text LANGUAGE sql AS $$ SELECT 'SECURITY DEFINER' $$;",
+    refused:
+      'CREATE FUNCTION platform.f() RETURNS integer LANGUAGE sql SECURITY DEFINER AS $$ SELECT 1 $$;',
+    passes:
+      "CREATE FUNCTION platform.f() RETURNS text LANGUAGE sql AS $$ SELECT 'SECURITY DEFINER' $$;",
   },
   {
     rule: 'function-replaced',
-    refused: 'CREATE OR REPLACE FUNCTION platform.f() RETURNS integer LANGUAGE sql AS $$ SELECT 1 $$;',
+    refused:
+      'CREATE OR REPLACE FUNCTION platform.f() RETURNS integer LANGUAGE sql AS $$ SELECT 1 $$;',
     passes: 'CREATE FUNCTION platform.f_2() RETURNS integer LANGUAGE sql AS $$ SELECT 1 $$;',
   },
   {
@@ -90,7 +108,11 @@ const cases: { rule: string; refused: string; passes: string; lone?: boolean }[]
     passes: 'GRANT SELECT ON platform.old TO rcm_application;',
   },
   { rule: 'role', refused: 'CREATE ROLE helper;', passes: 'CREATE SCHEMA helper;' },
-  { rule: 'role', refused: 'ALTER ROLE rcm_application BYPASSRLS;', passes: 'CREATE SCHEMA helper;' },
+  {
+    rule: 'role',
+    refused: 'ALTER ROLE rcm_application BYPASSRLS;',
+    passes: 'CREATE SCHEMA helper;',
+  },
   {
     rule: 'role',
     refused: 'GRANT rcm_owner_tables TO rcm_application;',
@@ -118,8 +140,16 @@ const cases: { rule: string; refused: string; passes: string; lone?: boolean }[]
     refused: "DO $$ BEGIN EXECUTE 'DROP TABLE platform.old'; END $$;",
     passes: 'CREATE POLICY own_firm ON platform.old USING (true);',
   },
-  { rule: 'not-listed', refused: 'CREATE TEMP TABLE t (a text);', passes: 'CREATE TABLE platform.t (a text);' },
-  { rule: 'not-listed', refused: 'CREATE MATERIALIZED VIEW platform.m AS SELECT 1;', passes: 'CREATE SCHEMA m;' },
+  {
+    rule: 'not-listed',
+    refused: 'CREATE TEMP TABLE t (a text);',
+    passes: 'CREATE TABLE platform.t (a text);',
+  },
+  {
+    rule: 'not-listed',
+    refused: 'CREATE MATERIALIZED VIEW platform.m AS SELECT 1;',
+    passes: 'CREATE SCHEMA m;',
+  },
   { rule: 'not-listed', refused: 'SET lock_timeout = 0;', passes: 'CREATE SCHEMA m;' },
   {
     rule: 'not-listed',
@@ -133,7 +163,9 @@ test('migrations: each refused statement fails with its reason; its allowed twin
     assert.deepEqual(rulesOf(file(refused)), [rule], refused);
     assert.deepEqual(rulesOf(file(passes)), [], passes);
   }
-  const [finding] = checkMigration(parseMigration(name, file('CREATE SCHEMA a;\n\nDROP SCHEMA a;')));
+  const [finding] = checkMigration(
+    parseMigration(name, file('CREATE SCHEMA a;\n\nDROP SCHEMA a;')),
+  );
   assert.deepEqual(
     [finding?.file, finding?.line, finding?.rule],
     [name, 5, 'removal'],
@@ -151,16 +183,27 @@ test('migrations: an index built online stands alone in a file marked transactio
 });
 
 test('migrations: a statement hidden behind a quoted body is still read', () => {
-  const body = "CREATE FUNCTION platform.f() RETURNS text LANGUAGE sql AS $fn$ SELECT 'a;' || $$b;$$ $fn$;";
+  const body =
+    "CREATE FUNCTION platform.f() RETURNS text LANGUAGE sql AS $fn$ SELECT 'a;' || $$b;$$ $fn$;";
   assert.deepEqual(rulesOf(file(`${body}\nDROP TABLE platform.old;`)), ['removal']);
-  assert.deepEqual(rulesOf(file(`COMMENT ON SCHEMA platform IS 'it''s; here'; DROP SCHEMA a;`)), ['removal']);
+  assert.deepEqual(rulesOf(file(`COMMENT ON SCHEMA platform IS 'it''s; here'; DROP SCHEMA a;`)), [
+    'removal',
+  ]);
   assert.deepEqual(rulesOf(file(`COMMENT ON SCHEMA platform IS E'a\\'; DROP SCHEMA a; --';`)), []);
-  assert.deepEqual(rulesOf(file('/* a /* nested */ comment; */ DROP SCHEMA a; -- DROP SCHEMA b;')), ['removal']);
+  assert.deepEqual(
+    rulesOf(file('/* a /* nested */ comment; */ DROP SCHEMA a; -- DROP SCHEMA b;')),
+    ['removal'],
+  );
   assert.equal(readStatements('CREATE SCHEMA a; -- only a comment\n').length, 1);
 });
 
 test('migrations: an unterminated string or dollar quote is refused, not passed', () => {
-  for (const open of ["COMMENT ON SCHEMA a IS 'open", 'CREATE FUNCTION f() AS $a$ SELECT 1 $b$;', '/* open', 'CREATE SCHEMA "open;']) {
+  for (const open of [
+    "COMMENT ON SCHEMA a IS 'open",
+    'CREATE FUNCTION f() AS $a$ SELECT 1 $b$;',
+    '/* open',
+    'CREATE SCHEMA "open;',
+  ]) {
     assert.deepEqual(rulesOf(file(`${open}\n`)), ['unreadable'], open);
   }
 });
@@ -175,7 +218,9 @@ test('migrations: a file needs its name, its header, its two markers and an empt
 });
 
 test('migrations: an exception takes one finding away and must be used', () => {
-  const findings: Finding[] = checkMigration(parseMigration(name, file('DROP TABLE platform.old;')));
+  const findings: Finding[] = checkMigration(
+    parseMigration(name, file('DROP TABLE platform.old;')),
+  );
   const exception = { file: name, rule: 'removal', reason: 'the table was never used' };
   assert.deepEqual(withoutExcepted(findings, [exception]), []);
   assert.deepEqual(
