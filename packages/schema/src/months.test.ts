@@ -2,12 +2,14 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { after, test } from 'node:test';
+import { setTimeout as pause } from 'node:timers/promises';
 import { startServer } from '@rcm/test-db';
 import { Client, type DatabaseError } from 'pg';
 import { catalogueDifferences } from './check-catalogue.ts';
 import { declarationProblems, render } from './generate.ts';
 import { migrate } from './migrate.ts';
-import { floorOf, monthOf, monthsFrom, startProfile } from './months.ts';
+import { floorOf, monthLockWait, monthOf, monthsFrom, startProfile } from './months.ts';
+import { logins } from './roles.ts';
 import { tables, type Table } from './tables.ts';
 import { samples, sampleSql } from './test-support/samples.ts';
 
@@ -139,6 +141,16 @@ test('months: a month is a UTC month, named for it and bounded by the smallest i
   assert.equal(first.from, '01a2ce8b-d400-0000-0000-000000000000');
   assert.equal(floorOf(new Date('2027-01-01T00:00:00Z')), first.from);
   assert.equal(monthsFrom(january, 0).length, 1);
+  for (const count of [-1, 1.5, Number.NaN, 37]) {
+    assert.throws(() => monthsFrom(january, count), RangeError, String(count));
+  }
+  assert.equal(monthsFrom(january, 36).length, 37);
+  // A statement queued behind a new month is served before its own wait is over.
+  for (const { name, limits } of logins.filter(({ actsAsOwners }) => !actsAsOwners)) {
+    assert.ok(limits.lockWait !== null && monthLockWait < limits.lockWait, name);
+  }
+  // The start profile: three months made ahead, a word when fewer than two are left.
+  assert.deepEqual(startProfile, { made: 3, alertBelow: 2 });
 
   assert.equal(monthOf(december.from, december.to), '2026_12');
   assert.equal(monthOf(november.from, december.to), null, 'two months');
@@ -263,10 +275,32 @@ test('months: a runtime role cannot state the id of a row [ADR-030]', async () =
   ]);
   assert.deepEqual(declarationProblems([{ ...event, name: long.slice(0, -1) }]), []);
 
+  for (const ahead of [-1, 1.5, 400]) {
+    await assert.rejects(run(name, { ahead }), RangeError, String(ahead));
+    // Also where no table grows by month, so that a wrong number is never taken along.
+    await assert.rejects(
+      catalogueDifferences(server.url(name), tables, { now: january, atLeast: ahead }),
+      RangeError,
+    );
+  }
   // An unsound declaration stops the run before it reads the database.
   await assert.rejects(
     run(name, { declared: [{ ...event, writableColumns: 'all' }] }),
     /only the database writes/,
+  );
+});
+
+test('months: a wrong number of months or an unsound declaration stops the run before the first file [ADR-041]', async () => {
+  const name = server.createDatabase();
+  server.sql(name, readFileSync(join(packageFolder, 'bootstrap.sql'), 'utf8'));
+  await assert.rejects(run(name, { ahead: -1 }), RangeError);
+  await assert.rejects(
+    run(name, { declared: [{ ...event, writableColumns: 'all' }] }),
+    /only the database writes/,
+  );
+  assert.match(
+    server.sql(name, `SELECT 'applied:' || count(*) FROM platform.schema_migration`),
+    /applied:0/,
   );
 });
 
@@ -367,15 +401,34 @@ test('catalogue: a default part, a part that is not one month or not named for i
   ]);
 });
 
-test('months: a parent held by another session is given up after the limit and made when tried again [NFR-RES-09]', async () => {
+/** Resolves once a session of the database waits for a lock. */
+async function someoneWaits(client: Client): Promise<void> {
+  for (;;) {
+    const { rowCount } = await client.query('SELECT FROM pg_catalog.pg_locks WHERE NOT granted');
+    if (rowCount) return;
+    await pause(20);
+  }
+}
+
+test('months: a month that meets a held lock gives up sooner than a screen would, and is made when tried again [NFR-RES-09]', async () => {
   const name = await database();
   const holder = new Client({ connectionString: server.url(name) });
   await holder.connect();
   try {
     await holder.query('BEGIN; LOCK TABLE sample.event IN ACCESS EXCLUSIVE MODE');
-    await assert.rejects(run(name), { code: lockNotAvailable });
-    assert.deepEqual(await parts(name), [], 'nothing of a run that gave up stays');
+    const gaveUp = run(name).then(
+      () => 'made',
+      (error: unknown) => (error as DatabaseError).code,
+    );
+    // The lock is given back a second after the run began to wait: a run that waited as
+    // long as a migration file may would get it, and this one has given up long before.
+    await someoneWaits(holder);
+    await pause(1000);
+    await holder.query('ROLLBACK');
+    assert.equal(await gaveUp, lockNotAvailable);
+    assert.deepEqual(await parts(name), [], 'nothing of a month that gave up stays');
 
+    await holder.query('BEGIN; LOCK TABLE sample.event IN ACCESS EXCLUSIVE MODE');
     let retries = 0;
     await run(name, { attempts: 2 }, () => {
       retries += 1;
@@ -386,6 +439,148 @@ test('months: a parent held by another session is given up after the limit and m
   } finally {
     await holder.end();
   }
+});
+
+test('months: a parent with keys to and from other tables gets them on every month, each month in its own transaction [ADR-030]', async () => {
+  const name = await database();
+  const paid: Table = { ...event, name: 'sample.paid' };
+  asOwner(
+    name,
+    `CREATE TABLE sample.payer (id uuid PRIMARY KEY);
+     CREATE TABLE sample.paid (${columns}, payer_id uuid REFERENCES sample.payer, PRIMARY KEY (id))
+       PARTITION BY RANGE (id);
+     CREATE TABLE sample.receipt (id uuid PRIMARY KEY, paid_id uuid REFERENCES sample.paid);`,
+  );
+  const writer = new Client({ connectionString: server.url(name) });
+  await writer.connect();
+  try {
+    // A writer of the table the parent refers to holds the first month back. The months
+    // before it would stay if there were any: here the first one fails and none is made.
+    await writer.query(`BEGIN; INSERT INTO sample.payer VALUES ('${firm}')`);
+    await assert.rejects(run(name, { declared: [paid] }), { code: lockNotAvailable });
+    assert.deepEqual(await parts(name, 'sample.paid'), []);
+    await writer.query('COMMIT');
+
+    await run(name, { declared: [paid], ahead: 1 });
+    // The second month meets the writer: the first one is made and stays.
+    await writer.query(`BEGIN; INSERT INTO sample.payer VALUES ('${practice}')`);
+    await assert.rejects(run(name, { declared: [paid], ahead: 2 }), { code: lockNotAvailable });
+    await writer.query('COMMIT');
+    await run(name, { declared: [paid], ahead: 2 });
+    assert.deepEqual(names(await parts(name, 'sample.paid')), [
+      'paid_2027_01',
+      'paid_2027_02',
+      'paid_2027_03',
+    ]);
+    const { rows } = await writer.query<{ keys: number }>(
+      `SELECT count(*)::integer AS keys FROM pg_catalog.pg_constraint
+        WHERE contype = 'f' AND 'sample.paid_2027_03'::regclass IN (conrelid, confrelid)`,
+    );
+    assert.deepEqual(rows, [{ keys: 2 }]);
+  } finally {
+    await writer.end();
+  }
+});
+
+test('months: a month that is half detached is reported and stops the run [ADR-030]', async () => {
+  const name = await database();
+  await run(name);
+  const reader = new Client({ connectionString: server.url(name) });
+  const detacher = new Client({ connectionString: server.url(name) });
+  await Promise.all([reader.connect(), detacher.connect()]);
+  try {
+    await reader.query('BEGIN; SELECT FROM sample.event');
+    await detacher.query(`SET lock_timeout = '300ms'`);
+    assert.equal(
+      await outcome(
+        detacher,
+        'ALTER TABLE sample.event DETACH PARTITION sample.event_2027_02 CONCURRENTLY',
+      ),
+      lockNotAvailable,
+    );
+    await reader.query('ROLLBACK');
+  } finally {
+    await Promise.all([reader.end(), detacher.end()]);
+  }
+  // It still stands below the parent and takes no row: February is not a month that is made.
+  assert.deepEqual(await differences(name), [
+    'sample.event: months made ahead: 0; asked: 2',
+    'sample.event: the part event_2027_02 is half detached',
+    // PostgreSQL states the range of a part it is detaching as a check of the part.
+    'sample.event_2027_02: has the check event_2027_02_id_check of its own',
+  ]);
+  await assert.rejects(run(name), /sample\.event: the part event_2027_02 is half detached/);
+});
+
+test('catalogue: a month has nothing of its own: no index, policy, check or other schema; an index that is not whole is reported [ADR-030]', async () => {
+  const name = await database();
+  await run(name);
+  asOwner(
+    name,
+    `CREATE UNIQUE INDEX leak ON sample.event_2027_01 (note);
+     CREATE POLICY open ON sample.event_2027_02 USING (true);
+     ALTER TABLE sample.event_2027_03 ADD CONSTRAINT never CHECK (false);
+     CREATE SCHEMA aside;
+     ALTER TABLE sample.event_2027_04 SET SCHEMA aside;
+     CREATE INDEX half ON ONLY sample.event (note);`,
+  );
+  assert.deepEqual(await differences(name), [
+    'aside.event_2027_04: is in another schema than sample.event',
+    'sample.event: the index half is not valid',
+    'sample.event_2027_01: the index leak is on this part only',
+    'sample.event_2027_02: has the policy open of its own',
+    'sample.event_2027_03: has the check never of its own',
+  ]);
+
+  // A unique index of the parent that is not whole is not the one a monthly table has.
+  asOwner(
+    name,
+    `DROP INDEX sample.leak, sample.half;
+     DROP POLICY open ON sample.event_2027_02;
+     ALTER TABLE sample.event_2027_03 DROP CONSTRAINT never;
+     ALTER TABLE aside.event_2027_04 SET SCHEMA sample;
+     DROP SCHEMA aside;
+     ALTER TABLE sample.event DROP CONSTRAINT event_pkey;
+     CREATE UNIQUE INDEX event_alone ON ONLY sample.event (id);`,
+  );
+  assert.deepEqual(await differences(name), [
+    'sample.event: has 0 unique indexes; a monthly table has one',
+    'sample.event: the index event_alone is not valid',
+  ]);
+});
+
+test('months: a parent that is not divided by ranges of its declared uuid key gets no month [ADR-030]', async () => {
+  const name = await database();
+  const byText: Table = { ...event, name: 'sample.by_text', text: { id: 'code', note: 'firm' } };
+  asOwner(
+    name,
+    `CREATE TABLE sample.by_text (${columns.replace('id uuid NOT NULL DEFAULT uuidv7()', 'id text NOT NULL')})
+       PARTITION BY RANGE (id);
+     ${render(byText)}
+     CREATE TABLE sample.by_list (${columns}) PARTITION BY LIST (id);`,
+  );
+  const refused = (declared: Table, key: string): Promise<void> =>
+    assert.rejects(
+      run(name, { declared: [declared] }),
+      new RegExp(`^Error: ${declared.name}: is not divided by ranges of the uuid column ${key}$`),
+    );
+  const otherKey = {
+    ...event,
+    writableColumns: ['firm_id', 'note'],
+    monthly: { key: 'practice_id' },
+  };
+  await refused(otherKey, 'practice_id');
+  await refused(byText, 'id');
+  await refused({ ...event, name: 'sample.by_list' }, 'id');
+  await refused({ ...event, name: 'sample.work_item' }, 'id');
+  for (const parent of ['sample.event', 'sample.by_text', 'sample.by_list']) {
+    assert.deepEqual(await parts(name, parent), [], parent);
+  }
+  assert.deepEqual(await differences(name, null, [...all, byText]), [
+    'sample.by_list: not declared in tables.ts',
+    'sample.by_text: id does not default to uuidv7()',
+    'sample.by_text: its key id is not a uuid',
+  ]);
 });
 
 test('months: a parent that belongs to no owner of roles.ts stops the run [ADR-003]', async () => {

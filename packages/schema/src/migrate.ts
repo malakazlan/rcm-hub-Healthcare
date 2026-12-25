@@ -2,7 +2,7 @@ import { setTimeout as pause } from 'node:timers/promises';
 import { Client, type DatabaseError } from 'pg';
 import { readExceptions, readMigrations, type Migration } from './files.ts';
 import { declarationProblems } from './generate.ts';
-import { makeMonths, startProfile } from './months.ts';
+import { countOfMonths, makeMonths, startProfile } from './months.ts';
 import { checkMigration, onlineIndexOf, withoutExcepted, type Finding } from './rules.ts';
 import { tables as declaredTables, type Table } from './tables.ts';
 
@@ -78,6 +78,7 @@ export async function migrate({
   // The names of a declaration stand in statements, so only a sound one is used.
   const unsound = declarationProblems(tables);
   if (unsound.length > 0) throw new Error(['tables.ts:', ...unsound].join('\n  '));
+  if (monthsAhead !== null) countOfMonths(monthsAhead);
   refuseIfAny(withoutExcepted(files.flatMap(checkMigration), readExceptions(folder)));
 
   const client = new Client({ connectionString: url });
