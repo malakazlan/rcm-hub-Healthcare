@@ -80,7 +80,7 @@ export async function makeMonths(
       const range = `${monthly.key} >= '${from}' AND ${monthly.key} < '${to}'`;
       await client.query(
         `CREATE TABLE ${schema}.${child}
-           (LIKE ${name} INCLUDING DEFAULTS INCLUDING CONSTRAINTS INCLUDING GENERATED);
+           (LIKE ${name} INCLUDING CONSTRAINTS INCLUDING GENERATED);
          -- With its range stated as a check, the attach takes it as proven and reads no row.
          ALTER TABLE ${schema}.${child} ADD CONSTRAINT ${child}_month CHECK (${range});
          ALTER TABLE ${schema}.${child} ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;

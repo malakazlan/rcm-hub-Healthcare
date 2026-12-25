@@ -7,7 +7,7 @@ import { Client, type DatabaseError } from 'pg';
 import { catalogueDifferences } from './check-catalogue.ts';
 import { declarationProblems, render } from './generate.ts';
 import { migrate } from './migrate.ts';
-import { floorOf, monthOf, monthsFrom } from './months.ts';
+import { floorOf, monthOf, monthsFrom, startProfile } from './months.ts';
 import { tables, type Table } from './tables.ts';
 import { samples, sampleSql } from './test-support/samples.ts';
 
@@ -37,7 +37,7 @@ const columns = `
   id uuid NOT NULL DEFAULT uuidv7(),
   firm_id uuid NOT NULL,
   practice_id uuid,
-  note text,
+  note text CHECK (note <> ''),
   note_length integer GENERATED ALWAYS AS (length(note)) STORED`;
 
 const january = new Date('2027-01-15T12:00:00Z');
@@ -73,7 +73,8 @@ const run = (
     url: server.url(name, 'rcm_migration'),
     folder,
     tables: options.declared ?? all,
-    monthsAhead: options.ahead === undefined ? 3 : options.ahead,
+    // Left out, the run makes what the start profile says.
+    ...(options.ahead === undefined ? {} : { monthsAhead: options.ahead }),
     now: options.now ?? january,
     attempts: options.attempts ?? 1,
     pauseMs: 10,
@@ -188,7 +189,17 @@ test('months: a run makes the declared number ahead; run again it changes nothin
     'event_2027_03',
     'event_2027_04',
   ]);
+  assert.equal(made.length, startProfile.made + 1);
   assert.deepEqual(await differences(name), []);
+  // The check that spared the attach a read of the month is gone again.
+  assert.match(
+    server.sql(
+      name,
+      `SELECT 'checks:' || count(*) FROM pg_constraint
+        WHERE conrelid = 'sample.event_2027_01'::regclass AND contype = 'c' AND conislocal`,
+    ),
+    /checks:0/,
+  );
 
   await run(name);
   assert.deepEqual(await parts(name), made);
@@ -292,6 +303,19 @@ test('catalogue: a parent with too few months ahead is reported [ADR-030]', asyn
   assert.deepEqual(await differences(name), ['sample.event: months made ahead: 1; asked: 2']);
 });
 
+test('catalogue: asked nothing else, it counts from today and asks what the start profile says [ADR-030]', async () => {
+  const name = await database();
+  const today = (): Promise<string[]> => catalogueDifferences(server.url(name), all);
+  const { alertBelow } = startProfile;
+  assert.deepEqual(await today(), ['sample.event: the current month has no table']);
+  await run(name, { ahead: alertBelow - 1, now: new Date() });
+  assert.deepEqual(await today(), [
+    `sample.event: months made ahead: ${String(alertBelow - 1)}; asked: ${String(alertBelow)}`,
+  ]);
+  await run(name, { ahead: alertBelow, now: new Date() });
+  assert.deepEqual(await today(), []);
+});
+
 test('catalogue: a second unique index on a monthly parent is reported [ADR-030]', async () => {
   const name = await database();
   await run(name);
@@ -322,6 +346,9 @@ test('catalogue: a default part, a part that is not one month or not named for i
      CREATE TABLE sample.event_late PARTITION OF sample.event
        FOR VALUES FROM ('${december.from}') TO ('${december.to}');
      ${closed('sample.event_late')}
+     CREATE TABLE sample.event_2027_11 PARTITION OF sample.event
+       FOR VALUES FROM ('${november.from}') TO ('${november.to}') PARTITION BY RANGE (id);
+     ${closed('sample.event_2027_11')}
      CREATE TABLE sample.by_firm (${columns}) PARTITION BY RANGE (firm_id);
      ${render(byFirm)}
      CREATE TABLE sample.plain (${columns}, PRIMARY KEY (id));
@@ -335,6 +362,7 @@ test('catalogue: a default part, a part that is not one month or not named for i
     'sample.event: has a default part, so a row with no month would be stored',
     'sample.event: the part event_2027_09 does not hold one month',
     'sample.event: the part event_late holds the month 2027_12 and is not named for it',
+    'sample.event_2027_11: is a part of a table and is divided again',
     'sample.plain: is declared monthly and is not divided by ranges of id',
   ]);
 });
