@@ -12,6 +12,7 @@ import { floorOf, monthLockWait, monthOf, monthsFrom, startProfile } from './mon
 import { logins } from './roles.ts';
 import { tables, type Table } from './tables.ts';
 import { samples, sampleSql } from './test-support/samples.ts';
+import { openerSql, opens } from './test-support/scope.ts';
 
 const packageFolder = resolve(import.meta.dirname, '..');
 const folder = join(packageFolder, 'migrations');
@@ -230,17 +231,25 @@ test('months: a runtime role reads the parent and is refused on the monthly tabl
   assert.ok(month);
   const part = `sample.event_${month.label}`;
 
+  server.sql(name, openerSql);
   await as('rcm_application', name, async (client) => {
-    await client.query(
-      `SET test.firm = '${firm}'; SET test.practices = '${practice}'; SET test.whole_firm = 'off'`,
-    );
+    /** Inside the transaction, which goes on after a refusal. */
+    const attempt = async (statement: string): Promise<string | number> => {
+      await client.query('SAVEPOINT attempt');
+      const result = await outcome(client, statement);
+      await client.query(typeof result === 'number' ? 'RELEASE attempt' : 'ROLLBACK TO attempt');
+      return result;
+    };
+    await client.query('BEGIN');
+    await client.query(opens({ firm, practices: [practice] }));
     const row = `(firm_id, practice_id, note) VALUES ('${firm}', '${practice}', 'seen')`;
-    assert.equal(await outcome(client, `INSERT INTO sample.event ${row}`), 1);
-    assert.equal(await outcome(client, 'SELECT FROM sample.event'), 1);
-    assert.equal(await outcome(client, `SELECT FROM ${part}`), notPermitted);
-    assert.equal(await outcome(client, `INSERT INTO ${part} ${row}`), notPermitted);
-    assert.equal(await outcome(client, `UPDATE ${part} SET note = 'x'`), notPermitted);
-    assert.equal(await outcome(client, `DELETE FROM ${part}`), notPermitted);
+    assert.equal(await attempt(`INSERT INTO sample.event ${row}`), 1);
+    assert.equal(await attempt('SELECT FROM sample.event'), 1);
+    assert.equal(await attempt(`SELECT FROM ${part}`), notPermitted);
+    assert.equal(await attempt(`INSERT INTO ${part} ${row}`), notPermitted);
+    assert.equal(await attempt(`UPDATE ${part} SET note = 'x'`), notPermitted);
+    assert.equal(await attempt(`DELETE FROM ${part}`), notPermitted);
+    await client.query('COMMIT');
   });
   // The row is there, and even the owner reads nothing from the month by its name.
   assert.match(server.sql(name, `SELECT 'rows:' || count(*) FROM ${part}`), /rows:1/);
@@ -250,8 +259,10 @@ test('months: a runtime role reads the parent and is refused on the monthly tabl
 test('months: a runtime role cannot state the id of a row [ADR-030]', async () => {
   const name = await database();
   await run(name, { now: new Date() });
+  server.sql(name, openerSql);
   await as('rcm_application', name, async (client) => {
-    await client.query(`SET test.firm = '${firm}'; SET test.whole_firm = 'on'`);
+    await client.query('BEGIN');
+    await client.query(opens({ firm, all: true }));
     assert.equal(
       await outcome(
         client,

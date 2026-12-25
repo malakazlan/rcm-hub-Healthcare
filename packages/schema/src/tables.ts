@@ -39,6 +39,8 @@ export type TextKind =
 export interface Table {
   /** With its schema, as `billing.claim`. */
   name: string;
+  /** The owner role it belongs to, when that is not the owner of tables. */
+  owner?: string;
   kind: Kind;
   shape: Shape;
   /** The login roles and what each may do. A right outside the kind is refused. */
@@ -91,5 +93,21 @@ export const tables: Table[] = [
     erase: { kept: 'it holds file names and hashes, nothing of a customer' },
     export: { not: 'nothing of a firm is in it' },
     text: { name: 'code', sha256: 'code' },
+  },
+  {
+    name: 'platform.scope_key',
+    owner: 'rcm_owner_scope',
+    kind: 'key',
+    shape: {
+      by: 'platform',
+      reason: 'the key that signs a scope; it is of the server, and no firm has a row in it',
+    },
+    // No role that logs in: the functions of its owner read it (record 002).
+    rights: {},
+    // Nothing of a customer: what protects it is that its columns are secrets.
+    dataClass: 'C2',
+    erase: { kept: 'it is the key of the server, replaced at every release' },
+    export: { not: 'a secret of the server' },
+    text: { inner_pad: 'secret', outer_pad: 'secret' },
   },
 ];

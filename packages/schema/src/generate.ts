@@ -134,6 +134,9 @@ export function declarationProblems(tables: Table[], logins: Login[] = declaredL
     const isPlatform = shape.by === 'platform';
     return [
       ...(isTwice ? [said('declared twice')] : []),
+      ...(table.owner === undefined || owners.some(({ name }) => name === table.owner)
+        ? []
+        : [said(`${table.owner} is not an owner of roles.ts`)]),
       ...(table.name.split('.').length === 2 ? [] : [said('name it with its schema')]),
       ...names
         .filter((name) => !plainName.test(name))

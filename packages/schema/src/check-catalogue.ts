@@ -1,6 +1,7 @@
 import { Client } from 'pg';
 import { declarationProblems, generate, render, type Generated } from './generate.ts';
 import { countOfMonths, monthOf, monthsFrom, startProfile } from './months.ts';
+import { functionId, functions as declaredFunctions, type DeclaredFunction } from './functions.ts';
 import { logins, owners } from './roles.ts';
 import { tables as declaredTables, type Table } from './tables.ts';
 
@@ -9,6 +10,8 @@ const ours = `n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'`;
 const quoted = (names: string[]): string => names.map((name) => `'${name}'`).join(', ');
 const ownerNames = quoted(owners.map(({ name }) => name));
 const loginNames = quoted(logins.map(({ name }) => name));
+/** The first owner owns the tables, and the schemas they and the functions stand in. */
+const tablesOwner = owners[0]?.name ?? '';
 
 /**
  * A column of one of these types holds no words, so nobody has to say what it may hold.
@@ -24,6 +27,7 @@ const grantText = (column = `''`): string =>
 
 interface LiveTable {
   name: string;
+  owner: string;
   is_forced: boolean;
   /** The owner's own rights are left out. */
   grants: string[];
@@ -38,10 +42,10 @@ interface LiveTable {
 /**
  * Compares the database with `tables.ts` and names every difference: tables and their
  * columns, row security, rights, policies, owners, keys, indexes, tables below others,
- * views, sequences, functions, triggers, rules, and the rights on schemas, on server
- * parameters and on what is made later; for a table that grows by month also its months.
- * An empty list is the only good answer. It does not
- * read the bodies of functions, nor what a superuser granted on the system's own tables.
+ * views, sequences, triggers, rules, and the rights on schemas, on languages, on server
+ * parameters and on what is made later; for a table that grows by month also its months;
+ * and every function with `functions.ts`, its definition included. An empty list is the
+ * only good answer. It does not read what a superuser granted on the system's own tables.
  *
  * It opens a connection of its own, as a role that may create a schema: to compare
  * policies it applies the generated ones to an empty copy of each table and lets
@@ -51,6 +55,7 @@ export async function catalogueDifferences(
   url: string,
   tables: Table[] = declaredTables,
   months: MonthsAsked | null = { now: new Date(), atLeast: startProfile.alertBelow },
+  functions: DeclaredFunction[] = declaredFunctions,
 ): Promise<string[]> {
   // An unsound declaration would be compared as if it were right, and rendered as it stands.
   const unsound = declarationProblems(tables);
@@ -80,6 +85,7 @@ export async function catalogueDifferences(
         ...(shape.by === 'account' ? [shape.column] : []),
       ];
       const lacking = needed.filter((column) => !has(column));
+      const owner = declaration.owner ?? tablesOwner;
       // A policy on a column that is not there cannot be made, so it cannot be compared.
       if (lacking.length === 0) comparable.push(declaration);
       const named = Array.isArray(declaration.writableColumns) ? declaration.writableColumns : [];
@@ -110,6 +116,9 @@ export async function catalogueDifferences(
               .map((column) => said(`holds ${column} and is declared a platform table`))
           : []),
         ...(table.has_id_without_default ? [said('id does not default to uuidv7()')] : []),
+        ...(table.owner === owner
+          ? []
+          : [said(`belongs to ${table.owner}, and tables.ts says ${owner}`)]),
       ];
     });
     const missing = tables
@@ -123,7 +132,7 @@ export async function catalogueDifferences(
       below,
       otherRelations,
       strangeOwners,
-      functions,
+      functionRights,
       triggersAndRules,
       schemaRights,
       defaultRights,
@@ -141,7 +150,8 @@ export async function catalogueDifferences(
         .filter(({ name }) => !divided.some((table) => table.name === name))
         .map((table) => notByItsKey(table)),
     ];
-    return [...perTable, ...missing, ...policies, ...elsewhere, ...monthly].sort();
+    const routines = functionDifferences(await liveFunctionsOf(client), functions);
+    return [...perTable, ...missing, ...policies, ...elsewhere, ...monthly, ...routines].sort();
   } finally {
     await client.end();
   }
@@ -156,6 +166,7 @@ const wantedGrants = ({ grants }: Generated): string[] =>
 
 const tablesQuery = `
   SELECT n.nspname || '.' || c.relname AS name,
+         pg_catalog.pg_get_userbyid(c.relowner)::text AS owner,
          c.relrowsecurity AND c.relforcerowsecurity AS is_forced,
          ARRAY(SELECT ${grantText()}
                  FROM pg_catalog.aclexplode(c.relacl) a
@@ -502,11 +513,8 @@ const strangeOwners = `
            WHERE ${ours} AND n.nspname <> 'public') o
    WHERE pg_catalog.pg_get_userbyid(o.owner) NOT IN (${ownerNames})`;
 
-/**
- * Functions. None is for every role, and none runs with its owner's rights: the first
- * that must comes with a list of its own.
- */
-const functions = `
+/** Functions. None is for every role; what else holds of each is compared with functions.ts. */
+const functionRights = `
   SELECT p.oid::pg_catalog.regprocedure || ': ' || w.what AS difference
     FROM pg_catalog.pg_proc p
     JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
@@ -516,13 +524,138 @@ const functions = `
                                  coalesce(p.proacl, pg_catalog.acldefault('f', p.proowner))) a
                          WHERE a.grantee = 0)
          UNION ALL
-         SELECT 'runs with its owner''s rights' WHERE p.prosecdef
-         UNION ALL
          SELECT ${grantText()} || ' is held on it'
            FROM pg_catalog.aclexplode(p.proacl) a
            LEFT JOIN pg_catalog.pg_roles g ON g.oid = a.grantee
           WHERE a.is_grantable AND a.grantee <> p.proowner) w
    WHERE ${ours}`;
+
+interface LiveFunction {
+  id: string;
+  isAggregate: boolean;
+  owner: string;
+  definer: boolean;
+  /** Whether PostgreSQL reads the names in its body when it runs, and not when it is made. */
+  late: boolean;
+  path: string | null;
+  marks: string;
+  execute: string[];
+  body: string;
+}
+
+const fixedPath = 'search_path=pg_catalog, pg_temp';
+
+/**
+ * Every function of ours as it stands. The definition is printed with nothing in the
+ * search path, so that every name in it carries its schema whoever asks.
+ */
+const liveFunctions = `
+  SELECT p.oid::pg_catalog.regprocedure::text AS id,
+         p.prokind = 'a' AS "isAggregate",
+         pg_catalog.pg_get_userbyid(p.proowner) AS owner,
+         p.prosecdef AS definer,
+         p.prosqlbody IS NULL AS late,
+         (SELECT s.setting FROM pg_catalog.unnest(p.proconfig) s (setting)
+           WHERE s.setting LIKE 'search_path=%') AS path,
+         p.provolatile::text || p.proparallel::text AS marks,
+         ARRAY(SELECT g.rolname::text
+                 FROM pg_catalog.aclexplode(p.proacl) a
+                 JOIN pg_catalog.pg_roles g ON g.oid = a.grantee
+                WHERE a.privilege_type = 'EXECUTE' AND a.grantee <> p.proowner
+                ORDER BY 1) AS execute,
+         CASE WHEN p.prokind IN ('f', 'p')
+              THEN pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
+                     pg_catalog.pg_get_functiondef(p.oid), 'UTF8')), 'hex')
+              ELSE '' END AS body
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+   WHERE ${ours}
+   ORDER BY 1`;
+
+async function liveFunctionsOf(client: Client): Promise<LiveFunction[]> {
+  await client.query('BEGIN');
+  try {
+    await client.query('SET LOCAL search_path = pg_catalog');
+    return (await client.query<LiveFunction>(liveFunctions)).rows;
+  } finally {
+    await client.query('ROLLBACK');
+  }
+}
+
+/** The definition of every function of a database, by its name: what `pnpm schema` writes. */
+export async function functionBodies(url: string): Promise<Record<string, string>> {
+  const client = new Client({ connectionString: url });
+  await client.connect();
+  try {
+    return Object.fromEntries((await liveFunctionsOf(client)).map(({ id, body }) => [id, body]));
+  } finally {
+    await client.end();
+  }
+}
+
+function functionDifferences(live: LiveFunction[], declared: DeclaredFunction[]): string[] {
+  const wanted = new Map(declared.map((one) => [functionId(one), one]));
+  const found = new Set(live.map(({ id }) => id));
+  return [
+    ...live.flatMap((one) => {
+      const said = (text: string): string => `${one.id}: ${text}`;
+      // An aggregate has no definition to pin, so its parts could change unseen.
+      if (one.isAggregate) return [said('an aggregate, and the list of functions holds none')];
+      const declaration = wanted.get(one.id);
+      if (declaration === undefined) {
+        return [
+          said(
+            one.definer
+              ? "runs with its owner's rights and is not declared in functions.ts"
+              : 'not declared in functions.ts',
+          ),
+        ];
+      }
+      const rights = (definer: boolean): string => (definer ? "its owner's" : "its caller's");
+      return [
+        ...(one.body === declaration.body
+          ? []
+          : [said('its definition is not the one in function-bodies.json')]),
+        ...(one.owner === declaration.owner
+          ? []
+          : [said(`belongs to ${one.owner}, and functions.ts says ${declaration.owner}`)]),
+        // The owner of tables owns the schemas and could drop what stands in them: nothing
+        // may run as that role but a migration.
+        ...(one.definer && one.owner === tablesOwner
+          ? [
+              said(
+                `runs with the rights of ${tablesOwner}, and nothing may run as the owner of tables`,
+              ),
+            ]
+          : []),
+        ...(one.definer === declaration.definer
+          ? []
+          : [
+              said(
+                `runs with ${rights(one.definer)} rights, and functions.ts says ${rights(declaration.definer)}`,
+              ),
+            ]),
+        // A name without its schema is looked up along the path, and a caller sets the path.
+        ...((one.definer || one.late) && one.path !== fixedPath
+          ? [said('its search path is not fixed to pg_catalog, pg_temp')]
+          : []),
+        ...(declaration.reader && one.marks !== 'sr'
+          ? [said('a scope reader is stable and parallel restricted, and this one is not')]
+          : []),
+        ...one.execute
+          .filter((role) => !declaration.execute.includes(role))
+          .map((role) => said(`${role} may execute it, and functions.ts does not say so`)),
+        ...declaration.execute
+          .filter((role) => !one.execute.includes(role))
+          .map((role) => said(`${role} may not execute it, and functions.ts says so`)),
+      ];
+    }),
+    ...declared
+      .map(functionId)
+      .filter((id) => !found.has(id))
+      .map((id) => `${id}: declared in functions.ts and not in the database`),
+  ];
+}
 
 /** A trigger or a rule changes what a statement does. None is declared yet, so none is allowed. */
 const triggersAndRules = `
@@ -540,7 +673,10 @@ const triggersAndRules = `
            FROM pg_catalog.pg_rewrite r WHERE r.ev_class = c.oid AND r.rulename <> '_RETURN') w
    WHERE ${ours}`;
 
-/** On a schema a login holds USAGE and nothing else, and no other role holds anything. */
+/**
+ * On a schema a login or an owner holds USAGE and nothing else, and no other role holds
+ * anything. In the schema of the platform every owner also makes its own things.
+ */
 const schemaRights = `
   SELECT 'schema ' || n.nspname || ': ' || ${grantText()} || ' is held on it' AS difference
     FROM pg_catalog.pg_namespace n
@@ -549,7 +685,9 @@ const schemaRights = `
     LEFT JOIN pg_catalog.pg_roles g ON g.oid = a.grantee
    WHERE ${ours} AND a.grantee <> n.nspowner
      AND NOT (a.privilege_type = 'USAGE' AND NOT a.is_grantable
-              AND coalesce(g.rolname IN (${loginNames}), false))`;
+              AND coalesce(g.rolname IN (${loginNames}, ${ownerNames}), false))
+     AND NOT (a.privilege_type = 'CREATE' AND NOT a.is_grantable AND n.nspname = 'platform'
+              AND coalesce(g.rolname IN (${ownerNames}), false))`;
 
 /** Nothing that is made later comes with a right for anybody but its maker. */
 const defaultRights = `
@@ -582,4 +720,13 @@ const outsideSchemas = `
     FROM pg_catalog.pg_parameter_acl p
    CROSS JOIN LATERAL pg_catalog.aclexplode(p.paracl) a
     LEFT JOIN pg_catalog.pg_roles g ON g.oid = a.grantee
-   WHERE NOT coalesce(g.rolsuper, false)`;
+   WHERE NOT coalesce(g.rolsuper, false)
+  UNION ALL
+  -- Whoever may use a procedural language may run any block of it: owners only.
+  SELECT 'language ' || l.lanname || ': ' || ${grantText()} || ' is held on it'
+    FROM pg_catalog.pg_language l
+   CROSS JOIN LATERAL pg_catalog.aclexplode(
+         coalesce(l.lanacl, pg_catalog.acldefault('l', l.lanowner))) a
+    LEFT JOIN pg_catalog.pg_roles g ON g.oid = a.grantee
+   WHERE l.lanispl AND a.grantee <> l.lanowner
+     AND NOT (NOT a.is_grantable AND coalesce(g.rolname IN (${ownerNames}), false))`;

@@ -1,0 +1,7 @@
+[
+  {
+    "file": "20261225030000_scope_carrier.sql",
+    "rule": "definer",
+    "reason": "The scope readers and the renewal of the key read a key that no role that logs in may read (record 002). Each one is declared in functions.ts and its definition is pinned."
+  }
+]

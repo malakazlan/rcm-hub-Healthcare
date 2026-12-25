@@ -1,0 +1,15 @@
+{
+  "platform.scope_account()": "6f407baef3bd6e85cb340c247d5c83f0860d86fc3769777c4dc872d41e407d24",
+  "platform.scope_all()": "a1be01aaf314ceb0aa01ea0842926c5b93400934549adcd8317fc949dc567b06",
+  "platform.scope_checked()": "0c302e9ab33b06335876dbfa857e00cd1fb7766ee17e866c98b8384cc58e12cd",
+  "platform.scope_firm()": "e77096aa85b73adb4e779e96124c18232e3346f8ffa4f352e78c9e12bbc4f095",
+  "platform.scope_has(text)": "7e84037b12bbf04f45da378bfa69fcf17d151ade5bc1d14c0786d04929437d44",
+  "platform.scope_key_renew()": "6a18c1974355d0b5b3df201903ac16ce4e6e91fb4bae3b0420cfecb83ed6ee02",
+  "platform.scope_kind()": "389ffda0286a57490b51a27b513aa9ebae279d7fd249aa61c054e286053324b6",
+  "platform.scope_list(text)": "1a07b18d80c23ec540b214ec6cd3d0d73da6e444773ac96c161c73a731c0c96f",
+  "platform.scope_origin()": "48af445a1f0793d27ce86b37894310c314a01bc83818a214ba90d56b29d46d91",
+  "platform.scope_practices()": "3c058d4c651e06b416ebe18aaec3acccdc8186e79543d1bf0b112317c4e74918",
+  "platform.scope_purpose()": "38544a8e0e1be1543b767360a90f3fab60c72ea2bb6937fe2e736813884f07dd",
+  "platform.scope_write(uuid,uuid,text,text,boolean,uuid[],text[],text)": "ba2d16730fc53fa13971edb163d3e9c8a92017ec6b79f30e1a77f6dad0be8471",
+  "platform.uuid7_floor(timestamp with time zone)": "7b7156a3e806aadde7818ff79db818a13e4c3d8441384e1a5bec158c9d9a55fd"
+}

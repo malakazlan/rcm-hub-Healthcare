@@ -5,7 +5,8 @@ import { join, resolve } from 'node:path';
 import { after, test } from 'node:test';
 import { startServer } from '@rcm/test-db';
 import { renderBootstrap } from './bootstrap.ts';
-import { catalogueDifferences } from './check-catalogue.ts';
+import { catalogueDifferences, functionBodies } from './check-catalogue.ts';
+import { bodiesFile, readFunctions } from './functions.ts';
 import { migrate } from './migrate.ts';
 import { logins, owners } from './roles.ts';
 
@@ -59,8 +60,23 @@ test('schema: from nothing it equals the committed schema.sql [ADR-041]', async 
   );
 });
 
+test('schema: the definitions of the functions are the committed function-bodies.json [ADR-041]', async () => {
+  const bodies = `${JSON.stringify(await functionBodies(server.url(await migrated())), null, 2)}\n`;
+
+  if (writes) writeFileSync(bodiesFile, bodies);
+  assert.equal(
+    existsSync(bodiesFile) ? readFileSync(bodiesFile, 'utf8') : '',
+    bodies,
+    'a migration made or changed a function: run `pnpm schema`, read the difference, and commit it',
+  );
+});
+
 test('catalogue: what the migrations give is what tables.ts declares [ADR-041]', async () => {
-  assert.deepEqual(await catalogueDifferences(server.url(await migrated())), []);
+  // Read again here: a run that writes has just written the definitions.
+  assert.deepEqual(
+    await catalogueDifferences(server.url(await migrated()), undefined, undefined, readFunctions()),
+    [],
+  );
 });
 
 test('migrations: a file that is on main is unchanged on the branch [ADR-041]', () => {

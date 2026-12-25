@@ -44,7 +44,14 @@ const screen: Limits = {
   lockWait: 300,
 };
 
-export const owners: Owner[] = [{ name: 'rcm_owner_tables' }];
+/**
+ * The first owns the schemas and every table of the product. The second owns the key of
+ * the scope and the functions that sign and read one (record 002), so the first cannot
+ * read that key. As the owner of the schema it could still drop what stands there; for
+ * that reason nothing runs as the first owner but a migration, and the catalogue check
+ * reports a function with its owner's rights that belongs to it.
+ */
+export const owners: Owner[] = [{ name: 'rcm_owner_tables' }, { name: 'rcm_owner_scope' }];
 
 export const logins: Login[] = [
   {

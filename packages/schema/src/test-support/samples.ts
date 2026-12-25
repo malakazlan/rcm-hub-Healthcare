@@ -74,25 +74,12 @@ export const sampleColumns = `
   made_by text NOT NULL DEFAULT session_user`;
 
 /**
- * The sample tables with what the generator gives for each, and stand-ins for the scope
- * readers of slice 4: here a session states its scope in plain settings, which the real
- * ones never allow. Everything is made by the owner of tables, as a migration makes it.
+ * The sample tables with what the generator gives for each, made by the owner of tables
+ * as a migration makes them. The database has the migrations of the product already: the
+ * policies call its scope readers.
  */
 export const sampleSql = `
 SET ROLE rcm_owner_tables;
-CREATE FUNCTION platform.scope_firm() RETURNS uuid LANGUAGE sql STABLE
-  AS $$ SELECT nullif(current_setting('test.firm', true), '')::uuid $$;
-CREATE FUNCTION platform.scope_account() RETURNS uuid LANGUAGE sql STABLE
-  AS $$ SELECT nullif(current_setting('test.account', true), '')::uuid $$;
-CREATE FUNCTION platform.scope_all() RETURNS boolean LANGUAGE sql STABLE
-  AS $$ SELECT coalesce(current_setting('test.whole_firm', true), '') = 'on' $$;
-CREATE FUNCTION platform.scope_practices() RETURNS uuid[] LANGUAGE sql STABLE
-  AS $$ SELECT string_to_array(nullif(current_setting('test.practices', true), ''), ',')::uuid[] $$;
-CREATE FUNCTION platform.scope_has(text) RETURNS boolean LANGUAGE sql STABLE
-  AS $$ SELECT $1 = ANY (string_to_array(coalesce(current_setting('test.permissions', true), ''), ',')) $$;
-GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA platform TO rcm_application, rcm_emergency;
-GRANT USAGE ON SCHEMA platform TO rcm_application, rcm_emergency;
-
 CREATE SCHEMA sample;
 GRANT USAGE ON SCHEMA sample TO rcm_application, rcm_emergency;
 ${samples.map((table) => `CREATE TABLE ${table.name} (${sampleColumns});\n${render(table)}`).join('\n')}

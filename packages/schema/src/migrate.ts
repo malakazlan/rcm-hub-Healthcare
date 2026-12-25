@@ -24,6 +24,8 @@ export interface MigrateOptions {
   monthsAhead?: number | null;
   /** The instant the current month is read from. */
   now?: Date;
+  /** False for a folder that does not hold the migration of the scope: no key is made. */
+  scopeKey?: boolean;
 }
 
 /** Another run held the database for longer than this run was told to wait. */
@@ -61,7 +63,8 @@ const reasons = {
  * Applies the files that the database has not recorded, in the order of their names, each
  * as the owner its header names, and returns their names. Every file is checked before the
  * first one runs. A failing file stops the run; the files before it stay applied. After
- * the files it makes the months that the monthly tables lack, one table a transaction.
+ * the files it makes the months that the monthly tables lack, one table a transaction,
+ * and then a new key for the scope: a release replaces it (record 002, point 10).
  */
 export async function migrate({
   url,
@@ -73,6 +76,7 @@ export async function migrate({
   tables = declaredTables,
   monthsAhead = startProfile.made,
   now = new Date(),
+  scopeKey = true,
 }: MigrateOptions): Promise<string[]> {
   const files = readMigrations(folder);
   // The names of a declaration stand in statements, so only a sound one is used.
@@ -114,6 +118,7 @@ export async function migrate({
         await patiently(table.name, () => makeMonths(client, table, monthsAhead, now));
       }
     }
+    if (scopeKey) await client.query('SELECT platform.scope_key_renew()');
     // Only the migration login may give the lock back, so this also shows that the run
     // ended as itself and not as an owner.
     await client.query('SELECT pg_catalog.pg_advisory_unlock($1)', [runLock]);
