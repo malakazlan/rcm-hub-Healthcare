@@ -16,7 +16,8 @@ const declared: Lockable[] = [
 ];
 const { takeLocks, order } = lockHelper(declared);
 
-const id = (n: number): string => `00000000-0000-7000-8000-${String(n).padStart(12, '0')}`;
+// With letters in it, so that a capital form of an id is another text.
+const id = (n: number): string => `0000abcd-0000-7000-8000-${String(n).padStart(12, '0')}`;
 const firms = [id(1), id(2)];
 const claims = [id(11), id(12), id(13)];
 const items = [id(21), id(22)];
@@ -164,7 +165,7 @@ test('locks: going back, asking stronger and asking after the last place each th
 
     assert.equal(
       await refused(takeLocks(client, [{ table: 'sample.firm', ids: firms }], record)),
-      'sample.firm (place 1) is asked after sample.claim (place 3): locks are taken in ascending place',
+      'sample.firm (place 1, position 0) is asked after sample.claim (place 3, position 5): locks are taken in ascending place',
     );
     assert.equal(
       await refused(takeLocks(client, [{ table: 'sample.claim', ids: [claims[0] ?? ''] }], record)),
@@ -172,7 +173,7 @@ test('locks: going back, asking stronger and asking after the last place each th
     );
     assert.equal(
       await refused(takeLocks(client, [{ table: 'sample.claim', ids: [claims[1] ?? ''] }], record)),
-      `sample.claim ${claims[1] ?? ''} is held shared and asked again for update: ask the strongest mode the first time`,
+      `sample.claim ${claims[1] ?? ''} is held shared and asked again in the mode update: ask the strongest mode the first time`,
     );
     // A request that is refused takes nothing, not even its part that was in order.
     assert.equal(
@@ -186,7 +187,7 @@ test('locks: going back, asking stronger and asking after the last place each th
           record,
         ),
       ),
-      'sample.firm (place 1) is asked after sample.claim (place 3): locks are taken in ascending place',
+      'sample.firm (place 1, position 0) is asked after sample.claim (place 3, position 5): locks are taken in ascending place',
     );
     assert.equal(sent.length, 1);
     assert.equal(await probe('sample.work_item', items[0] ?? '', 'FOR NO KEY UPDATE'), 'got');
@@ -209,6 +210,76 @@ test('locks: going back, asking stronger and asking after the last place each th
       await refused(takeLocks(client, [{ table: 'sample.job', ids: [id(32)] }], record)),
       'sample.job is asked after the last place: the lock of place 8 is the last of a transaction',
     );
+  });
+
+  await inTransaction(async (client, sent) => {
+    const record = lockRecord();
+    const [first, second] = [claims[0] ?? '', claims[1] ?? ''];
+    const held = [{ table: 'sample.claim', ids: [first, second] }];
+    assert.deepEqual(
+      await takeLocks(client, [{ table: 'sample.claim', ids: [second, first] }], record),
+      held,
+    );
+    // Asked again in the same mode: no statement, and the same answer as without a record,
+    // so that "not in the answer" means "does not exist" in a test and in production alike.
+    assert.deepEqual(
+      await takeLocks(client, [{ table: 'sample.claim', ids: [first, second] }], record),
+      held,
+    );
+    assert.equal(sent.length, 1);
+    assert.deepEqual(
+      await takeLocks(
+        client,
+        [
+          { table: 'sample.work_item', ids: items },
+          { table: 'sample.claim', ids: [first], mode: 'share' },
+        ],
+        record,
+      ),
+      [
+        { table: 'sample.claim', ids: [first] },
+        { table: 'sample.work_item', ids: items },
+      ],
+    );
+    assert.equal(sent.length, 2);
+  });
+
+  await inTransaction(async (client, sent) => {
+    const record = lockRecord();
+    // Going back inside a place is going back.
+    await takeLocks(client, [{ table: 'sample.account', ids: accounts }], record);
+    assert.equal(
+      await refused(takeLocks(client, [{ table: 'sample.claim', ids: claims }], record)),
+      'sample.claim (place 3, position 5) is asked after sample.account (place 3, position 7): locks are taken in ascending place',
+    );
+    // A row that was asked and does not exist is not held, so it cannot be skipped later.
+    const missing = id(29);
+    assert.deepEqual(
+      await takeLocks(client, [{ table: 'sample.work_item', ids: [missing] }], record),
+      [{ table: 'sample.work_item', ids: [] }],
+    );
+    assert.equal(
+      await refused(takeLocks(client, [{ table: 'sample.work_item', ids: [missing] }], record)),
+      'sample.work_item is asked a second time for other rows: the rows of one table are taken in one request',
+    );
+    assert.equal(sent.length, 2);
+  });
+
+  // Two requests at once on one transaction would each be tested before the other is
+  // recorded, so the second is refused until the first has answered.
+  await inTransaction(async (client, sent) => {
+    const record = lockRecord();
+    const both = await Promise.allSettled([
+      takeLocks(client, [{ table: 'sample.claim', ids: claims }], record),
+      takeLocks(client, [{ table: 'sample.firm', ids: firms }], record),
+    ]);
+    assert.deepEqual(
+      both.map((one) => (one.status === 'rejected' ? (one.reason as Error).message : 'taken')),
+      ['taken', 'a request is asked while another is being taken: await each takeLocks'],
+    );
+    assert.equal(sent.length, 1);
+    await takeLocks(client, [{ table: 'sample.work_item', ids: items }], record);
+    assert.equal(sent.length, 2);
   });
 
   // Without a record the helper still sorts each request and refuses nothing of the order:
@@ -240,6 +311,10 @@ test('locks: a table without a place cannot be locked [ADR-055]', async () => {
       ],
       [
         [{ table: 'sample.claim', ids: [`${claims[0] ?? ''}'); DROP TABLE sample.claim; --`] }],
+        'sample.claim: an id is not a uuid',
+      ],
+      [
+        [{ table: 'sample.claim', ids: [`x${claims[0] ?? ''}`] }],
         'sample.claim: an id is not a uuid',
       ],
       [

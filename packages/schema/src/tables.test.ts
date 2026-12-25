@@ -167,7 +167,16 @@ test('kinds: the declarations are sound; a right outside the kind, an unknown ro
     name,
     lockPlace: { place, within },
   });
-  assert.deepEqual(declarationProblems([placed('sample.a', 0, 0), placed('sample.b', 8, 3)]), []);
+  // The same place with another position, and the same position in another place, are free.
+  assert.deepEqual(
+    declarationProblems([
+      placed('sample.a', 0, 0),
+      placed('sample.b', 8, 3),
+      placed('sample.c', 0, 3),
+      placed('sample.d', 8, 0),
+    ]),
+    [],
+  );
   assert.deepEqual(
     declarationProblems([
       placed('sample.a', 3, 1),
