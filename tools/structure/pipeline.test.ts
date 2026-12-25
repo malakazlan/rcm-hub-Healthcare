@@ -14,6 +14,14 @@ const unpinned = (workflow: string): string[] =>
 const otherCommands = (workflow: string): string[] =>
   valuesOf('run', workflow).filter((command) => command !== install && command !== check);
 
+/** How many checkouts do not ask for the full history. */
+function shallowCheckouts(workflow: string): number {
+  const settings = workflow.replace(/^\s*#.*$/gm, '');
+  const checkouts = valuesOf('uses', settings).filter((use) => use.startsWith('actions/checkout@'));
+  const full = valuesOf('fetch-depth', settings).filter((depth) => /^0(?:\s+#.*)?$/.test(depth));
+  return checkouts.length - full.length;
+}
+
 const workflows = (): string[] =>
   gitFiles('--cached', '--others', '--exclude-standard', '.github/workflows').map(readText);
 
@@ -40,4 +48,15 @@ test('structure: the pipeline installs with a frozen lock file [ADR-001]', () =>
   for (const text of workflows()) {
     assert.deepEqual(valuesOf('run', text).slice(0, 2), [install, check]);
   }
+});
+
+test('structure: the pipeline fetches the full history, which the secrets step reads [NFR-SEC-03]', () => {
+  for (const text of workflows()) {
+    assert.equal(shallowCheckouts(text), 0, 'give each checkout `fetch-depth: 0`');
+  }
+
+  const checkout = '- uses: actions/checkout@v7\n  with:\n';
+  assert.equal(shallowCheckouts(`${checkout}    fetch-depth: 0\n`), 0);
+  assert.equal(shallowCheckouts(`${checkout}    fetch-depth: 1\n`), 1);
+  assert.equal(shallowCheckouts(`${checkout}    # fetch-depth: 0\n`), 1);
 });
