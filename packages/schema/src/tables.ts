@@ -56,6 +56,11 @@ export interface Table {
   export: true | { not: string };
   /** Every column of text, JSON or bytes, by what it may hold. */
   text: Record<string, TextKind>;
+  /**
+   * For a table that grows by month: the column whose ranges divide it, one table a UTC
+   * month. The migration run makes the months ahead; only the database writes the column.
+   */
+  monthly?: { key: string };
 }
 
 /** The rights a kind allows at most (records 046 and 003). */

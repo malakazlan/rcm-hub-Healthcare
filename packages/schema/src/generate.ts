@@ -107,7 +107,7 @@ export function declarationProblems(tables: Table[], logins: Login[] = declaredL
   const seen = new Set<string>();
   return tables.flatMap((table) => {
     const said = (text: string): string => `${table.name}: ${text}`;
-    const { shape, kind, writableColumns } = table;
+    const { shape, kind, writableColumns, monthly } = table;
     const isTwice = seen.has(table.name);
     seen.add(table.name);
     const columns = Array.isArray(writableColumns) ? writableColumns : [];
@@ -116,6 +116,7 @@ export function declarationProblems(tables: Table[], logins: Login[] = declaredL
       ...columns,
       ...Object.keys(table.text),
       ...(shape.by === 'account' ? [shape.column] : []),
+      ...(monthly ? [monthly.key] : []),
     ];
     const rights = Object.entries(table.rights);
     const isWritten = rights.some(([, held]) => held.includes('INSERT') || held.includes('UPDATE'));
@@ -162,6 +163,13 @@ export function declarationProblems(tables: Table[], logins: Login[] = declaredL
       ...(new Set(columns).size === columns.length
         ? []
         : [said('a column a role may write is listed twice')]),
+      ...(monthly && (writableColumns === 'all' || columns.includes(monthly.key))
+        ? [said(`its months are divided by ${monthly.key}, which only the database writes`)]
+        : []),
+      // A name holds 63 characters, and a month adds eight to it.
+      ...(monthly && (table.name.split('.')[1] ?? '').length > 55
+        ? [said('its name leaves no room for the month')]
+        : []),
       ...(isPlatform && (table.dataClass === 'C3' || table.dataClass === 'C4')
         ? [said(`data of the class ${table.dataClass} belongs in a customer table`)]
         : []),

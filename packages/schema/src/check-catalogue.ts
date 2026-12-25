@@ -1,5 +1,6 @@
 import { Client } from 'pg';
 import { declarationProblems, generate, render, type Generated } from './generate.ts';
+import { monthOf, monthsFrom, startProfile } from './months.ts';
 import { logins, owners } from './roles.ts';
 import { tables as declaredTables, type Table } from './tables.ts';
 
@@ -38,7 +39,8 @@ interface LiveTable {
  * Compares the database with `tables.ts` and names every difference: tables and their
  * columns, row security, rights, policies, owners, keys, indexes, tables below others,
  * views, sequences, functions, triggers, rules, and the rights on schemas, on server
- * parameters and on what is made later. An empty list is the only good answer. It does not
+ * parameters and on what is made later; for a table that grows by month also its months.
+ * An empty list is the only good answer. It does not
  * read the bodies of functions, nor what a superuser granted on the system's own tables.
  *
  * It opens a connection of its own, as a role that may create a schema: to compare
@@ -48,6 +50,7 @@ interface LiveTable {
 export async function catalogueDifferences(
   url: string,
   tables: Table[] = declaredTables,
+  months: MonthsAsked | null = { now: new Date(), atLeast: startProfile.alertBelow },
 ): Promise<string[]> {
   // An unsound declaration would be compared as if it were right, and rendered as it stands.
   const unsound = declarationProblems(tables);
@@ -129,7 +132,15 @@ export async function catalogueDifferences(
       elsewhere.push(...rows.map(({ difference }) => difference));
     }
     const policies = await policyDifferences(client, comparable);
-    return [...perTable, ...missing, ...policies, ...elsewhere].sort();
+    const { rows: divided } = await client.query<Divided>(dividedQuery);
+    const monthly = [
+      ...divided.flatMap((table) => monthDifferences(table, declared.get(table.name), months)),
+      ...tables
+        .filter(({ name, monthly }) => monthly && found.has(name))
+        .filter(({ name }) => !divided.some((table) => table.name === name))
+        .map((table) => notByItsKey(table)),
+    ];
+    return [...perTable, ...missing, ...policies, ...elsewhere, ...monthly].sort();
   } finally {
     await client.end();
   }
@@ -258,6 +269,99 @@ const keys = `
                                 ON b.attrelid = k.confrelid AND b.attnum = k.confkey[i]
                              WHERE a.attname = 'firm_id' AND b.attname = 'firm_id')) w
    WHERE k.contype = 'f' AND k.conparentid = 0 AND ${ours}`;
+
+/** From which instant the months ahead are counted, and how many are asked at least. */
+export interface MonthsAsked {
+  now: Date;
+  atLeast: number;
+}
+
+interface Divided {
+  name: string;
+  is_part: boolean;
+  /** The one column whose ranges divide it, or null when it is divided in another way. */
+  range_key: string | null;
+  has_default: boolean;
+  unique_indexes: number;
+  parts: { name: string; bound: string }[];
+}
+
+/** Every table that is divided into parts, with the parts as PostgreSQL states them. */
+const dividedQuery = `
+  SELECT n.nspname || '.' || c.relname AS name,
+         c.relispartition AS is_part,
+         CASE WHEN p.partstrat = 'r' AND p.partnatts = 1
+              THEN (SELECT a.attname::text FROM pg_catalog.pg_attribute a
+                     WHERE a.attrelid = c.oid AND a.attnum = p.partattrs[0]) END AS range_key,
+         p.partdefid <> 0 AS has_default,
+         (SELECT count(*)::integer FROM pg_catalog.pg_index i
+           WHERE i.indrelid = c.oid AND i.indisunique) AS unique_indexes,
+         ARRAY(SELECT pg_catalog.json_build_object(
+                        'name', k.relname, 'bound', pg_catalog.pg_get_expr(k.relpartbound, k.oid))
+                 FROM pg_catalog.pg_inherits h
+                 JOIN pg_catalog.pg_class k ON k.oid = h.inhrelid
+                WHERE h.inhparent = c.oid AND h.inhrelid <> p.partdefid
+                ORDER BY k.relname) AS parts
+    FROM pg_catalog.pg_partitioned_table p
+    JOIN pg_catalog.pg_class c ON c.oid = p.partrelid
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+   WHERE ${ours}`;
+
+const notByItsKey = ({ name, monthly }: Table): string =>
+  `${name}: is declared monthly and is not divided by ranges of ${monthly?.key ?? ''}`;
+
+/**
+ * A table that grows by month: divided by its declared key and by nothing else, every
+ * part one UTC month and named for it, no part for rows without a month, one unique
+ * index, and the months ahead that were asked, counted without a gap from the current one.
+ */
+function monthDifferences(
+  table: Divided,
+  declaration: Table | undefined,
+  months: MonthsAsked | null,
+): string[] {
+  const said = (text: string): string => `${table.name}: ${text}`;
+  if (table.is_part) return [said('is a part of a table and is divided again')];
+  // A table that is not declared at all is already reported as such.
+  if (declaration === undefined) return [];
+  const { monthly } = declaration;
+  if (monthly === undefined) return [said('is divided into parts and is not declared monthly')];
+  if (table.range_key !== monthly.key) return [notByItsKey(declaration)];
+
+  const made = new Set<string>();
+  const parts = table.parts.flatMap(({ name, bound }) => {
+    const [, from = '', to = ''] =
+      /^FOR VALUES FROM \('([^']*)'\) TO \('([^']*)'\)$/.exec(bound) ?? [];
+    const label = monthOf(from, to);
+    if (label === null) return [said(`the part ${name} does not hold one month`)];
+    if (name !== `${table.name.split('.')[1] ?? ''}_${label}`) {
+      return [said(`the part ${name} holds the month ${label} and is not named for it`)];
+    }
+    made.add(label);
+    return [];
+  });
+  const ahead = (): string[] => {
+    if (months === null) return [];
+    const [current, ...later] = monthsFrom(months.now, months.atLeast);
+    if (current === undefined || !made.has(current.label)) {
+      return [said('the current month has no table')];
+    }
+    const gap = later.findIndex(({ label }) => !made.has(label));
+    return gap === -1
+      ? []
+      : [said(`months made ahead: ${String(gap)}; asked: ${String(months.atLeast)}`)];
+  };
+  return [
+    ...(table.has_default
+      ? [said('has a default part, so a row with no month would be stored')]
+      : []),
+    ...(table.unique_indexes === 1
+      ? []
+      : [said(`has ${String(table.unique_indexes)} unique indexes; a monthly table has one`)]),
+    ...parts,
+    ...ahead(),
+  ];
+}
 
 /**
  * A unique index of a table of a firm holds the firm among its key columns, or one firm

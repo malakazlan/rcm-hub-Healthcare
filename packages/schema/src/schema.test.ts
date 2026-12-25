@@ -39,7 +39,12 @@ test('schema: bootstrap.sql is what roles.ts gives', () => {
 async function migrated(): Promise<string> {
   const database = server.createDatabase();
   server.sql(database, readFileSync(join(packageFolder, 'bootstrap.sql'), 'utf8'));
-  await migrate({ url: server.url(database, 'rcm_migration'), folder: migrations });
+  // No months are made here, or the committed schema would change with the calendar.
+  await migrate({
+    url: server.url(database, 'rcm_migration'),
+    folder: migrations,
+    monthsAhead: null,
+  });
   return database;
 }
 

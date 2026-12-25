@@ -32,6 +32,24 @@ ALTER SCHEMA platform OWNER TO rcm_owner_tables;
 COMMENT ON SCHEMA platform IS 'Tables of the platform itself, such as the record of applied migrations';
 
 
+--
+-- Name: uuid7_floor(timestamp with time zone); Type: FUNCTION; Schema: platform; Owner: rcm_owner_tables
+--
+
+CREATE FUNCTION platform.uuid7_floor(instant timestamp with time zone) RETURNS uuid
+    LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
+    RETURN ((lpad(to_hex((floor((EXTRACT(epoch FROM instant) * (1000)::numeric)))::bigint), 12, '0'::text) || repeat('0'::text, 20)))::uuid;
+
+
+ALTER FUNCTION platform.uuid7_floor(instant timestamp with time zone) OWNER TO rcm_owner_tables;
+
+--
+-- Name: FUNCTION uuid7_floor(instant timestamp with time zone); Type: COMMENT; Schema: platform; Owner: rcm_owner_tables
+--
+
+COMMENT ON FUNCTION platform.uuid7_floor(instant timestamp with time zone) IS 'The smallest version 7 id of a millisecond: where a month of a monthly table begins';
+
+
 SET default_tablespace = '';
 
 SET default_table_access_method = heap;
@@ -365,6 +383,13 @@ REVOKE ALL ON FUNCTION pg_catalog.pg_try_advisory_xact_lock_shared(bigint) FROM 
 --
 
 REVOKE ALL ON FUNCTION pg_catalog.pg_try_advisory_xact_lock_shared(integer, integer) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION uuid7_floor(instant timestamp with time zone); Type: ACL; Schema: platform; Owner: rcm_owner_tables
+--
+
+REVOKE ALL ON FUNCTION platform.uuid7_floor(instant timestamp with time zone) FROM PUBLIC;
 
 
 --
