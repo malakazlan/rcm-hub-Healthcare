@@ -268,7 +268,6 @@ export function openDatabase({
     send: (text: string, values?: readonly unknown[]) => Promise<{ rows: unknown[] }>,
   ): { tx: Transaction; close: () => void } {
     let isClosed = false;
-    let depth = 0;
     let record: LockRecord | undefined = checkLockOrder ? lockRecord() : undefined;
 
     // After a statement that failed outside an attempt the server refuses every further
@@ -292,25 +291,22 @@ export function openDatabase({
           record,
         ),
       async attempt(work) {
-        const name = `attempt_${String(depth)}`;
         // The locks held now are still held after a rollback to here; those taken inside
         // are not.
         const before = record && { ...record, rows: new Map(record.rows), taking: false };
-        await run(`SAVEPOINT ${name}`);
-        depth += 1;
+        // One name for every attempt: inside another, the name means the inner one.
+        await run('SAVEPOINT attempt');
         try {
           const value = await work();
           // The server refuses this when a statement of the work failed and the work went
           // on: a failure that was swallowed is a failure of the attempt all the same.
-          await run(`RELEASE SAVEPOINT ${name}`);
+          await run('RELEASE SAVEPOINT attempt');
           return value;
         } catch (error) {
-          await run(`ROLLBACK TO SAVEPOINT ${name}`);
-          await run(`RELEASE SAVEPOINT ${name}`);
+          await run('ROLLBACK TO SAVEPOINT attempt');
+          await run('RELEASE SAVEPOINT attempt');
           record = before;
           throw error;
-        } finally {
-          depth -= 1;
         }
       },
     };
