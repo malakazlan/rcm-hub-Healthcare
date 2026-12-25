@@ -142,7 +142,7 @@ export async function makeMonths(
 export function monthOf(from: string, to: string): string | null {
   const instant = (id: string): Date | null => {
     const hex = id.replaceAll('-', '');
-    return /^[0-9a-f]{12}0{20}$/.test(hex) ? new Date(Number.parseInt(hex.slice(0, 12), 16)) : null;
+    return /^[0-9a-f]{32}$/.test(hex) ? new Date(Number.parseInt(hex.slice(0, 12), 16)) : null;
   };
   const [first, next] = [instant(from), instant(to)];
   if (first === null || next === null) return null;

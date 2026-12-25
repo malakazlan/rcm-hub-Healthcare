@@ -551,13 +551,15 @@ test('catalogue: a month has nothing of its own: no index, policy, check or othe
 
 test('months: a parent that is not divided by ranges of its declared uuid key gets no month [ADR-030]', async () => {
   const name = await database();
+  const byList: Table = { ...event, name: 'sample.by_list' };
   const byText: Table = { ...event, name: 'sample.by_text', text: { id: 'code', note: 'firm' } };
   asOwner(
     name,
     `CREATE TABLE sample.by_text (${columns.replace('id uuid NOT NULL DEFAULT uuidv7()', 'id text NOT NULL')})
        PARTITION BY RANGE (id);
      ${render(byText)}
-     CREATE TABLE sample.by_list (${columns}) PARTITION BY LIST (id);`,
+     CREATE TABLE sample.by_list (${columns}) PARTITION BY LIST (id);
+     ${render(byList)}`,
   );
   const refused = (declared: Table, key: string): Promise<void> =>
     assert.rejects(
@@ -571,13 +573,13 @@ test('months: a parent that is not divided by ranges of its declared uuid key ge
   };
   await refused(otherKey, 'practice_id');
   await refused(byText, 'id');
-  await refused({ ...event, name: 'sample.by_list' }, 'id');
+  await refused(byList, 'id');
   await refused({ ...event, name: 'sample.work_item' }, 'id');
   for (const parent of ['sample.event', 'sample.by_text', 'sample.by_list']) {
     assert.deepEqual(await parts(name, parent), [], parent);
   }
-  assert.deepEqual(await differences(name, null, [...all, byText]), [
-    'sample.by_list: not declared in tables.ts',
+  assert.deepEqual(await differences(name, null, [...all, byText, byList]), [
+    'sample.by_list: is declared monthly and is not divided by ranges of id',
     'sample.by_text: id does not default to uuidv7()',
     'sample.by_text: its key id is not a uuid',
   ]);
