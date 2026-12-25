@@ -78,6 +78,19 @@ const outcome = (work: Promise<unknown>): Promise<string> =>
     (error: unknown) => (error as DatabaseError).code ?? (error as Error).message,
   );
 
+/** How many connections of the role PostgreSQL still holds, once none or the time is over. */
+async function connectionsLeft(role: string, within: number): Promise<string> {
+  const until = Date.now() + within;
+  for (;;) {
+    const count = server.sql(
+      database,
+      `SELECT count(*) FROM pg_stat_activity WHERE usename = '${role}'`,
+    );
+    if (count === '0' || Date.now() > until) return count;
+    await pause(100);
+  }
+}
+
 const backend = async (client: Client): Promise<number> => {
   const [row] = await ask<{ pid: number }>(client, 'SELECT pg_backend_pid() AS pid');
   return row?.pid ?? 0;
@@ -322,9 +335,8 @@ test('pooler: a client that lifted its own limit is still ended [ADR-031]', asyn
     assert.match(idled, ended, 'an idle transaction');
     // The pooler only hangs up. PostgreSQL has to notice it, or the statement would run
     // on for its minute and keep one of the role's few connections.
-    await pause(2 * connectionCheck);
     assert.equal(
-      server.sql(database, `SELECT count(*) FROM pg_stat_activity WHERE usename = 'rcm_emergency'`),
+      await connectionsLeft('rcm_emergency', 3 * connectionCheck),
       '0',
       'a statement whose caller was hung up on is still running',
     );
@@ -349,6 +361,8 @@ test('pooler: a pool made larger than the role may have is refused by PostgreSQL
     Array.from({ length: declared + 1 }, () => connected('rcm_emergency')),
   );
   try {
+    // A connection that is still ending would count against the role and blur the case.
+    await connectionsLeft('rcm_emergency', 3 * connectionCheck);
     // As many open transactions as the role may have connections, each holding one.
     const [last, ...holders] = clients.toReversed();
     assert.ok(last);
