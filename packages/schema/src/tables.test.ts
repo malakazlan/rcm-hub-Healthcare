@@ -553,6 +553,8 @@ test('catalogue: a right on a schema, a sequence, a view or on what is made late
   server.sql(
     name,
     `GRANT USAGE ON LANGUAGE plpgsql TO rcm_application;
+     GRANT USAGE ON LANGUAGE plpgsql TO rcm_owner_scope WITH GRANT OPTION;
+     GRANT CREATE ON SCHEMA platform TO rcm_application;
      GRANT CREATE ON SCHEMA sample TO rcm_owner_scope;
      GRANT USAGE ON SCHEMA sample TO rcm_owner_scope WITH GRANT OPTION;
      CREATE FOREIGN DATA WRAPPER nowhere;
@@ -571,6 +573,8 @@ test('catalogue: a right on a schema, a sequence, a view or on what is made late
       `sample.far_rows: owned by postgres, ${notAnOwner}`,
       'schema platform: PUBLIC USAGE is held on it',
       'language plpgsql: rcm_application USAGE is held on it',
+      'language plpgsql: rcm_owner_scope USAGE WITH GRANT OPTION is held on it',
+      'schema platform: rcm_application CREATE is held on it',
       'schema sample: rcm_application CREATE is held on it',
       'schema sample: rcm_owner_scope CREATE is held on it',
       'schema sample: rcm_owner_scope USAGE WITH GRANT OPTION is held on it',
@@ -735,10 +739,26 @@ test('catalogue: whatever belongs to a role that is not an owner is reported', a
       'elsewhere.helper(): every role may run this function',
       'elsewhere.helper(): not declared in functions.ts',
       `elsewhere.helper(): owned by postgres, ${notAnOwner}`,
+      'sample.claim_state: belongs to postgres, and tables.ts says rcm_owner_tables',
       `sample.claim_state: owned by postgres, ${notAnOwner}`,
+      'sample.signing_key: belongs to rcm_application, and tables.ts says rcm_owner_tables',
       `sample.signing_key: owned by rcm_application, ${notAnOwner}`,
       `schema elsewhere: owned by postgres, ${notAnOwner}`,
     ]),
+  );
+});
+
+test('catalogue: a table that belongs to another owner than its declaration says is reported [ADR-003]', async () => {
+  const name = database();
+  server.sql(name, 'ALTER TABLE platform.scope_key OWNER TO rcm_owner_tables');
+  assert.deepEqual(await differences(name), [
+    'platform.scope_key: belongs to rcm_owner_tables, and tables.ts says rcm_owner_scope',
+  ]);
+  assert.deepEqual(
+    declarationProblems([
+      { ...samples[0], name: 'sample.other', owner: 'rcm_application' } as Table,
+    ]),
+    ['sample.other: rcm_application is not an owner of roles.ts'],
   );
 });
 

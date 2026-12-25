@@ -39,6 +39,8 @@ export type TextKind =
 export interface Table {
   /** With its schema, as `billing.claim`. */
   name: string;
+  /** The owner role it belongs to, when that is not the owner of tables. */
+  owner?: string;
   kind: Kind;
   shape: Shape;
   /** The login roles and what each may do. A right outside the kind is refused. */
@@ -94,6 +96,7 @@ export const tables: Table[] = [
   },
   {
     name: 'platform.scope_key',
+    owner: 'rcm_owner_scope',
     kind: 'key',
     shape: {
       by: 'platform',

@@ -10,6 +10,8 @@ const ours = `n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'`;
 const quoted = (names: string[]): string => names.map((name) => `'${name}'`).join(', ');
 const ownerNames = quoted(owners.map(({ name }) => name));
 const loginNames = quoted(logins.map(({ name }) => name));
+/** The first owner owns the tables, and the schemas they and the functions stand in. */
+const tablesOwner = owners[0]?.name ?? '';
 
 /**
  * A column of one of these types holds no words, so nobody has to say what it may hold.
@@ -25,6 +27,7 @@ const grantText = (column = `''`): string =>
 
 interface LiveTable {
   name: string;
+  owner: string;
   is_forced: boolean;
   /** The owner's own rights are left out. */
   grants: string[];
@@ -82,6 +85,7 @@ export async function catalogueDifferences(
         ...(shape.by === 'account' ? [shape.column] : []),
       ];
       const lacking = needed.filter((column) => !has(column));
+      const owner = declaration.owner ?? tablesOwner;
       // A policy on a column that is not there cannot be made, so it cannot be compared.
       if (lacking.length === 0) comparable.push(declaration);
       const named = Array.isArray(declaration.writableColumns) ? declaration.writableColumns : [];
@@ -112,6 +116,9 @@ export async function catalogueDifferences(
               .map((column) => said(`holds ${column} and is declared a platform table`))
           : []),
         ...(table.has_id_without_default ? [said('id does not default to uuidv7()')] : []),
+        ...(table.owner === owner
+          ? []
+          : [said(`belongs to ${table.owner}, and tables.ts says ${owner}`)]),
       ];
     });
     const missing = tables
@@ -159,6 +166,7 @@ const wantedGrants = ({ grants }: Generated): string[] =>
 
 const tablesQuery = `
   SELECT n.nspname || '.' || c.relname AS name,
+         pg_catalog.pg_get_userbyid(c.relowner)::text AS owner,
          c.relrowsecurity AND c.relforcerowsecurity AS is_forced,
          ARRAY(SELECT ${grantText()}
                  FROM pg_catalog.aclexplode(c.relacl) a
@@ -524,6 +532,7 @@ const functionRights = `
 
 interface LiveFunction {
   id: string;
+  isAggregate: boolean;
   owner: string;
   definer: boolean;
   /** Whether PostgreSQL reads the names in its body when it runs, and not when it is made. */
@@ -542,6 +551,7 @@ const fixedPath = 'search_path=pg_catalog, pg_temp';
  */
 const liveFunctions = `
   SELECT p.oid::pg_catalog.regprocedure::text AS id,
+         p.prokind = 'a' AS "isAggregate",
          pg_catalog.pg_get_userbyid(p.proowner) AS owner,
          p.prosecdef AS definer,
          p.prosqlbody IS NULL AS late,
@@ -589,6 +599,8 @@ function functionDifferences(live: LiveFunction[], declared: DeclaredFunction[])
   return [
     ...live.flatMap((one) => {
       const said = (text: string): string => `${one.id}: ${text}`;
+      // An aggregate has no definition to pin, so its parts could change unseen.
+      if (one.isAggregate) return [said('an aggregate, and the list of functions holds none')];
       const declaration = wanted.get(one.id);
       if (declaration === undefined) {
         return [
@@ -607,6 +619,15 @@ function functionDifferences(live: LiveFunction[], declared: DeclaredFunction[])
         ...(one.owner === declaration.owner
           ? []
           : [said(`belongs to ${one.owner}, and functions.ts says ${declaration.owner}`)]),
+        // The owner of tables owns the schemas and could drop what stands in them: nothing
+        // may run as that role but a migration.
+        ...(one.definer && one.owner === tablesOwner
+          ? [
+              said(
+                `runs with the rights of ${tablesOwner}, and nothing may run as the owner of tables`,
+              ),
+            ]
+          : []),
         ...(one.definer === declaration.definer
           ? []
           : [

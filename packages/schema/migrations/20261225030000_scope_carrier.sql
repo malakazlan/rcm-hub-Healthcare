@@ -21,9 +21,13 @@ DECLARE
 BEGIN
   SELECT string_agg(uuid_send(gen_random_uuid()), ''::bytea) INTO STRICT secret
     FROM generate_series(1, 4);
-  INSERT INTO platform.scope_key (inner_pad, outer_pad)
-  SELECT string_agg(set_byte('\x00'::bytea, 0, get_byte(secret, at) # 54), ''::bytea ORDER BY at),
-         string_agg(set_byte('\x00'::bytea, 0, get_byte(secret, at) # 92), ''::bytea ORDER BY at)
+  -- Newer than every key there is, also when the clock has stepped back: otherwise the
+  -- new key would be the one this call removes.
+  INSERT INTO platform.scope_key (inner_pad, outer_pad, made_at)
+  SELECT string_agg(set_byte(decode('00', 'hex'), 0, get_byte(secret, at) # 54), ''::bytea ORDER BY at),
+         string_agg(set_byte(decode('00', 'hex'), 0, get_byte(secret, at) # 92), ''::bytea ORDER BY at),
+         greatest(clock_timestamp(),
+                  (SELECT max(k.made_at) + interval '1 microsecond' FROM platform.scope_key AS k))
     FROM generate_series(0, 63) AS at;
   DELETE FROM platform.scope_key AS old
    WHERE old.id NOT IN (SELECT kept.id FROM platform.scope_key AS kept
@@ -51,7 +55,8 @@ DECLARE
   size integer;
 BEGIN
   -- A head of 134 to 197 bytes and a signature of 32, in lower-case hex. (A pattern that
-  -- counts the digits itself costs half a millisecond a call.)
+  -- counts the digits itself costs half a millisecond a call.) These tests keep what
+  -- follows from raising an error; what decides is the signature.
   IF carried IS NULL OR practices IS NULL OR permissions IS NULL
      OR length(carried) NOT BETWEEN 332 AND 458 OR length(carried) % 2 = 1
      OR carried !~ '^[0-9a-f]+$' THEN
@@ -62,7 +67,7 @@ BEGIN
   head := substring(raw FROM 1 FOR size);
   -- The label and the version of the format first: a value signed for another use is no
   -- scope. The last field says how long it is, and the head ends where it says.
-  IF substring(head FROM 1 FOR 6) <> '\x73636f706501'::bytea OR get_byte(head, 133) <> size - 134 THEN
+  IF substring(head FROM 1 FOR 6) <> decode('73636f706501', 'hex') OR get_byte(head, 133) <> size - 134 THEN
     RETURN NULL;
   END IF;
   -- The signature: under the present key, or under the one before it while the present
@@ -182,13 +187,13 @@ BEGIN
        FROM (SELECT DISTINCT unnest(permissions) AS code) AS listed), '');
   -- Typed values in a fixed order, each of a stated length, so that no two scopes give the
   -- same bytes. With pg_current_xact_id() the transaction has its identifier.
-  head := '\x73636f706501'::bytea
+  head := decode('73636f706501', 'hex')
     || uuid_send(firm) || uuid_send(coalesce(account, nobody))
-    || set_byte('\x00'::bytea, 0, kind_code) || set_byte('\x00'::bytea, 0, origin_code)
-    || set_byte('\x00'::bytea, 0, every_practice::integer)
+    || set_byte(decode('00', 'hex'), 0, kind_code) || set_byte(decode('00', 'hex'), 0, origin_code)
+    || set_byte(decode('00', 'hex'), 0, every_practice::integer)
     || int4send(pg_backend_pid()) || timestamptz_send(now()) || xid8send(pg_current_xact_id())
     || platform.scope_list(practice_list) || platform.scope_list(permission_list)
-    || set_byte('\x00'::bytea, 0, octet_length(purpose)) || convert_to(purpose, 'UTF8');
+    || set_byte(decode('00', 'hex'), 0, octet_length(purpose)) || convert_to(purpose, 'UTF8');
   PERFORM set_config('rcm.scope_practices', practice_list, true),
           set_config('rcm.scope_permissions', permission_list, true),
           set_config('rcm.scope_head',

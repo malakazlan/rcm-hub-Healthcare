@@ -258,7 +258,14 @@ test('scope: the signature of a head equals HMAC-SHA-256 computed outside the da
 
     // Lists long enough that no plan gives them in order by chance.
     const many = Array.from({ length: 60 }, (_, index) => uuid(String(99 - index)));
-    const codes = Array.from({ length: 40 }, (_, index) => `area.right_${String(99 - index)}`);
+    const codes = [
+      ...Array.from({ length: 40 }, (_, index) => `area.right_${String(99 - index)}`),
+      // A language's order and the order of bytes put these differently.
+      'a_b.c',
+      'a.b_c',
+      'ab.c',
+      'a1.c',
+    ];
     await inTransaction(client, async () => {
       await client.query(opens({ firm: firmA, practices: many, permissions: codes }));
       const held = await carrier(client);
@@ -354,6 +361,13 @@ test('scope: each forged carrier reads as no scope [ADR-002]', async () => {
         await readsNothing('the two lists under each other’s name');
         await put(client, { ...held, head: held.head.toUpperCase() });
         await readsNothing('the head in another writing');
+        // What cannot be a head at all is no scope, and no error.
+        await put(client, { ...held, head: held.head.slice(0, -1) });
+        await readsNothing('a head of an odd number of digits');
+        await put(client, { ...held, head: held.head.slice(0, 100) });
+        await readsNothing('a head too short to hold its fields');
+        await put(client, { ...held, head: held.head.slice(-64) });
+        await readsNothing('a signature alone');
 
         // The control: with the carrier as it was written, the scope is read again.
         await put(client, held);
@@ -438,6 +452,17 @@ test('scope: every reader answers null for a head whose signature is wrong [ADR-
         opens({ firm: firmA, account: me, practices: [first], purpose: 'erasure' }),
       );
       const held = await carrier(client);
+      // Each of the 32 bytes of the signature counts.
+      const from = held.head.length - 64;
+      for (let byte = 0; byte < 32; byte += 1) {
+        const at = from + 2 * byte;
+        const digit = held.head[at] === '0' ? '1' : '0';
+        await put(client, {
+          ...held,
+          head: `${held.head.slice(0, at)}${digit}${held.head.slice(at + 1)}`,
+        });
+        assert.equal((await read(client)).firm, null, `byte ${String(byte)} of the signature`);
+      }
       const lastDigit = held.head.endsWith('0') ? '1' : '0';
       const wrong = { ...held, head: `${held.head.slice(0, -1)}${lastDigit}` };
       for (const [name, reader] of Object.entries(readers)) {
@@ -472,6 +497,44 @@ test('scope: every reader answers null for a head whose signature is wrong [ADR-
       'platform.scope_purpose() true',
     ].join(','),
   );
+});
+
+test('scope: a setting of the caller does not change how a head is written or read [ADR-002]', async () => {
+  // PostgreSQL reads the texts inside a function the first time a connection runs it, under
+  // the settings of that moment, and keeps that reading for the life of the connection. A
+  // caller who ran one statement on a pooled connection must not decide what the next
+  // caller reads there.
+  for (const role of runtime) {
+    await as(role, shared, async (client) => {
+      // The first reading of this connection, with no scope, under the caller's setting.
+      const { rows } = await client.query<{ firm: string | null }>(
+        `SELECT set_config('standard_conforming_strings', 'off', true) AS setting,
+                set_config('rcm.scope_head', repeat('0', 332), true) AS head,
+                set_config('rcm.scope_practices', '', true) AS practices,
+                set_config('rcm.scope_permissions', '', true) AS permissions,
+                platform.scope_firm()::text AS firm`,
+      );
+      assert.equal(rows[0]?.firm, null);
+      await inTransaction(client, async () => {
+        await client.query(opens({ firm: firmA, practices: [first] }));
+        assert.equal((await read(client)).firm, firmA, `${role}: the next caller reads its scope`);
+        assert.deepEqual(await seen(client), [first]);
+      });
+    });
+    await as(role, shared, async (client) => {
+      // The first writing of this connection under that setting, and the reading after it.
+      await client.query('SET standard_conforming_strings = off');
+      await inTransaction(client, async () => {
+        await client.query(opens({ firm: firmA, practices: [first] }));
+        assert.equal((await read(client)).firm, firmA, `${role}: written under the setting`);
+      });
+      await client.query('SET standard_conforming_strings = on');
+      await inTransaction(client, async () => {
+        await client.query(opens({ firm: firmB, all: true }));
+        assert.equal((await read(client)).firm, firmB, `${role}: and after it`);
+      });
+    });
+  }
 });
 
 test('scope: a head under another label or name reads as null [ADR-002]', async () => {
@@ -547,6 +610,8 @@ test('scope: no login role can sign, read the key, or call the writer [ADR-002]'
         ]) {
           assert.equal(await attempt(client, statement), notPermitted, `${role}: ${statement}`);
         }
+        // The migration login acts as each owner, by design (record 003): it renews the
+        // key, and as the owner of the scope it could read it. It serves no request.
         if (role === 'rcm_migration') return;
         for (const statement of [
           'SELECT platform.scope_key_renew()',
@@ -640,6 +705,9 @@ test('scope: a scope is written once in a transaction [ADR-002]', async () => {
           ['a purpose that is no code', { firm: firmA, purpose: 'Erase, all' }],
           ['a permission with a comma', { firm: firmA, permissions: ['a.b,c.d'] }],
           ['an empty permission', { firm: firmA, permissions: [''] }],
+          ['a permission with a capital', { firm: firmA, permissions: ['Reports.read'] }],
+          ['a permission with a space', { firm: firmA, permissions: ['reports read'] }],
+          ['a permission that starts with a digit', { firm: firmA, permissions: ['1.read'] }],
           ['the empty firm', { firm: '00000000-0000-0000-0000-000000000000' }],
           ['the empty account', { firm: firmA, account: '00000000-0000-0000-0000-000000000000' }],
         ];
@@ -662,6 +730,10 @@ test('scope: a scope is written once in a transaction [ADR-002]', async () => {
           [
             'a practice that is null',
             `SELECT platform.scope_open_for_test('${firmA}', NULL, 'staff', 'person', false, ARRAY[NULL]::uuid[], '{}', '')`,
+          ],
+          [
+            'a permission that is null',
+            `SELECT platform.scope_open_for_test('${firmA}', NULL, 'staff', 'person', true, '{}', ARRAY[NULL]::text[], '')`,
           ],
           [
             'no purpose',
@@ -806,6 +878,13 @@ test('scope: the key before the present one verifies for an hour [ADR-002]', asy
       `UPDATE platform.scope_key SET made_at = made_at - interval '${String(minutes)} minutes'`,
     );
   const [one = ''] = pads(name);
+  // The key is 64 bytes of chance: its four parts are not one part four times.
+  const key = keyOf(one);
+  assert.equal(key.length, 64);
+  assert.equal(
+    new Set([0, 16, 32, 48].map((at) => key.subarray(at, at + 16).toString('hex'))).size,
+    4,
+  );
 
   await as('rcm_application', name, async (client) => {
     await inTransaction(client, async () => {
@@ -819,7 +898,9 @@ test('scope: the key before the present one verifies for an hour [ADR-002]', asy
       assert.notEqual(two, one);
       assert.equal((await read(client)).firm, firmA, 'the key before, within the hour');
 
-      age(61);
+      age(59);
+      assert.equal((await read(client)).firm, firmA, 'the key before, 59 minutes on');
+      age(2);
       assert.deepEqual(await read(client), nothing, 'the key before, after the hour');
       await put(client, signed(parts, keyOf(two)));
       assert.equal((await read(client)).firm, firmA, 'the present key has no hour');
@@ -868,6 +949,18 @@ test('scope: the key before the present one verifies for an hour [ADR-002]', asy
 
   // The key of a database is its own.
   assert.notEqual(pads(database())[0], pads(shared)[0]);
+
+  // A clock that stepped back: the keys there are lie ahead, and the new one is still the
+  // newest, so it is the one that signs and the oldest is the one that goes.
+  const ahead = database();
+  server.sql(ahead, 'SELECT platform.scope_key_renew()');
+  server.sql(ahead, `UPDATE platform.scope_key SET made_at = made_at + interval '10 minutes'`);
+  const before = pads(ahead);
+  server.sql(ahead, 'SELECT platform.scope_key_renew()');
+  const after = pads(ahead);
+  assert.equal(after.length, 2);
+  assert.equal(after[0], before[1], 'the newer of the two stays');
+  assert.ok(!before.includes(after[1] ?? ''), 'and the new key is the present one');
 
   // Every migration run makes a key and keeps the newest two.
   const run = server.createDatabase();
@@ -997,6 +1090,14 @@ test('functions: an undeclared function with its owner’s rights, a changed bod
     ),
     [`${write}: rcm_application may execute it, and functions.ts does not say so`],
   );
+  // A role that cannot log in counts too: a function of its own could then call the writer.
+  assert.deepEqual(
+    await after(
+      `GRANT EXECUTE ON FUNCTION ${write} TO rcm_owner_tables`,
+      `REVOKE EXECUTE ON FUNCTION ${write} FROM rcm_owner_tables`,
+    ),
+    [`${write}: rcm_owner_tables may execute it, and functions.ts does not say so`],
+  );
   assert.deepEqual(
     await after(
       `REVOKE EXECUTE ON FUNCTION ${firm} FROM rcm_emergency`,
@@ -1009,7 +1110,10 @@ test('functions: an undeclared function with its owner’s rights, a changed bod
       `ALTER FUNCTION ${firm} OWNER TO rcm_owner_tables`,
       `ALTER FUNCTION ${firm} OWNER TO rcm_owner_scope`,
     ),
-    [`${firm}: belongs to rcm_owner_tables, and functions.ts says rcm_owner_scope`],
+    [
+      `${firm}: belongs to rcm_owner_tables, and functions.ts says rcm_owner_scope`,
+      `${firm}: runs with the rights of rcm_owner_tables, and nothing may run as the owner of tables`,
+    ],
   );
   assert.deepEqual(
     await after(
@@ -1028,8 +1132,48 @@ test('functions: an undeclared function with its owner’s rights, a changed bod
       `${floor}: its definition is not the one in function-bodies.json`,
       `${floor}: its search path is not fixed to pg_catalog, pg_temp`,
       `${floor}: runs with its owner's rights, and functions.ts says its caller's`,
+      `${floor}: runs with the rights of rcm_owner_tables, and nothing may run as the owner of tables`,
     ],
   );
+  assert.deepEqual(
+    await after(
+      `SET ROLE rcm_owner_tables;
+       CREATE AGGREGATE sample.total(integer) (SFUNC = pg_catalog.int4pl, STYPE = integer)`,
+      'DROP AGGREGATE sample.total(integer)',
+    ),
+    ['sample.total(integer): an aggregate, and the list of functions holds none'],
+  );
+
+  // A procedure is pinned like a function, and a declaration without a pin matches nothing.
+  const work = 'sample.work()';
+  const made = (answer: number): string =>
+    server.sql(
+      name,
+      `SET ROLE rcm_owner_tables;
+       CREATE OR REPLACE PROCEDURE sample.work() LANGUAGE sql BEGIN ATOMIC SELECT ${String(answer)}; END`,
+    );
+  made(1);
+  const workDeclared = (body: string): DeclaredFunction[] => [
+    ...declared,
+    {
+      name: 'sample.work',
+      arguments: [],
+      owner: 'rcm_owner_tables',
+      definer: false,
+      execute: [],
+      body,
+    },
+  ];
+  const first = (await functionBodies(server.url(name)))[work] ?? '';
+  assert.deepEqual(await differences(workDeclared(first)), []);
+  assert.deepEqual(await differences(workDeclared('')), [
+    `${work}: its definition is not the one in function-bodies.json`,
+  ]);
+  made(2);
+  assert.deepEqual(await differences(workDeclared(first)), [
+    `${work}: its definition is not the one in function-bodies.json`,
+  ]);
+  server.sql(name, 'DROP PROCEDURE sample.work()');
   assert.deepEqual(
     await after(
       `SET ROLE rcm_owner_tables; CREATE FUNCTION sample.helper() RETURNS integer LANGUAGE sql RETURN 1`,
