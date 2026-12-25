@@ -1,0 +1,57 @@
+/**
+ * Every database role of the product, declared once. `bootstrap.sql` is generated from this
+ * file and the live roles are compared with it, so a role or a limit exists nowhere else.
+ * A role is added here by the change that first uses it.
+ */
+
+/** Milliseconds; `null` is no limit. The four limits of one role, enforced by the database. */
+export interface Limits {
+  statement: number | null;
+  idleInTransaction: number | null;
+  transaction: number | null;
+  lockWait: number | null;
+}
+
+/** Owns tables or functions and can never log in. */
+export interface Owner {
+  name: string;
+}
+
+export interface Login {
+  name: string;
+  connections: number;
+  limits: Limits;
+  /** A transaction of this role cannot write unless it asks to, and it holds no write right. */
+  readOnly: boolean;
+  /** Only the migration login is a member of anything: of every owner, to act as it. */
+  actsAsOwners: boolean;
+}
+
+const seconds = (count: number): number => count * 1000;
+
+const screen: Limits = {
+  statement: seconds(10),
+  idleInTransaction: seconds(5),
+  transaction: seconds(15),
+  lockWait: 300,
+};
+
+export const owners: Owner[] = [{ name: 'rcm_owner_tables' }];
+
+export const logins: Login[] = [
+  {
+    name: 'rcm_migration',
+    connections: 2,
+    // No limit on the whole transaction: an index built online must not be ended by time.
+    limits: {
+      statement: seconds(60),
+      idleInTransaction: seconds(5),
+      transaction: null,
+      lockWait: seconds(2),
+    },
+    readOnly: false,
+    actsAsOwners: true,
+  },
+  { name: 'rcm_application', connections: 60, limits: screen, readOnly: false, actsAsOwners: false },
+  { name: 'rcm_emergency', connections: 2, limits: screen, readOnly: true, actsAsOwners: false },
+];

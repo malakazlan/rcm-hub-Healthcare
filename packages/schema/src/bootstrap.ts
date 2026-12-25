@@ -1,0 +1,114 @@
+import type { Limits, Login, Owner } from './roles.ts';
+
+const neverThese = 'NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT';
+
+/** Functions of PostgreSQL that work across firms or outside every policy (record 003). */
+export const revokedFunctions =
+  '^(pg_(try_)?advisory_|lo_|loread$|lowrite$|pg_notify$|pg_cancel_backend$|pg_terminate_backend$)';
+
+/** The role settings a login carries, as PostgreSQL stores them. */
+export function settingsOf({ limits, readOnly }: Login): Record<string, string> {
+  const milliseconds = (limit: number | null): string => String(limit ?? 0);
+  const names: Record<keyof Limits, string> = {
+    statement: 'statement_timeout',
+    idleInTransaction: 'idle_in_transaction_session_timeout',
+    transaction: 'transaction_timeout',
+    lockWait: 'lock_timeout',
+  };
+  return {
+    ...Object.fromEntries(
+      Object.entries(names).map(([limit, name]) => [
+        name,
+        milliseconds(limits[limit as keyof Limits]),
+      ]),
+    ),
+    // A temporary object must never be found before a real one.
+    search_path: 'pg_catalog, pg_temp',
+    ...(readOnly ? { default_transaction_read_only: 'on' } : {}),
+  };
+}
+
+/**
+ * The SQL that creates the roles with their limits and takes from PUBLIC what no role of
+ * ours may have by default. The superuser runs it on a database of the product; it can run
+ * any number of times and puts a changed limit back.
+ */
+export function renderBootstrap(owners: Owner[], logins: Login[]): string {
+  const ownerNames = owners.map(({ name }) => name);
+  const loginNames = logins.map(({ name }) => name);
+  const actors = logins.filter(({ actsAsOwners }) => actsAsOwners).map(({ name }) => name);
+
+  return `-- Generated from packages/schema/src/roles.ts. Do not edit:
+-- change that file and run \`node packages/schema/src/write-bootstrap.ts\`.
+
+-- Roles belong to the whole server. None has a password: login is by certificate.
+DO $$
+DECLARE
+  wanted text;
+BEGIN
+  FOREACH wanted IN ARRAY ARRAY[${[...ownerNames, ...loginNames].map(quote).join(', ')}] LOOP
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = wanted) THEN
+      EXECUTE pg_catalog.format('CREATE ROLE %I', wanted);
+    END IF;
+  END LOOP;
+END
+$$;
+
+${ownerNames.map((name) => `ALTER ROLE ${name} NOLOGIN ${neverThese} PASSWORD NULL;`).join('\n')}
+
+${logins.map(renderLogin).join('\n\n')}
+
+-- The migration login acts as an owner only when it asks to, never by default.
+${actors.flatMap((actor) => ownerNames.map((owner) => `GRANT ${owner} TO ${actor} WITH INHERIT FALSE, SET TRUE;`)).join('\n')}
+
+-- What every role would otherwise have without being given it.
+DO $$
+DECLARE
+  found pg_catalog.regprocedure;
+BEGIN
+  EXECUTE pg_catalog.format('REVOKE ALL ON DATABASE %I FROM PUBLIC', pg_catalog.current_database());
+  EXECUTE pg_catalog.format('GRANT CONNECT ON DATABASE %I TO ${loginNames.join(', ')}', pg_catalog.current_database());
+  EXECUTE pg_catalog.format('GRANT CREATE ON DATABASE %I TO ${ownerNames.join(', ')}', pg_catalog.current_database());
+  FOR found IN
+    SELECT p.oid FROM pg_catalog.pg_proc p
+     WHERE p.pronamespace = 'pg_catalog'::pg_catalog.regnamespace
+       AND p.proname ~ ${quote(revokedFunctions)}
+  LOOP
+    EXECUTE pg_catalog.format('REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC', found);
+  END LOOP;
+END
+$$;
+REVOKE ALL ON SCHEMA public FROM PUBLIC;
+REVOKE USAGE ON LANGUAGE plpgsql FROM PUBLIC;
+${ownerNames.map((name) => `ALTER DEFAULT PRIVILEGES FOR ROLE ${name} REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;`).join('\n')}
+
+-- Where the migration run records what it applied. One run at a time holds the lock.
+CREATE SCHEMA IF NOT EXISTS platform AUTHORIZATION ${ownerNames[0] ?? ''};
+CREATE TABLE IF NOT EXISTS platform.schema_migration (
+  name text PRIMARY KEY,
+  sha256 text NOT NULL,
+  applied_at timestamp with time zone NOT NULL DEFAULT pg_catalog.now()
+);
+ALTER TABLE platform.schema_migration OWNER TO ${ownerNames[0] ?? ''};
+${actors
+  .map(
+    (actor) => `GRANT USAGE ON SCHEMA platform TO ${actor};
+GRANT SELECT, INSERT ON platform.schema_migration TO ${actor};
+GRANT EXECUTE ON FUNCTION pg_catalog.pg_advisory_lock(bigint), pg_catalog.pg_advisory_unlock(bigint) TO ${actor};`,
+  )
+  .join('\n')}
+`;
+}
+
+function renderLogin(login: Login): string {
+  const { name, connections } = login;
+  return [
+    `ALTER ROLE ${name} LOGIN ${neverThese} PASSWORD NULL CONNECTION LIMIT ${String(connections)};`,
+    `ALTER ROLE ${name} RESET ALL;`,
+    ...Object.entries(settingsOf(login)).map(
+      ([setting, value]) => `ALTER ROLE ${name} SET ${setting} = ${value};`,
+    ),
+  ].join('\n');
+}
+
+const quote = (text: string): string => `'${text.replaceAll("'", "''")}'`;

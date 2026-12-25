@@ -1,0 +1,12 @@
+{
+  "name": "@rcm/test-db",
+  "version": "0.0.0",
+  "private": true,
+  "description": "An empty PostgreSQL for a test, in a container that the test run starts and removes",
+  "license": "UNLICENSED",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "rcm": {
+    "kind": "support"
+  }
+}

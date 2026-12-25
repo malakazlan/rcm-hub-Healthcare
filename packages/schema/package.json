@@ -1,0 +1,19 @@
+{
+  "name": "@rcm/schema",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Database roles, migrations and the program that applies them",
+  "license": "UNLICENSED",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "rcm": {
+    "kind": "data"
+  },
+  "dependencies": {
+    "pg": "8.23.1"
+  },
+  "devDependencies": {
+    "@rcm/test-db": "workspace:*",
+    "@types/pg": "8.23.1"
+  }
+}
