@@ -1180,8 +1180,10 @@ test('inScope: what an attempt reported is what was kept, whenever the work move
   let late: Promise<unknown> = Promise.resolve();
   const hasty = await inside('adminA', async (tx) => {
     await add(tx, 'before an attempt with a call left running');
-    const error = await refused(
+    let given: Transaction | undefined;
+    const attempt = refused(
       tx.attempt((inner) => {
+        given = inner;
         late = inner.query(
           `INSERT INTO sample.note (id, firm_id, body)
              SELECT pg_catalog.uuidv7(), $1, 'a call left running in an attempt'
@@ -1191,6 +1193,14 @@ test('inScope: what an attempt reported is what was kept, whenever the work move
         return Promise.resolve();
       }),
     );
+    // Its handle is over as soon as its work has ended, not when its last call has.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.ok(given);
+    assert.match(
+      String(await refused(given.query('SELECT 1'))),
+      /the attempt of this handle is over/,
+    );
+    const error = await attempt;
     await add(tx, 'after an attempt with a call left running');
     return error;
   });
