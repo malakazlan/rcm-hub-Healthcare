@@ -1,6 +1,17 @@
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { image } from './image.ts';
+import { fetchPackage, poolerPackages, poolerPlace, poolerVersion } from './pooler.ts';
+
+export { poolerPlace } from './pooler.ts';
+
+/** A pooler in front of a test server. */
+export interface Pooler {
+  /** The address of a database for a role, through the pooler. */
+  url: (database: string, role: string) => string;
+  /** What the pooler has logged so far. */
+  log: () => string;
+}
 
 export interface Server {
   /** The name of its container. */
@@ -13,6 +24,11 @@ export interface Server {
   sql: (database: string, text: string) => string;
   /** The schema of a database as `pg_dump` writes it, owners and rights included. */
   dumpSchema: (database: string) => string;
+  /**
+   * Installs PgBouncer in the container and starts it with this configuration and list of
+   * users, which the caller renders for `poolerPlace`. It needs the network, once a server.
+   */
+  startPooler: (files: { config: string; users: string }) => Promise<Pooler>;
   stop: () => void;
 }
 
@@ -53,6 +69,7 @@ export function startServer({ cli = process.env.CONTAINER_CLI ?? 'docker' } = {}
       '--env=POSTGRES_HOST_AUTH_METHOD=trust',
       '--tmpfs=/var/lib/postgresql',
       '--publish=127.0.0.1::5432',
+      `--publish=127.0.0.1::${String(poolerPlace.listen.port)}`,
       '--entrypoint=timeout',
       image,
       ...[String(secondsToLive), 'docker-entrypoint.sh', 'postgres'],
@@ -68,8 +85,8 @@ export function startServer({ cli = process.env.CONTAINER_CLI ?? 'docker' } = {}
   }
   started.set(name, cli);
 
-  const inContainer = (args: string[], input?: string): string =>
-    run(cli, ['exec', '--interactive', name, ...args], input);
+  const inContainer = (args: string[], input?: string | Buffer, user = 'root'): string =>
+    run(cli, ['exec', '--interactive', `--user=${user}`, name, ...args], input);
   const psql = (database: string, text: string): string =>
     inContainer(
       [
@@ -85,8 +102,12 @@ export function startServer({ cli = process.env.CONTAINER_CLI ?? 'docker' } = {}
     ).trim();
 
   waitUntilReady(() => inContainer(['pg_isready', '--host=127.0.0.1', '--quiet']), name);
-  const port = /:(\d+)\s*$/m.exec(run(cli, ['port', name, '5432']))?.[1];
-  if (port === undefined) throw new Error(`${name} published no port`);
+  const published = (inside: number): string => {
+    const found = /:(\d+)\s*$/m.exec(run(cli, ['port', name, String(inside)]))?.[1];
+    if (found === undefined) throw new Error(`${name} published no port for ${String(inside)}`);
+    return found;
+  };
+  const port = published(5432);
 
   let databases = 0;
   return {
@@ -108,6 +129,37 @@ export function startServer({ cli = process.env.CONTAINER_CLI ?? 'docker' } = {}
         '--schema-only',
         database,
       ]),
+    startPooler: async ({ config, users }) => {
+      const { folder, listen } = poolerPlace;
+      const packages = `${folder}-packages`;
+      inContainer(['mkdir', '-p', packages]);
+      for (const wanted of poolerPackages) {
+        const bytes = await fetchPackage(wanted);
+        inContainer(['sh', '-c', `cat > ${packages}/${wanted.file}`], bytes);
+      }
+      inContainer(['sh', '-c', `dpkg --install ${packages}/*.deb >/dev/null`]);
+      const version = inContainer(['pgbouncer', '--version']);
+      if (!version.startsWith(`PgBouncer ${poolerVersion}`)) {
+        throw new Error(`the pooler is not ${poolerVersion}: ${version.split('\n')[0] ?? ''}`);
+      }
+      // It refuses to run as root, and nothing of it needs more than the server's own user.
+      const asServer = (args: string[], input?: string): string =>
+        inContainer(args, input, superuser);
+      asServer(['mkdir', '-p', folder]);
+      asServer(['sh', '-c', `cat > ${folder}/pgbouncer.ini`], config);
+      asServer(['sh', '-c', `cat > ${folder}/users.txt`], users);
+      asServer(['pgbouncer', '--daemon', `${folder}/pgbouncer.ini`]);
+      const log = (): string => asServer(['cat', `${folder}/log`]);
+      waitUntilReady(
+        () => asServer(['pg_isready', '--host=127.0.0.1', `--port=${String(listen.port)}`]),
+        `the pooler of ${name}`,
+      );
+      const poolerPort = published(listen.port);
+      return {
+        url: (database, role) => `postgres://${role}@127.0.0.1:${poolerPort}/${database}`,
+        log,
+      };
+    },
     stop: () => {
       removeContainer(cli, name);
     },
@@ -138,7 +190,7 @@ function waitUntilReady(probe: () => unknown, name: string): void {
   }
 }
 
-function run(cli: string, args: string[], input?: string): string {
+function run(cli: string, args: string[], input?: string | Buffer): string {
   const { status, stdout, stderr, error } = spawnSync(cli, args, {
     encoding: 'utf8',
     input,

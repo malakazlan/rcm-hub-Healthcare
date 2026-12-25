@@ -42,6 +42,7 @@ test('db: a started server is PostgreSQL 18 and listens on the local address onl
   assert.match(server.url(database), /^postgres:\/\/postgres@127\.0\.0\.1:\d+\//);
   // What the runtime says it published, not what our own address says.
   assert.match(docker('port', server.container, '5432'), /^127\.0\.0\.1:\d+$/);
+  assert.match(docker('port', server.container, '6432'), /^127\.0\.0\.1:\d+$/);
 });
 
 test('db: a process that ends without stopping its server leaves no container', () => {

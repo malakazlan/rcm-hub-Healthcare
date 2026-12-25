@@ -6,6 +6,14 @@ const neverThese = 'NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRL
 export const revokedFunctions =
   '^(pg_(try_)?advisory_|lo_|loread$|lowrite$|pg_notify$|pg_cancel_backend$|pg_terminate_backend$)';
 
+/**
+ * How often, in milliseconds, PostgreSQL looks whether the caller of a running statement
+ * is still there. Without it a statement runs to its end after the pooler hung up on its
+ * caller, and holds one of the role's connections all that time. Like every limit of a
+ * role, a caller can lift it for itself, which is why the data package refuses `SET`.
+ */
+export const connectionCheck = 1000;
+
 /** The role settings a login carries, as PostgreSQL stores them. */
 export function settingsOf({ limits, readOnly }: Login): Record<string, string> {
   const milliseconds = (limit: number | null): string => String(limit ?? 0);
@@ -22,6 +30,7 @@ export function settingsOf({ limits, readOnly }: Login): Record<string, string> 
         milliseconds(limits[limit as keyof Limits]),
       ]),
     ),
+    client_connection_check_interval: String(connectionCheck),
     // A temporary object must never be found before a real one.
     search_path: 'pg_catalog, pg_temp',
     ...(readOnly ? { default_transaction_read_only: 'on' } : {}),
