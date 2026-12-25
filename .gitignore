@@ -2,7 +2,7 @@
 node_modules/
 dist/
 coverage/
-screens/
+/screens/
 *.log
 
 # Local only: these never go to the code host
