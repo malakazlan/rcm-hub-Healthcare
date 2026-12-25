@@ -429,7 +429,15 @@ test('pooler: after its callers went away in a statement, a role works again wit
   const running = `SELECT count(*) FROM pg_stat_activity
                     WHERE usename = 'rcm_emergency' AND state = 'active' AND query LIKE '%pg_sleep%'`;
   for (let tries = 0; server.sql(database, running) !== String(declared); tries += 1) {
-    assert.ok(tries < 100, 'the statements did not start');
+    if (tries === 50) {
+      const seen = server.sql(
+        database,
+        `SELECT string_agg(usename || ' ' || state || ' ' || left(query, 40), ' | ')
+           FROM pg_stat_activity WHERE usename LIKE 'rcm%'`,
+      );
+      const said = pooler.log().split('\n').slice(-25).join('\n');
+      assert.fail(`the statements did not start. PostgreSQL holds: ${seen}\n${said}`);
+    }
     await pause(100);
   }
   // With a statement running, the driver ends by closing the socket.
