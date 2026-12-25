@@ -9,9 +9,16 @@ test('structure: every pinned line has an end date; check warns within 6 months 
     engines: Record<string, string>;
     packageManager: string;
   };
-  assert.deepEqual(Object.keys(lines).sort(), Object.keys(manifest.engines).sort());
+  // What the package manager cannot pin is pinned in its own file, named here.
+  const pinnedElsewhere: Record<string, string> = { postgres: 'packages/test-db/src/image.ts' };
+  assert.deepEqual(
+    Object.keys(lines).sort(),
+    [...Object.keys(manifest.engines), ...Object.keys(pinnedElsewhere)].sort(),
+  );
   for (const [name, { line, end }] of Object.entries(lines)) {
-    assert.match(manifest.engines[name] ?? '', new RegExp(`^>=${line}\\.`));
+    const file = pinnedElsewhere[name];
+    if (file === undefined) assert.match(manifest.engines[name] ?? '', new RegExp(`^>=${line}\\.`));
+    else assert.match(readText(file), new RegExp(`\\b${line}\\.\\d`), `${file} names another line`);
     assert.match(end, /^\d{4}-\d{2}-\d{2}$/);
   }
   assert.ok(manifest.packageManager.startsWith(`pnpm@${lines.pnpm?.line ?? '?'}.`));

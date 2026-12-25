@@ -6,7 +6,9 @@ import { gitFiles, readText } from './repo-files.ts';
 const allowed: Record<string, string> = {
   '@eslint/js': 'lint',
   '@types/node': 'types of Node',
+  '@types/pg': 'types of the PostgreSQL driver',
   eslint: 'lint',
+  pg: 'the PostgreSQL driver',
   prettier: 'format',
   typescript: 'type check',
   'typescript-eslint': 'lint',
@@ -19,14 +21,27 @@ test('structure: every dependency is on the list of section 11 [NFR-MNT-06]', ()
   assert.ok(manifests.includes('package.json'));
   for (const path of manifests) {
     const manifest = JSON.parse(readText(path)) as Record<string, object | undefined>;
-    for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies']) {
-      assert.equal(manifest[field], undefined, `${path}: move ${field} to devDependencies`);
+    // The root only holds tools; a package of the workspace names what it needs to run.
+    const refusedFields = ['optionalDependencies', 'peerDependencies'].concat(
+      path === 'package.json' ? ['dependencies'] : [],
+    );
+    for (const field of refusedFields) {
+      assert.equal(manifest[field], undefined, `${path}: remove ${field}`);
     }
-    for (const name of Object.keys(manifest.devDependencies ?? {})) {
+    const named = { ...manifest.dependencies, ...manifest.devDependencies } as Record<
+      string,
+      string
+    >;
+    for (const [name, version] of Object.entries(named)) {
+      if (name.startsWith('@rcm/')) {
+        assert.equal(version, 'workspace:*', `${path}: name ${name} as workspace:*`);
+        continue;
+      }
       assert.ok(
         name in allowed,
         `${path}: remove ${name}, or have it approved and add it to tools/structure/dependencies.test.ts`,
       );
+      assert.match(version, /^\d+\.\d+\.\d+$/, `${path}: give ${name} one exact version`);
     }
   }
 });

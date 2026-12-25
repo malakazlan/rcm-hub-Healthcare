@@ -1,7 +1,7 @@
 import { dirname, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { Rule } from 'eslint';
-import { layers, ownContract, type Kind } from './layers.ts';
+import { layers, ownContract, supportIsForTests, type Kind } from './layers.ts';
 import type { WorkspacePackage } from './packages.ts';
 
 const byPath = 'Import another package by its name, not by a path.';
@@ -29,14 +29,19 @@ export function importBoundaries(root: string, packages: WorkspacePackage[]): Ru
       return {
         [moduleNames](node: Rule.Node) {
           if (node.type !== 'Literal') return;
-          const message = refusal(importer, dirname(context.filename), String(node.value));
+          const message = refusal(
+            importer,
+            dirname(context.filename),
+            String(node.value),
+            /\.test\.tsx?$/.test(context.filename),
+          );
           if (message !== null) context.report({ node, message });
         },
       };
     },
   };
 
-  function refusal(importer: string, from: string, name: string): string | null {
+  function refusal(importer: string, from: string, name: string, isTest: boolean): string | null {
     if (/^(?:\.|\/|file:)/.test(name)) {
       const target = fileURLToPath(new URL(name, `${pathToFileURL(from).href}/`));
       return folderOf(root, target) === importer ? null : byPath;
@@ -52,7 +57,10 @@ export function importBoundaries(root: string, packages: WorkspacePackage[]): Ru
 
     const isAnothersContract =
       kind === 'web' && targetKind === 'contract' && ownContract[importer] !== target;
-    if (!layers[kind].mayImport.includes(targetKind) || isAnothersContract) {
+    if (targetKind === 'support' && kind !== 'support') {
+      // A test of any package may use test support; nothing else of the product may.
+      if (!isTest || kind === 'tool') return supportIsForTests;
+    } else if (!layers[kind].mayImport.includes(targetKind) || isAnothersContract) {
       return layers[kind].message;
     }
     if (inside === undefined) return null;

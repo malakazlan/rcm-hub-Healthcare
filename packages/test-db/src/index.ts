@@ -52,8 +52,15 @@ export function startServer({ cli = process.env.CONTAINER_CLI ?? 'docker' } = {}
     run(cli, ['exec', '--interactive', name, ...args], input);
   const psql = (database: string, text: string): string =>
     inContainer(
-      ['psql', '--username', superuser, '--host=127.0.0.1', '--dbname', database, '--no-psqlrc']
-        .concat(['--quiet', '--tuples-only', '--no-align', '--set=ON_ERROR_STOP=1']),
+      [
+        'psql',
+        '--username',
+        superuser,
+        '--host=127.0.0.1',
+        '--dbname',
+        database,
+        '--no-psqlrc',
+      ].concat(['--quiet', '--tuples-only', '--no-align', '--set=ON_ERROR_STOP=1']),
       text,
     ).trim();
 
@@ -72,7 +79,14 @@ export function startServer({ cli = process.env.CONTAINER_CLI ?? 'docker' } = {}
     url: (database, role = superuser) => `postgres://${role}@127.0.0.1:${port}/${database}`,
     sql: psql,
     dumpSchema: (database) =>
-      inContainer(['pg_dump', '--username', superuser, '--host=127.0.0.1', '--schema-only', database]),
+      inContainer([
+        'pg_dump',
+        '--username',
+        superuser,
+        '--host=127.0.0.1',
+        '--schema-only',
+        database,
+      ]),
     stop: () => {
       removeContainer(cli, name);
     },
