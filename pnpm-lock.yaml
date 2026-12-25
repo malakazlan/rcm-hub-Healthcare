@@ -30,6 +30,8 @@ importers:
         specifier: 8.76.0
         version: 8.76.0(eslint@10.17.0)(typescript@6.0.3)
 
+  packages/logger: {}
+
 packages:
 
   '@cacheable/memory@2.2.0':
