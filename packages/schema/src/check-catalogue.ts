@@ -1,5 +1,11 @@
 import { Client } from 'pg';
-import { declarationProblems, generate, render, type Generated } from './generate.ts';
+import {
+  declarationProblems,
+  generate,
+  practiceColumn,
+  render,
+  type Generated,
+} from './generate.ts';
 import { countOfMonths, monthOf, monthsFrom, startProfile } from './months.ts';
 import { functionId, functions as declaredFunctions, type DeclaredFunction } from './functions.ts';
 import { logins, owners } from './roles.ts';
@@ -81,7 +87,8 @@ export async function catalogueDifferences(
       const isOfAFirm = shape.by === 'practice' || shape.by === 'firm' || shape.by === 'account';
       const needed = [
         ...(isOfAFirm ? ['firm_id'] : []),
-        ...(shape.by === 'practice' ? ['practice_id'] : []),
+        ...(shape.by === 'tenant' ? ['id'] : []),
+        ...(shape.by === 'practice' ? [practiceColumn(shape)] : []),
         ...(shape.by === 'account' ? [shape.column] : []),
       ];
       const lacking = needed.filter((column) => !has(column));
@@ -214,8 +221,8 @@ const policiesOf = `
 
 /**
  * The policies that are not the generated ones: by name, command, kind, roles and both
- * conditions. A policy that lets every row through is found here too, because no
- * generated policy does.
+ * conditions. A policy that lets every row through is found here too, because the only
+ * generated ones that do are those of an owner the declaration names.
  */
 async function policyDifferences(client: Client, tables: Table[]): Promise<string[]> {
   const read = async (table: string): Promise<Map<string, string>> => {

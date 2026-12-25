@@ -3,5 +3,10 @@
     "file": "20261225030000_scope_carrier.sql",
     "rule": "definer",
     "reason": "The scope readers and the renewal of the key read a key that no role that logs in may read (record 002). Each one is declared in functions.ts and its definition is pinned."
+  },
+  {
+    "file": "20261225050000_scope_begin.sql",
+    "rule": "definer",
+    "reason": "The staff opener reads the session by the hash of its token, which no role that logs in may read, and calls the writer of the scope (records 002 and 004). It is declared in functions.ts and its definition is pinned."
   }
 ]

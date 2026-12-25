@@ -287,6 +287,89 @@ test('policies: each shape gives its generated text; a reader stands only inside
   }
 });
 
+test('policies: the firm’s own row, a named column and an owner’s reading give their generated text [ADR-002]', () => {
+  const core = (name: string, more: Partial<Table>): Table => ({
+    ...sample('claim_state'),
+    name: `sample.${name}`,
+    rights: { rcm_application: ['SELECT'] },
+    ...more,
+  });
+  const firm = 'firm_id = (select platform.scope_firm())';
+
+  // The firm itself has no firm_id: its id is the firm of the scope.
+  assert.equal(
+    render(core('firm', { shape: { by: 'tenant' } })),
+    [
+      'ALTER TABLE sample.firm ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;',
+      'CREATE POLICY rcm_application_select ON sample.firm FOR SELECT TO rcm_application USING (id = (select platform.scope_firm()));',
+      'GRANT SELECT ON sample.firm TO rcm_application;',
+    ].join('\n'),
+  );
+  // The practice itself is read by its id.
+  assert.equal(
+    generate(core('practice', { shape: { by: 'practice', column: 'id' } })).policies[0]?.using,
+    `${firm} and ((select platform.scope_all()) or id = any((select platform.scope_practices())::uuid[]))`,
+  );
+  // An owner reads for its functions: the columns named, every row, and the function's own
+  // condition is the wall. A table no login role reads still has that policy.
+  const session = core('session', {
+    shape: { by: 'none' },
+    rights: {},
+    ownerReads: [{ owner: 'rcm_owner_scope', columns: ['id', 'firm_id'] }],
+  });
+  assert.equal(
+    render(session),
+    [
+      'ALTER TABLE sample.session ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;',
+      'CREATE POLICY rcm_owner_scope_select ON sample.session FOR SELECT TO rcm_owner_scope USING (true);',
+      'GRANT SELECT (id, firm_id) ON sample.session TO rcm_owner_scope;',
+    ].join('\n'),
+  );
+  // After the policies and rights of the roles that log in; a table without row security
+  // gets the right alone.
+  const both = core('grant', {
+    shape: { by: 'firm', permission: 'user.role.assign' },
+    ownerReads: [{ owner: 'rcm_owner_scope', columns: 'all' }],
+  });
+  assert.deepEqual(render(both).split('\n').slice(1), [
+    `CREATE POLICY rcm_application_select ON sample.grant FOR SELECT TO rcm_application USING (${firm} and (select platform.scope_has('user.role.assign')));`,
+    'CREATE POLICY rcm_owner_scope_select ON sample.grant FOR SELECT TO rcm_owner_scope USING (true);',
+    'GRANT SELECT ON sample.grant TO rcm_application;',
+    'GRANT SELECT ON sample.grant TO rcm_owner_scope;',
+  ]);
+  assert.equal(
+    render({
+      ...migrationRecord,
+      rights: {},
+      ownerReads: [{ owner: 'rcm_owner_scope', columns: ['name'] }],
+    }),
+    'GRANT SELECT (name) ON platform.schema_migration TO rcm_owner_scope;',
+  );
+
+  const problems = (more: Partial<Table>): string[] => declarationProblems([core('one', more)]);
+  assert.deepEqual(problems({ ownerReads: [{ owner: 'rcm_application', columns: 'all' }] }), [
+    'sample.one: rcm_application reads as an owner and is not an owner of roles.ts',
+  ]);
+  assert.deepEqual(problems({ ownerReads: [{ owner: 'rcm_owner_scope', columns: [] }] }), [
+    'sample.one: rcm_owner_scope reads as an owner and no column is named',
+  ]);
+  assert.deepEqual(problems({ ownerReads: [{ owner: 'rcm_owner_scope', columns: ['Id; x'] }] }), [
+    'sample.one: "Id; x" is not a plain name',
+  ]);
+  assert.deepEqual(
+    problems({
+      ownerReads: [
+        { owner: 'rcm_owner_scope', columns: 'all' },
+        { owner: 'rcm_owner_scope', columns: ['id'] },
+      ],
+    }),
+    ['sample.one: rcm_owner_scope reads as an owner twice'],
+  );
+  assert.deepEqual(problems({ shape: { by: 'practice', column: 'the id' } }), [
+    'sample.one: "the id" is not a plain name',
+  ]);
+});
+
 test('kinds: a drafted migration holds the generated statements and passes the rules of a migration', () => {
   const at = new Date('2027-03-04T05:06:07.890Z');
   const names = ['sample.work_item', 'sample.signing_key'];

@@ -17,6 +17,15 @@ SET client_min_messages = warning;
 SET row_security = off;
 
 --
+-- Name: identity; Type: SCHEMA; Schema: -; Owner: rcm_owner_tables
+--
+
+CREATE SCHEMA identity;
+
+
+ALTER SCHEMA identity OWNER TO rcm_owner_tables;
+
+--
 -- Name: platform; Type: SCHEMA; Schema: -; Owner: rcm_owner_tables
 --
 
@@ -122,6 +131,86 @@ CREATE FUNCTION platform.scope_all() RETURNS boolean
 
 
 ALTER FUNCTION platform.scope_all() OWNER TO rcm_owner_scope;
+
+--
+-- Name: scope_begin(text); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
+--
+
+CREATE FUNCTION platform.scope_begin(token text, OUT session_id uuid, OUT account_id uuid, OUT firm_id uuid, OUT firm_state text, OUT restricted_administration boolean, OUT every_practice boolean, OUT practices uuid[], OUT permissions text[], OUT marks text[], OUT abroad_firm boolean, OUT abroad_practices uuid[], OUT last_authenticated_at timestamp with time zone) RETURNS SETOF record
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $_$
+#variable_conflict use_column
+DECLARE
+  moment constant timestamp with time zone := clock_timestamp();
+BEGIN
+  -- Once: before anything is read, so that a call after a write learns nothing.
+  IF pg_current_xact_id_if_assigned() IS NOT NULL THEN
+    RAISE EXCEPTION 'a scope is opened first in its transaction, and once'
+      USING ERRCODE = 'active_sql_transaction';
+  END IF;
+  -- IS NOT TRUE: a null token is no token.
+  IF (token ~ '^[A-Za-z0-9_-]{43}$') IS NOT TRUE THEN
+    RETURN;
+  END IF;
+
+  -- One statement, so that every row is of one moment.
+  SELECT s.id, a.id, f.id, f.state, f.restricted_administration,
+         EXISTS (SELECT FROM identity.practice_assignment p
+                  WHERE p.firm_id = a.firm_id AND p.account_id = a.id
+                    AND p.state = 'in_force' AND p.all_practices),
+         coalesce((SELECT array_agg(p.practice_id ORDER BY p.practice_id)
+                     FROM identity.practice_assignment p
+                    WHERE p.firm_id = a.firm_id AND p.account_id = a.id
+                      AND p.state = 'in_force' AND NOT p.all_practices), '{}'),
+         held.names, held.marks,
+         EXISTS (SELECT FROM identity.location_setting l
+                  WHERE l.firm_id = f.id AND l.level = 'firm' AND l.matter = 'viewing'
+                    AND l.state = 'in_force' AND l.allowed),
+         coalesce((SELECT array_agg(l.practice_id ORDER BY l.practice_id)
+                     FROM identity.location_setting l
+                    WHERE l.firm_id = f.id AND l.level = 'practice' AND l.matter = 'viewing'
+                      AND l.state = 'in_force' AND l.allowed), '{}'),
+         s.last_authenticated_at
+    INTO session_id, account_id, firm_id, firm_state, restricted_administration,
+         every_practice, practices, permissions, marks, abroad_firm, abroad_practices,
+         last_authenticated_at
+    FROM identity.session s
+    JOIN identity.account a ON a.firm_id = s.firm_id AND a.id = s.account_id
+    JOIN identity.firm f ON f.id = s.firm_id
+   CROSS JOIN LATERAL (
+     SELECT coalesce(array_agg(pair.name ORDER BY pair.name COLLATE "C", pair.scope_mark COLLATE "C"), '{}') AS names,
+            coalesce(array_agg(pair.scope_mark ORDER BY pair.name COLLATE "C", pair.scope_mark COLLATE "C"), '{}') AS marks
+       FROM (SELECT DISTINCT p.name, rp.scope_mark
+               FROM identity.role_grant g
+               JOIN identity.role r ON r.code = g.role_code AND r.state = 'in_force'
+               JOIN identity.role_permission rp ON rp.role_id = r.id
+               JOIN identity.permission p ON p.id = rp.permission_id AND p.state = 'in_force'
+              -- A firm user holds roles of the firm's side only: the table refuses another.
+              WHERE g.firm_id = a.firm_id AND g.account_id = a.id AND g.state = 'in_force') pair
+   ) held
+   WHERE s.identifier_hash = sha256(convert_to(token, 'UTF8'))
+     AND s.state = 'active'
+     AND moment < s.last_activity_at + interval '15 minutes'
+     AND moment < s.started_at + interval '12 hours'
+     AND a.kind = 'firm_user' AND a.state = 'active'
+     AND f.state <> 'closed';
+  IF NOT FOUND THEN
+    RETURN;
+  END IF;
+  IF every_practice THEN
+    practices := '{}';
+  END IF;
+
+  -- The writer signs each permission once, whatever marks it came with.
+  PERFORM platform.scope_write(firm_id, account_id, 'staff', 'person', every_practice,
+    practices, permissions, '');
+  RETURN NEXT;
+END
+$_$;
+
+
+ALTER FUNCTION platform.scope_begin(token text, OUT session_id uuid, OUT account_id uuid, OUT firm_id uuid, OUT firm_state text, OUT restricted_administration boolean, OUT every_practice boolean, OUT practices uuid[], OUT permissions text[], OUT marks text[], OUT abroad_firm boolean, OUT abroad_practices uuid[], OUT last_authenticated_at timestamp with time zone) OWNER TO rcm_owner_scope;
 
 --
 -- Name: scope_firm(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
@@ -324,6 +413,257 @@ SET default_tablespace = '';
 SET default_table_access_method = heap;
 
 --
+-- Name: account; Type: TABLE; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE TABLE identity.account (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    firm_id uuid NOT NULL,
+    kind text NOT NULL,
+    state text NOT NULL,
+    version integer DEFAULT 1 NOT NULL,
+    CONSTRAINT account_kind_check CHECK ((kind = ANY (ARRAY['firm_user'::text, 'client_user'::text, 'restoration'::text]))),
+    CONSTRAINT account_state_check CHECK ((state = ANY (ARRAY['active'::text, 'suspended'::text, 'disabled'::text, 'frozen'::text, 'deactivated'::text]))),
+    CONSTRAINT account_version_check CHECK ((version > 0))
+);
+
+ALTER TABLE ONLY identity.account FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE identity.account OWNER TO rcm_owner_tables;
+
+--
+-- Name: firm; Type: TABLE; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE TABLE identity.firm (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    state text NOT NULL,
+    restricted_administration boolean,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    version integer DEFAULT 1 NOT NULL,
+    CONSTRAINT firm_check CHECK (((state = 'closed'::text) = (restricted_administration IS NULL))),
+    CONSTRAINT firm_state_check CHECK ((state = ANY (ARRAY['setup'::text, 'active'::text, 'suspended_contract'::text, 'suspended_security'::text, 'leaving'::text, 'closed'::text]))),
+    CONSTRAINT firm_version_check CHECK ((version > 0))
+);
+
+ALTER TABLE ONLY identity.firm FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE identity.firm OWNER TO rcm_owner_tables;
+
+--
+-- Name: location_setting; Type: TABLE; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE TABLE identity.location_setting (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    firm_id uuid NOT NULL,
+    level text NOT NULL,
+    practice_id uuid,
+    matter text NOT NULL,
+    allowed boolean NOT NULL,
+    state text NOT NULL,
+    in_force_from timestamp with time zone DEFAULT now() NOT NULL,
+    version integer NOT NULL,
+    CONSTRAINT location_setting_check CHECK (((level = 'practice'::text) = (practice_id IS NOT NULL))),
+    CONSTRAINT location_setting_check1 CHECK (((matter = 'viewing'::text) OR (level = 'practice'::text))),
+    CONSTRAINT location_setting_level_check CHECK ((level = ANY (ARRAY['firm'::text, 'practice'::text]))),
+    CONSTRAINT location_setting_matter_check CHECK ((matter = ANY (ARRAY['viewing'::text, 'release_and_save'::text]))),
+    CONSTRAINT location_setting_state_check CHECK ((state = ANY (ARRAY['in_force'::text, 'replaced'::text]))),
+    CONSTRAINT location_setting_version_check CHECK ((version > 0))
+);
+
+ALTER TABLE ONLY identity.location_setting FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE identity.location_setting OWNER TO rcm_owner_tables;
+
+--
+-- Name: permission; Type: TABLE; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE TABLE identity.permission (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    name text NOT NULL,
+    allows text NOT NULL,
+    permission_group text NOT NULL,
+    data_class text NOT NULL,
+    grantable text NOT NULL,
+    widest_scope text,
+    agent boolean NOT NULL,
+    release text NOT NULL,
+    state text NOT NULL,
+    CONSTRAINT permission_allows_check CHECK ((length(allows) <= 400)),
+    CONSTRAINT permission_data_class_check CHECK ((length(data_class) <= 10)),
+    CONSTRAINT permission_grantable_check CHECK ((grantable = ANY (ARRAY['yes'::text, 'role_only'::text, 'no'::text]))),
+    CONSTRAINT permission_release_check CHECK ((length(release) <= 40)),
+    CONSTRAINT permission_state_check CHECK ((state = ANY (ARRAY['in_force'::text, 'replaced'::text, 'withdrawn'::text]))),
+    CONSTRAINT permission_widest_scope_check CHECK ((widest_scope = ANY (ARRAY['own'::text, 'team'::text, 'assigned'::text, 'firm'::text])))
+);
+
+
+ALTER TABLE identity.permission OWNER TO rcm_owner_tables;
+
+--
+-- Name: permission_key; Type: TABLE; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE TABLE identity.permission_key (
+    name text NOT NULL,
+    permission_group text NOT NULL,
+    CONSTRAINT permission_key_name_check CHECK (((name ~ '^[a-z_]+(\.[a-z_]+)+$'::text) AND (length(name) <= 80))),
+    CONSTRAINT permission_key_permission_group_check CHECK ((permission_group = ANY (ARRAY['own'::text, 'read'::text, 'work'::text, 'quality'::text, 'approval'::text, 'take_out'::text, 'settings'::text, 'administration'::text, 'compliance'::text, 'client'::text, 'operator'::text])))
+);
+
+
+ALTER TABLE identity.permission_key OWNER TO rcm_owner_tables;
+
+--
+-- Name: practice; Type: TABLE; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE TABLE identity.practice (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    firm_id uuid NOT NULL,
+    state text NOT NULL,
+    version integer DEFAULT 1 NOT NULL,
+    CONSTRAINT practice_state_check CHECK ((state = ANY (ARRAY['setup'::text, 'active'::text, 'archived'::text, 'deleting'::text]))),
+    CONSTRAINT practice_version_check CHECK ((version > 0))
+);
+
+ALTER TABLE ONLY identity.practice FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE identity.practice OWNER TO rcm_owner_tables;
+
+--
+-- Name: practice_assignment; Type: TABLE; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE TABLE identity.practice_assignment (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    firm_id uuid NOT NULL,
+    account_id uuid NOT NULL,
+    all_practices boolean NOT NULL,
+    practice_id uuid,
+    state text NOT NULL,
+    given_at timestamp with time zone DEFAULT now() NOT NULL,
+    ended_at timestamp with time zone,
+    version integer DEFAULT 1 NOT NULL,
+    CONSTRAINT practice_assignment_check CHECK ((all_practices = (practice_id IS NULL))),
+    CONSTRAINT practice_assignment_check1 CHECK (((state = 'ended'::text) = (ended_at IS NOT NULL))),
+    CONSTRAINT practice_assignment_state_check CHECK ((state = ANY (ARRAY['in_force'::text, 'ended'::text]))),
+    CONSTRAINT practice_assignment_version_check CHECK ((version > 0))
+);
+
+ALTER TABLE ONLY identity.practice_assignment FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE identity.practice_assignment OWNER TO rcm_owner_tables;
+
+--
+-- Name: role; Type: TABLE; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE TABLE identity.role (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    code text NOT NULL,
+    name text NOT NULL,
+    version integer NOT NULL,
+    release text NOT NULL,
+    state text NOT NULL,
+    CONSTRAINT role_name_check CHECK ((length(name) <= 80)),
+    CONSTRAINT role_release_check CHECK ((length(release) <= 40)),
+    CONSTRAINT role_state_check CHECK ((state = ANY (ARRAY['in_force'::text, 'replaced'::text, 'withdrawn'::text]))),
+    CONSTRAINT role_version_check CHECK ((version > 0))
+);
+
+
+ALTER TABLE identity.role OWNER TO rcm_owner_tables;
+
+--
+-- Name: role_grant; Type: TABLE; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE TABLE identity.role_grant (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    firm_id uuid NOT NULL,
+    account_id uuid NOT NULL,
+    account_kind text NOT NULL,
+    role_code text NOT NULL,
+    role_side text NOT NULL,
+    state text NOT NULL,
+    given_at timestamp with time zone DEFAULT now() NOT NULL,
+    ended_at timestamp with time zone,
+    version integer DEFAULT 1 NOT NULL,
+    CONSTRAINT role_grant_account_kind_check CHECK ((account_kind = ANY (ARRAY['firm_user'::text, 'client_user'::text]))),
+    CONSTRAINT role_grant_check CHECK (((role_side = 'firm'::text) = (account_kind = 'firm_user'::text))),
+    CONSTRAINT role_grant_check1 CHECK (((state = 'ended'::text) = (ended_at IS NOT NULL))),
+    CONSTRAINT role_grant_role_side_check CHECK ((role_side = ANY (ARRAY['firm'::text, 'client'::text]))),
+    CONSTRAINT role_grant_state_check CHECK ((state = ANY (ARRAY['in_force'::text, 'ended'::text]))),
+    CONSTRAINT role_grant_version_check CHECK ((version > 0))
+);
+
+ALTER TABLE ONLY identity.role_grant FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE identity.role_grant OWNER TO rcm_owner_tables;
+
+--
+-- Name: role_key; Type: TABLE; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE TABLE identity.role_key (
+    code text NOT NULL,
+    side text NOT NULL,
+    CONSTRAINT role_key_code_check CHECK (((code ~ '^[a-z_]+$'::text) AND (length(code) <= 40))),
+    CONSTRAINT role_key_side_check CHECK ((side = ANY (ARRAY['firm'::text, 'client'::text, 'operator'::text])))
+);
+
+
+ALTER TABLE identity.role_key OWNER TO rcm_owner_tables;
+
+--
+-- Name: role_permission; Type: TABLE; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE TABLE identity.role_permission (
+    role_id uuid NOT NULL,
+    permission_id uuid NOT NULL,
+    scope_mark text NOT NULL,
+    second_person boolean NOT NULL,
+    CONSTRAINT role_permission_scope_mark_check CHECK ((scope_mark = ANY (ARRAY['own'::text, 'team'::text, 'assigned'::text, 'assigned_listed_kinds'::text, 'firm'::text, 'platform'::text, 'support_grant'::text, 'emergency_grant'::text, 'manager_preset'::text])))
+);
+
+
+ALTER TABLE identity.role_permission OWNER TO rcm_owner_tables;
+
+--
+-- Name: session; Type: TABLE; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE TABLE identity.session (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    firm_id uuid NOT NULL,
+    account_id uuid NOT NULL,
+    identifier_hash bytea NOT NULL,
+    started_at timestamp with time zone NOT NULL,
+    last_activity_at timestamp with time zone NOT NULL,
+    last_authenticated_at timestamp with time zone NOT NULL,
+    state text NOT NULL,
+    ended_at timestamp with time zone,
+    CONSTRAINT session_check CHECK (((state = 'ended'::text) = (ended_at IS NOT NULL))),
+    CONSTRAINT session_identifier_hash_check CHECK ((length(identifier_hash) = 32)),
+    CONSTRAINT session_state_check CHECK ((state = ANY (ARRAY['active'::text, 'ended'::text])))
+);
+
+ALTER TABLE ONLY identity.session FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE identity.session OWNER TO rcm_owner_tables;
+
+--
 -- Name: schema_migration; Type: TABLE; Schema: platform; Owner: rcm_owner_tables
 --
 
@@ -359,6 +699,166 @@ COMMENT ON TABLE platform.scope_key IS 'The key that signs a scope, as the two p
 
 
 --
+-- Name: account account_firm_id_id_key; Type: CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.account
+    ADD CONSTRAINT account_firm_id_id_key UNIQUE (firm_id, id);
+
+
+--
+-- Name: account account_firm_id_id_kind_key; Type: CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.account
+    ADD CONSTRAINT account_firm_id_id_kind_key UNIQUE (firm_id, id, kind);
+
+
+--
+-- Name: account account_pkey; Type: CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.account
+    ADD CONSTRAINT account_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: firm firm_pkey; Type: CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.firm
+    ADD CONSTRAINT firm_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: location_setting location_setting_pkey; Type: CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.location_setting
+    ADD CONSTRAINT location_setting_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: permission_key permission_key_name_permission_group_key; Type: CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.permission_key
+    ADD CONSTRAINT permission_key_name_permission_group_key UNIQUE (name, permission_group);
+
+
+--
+-- Name: permission_key permission_key_pkey; Type: CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.permission_key
+    ADD CONSTRAINT permission_key_pkey PRIMARY KEY (name);
+
+
+--
+-- Name: permission permission_name_release_key; Type: CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.permission
+    ADD CONSTRAINT permission_name_release_key UNIQUE (name, release);
+
+
+--
+-- Name: permission permission_pkey; Type: CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.permission
+    ADD CONSTRAINT permission_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: practice_assignment practice_assignment_pkey; Type: CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.practice_assignment
+    ADD CONSTRAINT practice_assignment_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: practice practice_firm_id_id_key; Type: CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.practice
+    ADD CONSTRAINT practice_firm_id_id_key UNIQUE (firm_id, id);
+
+
+--
+-- Name: practice practice_pkey; Type: CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.practice
+    ADD CONSTRAINT practice_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: role role_code_version_key; Type: CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.role
+    ADD CONSTRAINT role_code_version_key UNIQUE (code, version);
+
+
+--
+-- Name: role_grant role_grant_pkey; Type: CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.role_grant
+    ADD CONSTRAINT role_grant_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: role_key role_key_code_side_key; Type: CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.role_key
+    ADD CONSTRAINT role_key_code_side_key UNIQUE (code, side);
+
+
+--
+-- Name: role_key role_key_pkey; Type: CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.role_key
+    ADD CONSTRAINT role_key_pkey PRIMARY KEY (code);
+
+
+--
+-- Name: role_permission role_permission_pkey; Type: CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.role_permission
+    ADD CONSTRAINT role_permission_pkey PRIMARY KEY (role_id, permission_id);
+
+
+--
+-- Name: role role_pkey; Type: CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.role
+    ADD CONSTRAINT role_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: session session_identifier_hash_firm_id_key; Type: CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.session
+    ADD CONSTRAINT session_identifier_hash_firm_id_key UNIQUE (identifier_hash, firm_id);
+
+
+--
+-- Name: session session_pkey; Type: CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.session
+    ADD CONSTRAINT session_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: schema_migration schema_migration_pkey; Type: CONSTRAINT; Schema: platform; Owner: rcm_owner_tables
 --
 
@@ -372,6 +872,317 @@ ALTER TABLE ONLY platform.schema_migration
 
 ALTER TABLE ONLY platform.scope_key
     ADD CONSTRAINT scope_key_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: location_setting_in_force; Type: INDEX; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE UNIQUE INDEX location_setting_in_force ON identity.location_setting USING btree (firm_id, level, practice_id, matter) NULLS NOT DISTINCT WHERE (state = 'in_force'::text);
+
+
+--
+-- Name: permission_in_force; Type: INDEX; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE UNIQUE INDEX permission_in_force ON identity.permission USING btree (name) WHERE (state = 'in_force'::text);
+
+
+--
+-- Name: practice_assignment_all; Type: INDEX; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE UNIQUE INDEX practice_assignment_all ON identity.practice_assignment USING btree (firm_id, account_id) WHERE ((state = 'in_force'::text) AND all_practices);
+
+
+--
+-- Name: practice_assignment_named; Type: INDEX; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE UNIQUE INDEX practice_assignment_named ON identity.practice_assignment USING btree (firm_id, account_id, practice_id) WHERE ((state = 'in_force'::text) AND (NOT all_practices));
+
+
+--
+-- Name: role_grant_account; Type: INDEX; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE INDEX role_grant_account ON identity.role_grant USING btree (firm_id, account_id) WHERE (state = 'in_force'::text);
+
+
+--
+-- Name: role_in_force; Type: INDEX; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE UNIQUE INDEX role_in_force ON identity.role USING btree (code) WHERE (state = 'in_force'::text);
+
+
+--
+-- Name: session_active; Type: INDEX; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE INDEX session_active ON identity.session USING btree (firm_id, account_id) WHERE (state = 'active'::text);
+
+
+--
+-- Name: account account_firm_id_fkey; Type: FK CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.account
+    ADD CONSTRAINT account_firm_id_fkey FOREIGN KEY (firm_id) REFERENCES identity.firm(id);
+
+
+--
+-- Name: location_setting location_setting_firm_id_fkey; Type: FK CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.location_setting
+    ADD CONSTRAINT location_setting_firm_id_fkey FOREIGN KEY (firm_id) REFERENCES identity.firm(id);
+
+
+--
+-- Name: location_setting location_setting_firm_id_practice_id_fkey; Type: FK CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.location_setting
+    ADD CONSTRAINT location_setting_firm_id_practice_id_fkey FOREIGN KEY (firm_id, practice_id) REFERENCES identity.practice(firm_id, id);
+
+
+--
+-- Name: permission permission_name_permission_group_fkey; Type: FK CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.permission
+    ADD CONSTRAINT permission_name_permission_group_fkey FOREIGN KEY (name, permission_group) REFERENCES identity.permission_key(name, permission_group);
+
+
+--
+-- Name: practice_assignment practice_assignment_firm_id_account_id_fkey; Type: FK CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.practice_assignment
+    ADD CONSTRAINT practice_assignment_firm_id_account_id_fkey FOREIGN KEY (firm_id, account_id) REFERENCES identity.account(firm_id, id);
+
+
+--
+-- Name: practice_assignment practice_assignment_firm_id_fkey; Type: FK CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.practice_assignment
+    ADD CONSTRAINT practice_assignment_firm_id_fkey FOREIGN KEY (firm_id) REFERENCES identity.firm(id);
+
+
+--
+-- Name: practice_assignment practice_assignment_firm_id_practice_id_fkey; Type: FK CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.practice_assignment
+    ADD CONSTRAINT practice_assignment_firm_id_practice_id_fkey FOREIGN KEY (firm_id, practice_id) REFERENCES identity.practice(firm_id, id);
+
+
+--
+-- Name: practice practice_firm_id_fkey; Type: FK CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.practice
+    ADD CONSTRAINT practice_firm_id_fkey FOREIGN KEY (firm_id) REFERENCES identity.firm(id);
+
+
+--
+-- Name: role role_code_fkey; Type: FK CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.role
+    ADD CONSTRAINT role_code_fkey FOREIGN KEY (code) REFERENCES identity.role_key(code);
+
+
+--
+-- Name: role_grant role_grant_firm_id_account_id_account_kind_fkey; Type: FK CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.role_grant
+    ADD CONSTRAINT role_grant_firm_id_account_id_account_kind_fkey FOREIGN KEY (firm_id, account_id, account_kind) REFERENCES identity.account(firm_id, id, kind);
+
+
+--
+-- Name: role_grant role_grant_firm_id_fkey; Type: FK CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.role_grant
+    ADD CONSTRAINT role_grant_firm_id_fkey FOREIGN KEY (firm_id) REFERENCES identity.firm(id);
+
+
+--
+-- Name: role_grant role_grant_role_code_role_side_fkey; Type: FK CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.role_grant
+    ADD CONSTRAINT role_grant_role_code_role_side_fkey FOREIGN KEY (role_code, role_side) REFERENCES identity.role_key(code, side);
+
+
+--
+-- Name: role_permission role_permission_permission_id_fkey; Type: FK CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.role_permission
+    ADD CONSTRAINT role_permission_permission_id_fkey FOREIGN KEY (permission_id) REFERENCES identity.permission(id);
+
+
+--
+-- Name: role_permission role_permission_role_id_fkey; Type: FK CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.role_permission
+    ADD CONSTRAINT role_permission_role_id_fkey FOREIGN KEY (role_id) REFERENCES identity.role(id);
+
+
+--
+-- Name: session session_firm_id_account_id_fkey; Type: FK CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.session
+    ADD CONSTRAINT session_firm_id_account_id_fkey FOREIGN KEY (firm_id, account_id) REFERENCES identity.account(firm_id, id);
+
+
+--
+-- Name: session session_firm_id_fkey; Type: FK CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.session
+    ADD CONSTRAINT session_firm_id_fkey FOREIGN KEY (firm_id) REFERENCES identity.firm(id);
+
+
+--
+-- Name: account; Type: ROW SECURITY; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE identity.account ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: firm; Type: ROW SECURITY; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE identity.firm ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: location_setting; Type: ROW SECURITY; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE identity.location_setting ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: practice; Type: ROW SECURITY; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE identity.practice ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: practice_assignment; Type: ROW SECURITY; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE identity.practice_assignment ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: account rcm_application_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_application_select ON identity.account FOR SELECT TO rcm_application USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND (id = ( SELECT platform.scope_account() AS scope_account))));
+
+
+--
+-- Name: firm rcm_application_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_application_select ON identity.firm FOR SELECT TO rcm_application USING ((id = ( SELECT platform.scope_firm() AS scope_firm)));
+
+
+--
+-- Name: location_setting rcm_application_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_application_select ON identity.location_setting FOR SELECT TO rcm_application USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND ( SELECT platform.scope_has('firm.location.manage'::text) AS scope_has)));
+
+
+--
+-- Name: practice rcm_application_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_application_select ON identity.practice FOR SELECT TO rcm_application USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND (( SELECT platform.scope_all() AS scope_all) OR (id = ANY (( SELECT platform.scope_practices() AS scope_practices)::uuid[])))));
+
+
+--
+-- Name: practice_assignment rcm_application_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_application_select ON identity.practice_assignment FOR SELECT TO rcm_application USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND ( SELECT platform.scope_has('practice.assign'::text) AS scope_has)));
+
+
+--
+-- Name: role_grant rcm_application_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_application_select ON identity.role_grant FOR SELECT TO rcm_application USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND ( SELECT platform.scope_has('user.role.assign'::text) AS scope_has)));
+
+
+--
+-- Name: account rcm_owner_scope_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_scope_select ON identity.account FOR SELECT TO rcm_owner_scope USING (true);
+
+
+--
+-- Name: firm rcm_owner_scope_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_scope_select ON identity.firm FOR SELECT TO rcm_owner_scope USING (true);
+
+
+--
+-- Name: location_setting rcm_owner_scope_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_scope_select ON identity.location_setting FOR SELECT TO rcm_owner_scope USING (true);
+
+
+--
+-- Name: practice_assignment rcm_owner_scope_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_scope_select ON identity.practice_assignment FOR SELECT TO rcm_owner_scope USING (true);
+
+
+--
+-- Name: role_grant rcm_owner_scope_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_scope_select ON identity.role_grant FOR SELECT TO rcm_owner_scope USING (true);
+
+
+--
+-- Name: session rcm_owner_scope_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_scope_select ON identity.session FOR SELECT TO rcm_owner_scope USING (true);
+
+
+--
+-- Name: role_grant; Type: ROW SECURITY; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE identity.role_grant ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: session; Type: ROW SECURITY; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE identity.session ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: SCHEMA identity; Type: ACL; Schema: -; Owner: rcm_owner_tables
+--
+
+GRANT USAGE ON SCHEMA identity TO rcm_application;
+GRANT USAGE ON SCHEMA identity TO rcm_owner_scope;
 
 
 --
@@ -715,6 +1526,14 @@ GRANT ALL ON FUNCTION platform.scope_all() TO rcm_emergency;
 
 
 --
+-- Name: FUNCTION scope_begin(token text, OUT session_id uuid, OUT account_id uuid, OUT firm_id uuid, OUT firm_state text, OUT restricted_administration boolean, OUT every_practice boolean, OUT practices uuid[], OUT permissions text[], OUT marks text[], OUT abroad_firm boolean, OUT abroad_practices uuid[], OUT last_authenticated_at timestamp with time zone); Type: ACL; Schema: platform; Owner: rcm_owner_scope
+--
+
+REVOKE ALL ON FUNCTION platform.scope_begin(token text, OUT session_id uuid, OUT account_id uuid, OUT firm_id uuid, OUT firm_state text, OUT restricted_administration boolean, OUT every_practice boolean, OUT practices uuid[], OUT permissions text[], OUT marks text[], OUT abroad_firm boolean, OUT abroad_practices uuid[], OUT last_authenticated_at timestamp with time zone) FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.scope_begin(token text, OUT session_id uuid, OUT account_id uuid, OUT firm_id uuid, OUT firm_state text, OUT restricted_administration boolean, OUT every_practice boolean, OUT practices uuid[], OUT permissions text[], OUT marks text[], OUT abroad_firm boolean, OUT abroad_practices uuid[], OUT last_authenticated_at timestamp with time zone) TO rcm_application;
+
+
+--
 -- Name: FUNCTION scope_firm(); Type: ACL; Schema: platform; Owner: rcm_owner_scope
 --
 
@@ -795,6 +1614,312 @@ REVOKE ALL ON FUNCTION platform.scope_write(firm uuid, account uuid, kind text, 
 --
 
 REVOKE ALL ON FUNCTION platform.uuid7_floor(instant timestamp with time zone) FROM PUBLIC;
+
+
+--
+-- Name: TABLE account; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT ON TABLE identity.account TO rcm_application;
+
+
+--
+-- Name: COLUMN account.id; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(id) ON TABLE identity.account TO rcm_owner_scope;
+
+
+--
+-- Name: COLUMN account.firm_id; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(firm_id) ON TABLE identity.account TO rcm_owner_scope;
+
+
+--
+-- Name: COLUMN account.kind; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(kind) ON TABLE identity.account TO rcm_owner_scope;
+
+
+--
+-- Name: COLUMN account.state; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(state) ON TABLE identity.account TO rcm_owner_scope;
+
+
+--
+-- Name: TABLE firm; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT ON TABLE identity.firm TO rcm_application;
+
+
+--
+-- Name: COLUMN firm.id; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(id) ON TABLE identity.firm TO rcm_owner_scope;
+
+
+--
+-- Name: COLUMN firm.state; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(state) ON TABLE identity.firm TO rcm_owner_scope;
+
+
+--
+-- Name: COLUMN firm.restricted_administration; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(restricted_administration) ON TABLE identity.firm TO rcm_owner_scope;
+
+
+--
+-- Name: TABLE location_setting; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT ON TABLE identity.location_setting TO rcm_application;
+
+
+--
+-- Name: COLUMN location_setting.firm_id; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(firm_id) ON TABLE identity.location_setting TO rcm_owner_scope;
+
+
+--
+-- Name: COLUMN location_setting.level; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(level) ON TABLE identity.location_setting TO rcm_owner_scope;
+
+
+--
+-- Name: COLUMN location_setting.practice_id; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(practice_id) ON TABLE identity.location_setting TO rcm_owner_scope;
+
+
+--
+-- Name: COLUMN location_setting.matter; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(matter) ON TABLE identity.location_setting TO rcm_owner_scope;
+
+
+--
+-- Name: COLUMN location_setting.allowed; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(allowed) ON TABLE identity.location_setting TO rcm_owner_scope;
+
+
+--
+-- Name: COLUMN location_setting.state; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(state) ON TABLE identity.location_setting TO rcm_owner_scope;
+
+
+--
+-- Name: TABLE permission; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT ON TABLE identity.permission TO rcm_application;
+GRANT SELECT ON TABLE identity.permission TO rcm_owner_scope;
+
+
+--
+-- Name: TABLE permission_key; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT ON TABLE identity.permission_key TO rcm_application;
+GRANT SELECT ON TABLE identity.permission_key TO rcm_owner_scope;
+
+
+--
+-- Name: TABLE practice; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT ON TABLE identity.practice TO rcm_application;
+
+
+--
+-- Name: TABLE practice_assignment; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT ON TABLE identity.practice_assignment TO rcm_application;
+
+
+--
+-- Name: COLUMN practice_assignment.firm_id; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(firm_id) ON TABLE identity.practice_assignment TO rcm_owner_scope;
+
+
+--
+-- Name: COLUMN practice_assignment.account_id; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(account_id) ON TABLE identity.practice_assignment TO rcm_owner_scope;
+
+
+--
+-- Name: COLUMN practice_assignment.all_practices; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(all_practices) ON TABLE identity.practice_assignment TO rcm_owner_scope;
+
+
+--
+-- Name: COLUMN practice_assignment.practice_id; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(practice_id) ON TABLE identity.practice_assignment TO rcm_owner_scope;
+
+
+--
+-- Name: COLUMN practice_assignment.state; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(state) ON TABLE identity.practice_assignment TO rcm_owner_scope;
+
+
+--
+-- Name: TABLE role; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT ON TABLE identity.role TO rcm_application;
+GRANT SELECT ON TABLE identity.role TO rcm_owner_scope;
+
+
+--
+-- Name: TABLE role_grant; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT ON TABLE identity.role_grant TO rcm_application;
+
+
+--
+-- Name: COLUMN role_grant.firm_id; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(firm_id) ON TABLE identity.role_grant TO rcm_owner_scope;
+
+
+--
+-- Name: COLUMN role_grant.account_id; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(account_id) ON TABLE identity.role_grant TO rcm_owner_scope;
+
+
+--
+-- Name: COLUMN role_grant.account_kind; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(account_kind) ON TABLE identity.role_grant TO rcm_owner_scope;
+
+
+--
+-- Name: COLUMN role_grant.role_code; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(role_code) ON TABLE identity.role_grant TO rcm_owner_scope;
+
+
+--
+-- Name: COLUMN role_grant.role_side; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(role_side) ON TABLE identity.role_grant TO rcm_owner_scope;
+
+
+--
+-- Name: COLUMN role_grant.state; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(state) ON TABLE identity.role_grant TO rcm_owner_scope;
+
+
+--
+-- Name: TABLE role_key; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT ON TABLE identity.role_key TO rcm_application;
+GRANT SELECT ON TABLE identity.role_key TO rcm_owner_scope;
+
+
+--
+-- Name: TABLE role_permission; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT ON TABLE identity.role_permission TO rcm_application;
+GRANT SELECT ON TABLE identity.role_permission TO rcm_owner_scope;
+
+
+--
+-- Name: COLUMN session.id; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(id) ON TABLE identity.session TO rcm_owner_scope;
+
+
+--
+-- Name: COLUMN session.firm_id; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(firm_id) ON TABLE identity.session TO rcm_owner_scope;
+
+
+--
+-- Name: COLUMN session.account_id; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(account_id) ON TABLE identity.session TO rcm_owner_scope;
+
+
+--
+-- Name: COLUMN session.identifier_hash; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(identifier_hash) ON TABLE identity.session TO rcm_owner_scope;
+
+
+--
+-- Name: COLUMN session.started_at; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(started_at) ON TABLE identity.session TO rcm_owner_scope;
+
+
+--
+-- Name: COLUMN session.last_activity_at; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(last_activity_at) ON TABLE identity.session TO rcm_owner_scope;
+
+
+--
+-- Name: COLUMN session.last_authenticated_at; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(last_authenticated_at) ON TABLE identity.session TO rcm_owner_scope;
+
+
+--
+-- Name: COLUMN session.state; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(state) ON TABLE identity.session TO rcm_owner_scope;
 
 
 --

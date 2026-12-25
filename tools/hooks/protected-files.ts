@@ -28,7 +28,8 @@ export function generatedRefusal(root: string, path: string): string | null {
 
 /** What to say about an edit of a migration that is on main; null when the path is not one. */
 export function migrationRefusal(root: string, path: string): string | null {
-  const isMigration = /(^|\/)migrations\//.test(path);
+  // The files that run. The list of exceptions beside them is read by the check alone.
+  const isMigration = /(^|\/)migrations\/[^/]+\.sql$/.test(path);
   if (!isMigration || blobOnMain(root, path) === null) return null;
   return `${path} is on main and may have run: restore it and write a new migration instead`;
 }

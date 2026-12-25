@@ -110,7 +110,10 @@ test("hooks: staged generated file is refused; its generator's run is not", asyn
   assert.match(unlisted.output, /tools\/structure\/generated\.json/);
 });
 
-const migrations = { 'packages/db/migrations/0001_first.sql': 'select 1;\n' };
+const migrations = {
+  'packages/db/migrations/0001_first.sql': 'select 1;\n',
+  'packages/db/migrations/exceptions.json': '[]\n',
+};
 
 test('hooks: changing a migration that is on main is refused; adding one succeeds', async (t) => {
   const repo = throwawayRepo(t, migrations);
@@ -124,7 +127,12 @@ test('hooks: changing a migration that is on main is refused; adding one succeed
   const removed = await commit(repo);
   assert.equal(removed.code, 1, removed.output);
 
+  // The list of exceptions beside the migrations is no migration: it grows with them.
   repo.mustGit('reset', '--quiet', '--hard');
+  repo.write('packages/db/migrations/exceptions.json', '[{}]\n');
+  const listed = await commit(repo);
+  assert.equal(listed.code, 0, listed.output);
+
   repo.write('packages/db/migrations/0002_second.sql', 'select 2;\n');
   const added = await commit(repo);
   assert.equal(added.code, 0, added.output);

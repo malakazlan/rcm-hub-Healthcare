@@ -481,8 +481,8 @@ test('scope: every reader answers null for a head whose signature is wrong [ADR-
     shared,
     `SELECT string_agg(p.oid::regprocedure || ' ' || (pg_get_functiondef(p.oid) LIKE '%platform.scope_checked()%'), ',' ORDER BY p.oid::regprocedure::text)
        FROM pg_proc p
-      WHERE p.pronamespace = 'platform'::regnamespace AND p.prosecdef AND p.proname <> 'scope_key_renew'
-        AND p.proname <> 'scope_open_for_test'`,
+      WHERE p.pronamespace = 'platform'::regnamespace AND p.prosecdef
+        AND p.proname !~ '^scope_(key_renew|begin|open_for_test)$'`,
   );
   assert.equal(
     definitions,
@@ -628,7 +628,8 @@ test('scope: no login role can sign, read the key, or call the writer [ADR-002]'
     server.sql(shared, `SELECT count(*) FROM pg_proc WHERE proname ~ '^(hmac|digest|crypt)'`),
     '0',
   );
-  // What a runtime role may execute of ours is the readers, and the opener of this test.
+  // What a runtime role may execute of ours: the readers, the staff opener, and the opener
+  // of this test.
   assert.equal(
     server.sql(
       shared,
@@ -640,6 +641,7 @@ test('scope: no login role can sign, read the key, or call the writer [ADR-002]'
     [
       'platform.scope_account()',
       'platform.scope_all()',
+      'platform.scope_begin(text)',
       'platform.scope_firm()',
       'platform.scope_has(text)',
       'platform.scope_kind()',

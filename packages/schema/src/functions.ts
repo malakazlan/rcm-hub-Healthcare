@@ -71,6 +71,14 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
   inner('scope_checked'),
   inner('scope_list', 'text'),
   inner('scope_write', ...opening),
+  // The staff opener: it takes the raw token of a session, and nothing that names a firm.
+  {
+    name: 'platform.scope_begin',
+    arguments: ['text'],
+    owner: scope,
+    definer: true,
+    execute: ['rcm_application'],
+  },
   {
     name: 'platform.scope_key_renew',
     arguments: [],
