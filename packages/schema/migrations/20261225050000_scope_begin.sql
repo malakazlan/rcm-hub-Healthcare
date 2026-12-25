@@ -12,7 +12,11 @@ CREATE FUNCTION platform.scope_begin(
 ) RETURNS SETOF record
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS $$
+-- The names of what is returned are names of columns too. A name without its owner is
+-- the column's; the token and the clock are therefore always written with theirs, so
+-- that a column of a later table cannot take their place.
 #variable_conflict use_column
+<<opener>>
 DECLARE
   moment constant timestamp with time zone := clock_timestamp();
 BEGIN
@@ -21,8 +25,14 @@ BEGIN
     RAISE EXCEPTION 'a scope is opened first in its transaction, and once'
       USING ERRCODE = 'active_sql_transaction';
   END IF;
+  -- The rows are read as they are now. A transaction of another level reads them as
+  -- they were at its first statement: a user who was removed since would still open.
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'a scope is opened in a transaction that reads what is committed'
+      USING ERRCODE = 'active_sql_transaction';
+  END IF;
   -- IS NOT TRUE: a null token is no token.
-  IF (token ~ '^[A-Za-z0-9_-]{43}$') IS NOT TRUE THEN
+  IF (scope_begin.token ~ '^[A-Za-z0-9_-]{43}$') IS NOT TRUE THEN
     RETURN;
   END IF;
 
@@ -61,10 +71,17 @@ BEGIN
               -- A firm user holds roles of the firm's side only: the table refuses another.
               WHERE g.firm_id = a.firm_id AND g.account_id = a.id AND g.state = 'in_force') pair
    ) held
-   WHERE s.identifier_hash = sha256(convert_to(token, 'UTF8'))
+   WHERE s.identifier_hash = sha256(convert_to(scope_begin.token, 'UTF8'))
      AND s.state = 'active'
-     AND moment < s.last_activity_at + interval '15 minutes'
-     AND moment < s.started_at + interval '12 hours'
+     AND opener.moment < s.last_activity_at + interval '15 minutes'
+     AND opener.moment < s.started_at + interval '12 hours'
+     -- A time that has not come yet would stretch both limits. The minute is for a clock
+     -- that was set back.
+     AND s.last_activity_at < opener.moment + interval '1 minute'
+     -- One token is one session. The key of the table lets two firms hold one hash; a
+     -- token that fits two rows, whatever their state, opens neither.
+     AND (SELECT count(*) FROM identity.session twin
+           WHERE twin.identifier_hash = s.identifier_hash) = 1
      AND a.kind = 'firm_user' AND a.state = 'active'
      AND f.state <> 'closed';
   IF NOT FOUND THEN

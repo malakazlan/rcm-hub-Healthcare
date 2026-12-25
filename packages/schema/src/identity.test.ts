@@ -37,6 +37,7 @@ const hashOf = (token: string): string => createHash('sha256').update(token).dig
 const notPermitted = '42501';
 const alreadyUnderWay = '25001';
 const noSuchRow = '23503';
+const alreadyThere = '23505';
 const notAllowed = '23514';
 const customerTables = [
   'firm',
@@ -75,6 +76,7 @@ SELECT r.id, p.id, cell.mark, false
                ('firm_administrator', 'practice.assign', 'firm'),
                ('firm_administrator', 'firm.location.manage', 'firm'),
                ('firm_administrator', 'claim.read', 'firm'),
+               ('firm_administrator', 'claim.work', 'assigned'),
                ('biller', 'claim.read', 'assigned'), ('biller', 'claim.work', 'assigned'),
                ('client_user', 'claim.read', 'assigned')) cell (code, name, mark)
   JOIN identity.role r ON r.code = cell.code
@@ -100,7 +102,8 @@ ${Object.entries(people)
   .map(
     ([who, { account, firm, session }]) =>
       `('${session}', '${firm}', '${account}', decode('${hashOf(tokenOf(who))}', 'hex'),
-        clock_timestamp(), clock_timestamp(), clock_timestamp(), 'active')`,
+        clock_timestamp() - interval '3 minutes', clock_timestamp() - interval '1 minute',
+        clock_timestamp() - interval '2 minutes', 'active')`,
   )
   .join(', ')};
 `;
@@ -222,7 +225,16 @@ test('opener: the principal is what the rows say at this moment [FR-P1-142]', as
         abroad_firm: true,
         abroad_practices: [a1],
       });
-      assert.ok(Date.now() - authenticated.getTime() < 60_000);
+      // Its own column: neither the start of the session nor its last input.
+      assert.equal(
+        authenticated.toISOString(),
+        server.sql(
+          name,
+          `SELECT to_char(date_trunc('milliseconds', last_authenticated_at) AT TIME ZONE 'UTC',
+                          'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+             FROM identity.session WHERE id = '${people.admin.session}'`,
+        ),
+      );
       // And the scope of the transaction is that of this person: staff, a person, no purpose.
       assert.deepEqual(await scopeOf(client), {
         firm: firmA,
@@ -267,8 +279,10 @@ test('opener: the principal is what the rows say at this moment [FR-P1-142]', as
           WHERE ${admin} AND role_code = 'biller'`,
       ),
     ),
+    // The pair that both roles gave is still given by the other.
     [
       'claim.read firm',
+      'claim.work assigned',
       'firm.location.manage firm',
       'practice.assign firm',
       'user.role.assign firm',
@@ -281,14 +295,19 @@ test('opener: the principal is what the rows say at this moment [FR-P1-142]', as
         `UPDATE identity.permission SET state = 'withdrawn' WHERE name = 'practice.assign'`,
       ),
     ),
-    ['claim.read firm', 'firm.location.manage firm', 'user.role.assign firm'],
+    [
+      'claim.read firm',
+      'claim.work assigned',
+      'firm.location.manage firm',
+      'user.role.assign firm',
+    ],
     'a permission that was withdrawn',
   );
   assert.deepEqual(
     held(
       await change(`UPDATE identity.permission SET state = 'replaced' WHERE name = 'claim.read'`),
     ),
-    ['firm.location.manage firm', 'user.role.assign firm'],
+    ['claim.work assigned', 'firm.location.manage firm', 'user.role.assign firm'],
     'a permission that was replaced and has no version in force',
   );
   // A new version of the role is in force: it is the one that counts.
@@ -316,18 +335,19 @@ test('opener: the principal is what the rows say at this moment [FR-P1-142]', as
   assert.deepEqual(
     await every(
       `INSERT INTO identity.practice_assignment (firm_id, account_id, all_practices, practice_id, state)
-       VALUES ('${firmA}', '${people.admin.account}', false, '${a2}', 'in_force')`,
+       VALUES ('${firmA}', '${people.admin.account}', false, '${a2}', 'in_force'),
+              ('${firmA}', '${people.admin.account}', false, '${a1}', 'in_force')`,
     ),
     [true, []],
-    '"all" beside a named practice is all',
+    '"all" beside named practices is all',
   );
   assert.deepEqual(
     await every(
       `UPDATE identity.practice_assignment SET state = 'ended', ended_at = now()
         WHERE ${admin} AND all_practices`,
     ),
-    [false, [a2]],
-    '"all" ended: the named practice is what is left',
+    [false, [a1, a2]],
+    '"all" ended: the named practices are what is left, in the order of their ids',
   );
   assert.deepEqual(
     await every(
@@ -341,6 +361,14 @@ test('opener: the principal is what the rows say at this moment [FR-P1-142]', as
     const principal = await change(statement);
     return [principal?.abroad_firm, principal?.abroad_practices];
   };
+  assert.deepEqual(
+    await abroad(
+      `UPDATE identity.location_setting SET allowed = true WHERE practice_id = '${a2}';
+       UPDATE identity.location_setting SET version = version + 1 WHERE practice_id = '${a1}'`,
+    ),
+    [true, [a1, a2]],
+    'a second practice allowed: in the order of their ids, not of the rows',
+  );
   assert.deepEqual(
     await abroad(
       `UPDATE identity.location_setting SET state = 'replaced' WHERE level = 'practice' AND allowed;
@@ -358,6 +386,14 @@ test('opener: the principal is what the rows say at this moment [FR-P1-142]', as
     ),
     [false, []],
     'the firm turned it off',
+  );
+  assert.deepEqual(
+    await abroad(
+      `INSERT INTO identity.location_setting (firm_id, level, practice_id, matter, allowed, state, version)
+       VALUES ('${firmA}', 'practice', '${a2}', 'viewing', true, 'in_force', 3)`,
+    ),
+    [false, [a2]],
+    'each row is reported as it stands: who reads them together is not the opener',
   );
 
   for (const state of ['setup', 'suspended_contract', 'suspended_security', 'leaving']) {
@@ -436,9 +472,9 @@ test('opener: a session past either limit opens nothing, and nothing is written 
       `SELECT state || ' ' || last_activity_at::text || ' ' || xmin::text FROM identity.session WHERE ${session}`,
     );
 
-  assert.ok(await aged('14 minutes 59 seconds', '1 hour'), '14:59 without input');
+  assert.ok(await aged('14 minutes 50 seconds', '1 hour'), '14:50 without input');
   assert.equal(await aged('15 minutes 1 second', '1 hour'), undefined, '15:01 without input');
-  assert.ok(await aged('1 second', '11 hours 59 minutes 59 seconds'), '11:59:59 after sign-in');
+  assert.ok(await aged('1 second', '11 hours 59 minutes 50 seconds'), '11:59:50 after sign-in');
   assert.equal(await aged('1 second', '12 hours 1 second'), undefined, '12:00:01 after sign-in');
   assert.equal(await aged('16 minutes', '13 hours'), undefined, 'both');
   // Refusing wrote nothing: the row is as the test left it, and ending it is another's work.
@@ -465,7 +501,38 @@ test('opener: a session past either limit opens nothing, and nothing is written 
     });
   });
 
+  // A time that has not come would stretch both limits. Half a minute is a clock that was
+  // set back, not a session of the future.
+  assert.ok(await aged('-30 seconds', '1 minute'), 'input half a minute ahead');
+  assert.equal(await aged('-2 minutes', '1 minute'), undefined, 'input two minutes ahead');
+  assert.equal(await aged('-10 years', '1 minute'), undefined, 'input ten years ahead');
+
+  // The whole hash: a stored one that differs in its first or its last bit is another.
   assert.ok(await aged('1 second', '1 minute'));
+  for (const byte of [0, 31]) {
+    const flip = `UPDATE identity.session
+      SET identifier_hash = set_byte(identifier_hash, ${String(byte)}, get_byte(identifier_hash, ${String(byte)}) # 1)
+      WHERE ${session}`;
+    server.sql(name, flip);
+    assert.equal(await opened(name, 'admin'), undefined, `byte ${String(byte)} of the hash`);
+    server.sql(name, flip);
+    assert.ok(await opened(name, 'admin'));
+  }
+
+  // One token is one session: a hash that two firms hold opens neither, whatever the
+  // state of the other row.
+  server.sql(
+    name,
+    `INSERT INTO identity.session (firm_id, account_id, identifier_hash, started_at, last_activity_at,
+                                   last_authenticated_at, state, ended_at)
+     SELECT '${firmB}', '${people.adminB.account}', identifier_hash, started_at, last_activity_at,
+            last_authenticated_at, 'ended', now()
+       FROM identity.session WHERE ${session}`,
+  );
+  assert.equal(await opened(name, 'admin'), undefined, 'a hash that another firm holds too');
+  server.sql(name, `DELETE FROM identity.session WHERE firm_id = '${firmB}' AND state = 'ended'`);
+  assert.ok(await opened(name, 'admin'));
+
   server.sql(
     name,
     `UPDATE identity.session SET state = 'ended', ended_at = now() WHERE ${session}`,
@@ -514,8 +581,51 @@ test('opener: a second opening and an opening after a write are refused [ADR-002
       await client.query('SELECT pg_current_xact_id()');
       assert.equal(await attempt(client, open('admin')), alreadyUnderWay, 'after a write');
       assert.equal(await attempt(client, open('nobody')), alreadyUnderWay);
+      assert.equal(
+        await attempt(client, { text: open('admin').text, values: ['not a token'] }),
+        alreadyUnderWay,
+        'whatever the token is',
+      );
       assert.deepEqual(await scopeOf(client), noScope);
     });
+
+    // Before anything is read: while another holds the table of sessions, the refusal
+    // comes at once. An opener that read first would wait and be told so.
+    await connected(server.url(shared), async (holder) => {
+      await holder.query('BEGIN');
+      await holder.query('LOCK TABLE identity.session IN ACCESS EXCLUSIVE MODE');
+      try {
+        await inTransaction(client, async () => {
+          await client.query('SELECT pg_current_xact_id()');
+          assert.equal(await attempt(client, open('admin')), alreadyUnderWay, 'the table held');
+        });
+        await client.query('BEGIN ISOLATION LEVEL SERIALIZABLE');
+        assert.equal(await attempt(client, open('admin')), alreadyUnderWay, 'the table held');
+        await client.query('ROLLBACK');
+      } finally {
+        await holder.query('ROLLBACK');
+      }
+    });
+    // Only where each statement reads what is committed now. A transaction of another
+    // level reads the rows as they were at its first statement, and a user who was
+    // removed since would still open.
+    for (const level of ['REPEATABLE READ', 'SERIALIZABLE']) {
+      await client.query(`BEGIN ISOLATION LEVEL ${level}`);
+      try {
+        assert.equal(await attempt(client, open('admin')), alreadyUnderWay, level);
+        await client.query('SELECT FROM identity.role_key');
+        assert.equal(await attempt(client, open('admin')), alreadyUnderWay, `${level}, late`);
+        assert.deepEqual(await scopeOf(client), noScope);
+      } finally {
+        await client.query('ROLLBACK');
+      }
+    }
+    await client.query(`SET default_transaction_isolation = 'repeatable read'`);
+    await inTransaction(client, async () => {
+      assert.equal(await attempt(client, open('admin')), alreadyUnderWay, 'the level by default');
+    });
+    await client.query('RESET default_transaction_isolation');
+
     // The next transaction on the connection opens.
     await inTransaction(client, async () => {
       assert.equal(await attempt(client, open('adminB')), 1);
@@ -721,6 +831,41 @@ test('isolation: no runtime role writes a core table [ADR-003]', async () => {
       .filter((name) => name.startsWith('identity.'))
       .sort(),
   );
+  // What the declarations say of each table beyond its rights: its class, whether a firm
+  // takes it along, what erases it, its place in the lock order, and what is secret.
+  assert.deepEqual(
+    tables
+      .filter(({ name }) => name.startsWith('identity.'))
+      .map((table) =>
+        [
+          table.name.slice('identity.'.length),
+          table.dataClass,
+          table.export === true ? 'exported' : 'kept here',
+          'with' in table.erase ? 'erased with the firm' : 'stays',
+          table.lockPlace
+            ? `${String(table.lockPlace.place)}/${String(table.lockPlace.within)}`
+            : '-',
+          Object.entries(table.text)
+            .filter(([, kind]) => kind === 'secret')
+            .map(([column]) => column)
+            .join(),
+        ].join(' '),
+      ),
+    [
+      'firm C3 exported stays 0/0 ',
+      'practice C3 exported erased with the firm 0/2 ',
+      'account C3 exported erased with the firm 0/3 ',
+      'session C3 kept here erased with the firm - identifier_hash',
+      'permission_key C2 kept here stays - ',
+      'permission C2 kept here stays - ',
+      'role_key C2 kept here stays - ',
+      'role C2 kept here stays - ',
+      'role_permission C2 kept here stays - ',
+      'role_grant C3 exported erased with the firm - ',
+      'practice_assignment C3 exported erased with the firm - ',
+      'location_setting C3 exported erased with the firm - ',
+    ],
+  );
   for (const role of ['rcm_application', 'rcm_emergency']) {
     await as(role, shared, async (client) => {
       await client.query('SET default_transaction_read_only = off');
@@ -811,6 +956,121 @@ test('isolation: a row cannot point at a row of another firm [SR-P2-012]', async
         [
           'a hash that is not 32 bytes',
           `UPDATE identity.session SET identifier_hash = decode('00', 'hex')`,
+          notAllowed,
+        ],
+        // One of each at a time.
+        [
+          'a second version of a role in force',
+          `INSERT INTO identity.role (code, name, version, release, state)
+           VALUES ('biller', 'biller', 2, 'r2', 'in_force')`,
+          alreadyThere,
+        ],
+        [
+          'a second version of a permission in force',
+          `INSERT INTO identity.permission
+             (name, allows, permission_group, data_class, grantable, widest_scope, agent, release, state)
+           VALUES ('claim.read', 'invented', 'read', 'C3', 'yes', 'firm', false, 'r2', 'in_force')`,
+          alreadyThere,
+        ],
+        [
+          'a second mark for one permission of one role',
+          `INSERT INTO identity.role_permission (role_id, permission_id, scope_mark, second_person)
+           SELECT role_id, permission_id, 'own', false FROM identity.role_permission LIMIT 1`,
+          alreadyThere,
+        ],
+        [
+          'a practice assigned twice',
+          `INSERT INTO identity.practice_assignment (firm_id, account_id, all_practices, practice_id, state)
+           VALUES ('${firmA}', '${people.biller.account}', false, '${a1}', 'in_force')`,
+          alreadyThere,
+        ],
+        [
+          '"all" given twice',
+          `INSERT INTO identity.practice_assignment (firm_id, account_id, all_practices, practice_id, state)
+           VALUES ('${firmA}', '${admin.account}', true, NULL, 'in_force')`,
+          alreadyThere,
+        ],
+        [
+          'a second setting of the firm for one matter, where the practice is null',
+          `INSERT INTO identity.location_setting (firm_id, level, practice_id, matter, allowed, state, version)
+           VALUES ('${firmA}', 'firm', NULL, 'viewing', false, 'in_force', 2)`,
+          alreadyThere,
+        ],
+        [
+          'a hash twice in one firm',
+          `INSERT INTO identity.session (firm_id, account_id, identifier_hash, started_at, last_activity_at, last_authenticated_at, state)
+           SELECT firm_id, account_id, identifier_hash, now(), now(), now(), 'active'
+             FROM identity.session WHERE id = '${admin.session}'`,
+          alreadyThere,
+        ],
+        // The opener does not test the side of a grant: the table does.
+        [
+          'a role of the client side stated as one of the firm side',
+          `INSERT INTO identity.role_grant (firm_id, account_id, account_kind, role_code, role_side, state)
+           VALUES ('${firmA}', '${admin.account}', 'firm_user', 'client_user', 'firm', 'in_force')`,
+          noSuchRow,
+        ],
+        [
+          'practices assigned to a client user',
+          `INSERT INTO identity.practice_assignment (firm_id, account_id, all_practices, practice_id, state)
+           VALUES ('${firmA}', '${people.client.account}', false, '${a1}', 'in_force')`,
+          noSuchRow,
+        ],
+        [
+          'an assignment that states the kind of a client user',
+          `INSERT INTO identity.practice_assignment (firm_id, account_id, account_kind, all_practices, practice_id, state)
+           VALUES ('${firmA}', '${people.client.account}', 'client_user', false, '${a1}', 'in_force')`,
+          notAllowed,
+        ],
+        [
+          'a level that is none',
+          `INSERT INTO identity.location_setting (firm_id, level, practice_id, matter, allowed, state, version)
+           VALUES ('${firmA}', 'region', NULL, 'viewing', true, 'replaced', 9)`,
+          notAllowed,
+        ],
+        [
+          'a matter that is none',
+          `INSERT INTO identity.location_setting (firm_id, level, practice_id, matter, allowed, state, version)
+           VALUES ('${firmA}', 'practice', '${a1}', 'printing', true, 'replaced', 9)`,
+          notAllowed,
+        ],
+        [
+          'release and save for the firm as a whole',
+          `INSERT INTO identity.location_setting (firm_id, level, practice_id, matter, allowed, state, version)
+           VALUES ('${firmA}', 'firm', NULL, 'release_and_save', true, 'replaced', 9)`,
+          notAllowed,
+        ],
+        [
+          'a session ended without its time',
+          `UPDATE identity.session SET state = 'ended' WHERE id = '${admin.session}'`,
+          notAllowed,
+        ],
+        [
+          'a grant ended without its time',
+          `UPDATE identity.role_grant SET state = 'ended' WHERE account_id = '${admin.account}'`,
+          notAllowed,
+        ],
+        [
+          'an assignment ended without its time',
+          `UPDATE identity.practice_assignment SET state = 'ended' WHERE account_id = '${admin.account}'`,
+          notAllowed,
+        ],
+        [
+          'a session without an end of its limits',
+          `UPDATE identity.session SET started_at = 'infinity', last_activity_at = 'infinity'
+            WHERE id = '${admin.session}'`,
+          notAllowed,
+        ],
+        [
+          'a session whose last input is before its start',
+          `UPDATE identity.session SET last_activity_at = started_at - interval '1 second'
+            WHERE id = '${admin.session}'`,
+          notAllowed,
+        ],
+        // The writer of the scope takes a code that begins with a letter: so does the list.
+        [
+          'a permission whose name begins with another sign than a letter',
+          `INSERT INTO identity.permission_key (name, permission_group) VALUES ('_claim.read', 'read')`,
           notAllowed,
         ],
       ];

@@ -184,7 +184,22 @@ export function declarationProblems(tables: Table[], logins: Login[] = declaredL
         ...(ownerReads.findIndex(({ owner }) => owner === one.owner) === index
           ? []
           : [said(`${one.owner} reads as an owner twice`)]),
+        // Its policy would let the owner of the table past the table's own row security.
+        ...(one.owner === (table.owner ?? owners[0]?.name)
+          ? [said(`${one.owner} owns the table and needs no reading of its own`)]
+          : []),
+        ...(Array.isArray(one.columns) && new Set(one.columns).size !== one.columns.length
+          ? [said(`${one.owner} reads a column twice`)]
+          : []),
       ]),
+      // A table that was given an owner of its own is kept from every other owner.
+      ...(table.owner !== undefined && ownerReads.length > 0
+        ? [said(`a table with an owner of its own is read by no other owner`)]
+        : []),
+      // The firm is tested by every such policy already; as the column it would test nothing.
+      ...((shape.by === 'practice' || shape.by === 'account') && shape.column === 'firm_id'
+        ? [said(`the column of its ${shape.by} cannot be firm_id`)]
+        : []),
       ...(shape.by === 'none' && rights.length > 0
         ? [said('a table no role reads gives no role a right')]
         : []),

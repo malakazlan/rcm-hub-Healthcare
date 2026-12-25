@@ -368,6 +368,68 @@ test('policies: the firm’s own row, a named column and an owner’s reading gi
   assert.deepEqual(problems({ shape: { by: 'practice', column: 'the id' } }), [
     'sample.one: "the id" is not a plain name',
   ]);
+  assert.deepEqual(problems({ shape: { by: 'practice', column: 'firm_id' } }), [
+    'sample.one: the column of its practice cannot be firm_id',
+  ]);
+  assert.deepEqual(problems({ shape: { by: 'account', column: 'firm_id' } }), [
+    'sample.one: the column of its account cannot be firm_id',
+  ]);
+  assert.deepEqual(
+    problems({ ownerReads: [{ owner: 'rcm_owner_scope', columns: ['id', 'state', 'id'] }] }),
+    ['sample.one: rcm_owner_scope reads a column twice'],
+  );
+  // The owner of a table is under the table's row security like anybody; a reading of
+  // its own would lift that. And the table of the key has its own owner to keep every
+  // other owner from it.
+  assert.deepEqual(problems({ ownerReads: [{ owner: 'rcm_owner_tables', columns: 'all' }] }), [
+    'sample.one: rcm_owner_tables owns the table and needs no reading of its own',
+  ]);
+  assert.deepEqual(
+    problems({
+      owner: 'rcm_owner_scope',
+      ownerReads: [{ owner: 'rcm_owner_tables', columns: 'all' }],
+    }),
+    ['sample.one: a table with an owner of its own is read by no other owner'],
+  );
+  assert.deepEqual(
+    problems({
+      owner: 'rcm_owner_scope',
+      ownerReads: [{ owner: 'rcm_owner_scope', columns: ['id'] }],
+    }),
+    [
+      'sample.one: rcm_owner_scope owns the table and needs no reading of its own',
+      'sample.one: a table with an owner of its own is read by no other owner',
+    ],
+  );
+});
+
+test('catalogue: a change to what an owner reads is reported [ADR-002]', async () => {
+  const name = database();
+  asOwner(
+    name,
+    `GRANT SELECT (ended_at) ON identity.session TO rcm_owner_scope;
+     GRANT SELECT ON identity.account TO rcm_owner_scope;
+     REVOKE SELECT (state) ON identity.practice_assignment FROM rcm_owner_scope;
+     GRANT UPDATE (state) ON identity.role_grant TO rcm_owner_scope;
+     ALTER POLICY rcm_owner_scope_select ON identity.role_grant TO PUBLIC;
+     ALTER POLICY rcm_owner_scope_select ON identity.location_setting TO rcm_owner_scope, rcm_application;
+     DROP POLICY rcm_owner_scope_select ON identity.firm;
+     CREATE POLICY rcm_owner_scope_select ON identity.firm FOR ALL TO rcm_owner_scope USING (true);
+     DROP POLICY rcm_owner_scope_select ON identity.practice_assignment;`,
+  );
+  assert.deepEqual(
+    await differences(name),
+    sorted([
+      'identity.account: rcm_owner_scope SELECT is held and not declared',
+      'identity.firm: the policy rcm_owner_scope_select differs from the generated one',
+      'identity.location_setting: the policy rcm_owner_scope_select differs from the generated one',
+      'identity.practice_assignment: rcm_owner_scope SELECT(state) is declared and not held',
+      'identity.practice_assignment: the policy rcm_owner_scope_select is missing',
+      'identity.role_grant: rcm_owner_scope UPDATE(state) is held and not declared',
+      'identity.role_grant: the policy rcm_owner_scope_select differs from the generated one',
+      'identity.session: rcm_owner_scope SELECT(ended_at) is held and not declared',
+    ]),
+  );
 });
 
 test('kinds: a drafted migration holds the generated statements and passes the rules of a migration', () => {
@@ -912,7 +974,9 @@ test('kinds: a text column that is classified nowhere fails; so does a column th
      ALTER TABLE sample.claim_state ALTER COLUMN firm_id DROP NOT NULL;
      ALTER TABLE platform.schema_migration ADD COLUMN firm_id uuid;
      CREATE TABLE sample.thin (${sampleColumns});
-     ALTER TABLE sample.thin ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;`,
+     ALTER TABLE sample.thin ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+     CREATE TABLE sample.lone (state text NOT NULL);
+     ALTER TABLE sample.lone ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;`,
   );
   const state: Table = {
     ...sample('claim_state'),
@@ -927,7 +991,15 @@ test('kinds: a text column that is classified nowhere fails; so does a column th
     name: 'sample.thin',
     shape: { by: 'account', column: 'holder_id' },
   };
-  const declared = [...all, thin].map(
+  // The firm's own table is read by its id.
+  const lone: Table = {
+    ...sample('claim_state'),
+    name: 'sample.lone',
+    shape: { by: 'tenant' },
+    rights: {},
+    text: { state: 'code' },
+  };
+  const declared = [...all, thin, lone].map(
     (table) => [state, preference].find((changed) => changed.name === table.name) ?? table,
   );
   assert.deepEqual(
@@ -944,6 +1016,7 @@ test('kinds: a text column that is classified nowhere fails; so does a column th
       'sample.firm_setting: the column label is not classified in tables.ts',
       'sample.firm_setting: the column tags is not classified in tables.ts',
       'sample.firm_setting: the column words is not classified in tables.ts',
+      'sample.lone: its shape needs the column id, which is not there',
       'sample.preference: rcm_application UPDATE(pet_name) is declared and not held',
       'sample.preference: tables.ts names the column pet_name, which is not there',
       'sample.thin: its shape needs the column holder_id, which is not there',

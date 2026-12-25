@@ -260,7 +260,7 @@ export const tables: Table[] = [
         columns: ['firm_id', 'account_id', 'all_practices', 'practice_id', 'state'],
       },
     ],
-    text: { state: 'code' },
+    text: { account_kind: 'code', state: 'code' },
   },
   {
     ...ofAFirm,

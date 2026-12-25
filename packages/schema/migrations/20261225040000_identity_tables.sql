@@ -61,7 +61,9 @@ CREATE TABLE identity.session (
   -- the key as in every key of a firm's table; 32 bytes of chance do not meet twice.
   UNIQUE (identifier_hash, firm_id),
   FOREIGN KEY (firm_id, account_id) REFERENCES identity.account (firm_id, id),
-  CHECK ((state = 'ended') = (ended_at IS NOT NULL))
+  CHECK ((state = 'ended') = (ended_at IS NOT NULL)),
+  CHECK (pg_catalog.isfinite(started_at) AND pg_catalog.isfinite(last_activity_at)
+         AND last_activity_at >= started_at)
 );
 CREATE INDEX session_active ON identity.session (firm_id, account_id) WHERE state = 'active';
 ALTER TABLE identity.session ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
@@ -70,7 +72,7 @@ GRANT SELECT (id, firm_id, account_id, identifier_hash, started_at, last_activit
 
 -- The shipped lists of permissions and roles, which every firm reads.
 CREATE TABLE identity.permission_key (
-  name text PRIMARY KEY CHECK (name ~ '^[a-z_]+(\.[a-z_]+)+$' AND pg_catalog.length(name) <= 80),
+  name text PRIMARY KEY CHECK (name ~ '^[a-z][a-z_]*(\.[a-z_]+)+$' AND pg_catalog.length(name) <= 80),
   permission_group text NOT NULL CHECK (permission_group IN ('own', 'read', 'work', 'quality', 'approval', 'take_out', 'settings', 'administration', 'compliance', 'client', 'operator')),
   UNIQUE (name, permission_group)
 );
@@ -155,13 +157,15 @@ CREATE TABLE identity.practice_assignment (
   id uuid PRIMARY KEY DEFAULT pg_catalog.uuidv7(),
   firm_id uuid NOT NULL REFERENCES identity.firm (id),
   account_id uuid NOT NULL,
+  -- Practices are assigned to a user of the firm; a client user has one practice by its account.
+  account_kind text NOT NULL DEFAULT 'firm_user' CHECK (account_kind = 'firm_user'),
   all_practices boolean NOT NULL,
   practice_id uuid,
   state text NOT NULL CHECK (state IN ('in_force', 'ended')),
   given_at timestamp with time zone NOT NULL DEFAULT pg_catalog.now(),
   ended_at timestamp with time zone,
   version integer NOT NULL DEFAULT 1 CHECK (version > 0),
-  FOREIGN KEY (firm_id, account_id) REFERENCES identity.account (firm_id, id),
+  FOREIGN KEY (firm_id, account_id, account_kind) REFERENCES identity.account (firm_id, id, kind),
   FOREIGN KEY (firm_id, practice_id) REFERENCES identity.practice (firm_id, id),
   CHECK (all_practices = (practice_id IS NULL)),
   CHECK ((state = 'ended') = (ended_at IS NOT NULL))
