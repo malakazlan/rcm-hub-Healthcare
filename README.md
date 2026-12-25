@@ -4,7 +4,7 @@ RCM Hub is a billing operations platform for medical billing companies that serv
 
 ## Status
 
-Early development. The repository holds its tooling only: the `check` command, the git hooks and the pipeline. There is no product code yet.
+Early development. The repository holds its tooling (the `check` command, the git hooks, the lint rules and the pipeline) and the first library, the logger. There is no program to run yet.
 
 ## Stack
 
@@ -35,7 +35,7 @@ pnpm check --all
 | `pnpm check --all` | Checks everything, as the pipeline does                                       |
 | `pnpm check --fix` | Writes the format and lint fixes, then checks                                 |
 
-The steps are format, lint, types, tests, structure and secrets. Each failure ends with a line that says how to fix it.
+The steps are format, lint, types, tests, structure and secrets. The secrets step also reads every commit of the branch. Each failure ends with a line that says how to fix it.
 
 ## Repository layout
 
@@ -46,7 +46,8 @@ The steps are format, lint, types, tests, structure and secrets. Each failure en
 | `workers/`        | Processes that do background work                                 |
 | `tools/check`     | The `check` command                                               |
 | `tools/hooks`     | The git hooks and the edit guards                                 |
-| `tools/structure` | Tests of the repository itself: dependencies, versions, pipeline  |
+| `tools/lint`      | Our lint rules: what each kind of package may import, log calls   |
+| `tools/structure` | Tests of the repository itself: dependencies, licences, pipeline  |
 | `versions.json`   | The Node.js and pnpm lines in use, and the day their support ends |
 
 ## How changes are made
