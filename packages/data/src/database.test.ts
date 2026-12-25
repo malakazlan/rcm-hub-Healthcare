@@ -1205,6 +1205,23 @@ test('inScope: what an attempt reported is what was kept, whenever the work move
     ].map(notes),
     [1, 0, 1],
   );
+
+  // A call of several statements that is on the way when the work ends sends no more:
+  // the next one would come after the end of the transaction.
+  let locking: Promise<unknown> = Promise.resolve();
+  const cut = await refused(
+    db.inScope(tokenOf('adminA'), (tx) => {
+      locking = refused(
+        tx.takeLocks([
+          { table: 'sample.note', ids: [note1] },
+          { table: 'sample.item', ids: [item1] },
+        ]),
+      );
+      return Promise.resolve();
+    }),
+  );
+  assert.match(String(cut), early);
+  assert.match(String(await locking), /the transaction of this handle is over/);
   assert.deepEqual(await warned(), []);
 });
 
