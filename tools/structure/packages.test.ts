@@ -54,6 +54,7 @@ test('structure: the boundary rules are switched on for product code', async () 
   };
   const both = ['rcm/import-boundaries', 'rcm/log-calls'];
   assert.deepEqual(await rulesBroken('apps/sample/src/a.ts'), both);
+  assert.deepEqual(await rulesBroken('apps/sample/src/a.tsx'), both);
   assert.deepEqual(await rulesBroken('packages/sample/src/a.ts'), both);
   assert.deepEqual(await rulesBroken('packages/logger/src/a.ts'), ['rcm/import-boundaries']);
   assert.deepEqual(await rulesBroken('tools/sample/a.ts'), ['rcm/import-boundaries']);
