@@ -9,7 +9,7 @@ import { createLogger, type Fields, type Logger } from './index.ts';
 type Line = Record<string, unknown> & { error?: Record<string, unknown>; dropped?: number };
 
 /** A logger whose lines are kept, and what it wrote. */
-function captured(service = 'server', build = 'b1'): { log: Logger; text: () => string } {
+function captured(service = 'server', build = 'dev'): { log: Logger; text: () => string } {
   let text = '';
   const log = createLogger({ service, build }, (line) => (text += line));
   return { log, text: () => text };
@@ -29,8 +29,18 @@ const seeds = {
   born: ['02', '29', '1980'].join('/'),
   member: ['XQ', '000', '111'].join(' '),
   sentence: ['The patient', 'called about', 'the bill.'].join(' '),
+  // The same kinds without a space or a slash: one word each, as an identifier would be.
+  familyName: ['Exam', 'ple'].join(''),
+  bornAsDate: ['1980', '02', '29'].join('-'),
+  memberAsWord: ['XQ', '000', '111'].join(''),
 };
 const untyped = (value: unknown): Fields => value as Fields;
+/** Identifiers as we make them. */
+const ids = {
+  firm: '018f4e2a-0000-7000-8000-000000000001',
+  request: '018f4e2a-0000-7000-8000-000000000002',
+  actor: '018f4e2a-0000-7000-8000-000000000003',
+};
 
 test('logger: a seeded value in any position never reaches the output [ADR-044]', () => {
   for (const [kind, seed] of Object.entries(seeds)) {
@@ -58,10 +68,12 @@ test('logger: a seeded value in any position never reaches the output [ADR-044]'
     log.error('error.unhandled', Object.assign(new Error(seed), { code: seed, detail: seed }));
     log.error('error.unhandled', Object.assign(new Error('x'), { name: seed, stack: seed }));
     log.error('error.unhandled', new AggregateError([error], seed));
+    // A class is named in code, and one word cannot be told from a class name: so a name
+    // that could not be one is dropped, and the others are the class's own.
     log.error(
       'error.unhandled',
       new (class extends Error {
-        static override name = seed;
+        static override name = /^\w+$/.test(seed) ? 'Named' : seed;
       })(),
     );
     log.error('error.unhandled', seed);
@@ -155,8 +167,26 @@ test('logger: a field that is not on the list is a type error and is dropped at 
     lineOf((log) => {
       log.info('service.start', { actor });
     }).actor;
-  assert.equal(actorOf('a'.repeat(64)), 'a'.repeat(64));
-  for (const wrong of ['', 'a'.repeat(65), 'a\n']) assert.equal(actorOf(wrong), '[dropped]');
+  assert.equal(actorOf(ids.actor), ids.actor);
+  for (const wrong of ['', ids.actor.toUpperCase(), `${ids.actor}\n`, ids.actor.slice(1), 'u1']) {
+    assert.equal(actorOf(wrong), '[dropped]');
+  }
+  const opOf = (op: string): unknown =>
+    lineOf((log) => {
+      log.info('service.start', { op });
+    }).op;
+  assert.equal(opOf('claim.list'), 'claim.list');
+  for (const wrong of ['claim', 'Claim.list', 'claim.', 'claim list', '1.2']) {
+    assert.equal(opOf(wrong), '[dropped]');
+  }
+  const startOf = (service: string, build: string): unknown[] => {
+    const { log, text } = captured(service, build);
+    log.info('service.start');
+    const line = JSON.parse(text()) as Line;
+    return [line.service, line.build];
+  };
+  assert.deepEqual(startOf('job-runner', '0a1b2c3'), ['job-runner', '0a1b2c3']);
+  assert.deepEqual(startOf('Job Runner', 'v1'), ['[dropped]', '[dropped]']);
 });
 
 test('logger: a line is JSON with its keys in a fixed order and the time in UTC', () => {
@@ -167,9 +197,9 @@ test('logger: a line is JSON with its keys in a fixed order and the time in UTC'
       bytes: 3,
       ms: 4.5,
       count: 5,
-      actor: 'u:1',
-      request: 'r-1',
-      firm: 'f_1',
+      actor: ids.actor,
+      request: ids.request,
+      firm: ids.firm,
       op: 'a.b',
     });
   });
@@ -178,15 +208,16 @@ test('logger: a line is JSON with its keys in a fixed order and the time in UTC'
   assert.equal(Object.keys(line)[0], 'time');
   assert.equal(
     JSON.stringify(rest),
-    '{"level":"warn","service":"server","build":"b1","code":"service.stop","op":"a.b","firm":"f_1",' +
-      '"request":"r-1","actor":"u:1","count":5,"ms":4.5,"bytes":3,"length":2,"status":1}',
+    '{"level":"warn","service":"server","build":"dev","code":"service.stop","op":"a.b",' +
+      `"firm":"${ids.firm}","request":"${ids.request}","actor":"${ids.actor}",` +
+      '"count":5,"ms":4.5,"bytes":3,"length":2,"status":1}',
   );
 });
 
 test('logger: writes to standard output unless given another sink', () => {
   const program =
     `import { createLogger } from ${JSON.stringify(new URL('index.ts', import.meta.url).href)};\n` +
-    `createLogger({ service: 'server', build: 'b1' }).info('service.start');\n`;
+    `createLogger({ service: 'server', build: 'dev' }).info('service.start');\n`;
   const { stdout, stderr } = spawnSync(
     process.execPath,
     ['--input-type=module', '--eval', program],
@@ -228,7 +259,7 @@ test('logger: never throws into its caller, and still writes the line', () => {
   }
   assert.equal(text().trimEnd().split('\n').length, 9);
 
-  const broken = createLogger({ service: 'server', build: 'b1' }, () => {
+  const broken = createLogger({ service: 'server', build: 'dev' }, () => {
     throw new Error('sink');
   });
   assert.doesNotThrow(() => {

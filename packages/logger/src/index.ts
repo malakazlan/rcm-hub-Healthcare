@@ -25,16 +25,31 @@ export interface Logger {
 
 type Level = keyof Logger;
 
-const isIdentifier = (value: unknown): value is string =>
-  typeof value === 'string' && /^[A-Za-z0-9_.:-]{1,64}$/.test(value);
+/**
+ * Each text value has the one form that our own code gives it. A looser form, such as "any
+ * word", would also fit a date of birth, a family name or a member number.
+ */
+const hasForm =
+  (form: RegExp) =>
+  (value: unknown): value is string =>
+    typeof value === 'string' && form.test(value);
+/** An identifier that we made: a UUID. */
+const isId = hasForm(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+/** A name from our own lists, such as an operation or an error code: `claim.not_found`. */
+const isDottedName = hasForm(/^[a-z][a-z0-9_]{0,31}(?:\.[a-z][a-z0-9_]{0,31}){1,3}$/);
+const isService = hasForm(/^[a-z][a-z0-9-]{1,31}$/);
+/** `dev`, or the commit the program was built from. */
+const isBuild = hasForm(/^(?:dev|[0-9a-f]{7,40})$/);
+/** A class is named in code. The name of a primitive that was thrown is its type. */
+const isClassName = hasForm(/^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/);
 const isCode = (value: unknown): boolean => codes.some((code) => code === value);
 
 /** The fields in the order in which they are written, and what each accepts. */
 const accepts: Record<keyof Fields, (value: unknown) => boolean> = {
-  op: isIdentifier,
-  firm: isIdentifier,
-  request: isIdentifier,
-  actor: isIdentifier,
+  op: isDottedName,
+  firm: isId,
+  request: isId,
+  actor: isId,
   count: Number.isFinite,
   ms: Number.isFinite,
   bytes: Number.isFinite,
@@ -61,8 +76,8 @@ export function createLogger(
     const line: Record<string, unknown> = {
       time: new Date().toISOString(),
       level,
-      service: checked(service, isIdentifier),
-      build: checked(build, isIdentifier),
+      service: checked(service, isService),
+      build: checked(build, isBuild),
       code: checked(code, isCode),
     };
     const given = Object(fields) as Record<string, unknown>;
@@ -78,10 +93,11 @@ export function createLogger(
 
     if (thrown) {
       const failure = describeFailure(thrown.error);
-      const name = String(checked(failure.class, isIdentifier));
+      const name = String(checked(failure.class, isClassName));
       line.error = {
         class: name,
-        ...(isIdentifier(failure.code) ? { code: failure.code } : {}),
+        // Only a code of our own lists is written; another's is known by class and frames.
+        ...(isDottedName(failure.code) ? { code: failure.code } : {}),
         frames: failure.frames,
         fingerprint: fingerprintOf(name, failure.frames),
       };
