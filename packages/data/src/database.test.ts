@@ -18,6 +18,18 @@ let strict: string;
 let pooler: Pooler;
 /** Every database this file opened, to close them at the end. */
 const opened: Database[] = [];
+/**
+ * What the runtime warned of while this file ran: a statement sent while another was on
+ * the way, or listeners left on a connection, would each show here.
+ */
+const warnings: string[] = [];
+process.on('warning', (warning) => void warnings.push(`${warning.name}: ${warning.message}`));
+const warned = async (): Promise<string[]> => {
+  // A warning is told on a later turn of the loop.
+  await new Promise((resolve) => setImmediate(resolve));
+  return warnings;
+};
+
 let isStopped = false;
 /** The last test takes the server away itself. */
 const stopServer = (): void => {
@@ -1018,8 +1030,10 @@ test('inScope: a handle carries one call at a time, and an attempt has its own [
     }),
   );
   assert.match(String(hastier), early);
-  // The call itself came to its end, and was undone with the rest.
+  // The call itself came to its end, and was undone with the rest; the rollback waited
+  // for it.
   await onTheWay;
+  assert.deepEqual(await warned(), []);
 
   // An attempt whose work returns while an attempt inside it is open fails, with all of
   // both, and the transaction goes on.
@@ -1136,13 +1150,8 @@ test('inScope: a lost connection fails its own work, and the next call is served
   assert.equal(logins(), before);
 
   // Many transactions on one connection leave nothing behind on it.
-  const warnings: string[] = [];
-  const onWarning = (warning: Error): void => void warnings.push(warning.name);
-  process.on('warning', onWarning);
   for (let turn = 0; turn < 12; turn += 1) await inside('adminA', firmOf, one);
-  await new Promise((resolve) => setImmediate(resolve));
-  process.off('warning', onWarning);
-  assert.deepEqual(warnings, []);
+  assert.deepEqual(await warned(), []);
 });
 
 test('inScope: a server that does not answer is "busy", one that is not there is "gone" [NFR-RES-08]', async () => {
