@@ -449,7 +449,7 @@ test('inScope: a statement that failed and was swallowed is never reported as ke
     db.inScope(tokenOf('adminA'), async (tx) => {
       await add(tx, 'before a failure');
       await tx.query('SELECT 1 / 0').catch(() => undefined);
-      // The server would refuse every further statement: the handle does, and says so.
+      // The server refuses every further statement.
       later = await refused(tx.query('SELECT 1'));
       return 'all is well';
     }),

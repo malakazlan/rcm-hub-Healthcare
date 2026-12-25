@@ -268,21 +268,14 @@ export function openDatabase({
     send: (text: string, values?: readonly unknown[]) => Promise<{ rows: unknown[] }>,
   ): { tx: Transaction; close: () => void } {
     let isClosed = false;
-    // A statement failed outside an attempt: the server refuses every further one, and
-    // so does the handle, so that an error the work swallowed cannot go on.
-    let hasFailed = false;
     let depth = 0;
     let record: LockRecord | undefined = checkLockOrder ? lockRecord() : undefined;
 
+    // After a statement that failed outside an attempt the server refuses every further
+    // one, and answers the commit with a rollback: an error the work swallowed cannot go on.
     const run = async (text: string, values?: readonly unknown[]): Promise<unknown[]> => {
       if (isClosed) throw new Error('the transaction of this handle is over');
-      if (hasFailed) throw new DatabaseError('defect', '25P02');
-      try {
-        return (await send(text, values)).rows;
-      } catch (error) {
-        hasFailed = true;
-        throw error;
-      }
+      return (await send(text, values)).rows;
     };
 
     const tx: Transaction = {
@@ -307,12 +300,11 @@ export function openDatabase({
         depth += 1;
         try {
           const value = await work();
-          // Refused when a statement of the work failed and the work went on: a failure
-          // that was swallowed is a failure of the attempt all the same.
+          // The server refuses this when a statement of the work failed and the work went
+          // on: a failure that was swallowed is a failure of the attempt all the same.
           await run(`RELEASE SAVEPOINT ${name}`);
           return value;
         } catch (error) {
-          hasFailed = false;
           await run(`ROLLBACK TO SAVEPOINT ${name}`);
           await run(`RELEASE SAVEPOINT ${name}`);
           record = before;
