@@ -25,6 +25,12 @@ export interface Login {
   readOnly: boolean;
   /** Only the migration login is a member of anything: of every owner, to act as it. */
   actsAsOwners: boolean;
+  /**
+   * A role that works under a scope reaches the database through the pooler: its pool is
+   * as large as `connections`, and a caller waits this long for one, in milliseconds, before
+   * it is told "busy". `null` logs in to PostgreSQL directly and is refused by the pooler.
+   */
+  pool: { wait: number } | null;
 }
 
 const seconds = (count: number): number => count * 1000;
@@ -53,6 +59,7 @@ export const logins: Login[] = [
     },
     readOnly: false,
     actsAsOwners: true,
+    pool: null,
   },
   {
     name: 'rcm_application',
@@ -60,6 +67,14 @@ export const logins: Login[] = [
     limits: screen,
     readOnly: false,
     actsAsOwners: false,
+    pool: { wait: seconds(2) },
   },
-  { name: 'rcm_emergency', connections: 2, limits: screen, readOnly: true, actsAsOwners: false },
+  {
+    name: 'rcm_emergency',
+    connections: 2,
+    limits: screen,
+    readOnly: true,
+    actsAsOwners: false,
+    pool: { wait: seconds(2) },
+  },
 ];
