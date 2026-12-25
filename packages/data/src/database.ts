@@ -261,8 +261,9 @@ export function openDatabase({
         }
       } finally {
         client.removeListener('error', onError);
-        // A connection in an unknown state serves nobody: it is ended, not given back.
-        client.release(state.isOver && state.lost === null ? undefined : true);
+        // A connection whose transaction was not ended for certain serves nobody: it is
+        // ended, not given back. One that was lost is never ended for certain.
+        client.release(state.isOver ? undefined : true);
       }
     },
   };
