@@ -19,8 +19,8 @@ let pooler: Pooler;
 /** Every database this file opened, to close them at the end. */
 const opened: Database[] = [];
 /**
- * What the runtime warned of while this file ran: a statement sent while another was on
- * the way, or listeners left on a connection, would each show here.
+ * What the runtime warned of while this file ran: listeners left on a connection, or
+ * statements queued on one, would each show here.
  */
 const warnings: string[] = [];
 process.on('warning', (warning) => void warnings.push(`${warning.name}: ${warning.message}`));
@@ -1030,8 +1030,7 @@ test('inScope: a handle carries one call at a time, and an attempt has its own [
     }),
   );
   assert.match(String(hastier), early);
-  // The call itself came to its end, and was undone with the rest; the rollback waited
-  // for it.
+  // The call itself came to its end, and was undone with the rest.
   await onTheWay;
   assert.deepEqual(await warned(), []);
 
