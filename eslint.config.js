@@ -7,7 +7,7 @@ export default defineConfig(
   js.configs.recommended,
   { plugins: { rcm }, rules: { 'rcm/import-boundaries': 'error', 'rcm/log-calls': 'error' } },
   {
-    files: ['**/*.ts'],
+    files: ['**/*.{ts,tsx}'],
     extends: [tseslint.configs.strictTypeChecked, tseslint.configs.stylisticTypeChecked],
     languageOptions: {
       parserOptions: { projectService: true, tsconfigRootDir: import.meta.dirname },

@@ -4,11 +4,11 @@ RCM Hub is a billing operations platform for medical billing companies that serv
 
 ## Status
 
-Early development. The repository holds its tooling (the `check` command, the git hooks, the lint rules and the pipeline), the logger, and the database roles and migrations. There is no program to run yet.
+Early development. The repository holds its tooling (the `check` command, the git hooks, the lint rules and the pipeline), the logger, a generator of invented people, the database roles and migrations, the interface server with its health route, and a web application with a start page. There is no product screen yet.
 
 ## Stack
 
-Planned: TypeScript on Node.js, Fastify, Zod, React with Vite, and PostgreSQL. In place today: TypeScript, ESLint, Prettier and Node's own test runner. Node runs the TypeScript sources directly, so there is no compile step.
+TypeScript on Node.js, Fastify, and React with Vite; ESLint, Prettier and Node's own test runner for the checks. Planned: Zod and PostgreSQL. Node runs the TypeScript sources of the server and the tools directly, so they have no compile step.
 
 ## Requirements
 
@@ -24,14 +24,24 @@ git clone https://github.com/malakazlan/rcm-hub-Healthcare.git
 cd rcm-hub-Healthcare
 pnpm install
 pnpm check --all
+pnpm dev
 ```
 
-`pnpm install` also switches on the git hooks. No settings are needed yet; when they are, copy `.env.example` to `.env`.
+`pnpm install` also switches on the git hooks. `pnpm dev` prints the address of the start page, http://127.0.0.1:5173. No setting is needed; these environment variables change a default:
+
+| Variable      | What it sets                                            | Default          |
+| ------------- | ------------------------------------------------------- | ---------------- |
+| `PORT`        | The port of the interface server                        | 4100             |
+| `WEB_PORT`    | The port of the web application's development server    | 5173             |
+| `BUILD`       | The build the server names: `dev` or a commit hash      | `dev`            |
+| `BROWSER_BIN` | The Edge, Chrome or Chromium that `pnpm screens` starts | The one it finds |
 
 ## Commands
 
 | Command            | What it does                                                                  |
 | ------------------ | ----------------------------------------------------------------------------- |
+| `pnpm dev`         | Starts the interface server and the web application; ends both when one ends  |
+| `pnpm screens`     | With `pnpm dev` running, takes pictures of each page into `screens/`          |
 | `pnpm check`       | Checks what changed since `origin/main`; types and structure are always whole |
 | `pnpm check --all` | Checks everything, as the pipeline does                                       |
 | `pnpm check --fix` | Writes the format and lint fixes, then checks                                 |
@@ -41,15 +51,18 @@ The steps are format, lint, types, tests, structure and secrets. The secrets ste
 
 ## Repository layout
 
-| Path              | Holds                                                                         |
-| ----------------- | ----------------------------------------------------------------------------- |
-| `apps/`           | Programs that run: the server and the web applications                        |
-| `packages/`       | Libraries shared by the apps and the workers                                  |
-| `workers/`        | Processes that do background work                                             |
-| `tools/check`     | The `check` command                                                           |
-| `tools/hooks`     | The git hooks and the edit guards                                             |
-| `tools/lint`      | Our lint rules: what each kind of package may import, log calls               |
-| `tools/structure` | Tests of the repository itself: dependencies, licences, pipeline              |
+| Path              | Holds                                                                     |
+| ----------------- | ------------------------------------------------------------------------- |
+| `apps/`           | Programs that run: the interface server and the web application           |
+| `packages/`       | Libraries shared by the apps and the workers                              |
+| `workers/`        | Processes that do background work                                         |
+| `tools/check`     | The `check` command                                                       |
+| `tools/dev`       | The `dev` command                                                         |
+| `tools/hooks`     | The git hooks and the edit guards                                         |
+| `tools/lint`      | Our lint rules: what each kind of package may import, log calls           |
+| `tools/scan`      | The scan for personal data and secrets in what a program wrote            |
+| `tools/screens`   | The `screens` command and its list of pages                               |
+| `tools/structure` | Tests of the repository itself: dependencies, licences, colours, pipeline |
 | `versions.json`   | The Node.js, pnpm and PostgreSQL lines in use, and the day their support ends |
 
 ## How changes are made

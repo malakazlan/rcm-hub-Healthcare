@@ -4,6 +4,7 @@ import { describePastFinding, findSecretsInHistory } from './history.ts';
 import { runNode, runTool, type Outcome } from './run-tool.ts';
 import { repoFiles, type Scope } from './scope.ts';
 import { describeFinding, findSecrets, secretsFix } from './secrets.ts';
+import { typeProjects } from './type-projects.ts';
 
 export interface Step {
   name: string;
@@ -28,8 +29,8 @@ export const steps: Step[] = [
   },
   {
     name: 'types',
-    fix: 'correct the types at the places listed; `pnpm exec tsc` prints the full list',
-    run: (root) => runTool(root, 'tsc', ['--pretty', 'false']),
+    fix: 'correct the types at the places listed; `pnpm exec tsc -p <tsconfig.json>` prints the list of one project',
+    run: (root) => typeCheck(root),
   },
   {
     name: 'tests',
@@ -87,6 +88,16 @@ function eslint(root: string, scope: Scope, ...options: string[]): Outcome {
     '--',
     ...paths,
   ]);
+}
+
+function typeCheck(root: string): Outcome {
+  const results = typeProjects(repoFiles(root)).map((project) =>
+    runTool(root, 'tsc', ['--pretty', 'false', '--project', project]),
+  );
+  return {
+    passed: results.every(({ passed }) => passed),
+    output: results.map(({ output }) => output).join(''),
+  };
 }
 
 function nodeTests(root: string, files: string[]): Outcome {
