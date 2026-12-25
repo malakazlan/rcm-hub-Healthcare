@@ -38,8 +38,9 @@ const permissionName = /^[a-z_]+(?:\.[a-z_]+)+$/;
  */
 function condition(shape: Table['shape']): string | null {
   const firm = `firm_id = (select ${scope}.scope_firm())`;
+  if (shape.by === 'tenant') return `id = (select ${scope}.scope_firm())`;
   if (shape.by === 'practice') {
-    return `${firm} and ((select ${scope}.scope_all()) or practice_id = any((select ${scope}.scope_practices())::uuid[]))`;
+    return `${firm} and ((select ${scope}.scope_all()) or ${practiceColumn(shape)} = any((select ${scope}.scope_practices())::uuid[]))`;
   }
   if (shape.by === 'firm') return `${firm} and (select ${scope}.scope_has('${shape.permission}'))`;
   if (shape.by === 'account')
@@ -47,23 +48,35 @@ function condition(shape: Table['shape']): string | null {
   return null;
 }
 
-/** The rights and policies of one table, as data. */
+/** The column of a practice table that holds the practice. */
+export const practiceColumn = (shape: { column?: string }): string => shape.column ?? 'practice_id';
+
+/** The rights and policies of one table, as data: the roles that log in, then the owners. */
 export function generate(table: Table): Generated {
   const rows = condition(table.shape);
   const entries = Object.entries(table.rights).sort(([a], [b]) => a.localeCompare(b));
+  const readers = [...(table.ownerReads ?? [])].sort((a, b) => a.owner.localeCompare(b.owner));
   const isWrite = (right: Right): boolean => right === 'INSERT' || right === 'UPDATE';
+  const isForced = table.shape.by !== 'platform';
   return {
-    isForced: table.shape.by !== 'platform',
-    grants: entries.flatMap(([role, rights]) =>
-      rights.map((right) => ({
-        role,
-        right,
-        columns:
-          isWrite(right) && Array.isArray(table.writableColumns) ? table.writableColumns : null,
+    isForced,
+    grants: [
+      ...entries.flatMap(([role, rights]) =>
+        rights.map((right) => ({
+          role,
+          right,
+          columns:
+            isWrite(right) && Array.isArray(table.writableColumns) ? table.writableColumns : null,
+        })),
+      ),
+      ...readers.map(({ owner, columns }) => ({
+        role: owner,
+        right: 'SELECT' as const,
+        columns: columns === 'all' ? null : columns,
       })),
-    ),
-    policies:
-      rows === null
+    ],
+    policies: [
+      ...(rows === null
         ? []
         : entries.flatMap(([role, rights]) =>
             rights.map((right) => ({
@@ -73,7 +86,18 @@ export function generate(table: Table): Generated {
               using: right === 'INSERT' ? null : rows,
               check: isWrite(right) ? rows : null,
             })),
-          ),
+          )),
+      // Every row: what the owner's function asks for is the wall (record 002 point 9).
+      ...(isForced
+        ? readers.map(({ owner }) => ({
+            name: `${owner}_select`,
+            command: 'SELECT' as const,
+            role: owner,
+            using: 'true',
+            check: null,
+          }))
+        : []),
+    ],
   };
 }
 
@@ -122,11 +146,14 @@ export function declarationProblems(tables: Table[], logins: Login[] = declaredL
     const isTwice = seen.has(table.name);
     seen.add(table.name);
     const columns = Array.isArray(writableColumns) ? writableColumns : [];
+    const ownerReads = table.ownerReads ?? [];
     const names = [
       ...table.name.split('.'),
       ...columns,
       ...Object.keys(table.text),
+      ...ownerReads.flatMap((one) => (Array.isArray(one.columns) ? one.columns : [])),
       ...(shape.by === 'account' ? [shape.column] : []),
+      ...(shape.by === 'practice' && shape.column !== undefined ? [shape.column] : []),
       ...(monthly ? [monthly.key] : []),
     ];
     const rights = Object.entries(table.rights);
@@ -146,6 +173,32 @@ export function declarationProblems(tables: Table[], logins: Login[] = declaredL
         : []),
       ...(isPlatform && shape.reason.trim() === ''
         ? [said('say why it is not a customer table')]
+        : []),
+      ...ownerReads.flatMap((one, index) => [
+        ...(owners.some(({ name }) => name === one.owner)
+          ? []
+          : [said(`${one.owner} reads as an owner and is not an owner of roles.ts`)]),
+        ...(Array.isArray(one.columns) && one.columns.length === 0
+          ? [said(`${one.owner} reads as an owner and no column is named`)]
+          : []),
+        ...(ownerReads.findIndex(({ owner }) => owner === one.owner) === index
+          ? []
+          : [said(`${one.owner} reads as an owner twice`)]),
+        // Its policy would let the owner of the table past the table's own row security.
+        ...(one.owner === (table.owner ?? owners[0]?.name)
+          ? [said(`${one.owner} owns the table and needs no reading of its own`)]
+          : []),
+        ...(Array.isArray(one.columns) && new Set(one.columns).size !== one.columns.length
+          ? [said(`${one.owner} reads a column twice`)]
+          : []),
+      ]),
+      // A table that was given an owner of its own is kept from every other owner.
+      ...(table.owner !== undefined && ownerReads.length > 0
+        ? [said(`a table with an owner of its own is read by no other owner`)]
+        : []),
+      // The firm is tested by every such policy already; as the column it would test nothing.
+      ...((shape.by === 'practice' || shape.by === 'account') && shape.column === 'firm_id'
+        ? [said(`the column of its ${shape.by} cannot be firm_id`)]
         : []),
       ...(shape.by === 'none' && rights.length > 0
         ? [said('a table no role reads gives no role a right')]

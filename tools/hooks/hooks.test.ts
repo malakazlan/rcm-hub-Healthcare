@@ -110,7 +110,15 @@ test("hooks: staged generated file is refused; its generator's run is not", asyn
   assert.match(unlisted.output, /tools\/structure\/generated\.json/);
 });
 
-const migrations = { 'packages/db/migrations/0001_first.sql': 'select 1;\n' };
+const migrations = {
+  'packages/db/migrations/0001_first.sql': 'select 1;\n',
+  'packages/db/migrations/exceptions.json': '[]\n',
+  'packages/schema/migrations/20260101000000_first.sql': 'select 1;\n',
+  // Not migrations: SQL elsewhere, a folder whose name only ends alike, a name without the ending.
+  'packages/db/seeds/sample.sql': 'select 1;\n',
+  'packages/db/old-migrations/0001_first.sql': 'select 1;\n',
+  'packages/db/migrations/list-sql': 'select 1;\n',
+};
 
 test('hooks: changing a migration that is on main is refused; adding one succeeds', async (t) => {
   const repo = throwawayRepo(t, migrations);
@@ -124,7 +132,23 @@ test('hooks: changing a migration that is on main is refused; adding one succeed
   const removed = await commit(repo);
   assert.equal(removed.code, 1, removed.output);
 
+  // In whatever package, under whatever name.
   repo.mustGit('reset', '--quiet', '--hard');
+  repo.write('packages/schema/migrations/20260101000000_first.sql', 'select 2;\n');
+  const dated = await commit(repo);
+  assert.equal(dated.code, 1, dated.output);
+  assert.match(dated.output, /packages\/schema\/migrations\/20260101000000_first\.sql/);
+
+  // The list of exceptions beside the migrations is no migration: it grows with them.
+  // Neither is SQL in another folder, nor a file without the ending.
+  repo.mustGit('reset', '--quiet', '--hard');
+  repo.write('packages/db/migrations/exceptions.json', '[{}]\n');
+  repo.write('packages/db/seeds/sample.sql', 'select 2;\n');
+  repo.write('packages/db/old-migrations/0001_first.sql', 'select 2;\n');
+  repo.write('packages/db/migrations/list-sql', 'select 2;\n');
+  const listed = await commit(repo);
+  assert.equal(listed.code, 0, listed.output);
+
   repo.write('packages/db/migrations/0002_second.sql', 'select 2;\n');
   const added = await commit(repo);
   assert.equal(added.code, 0, added.output);
