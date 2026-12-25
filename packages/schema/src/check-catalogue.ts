@@ -36,10 +36,10 @@ interface LiveTable {
 
 /**
  * Compares the database with `tables.ts` and names every difference: tables and their
- * columns, row security, rights, policies, owners, keys, unique indexes, views, sequences,
- * functions, triggers, rules, and the rights on schemas and on what is made later.
- * An empty list is the only good answer. It does not read the bodies of functions, and it
- * leaves a monthly table below its parent to the check of monthly tables.
+ * columns, row security, rights, policies, owners, keys, indexes, tables below others,
+ * views, sequences, functions, triggers, rules, and the rights on schemas, on server
+ * parameters and on what is made later. An empty list is the only good answer. It does not
+ * read the bodies of functions, nor what a superuser granted on the system's own tables.
  *
  * It opens a connection of its own, as a role that may create a schema: to compare
  * policies it applies the generated ones to an empty copy of each table and lets
@@ -115,13 +115,15 @@ export async function catalogueDifferences(
     const elsewhere = [];
     for (const query of [
       keys,
-      uniqueWithoutFirm,
+      indexes,
+      below,
       otherRelations,
       strangeOwners,
       functions,
       triggersAndRules,
       schemaRights,
       defaultRights,
+      outsideSchemas,
     ]) {
       const { rows } = await client.query<{ difference: string }>(query);
       elsewhere.push(...rows.map(({ difference }) => difference));
@@ -174,7 +176,7 @@ const tablesQuery = `
                 ) AS has_id_without_default
     FROM pg_catalog.pg_class c
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-   -- A monthly table below its parent is left to the check of monthly tables.
+   -- A table below another is not declared by itself: the query of tables below others looks at it.
    WHERE c.relkind IN ('r', 'p') AND NOT c.relispartition AND ${ours}`;
 
 const policiesOf = `
@@ -244,6 +246,8 @@ const keys = `
          UNION ALL
          SELECT 'is not enforced' WHERE NOT k.conenforced
          UNION ALL
+         SELECT 'is not validated' WHERE k.conenforced AND NOT k.convalidated
+         UNION ALL
          SELECT 'does not pair firm_id with firm_id'
           WHERE EXISTS (SELECT FROM pg_catalog.pg_attribute a
                          WHERE a.attrelid = k.confrelid AND a.attname = 'firm_id' AND NOT a.attisdropped)
@@ -256,24 +260,62 @@ const keys = `
    WHERE k.contype = 'f' AND k.conparentid = 0 AND ${ours}`;
 
 /**
- * A unique index of a table of a firm holds the firm, or one firm could learn from a
- * refused row what another firm has. The key of `id` alone is the exception.
+ * A unique index of a table of a firm holds the firm among its key columns, or one firm
+ * could learn from a refused row what another firm has. The key of `id` alone is the
+ * exception. An exclusion constraint would need the same care and is not used.
  */
-const uniqueWithoutFirm = `
-  SELECT n.nspname || '.' || c.relname || ': the unique index ' || x.relname
-         || ' does not hold firm_id' AS difference
+const indexes = `
+  SELECT n.nspname || '.' || c.relname || ': ' || w.what AS difference
     FROM pg_catalog.pg_index i
     JOIN pg_catalog.pg_class c ON c.oid = i.indrelid
     JOIN pg_catalog.pg_class x ON x.oid = i.indexrelid
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-   WHERE i.indisunique AND NOT c.relispartition AND ${ours}
-     AND EXISTS (SELECT FROM pg_catalog.pg_attribute a
-                  WHERE a.attrelid = c.oid AND a.attname = 'firm_id' AND NOT a.attisdropped)
-     AND NOT EXISTS (SELECT FROM pg_catalog.pg_attribute a
-                      WHERE a.attrelid = c.oid AND a.attnum = ANY (i.indkey) AND a.attname = 'firm_id')
-     AND NOT (i.indnatts = 1
-              AND EXISTS (SELECT FROM pg_catalog.pg_attribute a
-                           WHERE a.attrelid = c.oid AND a.attnum = i.indkey[0] AND a.attname = 'id'))`;
+   CROSS JOIN LATERAL (
+         SELECT 'the index ' || x.relname || ' is an exclusion constraint, which is not used' AS what
+          WHERE i.indisexclusion
+         UNION ALL
+         SELECT 'the unique index ' || x.relname || ' does not hold firm_id'
+          WHERE i.indisunique
+            AND EXISTS (SELECT FROM pg_catalog.pg_attribute a
+                         WHERE a.attrelid = c.oid AND a.attname = 'firm_id' AND NOT a.attisdropped)
+            AND NOT EXISTS (SELECT FROM pg_catalog.pg_attribute a
+                             WHERE a.attrelid = c.oid AND a.attname = 'firm_id'
+                               AND a.attnum = ANY ((i.indkey::int2[])[0:i.indnkeyatts - 1]))
+            AND NOT (i.indnkeyatts = 1
+                     AND EXISTS (SELECT FROM pg_catalog.pg_attribute a
+                                  WHERE a.attrelid = c.oid AND a.attnum = i.indkey[0]
+                                    AND a.attname = 'id'))) w
+   WHERE NOT c.relispartition AND ${ours}`;
+
+/**
+ * A table below another. Read by its own name it is outside its parent's policies, so it
+ * has row security forced and gives no role a right. Plain inheritance is not used: the
+ * parent would show the rows of its child under its own policies.
+ */
+const below = `
+  SELECT n.nspname || '.' || c.relname || ': ' || w.what AS difference
+    FROM pg_catalog.pg_inherits h
+    JOIN pg_catalog.pg_class c ON c.oid = h.inhrelid
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    JOIN pg_catalog.pg_class pc ON pc.oid = h.inhparent
+    JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace
+   CROSS JOIN LATERAL (
+         SELECT 'inherits from ' || pn.nspname || '.' || pc.relname AS what
+          WHERE NOT c.relispartition
+         UNION ALL
+         SELECT 'row security is not enabled and forced'
+          WHERE c.relispartition AND NOT (c.relrowsecurity AND c.relforcerowsecurity)
+         UNION ALL
+         SELECT ${grantText()} || ' is held on it'
+           FROM pg_catalog.aclexplode(c.relacl) a
+           LEFT JOIN pg_catalog.pg_roles g ON g.oid = a.grantee
+          WHERE c.relispartition AND a.grantee <> c.relowner
+         UNION ALL
+         SELECT ${grantText(`'(' || t.attname || ')'`)} || ' is held on it'
+           FROM pg_catalog.pg_attribute t, pg_catalog.aclexplode(t.attacl) a
+           LEFT JOIN pg_catalog.pg_roles g ON g.oid = a.grantee
+          WHERE c.relispartition AND t.attrelid = c.oid AND NOT t.attisdropped) w
+   WHERE c.relkind IN ('r', 'p') AND ${ours}`;
 
 /**
  * What is not a table. A view reads with its reader's rights and gives a login nothing but
@@ -297,7 +339,12 @@ const otherRelations = `
            LEFT JOIN pg_catalog.pg_roles g ON g.oid = a.grantee
           WHERE a.grantee <> c.relowner
             AND NOT (c.relkind = 'v' AND a.privilege_type = 'SELECT' AND NOT a.is_grantable
-                     AND coalesce(g.rolname IN (${loginNames}), false))) w
+                     AND coalesce(g.rolname IN (${loginNames}), false))
+         UNION ALL
+         SELECT ${grantText(`'(' || t.attname || ')'`)} || ' is held on it'
+           FROM pg_catalog.pg_attribute t, pg_catalog.aclexplode(t.attacl) a
+           LEFT JOIN pg_catalog.pg_roles g ON g.oid = a.grantee
+          WHERE t.attrelid = c.oid AND NOT t.attisdropped) w
    WHERE c.relkind IN ('v', 'm', 'f', 'S') AND ${ours}`;
 
 /** Whatever of ours belongs to a role that is not an owner of roles.ts: that role could change it. */
@@ -333,7 +380,12 @@ const functions = `
                                  coalesce(p.proacl, pg_catalog.acldefault('f', p.proowner))) a
                          WHERE a.grantee = 0)
          UNION ALL
-         SELECT 'runs with its owner''s rights' WHERE p.prosecdef) w
+         SELECT 'runs with its owner''s rights' WHERE p.prosecdef
+         UNION ALL
+         SELECT ${grantText()} || ' is held on it'
+           FROM pg_catalog.aclexplode(p.proacl) a
+           LEFT JOIN pg_catalog.pg_roles g ON g.oid = a.grantee
+          WHERE a.is_grantable AND a.grantee <> p.proowner) w
    WHERE ${ours}`;
 
 /** A trigger or a rule changes what a statement does. None is declared yet, so none is allowed. */
@@ -371,4 +423,27 @@ const defaultRights = `
     LEFT JOIN pg_catalog.pg_namespace n ON n.oid = d.defaclnamespace
    CROSS JOIN LATERAL pg_catalog.aclexplode(d.defaclacl) a
     LEFT JOIN pg_catalog.pg_roles g ON g.oid = a.grantee
-   WHERE a.grantee <> d.defaclrole`;
+   WHERE a.grantee <> d.defaclrole
+  UNION ALL
+  -- The bootstrap file takes EXECUTE on later functions from PUBLIC. That stands as a row
+  -- here; when the row is gone, the built-in default is back and gives it to everybody.
+  SELECT 'what ' || o.name || ' makes later: every role may run its functions'
+    FROM pg_catalog.unnest(ARRAY[${ownerNames}]) o (name)
+   WHERE NOT EXISTS (SELECT FROM pg_catalog.pg_default_acl d
+                      WHERE pg_catalog.pg_get_userbyid(d.defaclrole) = o.name
+                        AND d.defaclnamespace = 0 AND d.defaclobjtype = 'f')`;
+
+/**
+ * What belongs to no schema. An event trigger runs on every change of the schema. A right
+ * to set a server parameter can switch off what the rules of a table rest on: with
+ * `session_replication_role` a role would switch off foreign keys and triggers.
+ */
+const outsideSchemas = `
+  SELECT 'the event trigger ' || e.evtname || ' is not allowed' AS difference
+    FROM pg_catalog.pg_event_trigger e
+  UNION ALL
+  SELECT 'parameter ' || p.parname || ': ' || ${grantText()} || ' is held on it'
+    FROM pg_catalog.pg_parameter_acl p
+   CROSS JOIN LATERAL pg_catalog.aclexplode(p.paracl) a
+    LEFT JOIN pg_catalog.pg_roles g ON g.oid = a.grantee
+   WHERE NOT coalesce(g.rolsuper, false)`;

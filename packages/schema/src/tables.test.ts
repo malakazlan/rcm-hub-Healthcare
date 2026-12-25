@@ -408,6 +408,7 @@ test('catalogue: a table that is not declared, or not forced, is reported [SR-P2
      CREATE TABLE pgx.thing (id uuid PRIMARY KEY DEFAULT uuidv7());
      CREATE TABLE sample.parted (id uuid NOT NULL DEFAULT uuidv7()) PARTITION BY RANGE (id);
      CREATE TABLE sample.parted_rest PARTITION OF sample.parted DEFAULT;
+     ALTER TABLE sample.parted_rest ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
      ALTER TABLE sample.claim_event NO FORCE ROW LEVEL SECURITY;
      ALTER TABLE sample.claim_state DISABLE ROW LEVEL SECURITY;
      ALTER TABLE platform.schema_migration ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;`,
@@ -477,7 +478,9 @@ test('catalogue: a right on a schema, a sequence, a view or on what is made late
      CREATE VIEW sample.events WITH (security_invoker = true) AS SELECT id FROM sample.claim_event;
      GRANT SELECT ON sample.events TO rcm_application;
      GRANT INSERT ON sample.events TO rcm_emergency;
-     GRANT SELECT ON sample.events TO PUBLIC;`,
+     GRANT SELECT ON sample.events TO PUBLIC;
+     GRANT UPDATE (id) ON sample.events TO rcm_application;
+     ALTER DEFAULT PRIVILEGES GRANT EXECUTE ON FUNCTIONS TO PUBLIC;`,
   );
   server.sql(
     name,
@@ -491,6 +494,8 @@ test('catalogue: a right on a schema, a sequence, a view or on what is made late
       'sample.counter: rcm_application USAGE is held on it',
       'sample.events: PUBLIC SELECT is held on it',
       'sample.events: rcm_emergency INSERT is held on it',
+      'sample.events: rcm_application UPDATE(id) is held on it',
+      'what rcm_owner_tables makes later: every role may run its functions',
       'sample.far_rows: a table of another server is not allowed',
       `sample.far_rows: owned by postgres, ${notAnOwner}`,
       'schema platform: PUBLIC USAGE is held on it',
@@ -568,6 +573,10 @@ test('catalogue: a key without the firm, or an id without its default, is report
        CONSTRAINT line_follow ${inFirm} ON UPDATE SET NULL,
        CONSTRAINT line_loose ${inFirm} NOT ENFORCED);
      CREATE TABLE sample.bare (id uuid PRIMARY KEY, firm_id uuid NOT NULL, practice_id uuid);
+     ALTER TABLE sample.line ADD CONSTRAINT line_later ${inFirm} NOT VALID;
+     CREATE UNIQUE INDEX work_item_cover ON sample.work_item (note) INCLUDE (firm_id);
+     CREATE UNIQUE INDEX work_item_id_wide ON sample.work_item (id) INCLUDE (note);
+     ALTER TABLE sample.work_item ADD CONSTRAINT work_item_apart EXCLUDE USING btree (firm_id WITH =, note WITH =);
      ALTER TABLE sample.line ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
      ALTER TABLE sample.bare ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;`,
   );
@@ -582,11 +591,58 @@ test('catalogue: a key without the firm, or an id without its default, is report
       'sample.line: the foreign key line_crossed does not pair firm_id with firm_id',
       'sample.line: the foreign key line_follow changes or removes rows by itself',
       'sample.line: the foreign key line_item does not pair firm_id with firm_id',
+      'sample.line: the foreign key line_later is not validated',
+      'sample.work_item: the unique index work_item_cover does not hold firm_id',
+      'sample.work_item: the index work_item_apart is an exclusion constraint, which is not used',
       'sample.line: the foreign key line_loose is not enforced',
       'sample.line: the foreign key line_swapped does not pair firm_id with firm_id',
       'sample.work_item: the unique index work_item_note does not hold firm_id',
     ]),
   );
+});
+
+test('catalogue: a table below another is closed by its own name; plain inheritance is reported [ADR-030]', async () => {
+  const name = database();
+  const monthly: Table = { ...sample('claim_event'), name: 'sample.monthly' };
+  const middle = '80000000-0000-7000-8000-000000000000';
+  asOwner(
+    name,
+    `CREATE TABLE sample.monthly (${sampleColumns}) PARTITION BY RANGE (id);
+     ${render(monthly)}
+     CREATE TABLE sample.monthly_a PARTITION OF sample.monthly FOR VALUES FROM (MINVALUE) TO ('${middle}');
+     CREATE TABLE sample.monthly_b PARTITION OF sample.monthly FOR VALUES FROM ('${middle}') TO (MAXVALUE);
+     CREATE TABLE sample.monthly_c (LIKE sample.monthly);
+     ALTER TABLE sample.monthly_a ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+     ALTER TABLE sample.monthly_b ENABLE ROW LEVEL SECURITY;
+     GRANT SELECT ON sample.monthly_a TO rcm_application;
+     GRANT UPDATE (note) ON sample.monthly_a TO rcm_application;
+     CREATE TABLE sample.parent_of (LIKE sample.claim_state);
+     ALTER TABLE sample.claim_state INHERIT sample.parent_of;`,
+  );
+  assert.deepEqual(
+    await differences(name, [...all, monthly]),
+    sorted([
+      'sample.claim_state: inherits from sample.parent_of',
+      'sample.monthly_a: rcm_application SELECT is held on it',
+      'sample.monthly_a: rcm_application UPDATE(note) is held on it',
+      'sample.monthly_b: row security is not enabled and forced',
+      'sample.monthly_c: not declared in tables.ts',
+      'sample.parent_of: not declared in tables.ts',
+    ]),
+  );
+});
+
+test('catalogue: a right to set a server parameter is reported', async () => {
+  const name = database();
+  // The right belongs to the whole server, so it is taken back whatever the test finds.
+  server.sql(name, 'GRANT SET ON PARAMETER session_replication_role TO rcm_application;');
+  try {
+    assert.deepEqual(await differences(name), [
+      'parameter session_replication_role: rcm_application SET is held on it',
+    ]);
+  } finally {
+    server.sql(name, 'REVOKE SET ON PARAMETER session_replication_role FROM rcm_application;');
+  }
 });
 
 test('catalogue: whatever belongs to a role that is not an owner is reported', async () => {
@@ -623,7 +679,8 @@ test('catalogue: an owner-rights view, a materialised view, a public function an
      CREATE FUNCTION sample.for_all() RETURNS integer LANGUAGE sql AS 'SELECT 1';
      GRANT EXECUTE ON FUNCTION sample.for_all() TO PUBLIC;
      CREATE POLICY open_door ON sample.work_item FOR INSERT TO rcm_application WITH CHECK (true);
-     CREATE RULE swallow AS ON INSERT TO sample.claim_state DO INSTEAD NOTHING;`,
+     CREATE RULE swallow AS ON INSERT TO sample.claim_state DO INSTEAD NOTHING;
+     GRANT EXECUTE ON FUNCTION sample.for_nobody() TO rcm_application WITH GRANT OPTION;`,
   );
   // The owner of tables may not write in plpgsql, so the trigger function is handed to it.
   server.sql(
@@ -633,7 +690,11 @@ test('catalogue: an owner-rights view, a materialised view, a public function an
      ALTER FUNCTION sample.on_write() OWNER TO rcm_owner_tables;
      CREATE TRIGGER watch AFTER INSERT ON sample.work_item FOR EACH ROW EXECUTE FUNCTION sample.on_write();
      CREATE TRIGGER asleep AFTER INSERT ON sample.claim_event FOR EACH ROW EXECUTE FUNCTION sample.on_write();
-     ALTER TABLE sample.claim_event DISABLE TRIGGER asleep;`,
+     ALTER TABLE sample.claim_event DISABLE TRIGGER asleep;
+     CREATE FUNCTION sample.on_change() RETURNS event_trigger LANGUAGE plpgsql AS 'BEGIN END';
+     REVOKE EXECUTE ON FUNCTION sample.on_change() FROM PUBLIC;
+     ALTER FUNCTION sample.on_change() OWNER TO rcm_owner_tables;
+     CREATE EVENT TRIGGER watcher ON ddl_command_end EXECUTE FUNCTION sample.on_change();`,
   );
   assert.deepEqual(
     await differences(name),
@@ -645,6 +706,8 @@ test('catalogue: an owner-rights view, a materialised view, a public function an
       "sample.events: the view does not read with its reader's rights: write security_invoker = true",
       'sample.events_kept: a materialised view is not allowed',
       'sample.for_all(): every role may run this function',
+      'sample.for_nobody(): rcm_application EXECUTE WITH GRANT OPTION is held on it',
+      'the event trigger watcher is not allowed',
       'sample.work_item: has the trigger watch',
       'sample.work_item: the policy open_door is not a generated one',
     ]),
