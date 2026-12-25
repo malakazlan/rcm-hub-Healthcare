@@ -51,18 +51,18 @@ The steps are format, lint, types, tests, structure and secrets. The secrets ste
 
 ## Repository layout
 
-| Path              | Holds                                                                     |
-| ----------------- | ------------------------------------------------------------------------- |
-| `apps/`           | Programs that run: the interface server and the web application           |
-| `packages/`       | Libraries shared by the apps and the workers                              |
-| `workers/`        | Processes that do background work                                         |
-| `tools/check`     | The `check` command                                                       |
-| `tools/dev`       | The `dev` command                                                         |
-| `tools/hooks`     | The git hooks and the edit guards                                         |
-| `tools/lint`      | Our lint rules: what each kind of package may import, log calls           |
-| `tools/scan`      | The scan for personal data and secrets in what a program wrote            |
-| `tools/screens`   | The `screens` command and its list of pages                               |
-| `tools/structure` | Tests of the repository itself: dependencies, licences, colours, pipeline |
+| Path              | Holds                                                                         |
+| ----------------- | ----------------------------------------------------------------------------- |
+| `apps/`           | Programs that run: the interface server and the web application               |
+| `packages/`       | Libraries shared by the apps and the workers                                  |
+| `workers/`        | Processes that do background work                                             |
+| `tools/check`     | The `check` command                                                           |
+| `tools/dev`       | The `dev` command                                                             |
+| `tools/hooks`     | The git hooks and the edit guards                                             |
+| `tools/lint`      | Our lint rules: what each kind of package may import, log calls               |
+| `tools/scan`      | The scan for personal data and secrets in what a program wrote                |
+| `tools/screens`   | The `screens` command and its list of pages                                   |
+| `tools/structure` | Tests of the repository itself: dependencies, licences, colours, pipeline     |
 | `versions.json`   | The Node.js, pnpm and PostgreSQL lines in use, and the day their support ends |
 
 ## How changes are made
