@@ -78,13 +78,17 @@ const outcome = (work: Promise<unknown>): Promise<string> =>
     (error: unknown) => (error as DatabaseError).code ?? (error as Error).message,
   );
 
-/** How many connections of the role PostgreSQL still holds, once none or the time is over. */
-async function connectionsLeft(role: string, within: number): Promise<string> {
+/**
+ * How many connections of the role PostgreSQL holds that are not waiting in the pool, once
+ * none or the time is over. One that the pooler hung up on is still counted against the
+ * role until PostgreSQL has ended it, so a test that needs every connection waits here.
+ */
+async function busyLeft(role: string, within: number): Promise<string> {
   const until = Date.now() + within;
   for (;;) {
     const count = server.sql(
       database,
-      `SELECT count(*) FROM pg_stat_activity WHERE usename = '${role}'`,
+      `SELECT count(*) FROM pg_stat_activity WHERE usename = '${role}' AND state <> 'idle'`,
     );
     if (count === '0' || Date.now() > until) return count;
     await pause(100);
@@ -378,7 +382,7 @@ test('pooler: a client that lifted its own limit is still ended [ADR-031]', asyn
     // The pooler only hangs up. PostgreSQL has to notice it, or the statement would run
     // on for its minute and keep one of the role's few connections.
     assert.equal(
-      await connectionsLeft('rcm_emergency', 3 * connectionCheck),
+      await busyLeft('rcm_emergency', 3 * connectionCheck),
       '0',
       'a statement whose caller was hung up on is still running',
     );
@@ -391,6 +395,7 @@ test('pooler: a client that lifted its own limit is still ended [ADR-031]', asyn
   } finally {
     await keeper.end().catch(() => undefined);
   }
+  assert.equal(await busyLeft('rcm_emergency', 3 * connectionCheck), '0');
   const log = pooler.log();
   for (const reason of ['query timeout', 'idle transaction timeout', 'transaction timeout']) {
     assert.match(log, new RegExp(`closing because: ${reason}`), reason);
@@ -418,15 +423,43 @@ test('pooler: a role that fills its own places leaves the other role its places 
 
 test('pooler: after its callers went away in a statement, a role works again within seconds [ADR-031]', async () => {
   const declared = logins.find(({ name }) => name === 'rcm_emergency')?.connections ?? 0;
+  // The test before this one ends with a hang-up of its own.
+  assert.equal(await busyLeft('rcm_emergency', 5 * connectionCheck), '0');
   const gone = await Promise.all(
     Array.from({ length: declared }, () => connected('rcm_emergency')),
   );
   // Every connection the role may have is busy when its caller hangs up.
-  const asked = gone.map(async (client) => {
-    await ask(client, 'BEGIN');
-    return outcome(ask(client, 'SELECT pg_sleep(8)'));
-  });
-  await pause(300);
+  const asked = gone.map((client) =>
+    outcome(ask(client, 'BEGIN').then(() => ask(client, 'SELECT pg_sleep(8)'))),
+  );
+  // Not before every one of them is running: a slow machine needs more than a moment.
+  const running = `SELECT count(*) FROM pg_stat_activity
+                    WHERE usename = 'rcm_emergency' AND state = 'active' AND query LIKE '%pg_sleep%'`;
+  for (let tries = 0; server.sql(database, running) !== String(declared); tries += 1) {
+    if (tries === 50) {
+      const answers = await Promise.all(
+        asked.map((one) => Promise.race([one, pause(10).then(() => 'still running')])),
+      );
+      const seen = server.sql(
+        database,
+        `SELECT string_agg(usename || ' ' || state || ' ' || left(query, 20), ' | ')
+           FROM pg_stat_activity WHERE usename LIKE 'rcm%'`,
+      );
+      const said = pooler
+        .log()
+        .split('\n')
+        .filter((line) => /emergency|WARNING|ERROR/.test(line))
+        .slice(-8)
+        .map(
+          (line) =>
+            line.slice(11, 23) +
+            line.slice(line.indexOf(']') + 1).replace(/[CS]-0x[0-9a-f]+: test_\d+\//, ''),
+        )
+        .join(' ## ');
+      assert.fail(`not started: ${answers.join(', ')}; held: ${seen}; log: ${said}`);
+    }
+    await pause(100);
+  }
   // With a statement running, the driver ends by closing the socket.
   await Promise.all(gone.map((client) => client.end()));
   await Promise.all(asked);
@@ -457,7 +490,7 @@ test('pooler: a pool made larger than the role may have is refused by PostgreSQL
   );
   try {
     // A connection that is still ending would count against the role and blur the case.
-    await connectionsLeft('rcm_emergency', 3 * connectionCheck);
+    assert.equal(await busyLeft('rcm_emergency', 5 * connectionCheck), '0');
     // As many open transactions as the role may have connections, each holding one.
     const [last, ...holders] = clients.toReversed();
     assert.ok(last);

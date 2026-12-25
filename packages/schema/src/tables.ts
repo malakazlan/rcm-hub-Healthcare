@@ -61,6 +61,11 @@ export interface Table {
    * month. The migration run makes the months ahead; only the database writes the column.
    */
   monthly?: { key: string };
+  /**
+   * For a table whose rows are locked: where it stands in the one lock order (record 055),
+   * a place from 0 to 8 and its position inside the place. No two tables share one.
+   */
+  lockPlace?: { place: number; within: number };
 }
 
 /** The rights a kind allows at most (records 046 and 003). */

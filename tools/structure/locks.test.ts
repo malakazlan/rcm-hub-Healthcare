@@ -1,0 +1,117 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { isLockScanned, lockClauses } from './locks.ts';
+import { gitFiles, readText } from './repo-files.ts';
+
+/**
+ * The only files that may hold a lock clause, each with exactly the clauses it holds:
+ * another clause in one of them is as much a lock outside the order as one elsewhere.
+ */
+const allowed: Record<string, string[]> = {
+  // The lock helper.
+  'packages/data/src/locks.ts': ['FOR NO KEY UPDATE', 'FOR SHARE'],
+  // The lock that lets one migration run at a time.
+  'packages/schema/src/migrate.ts': ['pg_advisory'],
+  // Takes the advisory functions from every role but the migration login.
+  'packages/schema/src/bootstrap.ts': ['pg_advisory'],
+  'packages/schema/bootstrap.sql': ['pg_advisory'],
+  'packages/schema/schema.sql': ['pg_advisory'],
+  // The scanner names what it looks for.
+  'tools/structure/locks.ts': ['LOCK TABLE', 'pg_advisory'],
+};
+
+const outside = (paths: string[], read: (path: string) => string): string[] =>
+  paths.flatMap((path) => {
+    const found = [...new Set(lockClauses(read(path)))].sort();
+    const may = Object.hasOwn(allowed, path) ? (allowed[path] ?? []) : [];
+    const extra = found.filter((clause) => !may.includes(clause));
+    const unused = may.filter((clause) => !found.includes(clause));
+    return [
+      ...(extra.length > 0
+        ? [`${path}: ${extra.join(', ')}: rows are locked through takeLocks of @rcm/data only`]
+        : []),
+      // An allowance that is no longer used is a door left open.
+      ...(unused.length > 0
+        ? [`${path}: allowed and not there any more: ${unused.join(', ')}`]
+        : []),
+    ];
+  });
+
+test('structure: a lock clause outside the lock helper fails the build [ADR-055]', () => {
+  const sources = gitFiles('--cached', '--others', '--exclude-standard').filter(isLockScanned);
+  for (const path of [...Object.keys(allowed), 'apps/api/src/main.ts', 'tools/check/main.ts']) {
+    assert.ok(sources.includes(path), `${path} is not read`);
+  }
+  assert.deepEqual(outside(sources, readText), []);
+
+  const sql = 'SELECT id FROM billing.claim WHERE id = $1 FOR UPDATE';
+  assert.deepEqual(
+    outside(
+      ['packages/billing/src/pay.ts', 'toString', 'packages/schema/src/migrate.ts'],
+      () => sql,
+    ),
+    [
+      'packages/billing/src/pay.ts: FOR UPDATE: rows are locked through takeLocks of @rcm/data only',
+      'toString: FOR UPDATE: rows are locked through takeLocks of @rcm/data only',
+      // Allowed for its advisory lock, and for nothing else.
+      'packages/schema/src/migrate.ts: FOR UPDATE: rows are locked through takeLocks of @rcm/data only',
+      'packages/schema/src/migrate.ts: allowed and not there any more: pg_advisory',
+    ],
+  );
+
+  const read = [
+    'apps/web/src/page.tsx',
+    'packages/billing/src/pay.ts',
+    'workers/reader/src/main.mts',
+    'tools/check/run.cts',
+    'packages/billing/src/old.js',
+    'packages/billing/src/old.mjs',
+    'packages/billing/src/old.cjs',
+    'apps/web/src/old.jsx',
+    'packages/schema/migrations/20270101000000_take.sql',
+    'packages/schema/schema.sql',
+  ];
+  const notRead = [
+    // Tests set up the locks they test against.
+    'packages/billing/src/pay.test.ts',
+    'apps/web/src/page.test.tsx',
+    'packages/schema/src/test-support/samples.ts',
+    'README.md',
+    'docs/pay.ts',
+    'packages/billing/package.json',
+  ];
+  assert.deepEqual(read.filter(isLockScanned), read);
+  assert.deepEqual(notRead.filter(isLockScanned), []);
+
+  const refused: [string, string[]][] = [
+    ['SELECT id FROM claim WHERE id = $1 FOR UPDATE', ['FOR UPDATE']],
+    ['select 1 from claim\n  for  no key\tupdate nowait', ['FOR NO KEY UPDATE']],
+    ['SELECT 1 FROM claim FOR SHARE SKIP LOCKED', ['FOR SHARE']],
+    ['SELECT 1 FROM claim FOR KEY SHARE', ['FOR KEY SHARE']],
+    ['SELECT 1 FROM a, b FOR UPDATE OF a', ['FOR UPDATE']],
+    ['LOCK TABLE billing.claim IN SHARE MODE', ['LOCK TABLE']],
+    ['lock table claim', ['LOCK TABLE']],
+    ['LOCK billing.claim', ['LOCK TABLE']],
+    ['lock billing.claim in exclusive mode', ['LOCK TABLE']],
+    ['LOCK ONLY "claim" NOWAIT', ['LOCK TABLE']],
+    ['LOCK CLAIM', ['LOCK TABLE']],
+    ['LOCK ${table} IN EXCLUSIVE MODE', ['LOCK TABLE']],
+    ['SELECT pg_advisory_xact_lock($1)', ['pg_advisory']],
+    ['SELECT pg_try_advisory_lock(1), PG_ADVISORY_UNLOCK_ALL()', ['pg_advisory', 'pg_advisory']],
+    ['a FOR UPDATE and a FOR SHARE', ['FOR UPDATE', 'FOR SHARE']],
+  ];
+  for (const [text, clauses] of refused) assert.deepEqual(lockClauses(text), clauses, text);
+  for (const text of [
+    'ON CONFLICT (id) DO UPDATE SET note = $1',
+    'UPDATE claim SET note = $1',
+    'a lock is asked for through the helper',
+    'Where it stands in the lock order. The lock helper.',
+    'CREATE POLICY p ON claim FOR SELECT USING (true)',
+    'SET LOCAL lock_timeout = 200',
+    'for (const update of updates) share(update);',
+    'const blockTable = 1; // a block table',
+    'UNLOCK TABLES',
+  ]) {
+    assert.deepEqual(lockClauses(text), [], text);
+  }
+});
