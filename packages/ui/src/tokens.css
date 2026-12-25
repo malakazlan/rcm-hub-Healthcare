@@ -66,8 +66,8 @@
   --white-0: #ffffff;
 
   /* type */
-  --font-sans: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
-  --font-mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+  --font-sans: 'IBM Plex Sans', 'Segoe UI', system-ui, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace;
   --text-caption: 400 12px/16px var(--font-sans);
   --text-body: 400 14px/20px var(--font-sans);
   --text-label: 500 14px/20px var(--font-sans);
@@ -76,21 +76,43 @@
   --text-title: 400 24px/32px var(--font-sans);
   --text-code: 400 13px/20px var(--font-mono);
   /* space: steps of 4 */
-  --space-0: 2px; --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px;
-  --space-5: 20px; --space-6: 24px; --space-8: 32px; --space-10: 40px; --space-12: 48px;
+  --space-0: 2px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
   /* shape: the radius grows with the size of the thing */
-  --radius-xs: 3px; --radius-sm: 4px; --radius-md: 6px; --radius-lg: 8px;
-  --radius-xl: 12px; --radius-full: 999px;
+  --radius-xs: 3px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 12px;
+  --radius-full: 999px;
   /* controls */
-  --control-sm: 28px; --control-md: 32px; --control-lg: 40px;
-  --frame-top: 48px; --frame-menu: 216px; --frame-menu-min: 56px;
+  --control-sm: 28px;
+  --control-md: 32px;
+  --control-lg: 40px;
+  --frame-top: 48px;
+  --frame-menu: 216px;
+  --frame-menu-min: 56px;
   /* a page image or a file as it will be sent: paper stays paper in both themes */
-  --paper: #ffffff; --paper-ink: #20262f; --paper-ink-2: #4b5563; --paper-line: #dee2e8;
-  --paper-mark: #fde68a; --paper-mark-line: #b45309;
+  --paper: #ffffff;
+  --paper-ink: #20262f;
+  --paper-ink-2: #4b5563;
+  --paper-line: #dee2e8;
+  --paper-mark: #fde68a;
+  --paper-mark-line: #b45309;
   /* motion */
-  --dur: 120ms; --ease: cubic-bezier(.2, 0, 0, 1);
+  --dur: 120ms;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
 }
-:root, [data-theme="light"] {
+:root,
+[data-theme='light'] {
   color-scheme: light;
   --bg-canvas: var(--slate-50);
   --bg-surface: var(--white-0);
@@ -142,11 +164,11 @@
   --info-solid: var(--blue-600);
   --info-fill: var(--blue-600);
   --danger-solid-fg: var(--white-0);
-  --shadow-pop: 0 0 0 1px rgb(20 28 44 / .06), 0 4px 12px rgb(20 28 44 / .10);
-  --shadow-dialog: 0 0 0 1px rgb(20 28 44 / .06), 0 16px 40px rgb(20 28 44 / .18);
-  --scrim: rgb(20 28 44 / .40);
+  --shadow-pop: 0 0 0 1px rgb(20 28 44 / 0.06), 0 4px 12px rgb(20 28 44 / 0.1);
+  --shadow-dialog: 0 0 0 1px rgb(20 28 44 / 0.06), 0 16px 40px rgb(20 28 44 / 0.18);
+  --scrim: rgb(20 28 44 / 0.4);
 }
-[data-theme="dark"] {
+[data-theme='dark'] {
   color-scheme: dark;
   --bg-canvas: var(--slate-925);
   --bg-surface: var(--slate-900);
@@ -198,7 +220,7 @@
   --info-solid: var(--blue-500);
   --info-fill: var(--blue-600);
   --danger-solid-fg: var(--white-0);
-  --shadow-pop: 0 0 0 1px rgb(255 255 255 / .06), 0 6px 16px rgb(0 0 0 / .40);
-  --shadow-dialog: 0 0 0 1px rgb(255 255 255 / .06), 0 20px 48px rgb(0 0 0 / .50);
-  --scrim: rgb(8 11 18 / .62);
+  --shadow-pop: 0 0 0 1px rgb(255 255 255 / 0.06), 0 6px 16px rgb(0 0 0 / 0.4);
+  --shadow-dialog: 0 0 0 1px rgb(255 255 255 / 0.06), 0 20px 48px rgb(0 0 0 / 0.5);
+  --scrim: rgb(8 11 18 / 0.62);
 }
