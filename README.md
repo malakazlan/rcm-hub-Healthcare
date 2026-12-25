@@ -4,7 +4,7 @@ RCM Hub is a billing operations platform for medical billing companies that serv
 
 ## Status
 
-Early development. The repository holds its tooling (the `check` command, the git hooks, the lint rules and the pipeline), the logger, a generator of invented people, the database roles and migrations, the declaration of every table with its generated rights and row policies, the interface server with its health route, and a web application with a start page. There is no product screen yet.
+Early development. The repository holds its tooling (the `check` command, the git hooks, the lint rules and the pipeline), the logger, a generator of invented people, the database roles and migrations, the declaration of every table with its generated rights and row policies, monthly tables made ahead by the migration run, the interface server with its health route, and a web application with a start page. There is no product screen yet.
 
 ## Stack
 

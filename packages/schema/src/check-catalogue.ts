@@ -1,5 +1,6 @@
 import { Client } from 'pg';
 import { declarationProblems, generate, render, type Generated } from './generate.ts';
+import { countOfMonths, monthOf, monthsFrom, startProfile } from './months.ts';
 import { logins, owners } from './roles.ts';
 import { tables as declaredTables, type Table } from './tables.ts';
 
@@ -38,7 +39,8 @@ interface LiveTable {
  * Compares the database with `tables.ts` and names every difference: tables and their
  * columns, row security, rights, policies, owners, keys, indexes, tables below others,
  * views, sequences, functions, triggers, rules, and the rights on schemas, on server
- * parameters and on what is made later. An empty list is the only good answer. It does not
+ * parameters and on what is made later; for a table that grows by month also its months.
+ * An empty list is the only good answer. It does not
  * read the bodies of functions, nor what a superuser granted on the system's own tables.
  *
  * It opens a connection of its own, as a role that may create a schema: to compare
@@ -48,10 +50,12 @@ interface LiveTable {
 export async function catalogueDifferences(
   url: string,
   tables: Table[] = declaredTables,
+  months: MonthsAsked | null = { now: new Date(), atLeast: startProfile.alertBelow },
 ): Promise<string[]> {
   // An unsound declaration would be compared as if it were right, and rendered as it stands.
   const unsound = declarationProblems(tables);
   if (unsound.length > 0) return unsound;
+  if (months !== null) countOfMonths(months.atLeast);
 
   const client = new Client({ connectionString: url });
   await client.connect();
@@ -129,7 +133,15 @@ export async function catalogueDifferences(
       elsewhere.push(...rows.map(({ difference }) => difference));
     }
     const policies = await policyDifferences(client, comparable);
-    return [...perTable, ...missing, ...policies, ...elsewhere].sort();
+    const { rows: divided } = await client.query<Divided>(dividedQuery);
+    const monthly = [
+      ...divided.flatMap((table) => monthDifferences(table, declared.get(table.name), months)),
+      ...tables
+        .filter(({ name, monthly }) => monthly && found.has(name))
+        .filter(({ name }) => !divided.some((table) => table.name === name))
+        .map((table) => notByItsKey(table)),
+    ];
+    return [...perTable, ...missing, ...policies, ...elsewhere, ...monthly].sort();
   } finally {
     await client.end();
   }
@@ -259,6 +271,107 @@ const keys = `
                              WHERE a.attname = 'firm_id' AND b.attname = 'firm_id')) w
    WHERE k.contype = 'f' AND k.conparentid = 0 AND ${ours}`;
 
+/** From which instant the months ahead are counted, and how many are asked at least. */
+export interface MonthsAsked {
+  now: Date;
+  atLeast: number;
+}
+
+interface Divided {
+  name: string;
+  is_part: boolean;
+  /** The one column whose ranges divide it, or null when it is divided in another way. */
+  range_key: string | null;
+  key_type: string | null;
+  has_default: boolean;
+  /** Those that are whole: one that is not is reported with the other indexes. */
+  unique_indexes: number;
+  parts: { name: string; bound: string; is_detaching: boolean }[];
+}
+
+/** Every table that is divided into parts, with the parts as PostgreSQL states them. */
+const dividedQuery = `
+  SELECT n.nspname || '.' || c.relname AS name,
+         c.relispartition AS is_part,
+         CASE WHEN p.partstrat = 'r' AND p.partnatts = 1
+              THEN (SELECT a.attname::text FROM pg_catalog.pg_attribute a
+                     WHERE a.attrelid = c.oid AND a.attnum = p.partattrs[0]) END AS range_key,
+         (SELECT pg_catalog.format_type(a.atttypid, NULL) FROM pg_catalog.pg_attribute a
+           WHERE a.attrelid = c.oid AND a.attnum = p.partattrs[0]) AS key_type,
+         p.partdefid <> 0 AS has_default,
+         (SELECT count(*)::integer FROM pg_catalog.pg_index i
+           WHERE i.indrelid = c.oid AND i.indisunique AND i.indisvalid) AS unique_indexes,
+         ARRAY(SELECT pg_catalog.json_build_object(
+                        'name', k.relname, 'bound', pg_catalog.pg_get_expr(k.relpartbound, k.oid),
+                        'is_detaching', h.inhdetachpending)
+                 FROM pg_catalog.pg_inherits h
+                 JOIN pg_catalog.pg_class k ON k.oid = h.inhrelid
+                WHERE h.inhparent = c.oid AND h.inhrelid <> p.partdefid
+                ORDER BY k.relname) AS parts
+    FROM pg_catalog.pg_partitioned_table p
+    JOIN pg_catalog.pg_class c ON c.oid = p.partrelid
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+   WHERE ${ours}`;
+
+const notByItsKey = ({ name, monthly }: Table): string =>
+  `${name}: is declared monthly and is not divided by ranges of ${monthly?.key ?? ''}`;
+
+/**
+ * A table that grows by month: divided by its declared key and by nothing else, every
+ * part one UTC month and named for it, no part for rows without a month, one unique
+ * index, and the months ahead that were asked, counted without a gap from the current one.
+ */
+function monthDifferences(
+  table: Divided,
+  declaration: Table | undefined,
+  months: MonthsAsked | null,
+): string[] {
+  const said = (text: string): string => `${table.name}: ${text}`;
+  if (table.is_part) return [said('is a part of a table and is divided again')];
+  // A table that is not declared at all is already reported as such.
+  if (declaration === undefined) return [];
+  const { monthly } = declaration;
+  if (monthly === undefined) return [said('is divided into parts and is not declared monthly')];
+  if (table.range_key !== monthly.key) return [notByItsKey(declaration)];
+  if (table.key_type !== 'uuid') return [said(`its key ${monthly.key} is not a uuid`)];
+
+  const made = new Set<string>();
+  const parts = table.parts.flatMap(({ name, bound, is_detaching }) => {
+    // It is still below the parent and takes no row: it is not a month that is made.
+    if (is_detaching) return [said(`the part ${name} is half detached`)];
+    const [, from = '', to = ''] =
+      /^FOR VALUES FROM \('([^']*)'\) TO \('([^']*)'\)$/.exec(bound) ?? [];
+    const label = monthOf(from, to);
+    if (label === null) return [said(`the part ${name} does not hold one month`)];
+    if (name !== `${table.name.split('.')[1] ?? ''}_${label}`) {
+      return [said(`the part ${name} holds the month ${label} and is not named for it`)];
+    }
+    made.add(label);
+    return [];
+  });
+  const ahead = (): string[] => {
+    if (months === null) return [];
+    const [current, ...later] = monthsFrom(months.now, months.atLeast);
+    if (current === undefined || !made.has(current.label)) {
+      return [said('the current month has no table')];
+    }
+    const gap = later.findIndex(({ label }) => !made.has(label));
+    return gap === -1
+      ? []
+      : [said(`months made ahead: ${String(gap)}; asked: ${String(months.atLeast)}`)];
+  };
+  return [
+    ...(table.has_default
+      ? [said('has a default part, so a row with no month would be stored')]
+      : []),
+    ...(table.unique_indexes === 1
+      ? []
+      : [said(`has ${String(table.unique_indexes)} unique indexes; a monthly table has one`)]),
+    ...parts,
+    ...ahead(),
+  ];
+}
+
 /**
  * A unique index of a table of a firm holds the firm among its key columns, or one firm
  * could learn from a refused row what another firm has. The key of `id` alone is the
@@ -272,10 +385,10 @@ const indexes = `
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
    CROSS JOIN LATERAL (
          SELECT 'the index ' || x.relname || ' is an exclusion constraint, which is not used' AS what
-          WHERE i.indisexclusion
+          WHERE i.indisexclusion AND NOT c.relispartition
          UNION ALL
          SELECT 'the unique index ' || x.relname || ' does not hold firm_id'
-          WHERE i.indisunique
+          WHERE i.indisunique AND NOT c.relispartition
             AND EXISTS (SELECT FROM pg_catalog.pg_attribute a
                          WHERE a.attrelid = c.oid AND a.attname = 'firm_id' AND NOT a.attisdropped)
             AND NOT EXISTS (SELECT FROM pg_catalog.pg_attribute a
@@ -284,12 +397,16 @@ const indexes = `
             AND NOT (i.indnkeyatts = 1
                      AND EXISTS (SELECT FROM pg_catalog.pg_attribute a
                                   WHERE a.attrelid = c.oid AND a.attnum = i.indkey[0]
-                                    AND a.attname = 'id'))) w
-   WHERE NOT c.relispartition AND ${ours}`;
+                                    AND a.attname = 'id'))
+         UNION ALL
+         -- A build that was ended, or an index of a parent that a part of it lacks.
+         SELECT 'the index ' || x.relname || ' is not valid' WHERE NOT i.indisvalid) w
+   WHERE ${ours}`;
 
 /**
  * A table below another. Read by its own name it is outside its parent's policies, so it
- * has row security forced and gives no role a right. Plain inheritance is not used: the
+ * has row security forced and gives no role a right; and it has nothing of its own: no
+ * policy, no check, no index and no other schema than its parent. Plain inheritance is not used: the
  * parent would show the rows of its child under its own policies.
  */
 const below = `
@@ -314,7 +431,26 @@ const below = `
          SELECT ${grantText(`'(' || t.attname || ')'`)} || ' is held on it'
            FROM pg_catalog.pg_attribute t, pg_catalog.aclexplode(t.attacl) a
            LEFT JOIN pg_catalog.pg_roles g ON g.oid = a.grantee
-          WHERE c.relispartition AND t.attrelid = c.oid AND NOT t.attisdropped) w
+          WHERE c.relispartition AND t.attrelid = c.oid AND NOT t.attisdropped
+         UNION ALL
+         SELECT 'is in another schema than ' || pn.nspname || '.' || pc.relname
+          WHERE c.relispartition AND pn.oid <> n.oid
+         UNION ALL
+         SELECT 'has the policy ' || y.polname || ' of its own'
+           FROM pg_catalog.pg_policy y
+          WHERE c.relispartition AND y.polrelid = c.oid
+         UNION ALL
+         SELECT 'has the check ' || k.conname || ' of its own'
+           FROM pg_catalog.pg_constraint k
+          WHERE c.relispartition AND k.conrelid = c.oid AND k.contype = 'c' AND k.conislocal
+         UNION ALL
+         -- A unique one would tell one firm what another firm holds in that part.
+         SELECT 'the index ' || x.relname || ' is on this part only'
+           FROM pg_catalog.pg_index i
+           JOIN pg_catalog.pg_class x ON x.oid = i.indexrelid
+          WHERE c.relispartition AND i.indrelid = c.oid
+            AND NOT EXISTS (SELECT FROM pg_catalog.pg_inherits ih
+                             WHERE ih.inhrelid = i.indexrelid)) w
    WHERE c.relkind IN ('r', 'p') AND ${ours}`;
 
 /**

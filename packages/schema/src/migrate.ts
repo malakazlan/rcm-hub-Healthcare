@@ -1,7 +1,10 @@
 import { setTimeout as pause } from 'node:timers/promises';
 import { Client, type DatabaseError } from 'pg';
 import { readExceptions, readMigrations, type Migration } from './files.ts';
+import { declarationProblems } from './generate.ts';
+import { countOfMonths, makeMonths, startProfile } from './months.ts';
 import { checkMigration, onlineIndexOf, withoutExcepted, type Finding } from './rules.ts';
+import { tables as declaredTables, type Table } from './tables.ts';
 
 export interface MigrateOptions {
   /** The address of the database, for the migration login. */
@@ -15,6 +18,12 @@ export interface MigrateOptions {
   /** How long this run waits for another run on the same database to end. */
   waitForRunMs?: number;
   onRetry?: (file: string) => void;
+  /** The declared tables: those that grow by month get their months after the files. */
+  tables?: Table[];
+  /** How many months are made ahead of the current one; null makes none at all. */
+  monthsAhead?: number | null;
+  /** The instant the current month is read from. */
+  now?: Date;
 }
 
 /** Another run held the database for longer than this run was told to wait. */
@@ -51,7 +60,8 @@ const reasons = {
 /**
  * Applies the files that the database has not recorded, in the order of their names, each
  * as the owner its header names, and returns their names. Every file is checked before the
- * first one runs. A failing file stops the run; the files before it stay applied.
+ * first one runs. A failing file stops the run; the files before it stay applied. After
+ * the files it makes the months that the monthly tables lack, one table a transaction.
  */
 export async function migrate({
   url,
@@ -60,8 +70,15 @@ export async function migrate({
   pauseMs = 1000,
   waitForRunMs = 10 * 60_000,
   onRetry,
+  tables = declaredTables,
+  monthsAhead = startProfile.made,
+  now = new Date(),
 }: MigrateOptions): Promise<string[]> {
   const files = readMigrations(folder);
+  // The names of a declaration stand in statements, so only a sound one is used.
+  const unsound = declarationProblems(tables);
+  if (unsound.length > 0) throw new Error(['tables.ts:', ...unsound].join('\n  '));
+  if (monthsAhead !== null) countOfMonths(monthsAhead);
   refuseIfAny(withoutExcepted(files.flatMap(checkMigration), readExceptions(folder)));
 
   const client = new Client({ connectionString: url });
@@ -78,16 +95,23 @@ export async function migrate({
     const pending = files.filter(({ name }) => !recorded.has(name));
     refuseIfAny(differences(files, recorded, pending));
 
-    for (const file of pending) {
+    /** Tries again what could not get a lock in time: the next try waits longer. */
+    const patiently = async (name: string, work: () => Promise<unknown>): Promise<void> => {
       for (let attempt = 1; ; attempt += 1) {
         try {
-          await apply(client, file);
-          break;
+          await work();
+          return;
         } catch (error) {
           if (!gaveUpOnLock(error) || attempt >= attempts) throw error;
-          onRetry?.(file.name);
+          onRetry?.(name);
           await pause(pauseMs * attempt);
         }
+      }
+    };
+    for (const file of pending) await patiently(file.name, () => apply(client, file));
+    if (monthsAhead !== null) {
+      for (const table of tables) {
+        await patiently(table.name, () => makeMonths(client, table, monthsAhead, now));
       }
     }
     // Only the migration login may give the lock back, so this also shows that the run

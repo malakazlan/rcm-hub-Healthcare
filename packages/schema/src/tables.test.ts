@@ -623,6 +623,7 @@ test('catalogue: a table below another is closed by its own name; plain inherita
     await differences(name, [...all, monthly]),
     sorted([
       'sample.claim_state: inherits from sample.parent_of',
+      'sample.monthly: is divided into parts and is not declared monthly',
       'sample.monthly_a: rcm_application SELECT is held on it',
       'sample.monthly_a: rcm_application UPDATE(note) is held on it',
       'sample.monthly_b: row security is not enabled and forced',
