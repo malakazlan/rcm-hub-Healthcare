@@ -1,0 +1,219 @@
+import { logins as declaredLogins, owners, type Login } from './roles.ts';
+import { rightsOfKind, type Right, type Table } from './tables.ts';
+
+export interface Grant {
+  role: string;
+  right: Right;
+  /** Null for the whole table. */
+  columns: string[] | null;
+}
+
+export interface Policy {
+  name: string;
+  command: Right;
+  role: string;
+  /** Which rows the command reaches; null for an insert. */
+  using: string | null;
+  /** What a written row must be; null for a read and a removal. */
+  check: string | null;
+}
+
+export interface Generated {
+  /** Row security enabled and forced. */
+  isForced: boolean;
+  grants: Grant[];
+  policies: Policy[];
+}
+
+/** Where the scope readers of record 002 live. */
+const scope = 'platform';
+const plainName = /^[a-z_][a-z0-9_]*$/;
+const permissionName = /^[a-z_]+(?:\.[a-z_]+)+$/;
+
+/**
+ * The condition of a shape. Every scope reader stands in a sub-select: it then runs once a
+ * statement and its result can be an index condition. The list of practices is cast to an
+ * array, because PostgreSQL reads `any((select ...))` as a query of rows and would compare
+ * a practice with a whole list.
+ */
+function condition(shape: Table['shape']): string | null {
+  const firm = `firm_id = (select ${scope}.scope_firm())`;
+  if (shape.by === 'practice') {
+    return `${firm} and ((select ${scope}.scope_all()) or practice_id = any((select ${scope}.scope_practices())::uuid[]))`;
+  }
+  if (shape.by === 'firm') return `${firm} and (select ${scope}.scope_has('${shape.permission}'))`;
+  if (shape.by === 'account')
+    return `${firm} and ${shape.column} = (select ${scope}.scope_account())`;
+  return null;
+}
+
+/** The rights and policies of one table, as data. */
+export function generate(table: Table): Generated {
+  const rows = condition(table.shape);
+  const entries = Object.entries(table.rights).sort(([a], [b]) => a.localeCompare(b));
+  const isWrite = (right: Right): boolean => right === 'INSERT' || right === 'UPDATE';
+  return {
+    isForced: table.shape.by !== 'platform',
+    grants: entries.flatMap(([role, rights]) =>
+      rights.map((right) => ({
+        role,
+        right,
+        columns:
+          isWrite(right) && Array.isArray(table.writableColumns) ? table.writableColumns : null,
+      })),
+    ),
+    policies:
+      rows === null
+        ? []
+        : entries.flatMap(([role, rights]) =>
+            rights.map((right) => ({
+              name: `${role}_${right.toLowerCase()}`,
+              command: right,
+              role,
+              using: right === 'INSERT' ? null : rows,
+              check: isWrite(right) ? rows : null,
+            })),
+          ),
+  };
+}
+
+/** The statements that give a table its row security, policies and rights. */
+export function render(table: Table, as = table.name): string {
+  const { isForced, grants, policies } = generate(table);
+  return [
+    ...(isForced ? [`ALTER TABLE ${as} ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;`] : []),
+    ...policies.map(
+      ({ name, command, role, using, check }) =>
+        `CREATE POLICY ${name} ON ${as} FOR ${command} TO ${role}` +
+        (using === null ? '' : ` USING (${using})`) +
+        (check === null ? '' : ` WITH CHECK (${check})`) +
+        ';',
+    ),
+    ...grants.map(
+      ({ role, right, columns }) =>
+        `GRANT ${right}${columns === null ? '' : ` (${columns.join(', ')})`} ON ${as} TO ${role};`,
+    ),
+  ].join('\n');
+}
+
+/** Text about a person: it has no place in a table that is not a customer's. */
+const personal = ['patient', 'patient-maskable', 'person'];
+
+/**
+ * What is wrong with the declarations themselves, before any database is asked. The
+ * generator and the catalogue check trust a declaration only when this list is empty.
+ */
+export function declarationProblems(tables: Table[], logins: Login[] = declaredLogins): string[] {
+  const seen = new Set<string>();
+  return tables.flatMap((table) => {
+    const said = (text: string): string => `${table.name}: ${text}`;
+    const { shape, kind, writableColumns } = table;
+    const isTwice = seen.has(table.name);
+    seen.add(table.name);
+    const columns = Array.isArray(writableColumns) ? writableColumns : [];
+    const names = [
+      ...table.name.split('.'),
+      ...columns,
+      ...Object.keys(table.text),
+      ...(shape.by === 'account' ? [shape.column] : []),
+    ];
+    const rights = Object.entries(table.rights);
+    const isWritten = rights.some(([, held]) => held.includes('INSERT') || held.includes('UPDATE'));
+    const isPlatform = shape.by === 'platform';
+    return [
+      ...(isTwice ? [said('declared twice')] : []),
+      ...(table.name.split('.').length === 2 ? [] : [said('name it with its schema')]),
+      ...names
+        .filter((name) => !plainName.test(name))
+        .map((name) => said(`"${name}" is not a plain name`)),
+      ...(shape.by === 'firm' && !permissionName.test(shape.permission)
+        ? [said('name the permission as area.action')]
+        : []),
+      ...(isPlatform && shape.reason.trim() === ''
+        ? [said('say why it is not a customer table')]
+        : []),
+      ...(shape.by === 'none' && rights.length > 0
+        ? [said('a table no role reads gives no role a right')]
+        : []),
+      ...rights.flatMap(([role, held]) => {
+        const login = logins.find(({ name }) => name === role);
+        if (login === undefined) return [said(`${role} is not a login of roles.ts`)];
+        return [
+          ...held
+            .filter((right) => !rightsOfKind[kind].includes(right))
+            .map((right) => said(`a table of the kind "${kind}" gives nobody ${right}`)),
+          ...(new Set(held).size === held.length ? [] : [said(`${role} holds a right twice`)]),
+          ...(login.readOnly
+            ? held
+                .filter((right) => right !== 'SELECT')
+                .map((right) => said(`${role} only reads and is given ${right}`))
+            : []),
+          ...(login.actsAsOwners && !isPlatform
+            ? [said(`${role} applies migrations and holds no right on a customer table`)]
+            : []),
+        ];
+      }),
+      ...(isWritten && writableColumns === undefined
+        ? [said("state the columns a role may write, or 'all'")]
+        : []),
+      ...(Array.isArray(writableColumns) && writableColumns.length === 0
+        ? [said('the list of columns a role may write is empty')]
+        : []),
+      ...(new Set(columns).size === columns.length
+        ? []
+        : [said('a column a role may write is listed twice')]),
+      ...(isPlatform && (table.dataClass === 'C3' || table.dataClass === 'C4')
+        ? [said(`data of the class ${table.dataClass} belongs in a customer table`)]
+        : []),
+      ...(isPlatform
+        ? Object.entries(table.text)
+            .filter(([, holds]) => personal.includes(holds))
+            .map(([column]) =>
+              said(`${column} holds text about a person: that belongs in a customer table`),
+            )
+        : []),
+      ...(isPlatform && !('kept' in table.erase)
+        ? [said('a table that is not of a customer is not erased with one')]
+        : []),
+      ...(isPlatform && table.export === true
+        ? [said('a table that is not of a customer is not exported')]
+        : []),
+      ...('kept' in table.erase && table.erase.kept.trim() === ''
+        ? [said('say why its rows are kept')]
+        : []),
+      ...(table.export !== true && table.export.not.trim() === ''
+        ? [said('say why it is not exported')]
+        : []),
+    ];
+  });
+}
+
+/**
+ * A new migration file for tables that are already declared: its name, and a text that
+ * holds for each table the place of its `CREATE TABLE` and, after it, what the generator
+ * gives. The author writes the columns and nothing else.
+ */
+export function draftMigration(
+  words: string,
+  names: string[],
+  at: Date,
+  declared: Table[],
+): { name: string; text: string } {
+  if (!plainName.test(words))
+    throw new Error(`"${words}" is not a name of small letters, digits and _`);
+  const [owner] = owners;
+  if (owner === undefined) throw new Error('roles.ts declares no owner');
+  const [problem] = declarationProblems(declared);
+  if (problem !== undefined) throw new Error(problem);
+  const parts = names.map((name) => {
+    const table = declared.find((candidate) => candidate.name === name);
+    if (table === undefined)
+      throw new Error(`${name} is not declared in tables.ts: declare it first`);
+    return `-- CREATE TABLE ${name} ( ... );\n${render(table)}`;
+  });
+  const stamp = at.toISOString().replaceAll(/\D/g, '').slice(0, 14);
+  return {
+    name: `${stamp}_${words}.sql`,
+    text: [`-- owner: ${owner.name}`, '-- migrate:up', ...parts, '-- migrate:down', ''].join('\n'),
+  };
+}

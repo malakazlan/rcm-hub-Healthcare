@@ -1,0 +1,449 @@
+import { Client } from 'pg';
+import { declarationProblems, generate, render, type Generated } from './generate.ts';
+import { logins, owners } from './roles.ts';
+import { tables as declaredTables, type Table } from './tables.ts';
+
+/** Everything of ours: no system schema. */
+const ours = `n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'`;
+const quoted = (names: string[]): string => names.map((name) => `'${name}'`).join(', ');
+const ownerNames = quoted(owners.map(({ name }) => name));
+const loginNames = quoted(logins.map(({ name }) => name));
+
+/**
+ * A column of one of these types holds no words, so nobody has to say what it may hold.
+ * Every other type is classified in tables.ts: the list says what is harmless, because a
+ * list of what is text would miss the next type that can carry it.
+ */
+const plainTypes = `'{uuid,bool,int2,int4,int8,numeric,float4,float8,date,timestamptz,timestamp,time,timetz,interval}'`;
+
+/** One right of a role, as `role RIGHT` or `role RIGHT(column)`, and whether it may be passed on. */
+const grantText = (column = `''`): string =>
+  `coalesce(g.rolname, 'PUBLIC') || ' ' || a.privilege_type || ${column}
+     || CASE WHEN a.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END`;
+
+interface LiveTable {
+  name: string;
+  is_forced: boolean;
+  /** The owner's own rights are left out. */
+  grants: string[];
+  /** Columns whose type is not on the list of plain types. */
+  to_classify: string[];
+  columns: string[];
+  /** Columns that may be empty. */
+  nullable: string[];
+  has_id_without_default: boolean;
+}
+
+/**
+ * Compares the database with `tables.ts` and names every difference: tables and their
+ * columns, row security, rights, policies, owners, keys, indexes, tables below others,
+ * views, sequences, functions, triggers, rules, and the rights on schemas, on server
+ * parameters and on what is made later. An empty list is the only good answer. It does not
+ * read the bodies of functions, nor what a superuser granted on the system's own tables.
+ *
+ * It opens a connection of its own, as a role that may create a schema: to compare
+ * policies it applies the generated ones to an empty copy of each table and lets
+ * PostgreSQL say whether the two are the same, in a transaction that is rolled back.
+ */
+export async function catalogueDifferences(
+  url: string,
+  tables: Table[] = declaredTables,
+): Promise<string[]> {
+  // An unsound declaration would be compared as if it were right, and rendered as it stands.
+  const unsound = declarationProblems(tables);
+  if (unsound.length > 0) return unsound;
+
+  const client = new Client({ connectionString: url });
+  await client.connect();
+  try {
+    const { rows: live } = await client.query<LiveTable>(tablesQuery);
+    const declared = new Map(tables.map((table) => [table.name, table]));
+    const found = new Set(live.map(({ name }) => name));
+    const comparable: Table[] = [];
+
+    const perTable = live.flatMap((table) => {
+      const said = (text: string): string => `${table.name}: ${text}`;
+      const declaration = declared.get(table.name);
+      if (declaration === undefined) return [said('not declared in tables.ts')];
+      const generated = generate(declaration);
+      const wanted = wantedGrants(generated);
+      const has = (column: string): boolean => table.columns.includes(column);
+      const { shape } = declaration;
+      const isOfAFirm = shape.by === 'practice' || shape.by === 'firm' || shape.by === 'account';
+      const needed = [
+        ...(isOfAFirm ? ['firm_id'] : []),
+        ...(shape.by === 'practice' ? ['practice_id'] : []),
+        ...(shape.by === 'account' ? [shape.column] : []),
+      ];
+      const lacking = needed.filter((column) => !has(column));
+      // A policy on a column that is not there cannot be made, so it cannot be compared.
+      if (lacking.length === 0) comparable.push(declaration);
+      const named = Array.isArray(declaration.writableColumns) ? declaration.writableColumns : [];
+      const forced = generated.isForced
+        ? 'row security is not enabled and forced'
+        : 'has row security and is declared a platform table';
+      return [
+        ...(table.is_forced === generated.isForced ? [] : [said(forced)]),
+        ...table.grants
+          .filter((grant) => !wanted.includes(grant))
+          .map((grant) => said(`${grant} is held and not declared`)),
+        ...wanted
+          .filter((grant) => !table.grants.includes(grant))
+          .map((grant) => said(`${grant} is declared and not held`)),
+        ...table.to_classify
+          .filter((column) => !Object.hasOwn(declaration.text, column))
+          .map((column) => said(`the column ${column} is not classified in tables.ts`)),
+        ...[...Object.keys(declaration.text), ...named]
+          .filter((column) => !has(column))
+          .map((column) => said(`tables.ts names the column ${column}, which is not there`)),
+        ...lacking.map((column) =>
+          said(`its shape needs the column ${column}, which is not there`),
+        ),
+        ...(isOfAFirm && table.nullable.includes('firm_id') ? [said('firm_id may be empty')] : []),
+        ...(shape.by === 'platform'
+          ? ['firm_id', 'practice_id']
+              .filter(has)
+              .map((column) => said(`holds ${column} and is declared a platform table`))
+          : []),
+        ...(table.has_id_without_default ? [said('id does not default to uuidv7()')] : []),
+      ];
+    });
+    const missing = tables
+      .filter(({ name }) => !found.has(name))
+      .map(({ name }) => `${name}: declared in tables.ts and not in the database`);
+
+    const elsewhere = [];
+    for (const query of [
+      keys,
+      indexes,
+      below,
+      otherRelations,
+      strangeOwners,
+      functions,
+      triggersAndRules,
+      schemaRights,
+      defaultRights,
+      outsideSchemas,
+    ]) {
+      const { rows } = await client.query<{ difference: string }>(query);
+      elsewhere.push(...rows.map(({ difference }) => difference));
+    }
+    const policies = await policyDifferences(client, comparable);
+    return [...perTable, ...missing, ...policies, ...elsewhere].sort();
+  } finally {
+    await client.end();
+  }
+}
+
+const wantedGrants = ({ grants }: Generated): string[] =>
+  grants.flatMap(({ role, right, columns }) =>
+    columns === null
+      ? [`${role} ${right}`]
+      : columns.map((column) => `${role} ${right}(${column})`),
+  );
+
+const tablesQuery = `
+  SELECT n.nspname || '.' || c.relname AS name,
+         c.relrowsecurity AND c.relforcerowsecurity AS is_forced,
+         ARRAY(SELECT ${grantText()}
+                 FROM pg_catalog.aclexplode(c.relacl) a
+                 LEFT JOIN pg_catalog.pg_roles g ON g.oid = a.grantee
+                WHERE a.grantee <> c.relowner
+               UNION ALL
+               SELECT ${grantText(`'(' || t.attname || ')'`)}
+                 FROM pg_catalog.pg_attribute t, pg_catalog.aclexplode(t.attacl) a
+                 LEFT JOIN pg_catalog.pg_roles g ON g.oid = a.grantee
+                WHERE t.attrelid = c.oid AND NOT t.attisdropped) AS grants,
+         ARRAY(SELECT t.attname::text
+                 FROM pg_catalog.pg_attribute t
+                 JOIN pg_catalog.pg_type y ON y.oid = t.atttypid
+                 JOIN pg_catalog.pg_type b ON b.oid =
+                      CASE WHEN y.typcategory = 'A' AND y.typelem <> 0 THEN y.typelem ELSE y.oid END
+                WHERE t.attrelid = c.oid AND t.attnum > 0 AND NOT t.attisdropped
+                  AND NOT (b.typtype = 'e'
+                           OR (b.typnamespace = 'pg_catalog'::pg_catalog.regnamespace
+                               AND b.typname = ANY (${plainTypes})))
+                ORDER BY 1) AS to_classify,
+         ARRAY(SELECT t.attname::text FROM pg_catalog.pg_attribute t
+                WHERE t.attrelid = c.oid AND t.attnum > 0 AND NOT t.attisdropped) AS columns,
+         ARRAY(SELECT t.attname::text FROM pg_catalog.pg_attribute t
+                WHERE t.attrelid = c.oid AND t.attnum > 0 AND NOT t.attisdropped
+                  AND NOT t.attnotnull) AS nullable,
+         EXISTS (SELECT FROM pg_catalog.pg_attribute t
+                   LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = t.attrelid AND d.adnum = t.attnum
+                  WHERE t.attrelid = c.oid AND t.attname = 'id' AND NOT t.attisdropped
+                    AND pg_catalog.pg_get_expr(d.adbin, d.adrelid) IS DISTINCT FROM 'uuidv7()'
+                ) AS has_id_without_default
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+   -- A table below another is not declared by itself: the query of tables below others looks at it.
+   WHERE c.relkind IN ('r', 'p') AND NOT c.relispartition AND ${ours}`;
+
+const policiesOf = `
+  SELECT p.polname AS name,
+         pg_catalog.concat_ws(' | ', p.polcmd, p.polpermissive,
+           ARRAY(SELECT coalesce(g.rolname, 'PUBLIC') FROM pg_catalog.unnest(p.polroles) r (oid)
+                   LEFT JOIN pg_catalog.pg_roles g ON g.oid = r.oid ORDER BY 1)::text,
+           coalesce(pg_catalog.pg_get_expr(p.polqual, p.polrelid), '-'),
+           coalesce(pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid), '-')) AS body
+    FROM pg_catalog.pg_policy p
+   WHERE p.polrelid = $1::pg_catalog.regclass`;
+
+/**
+ * The policies that are not the generated ones: by name, command, kind, roles and both
+ * conditions. A policy that lets every row through is found here too, because no
+ * generated policy does.
+ */
+async function policyDifferences(client: Client, tables: Table[]): Promise<string[]> {
+  const read = async (table: string): Promise<Map<string, string>> => {
+    const { rows } = await client.query<{ name: string; body: string }>(policiesOf, [table]);
+    return new Map(rows.map(({ name, body }) => [name, body]));
+  };
+  const differences: string[] = [];
+  await client.query('BEGIN');
+  try {
+    await client.query('CREATE SCHEMA rcm_compare');
+    for (const [index, table] of tables.entries()) {
+      const copy = `rcm_compare.t${String(index)}`;
+      await client.query(`CREATE TABLE ${copy} (LIKE ${table.name})`);
+      const policies = render(table, copy)
+        .split('\n')
+        .filter((statement) => statement.startsWith('CREATE POLICY'));
+      for (const policy of policies) await client.query(policy);
+
+      const [lives, generated] = [await read(table.name), await read(copy)];
+      for (const name of new Set([...lives.keys(), ...generated.keys()])) {
+        if (lives.get(name) === generated.get(name)) continue;
+        const what = !generated.has(name)
+          ? 'is not a generated one'
+          : !lives.has(name)
+            ? 'is missing'
+            : 'differs from the generated one';
+        differences.push(`${table.name}: the policy ${name} ${what}`);
+      }
+    }
+  } finally {
+    await client.query('ROLLBACK');
+  }
+  return differences;
+}
+
+// Each query below returns one column, `difference`.
+
+/**
+ * Foreign keys. One that changes or removes rows by itself would do to a fact what no role
+ * may. One that is not enforced holds nothing. One to a table of a firm pairs the firm on
+ * both sides, at the same place, or a row could point into another firm.
+ */
+const keys = `
+  SELECT n.nspname || '.' || c.relname || ': the foreign key ' || k.conname || ' ' || w.what AS difference
+    FROM pg_catalog.pg_constraint k
+    JOIN pg_catalog.pg_class c ON c.oid = k.conrelid
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+   CROSS JOIN LATERAL (
+         SELECT 'changes or removes rows by itself' AS what
+          WHERE k.confdeltype NOT IN ('a', 'r') OR k.confupdtype NOT IN ('a', 'r')
+         UNION ALL
+         SELECT 'is not enforced' WHERE NOT k.conenforced
+         UNION ALL
+         SELECT 'is not validated' WHERE k.conenforced AND NOT k.convalidated
+         UNION ALL
+         SELECT 'does not pair firm_id with firm_id'
+          WHERE EXISTS (SELECT FROM pg_catalog.pg_attribute a
+                         WHERE a.attrelid = k.confrelid AND a.attname = 'firm_id' AND NOT a.attisdropped)
+            AND NOT EXISTS (SELECT FROM pg_catalog.generate_subscripts(k.conkey, 1) i
+                              JOIN pg_catalog.pg_attribute a
+                                ON a.attrelid = k.conrelid AND a.attnum = k.conkey[i]
+                              JOIN pg_catalog.pg_attribute b
+                                ON b.attrelid = k.confrelid AND b.attnum = k.confkey[i]
+                             WHERE a.attname = 'firm_id' AND b.attname = 'firm_id')) w
+   WHERE k.contype = 'f' AND k.conparentid = 0 AND ${ours}`;
+
+/**
+ * A unique index of a table of a firm holds the firm among its key columns, or one firm
+ * could learn from a refused row what another firm has. The key of `id` alone is the
+ * exception. An exclusion constraint would need the same care and is not used.
+ */
+const indexes = `
+  SELECT n.nspname || '.' || c.relname || ': ' || w.what AS difference
+    FROM pg_catalog.pg_index i
+    JOIN pg_catalog.pg_class c ON c.oid = i.indrelid
+    JOIN pg_catalog.pg_class x ON x.oid = i.indexrelid
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+   CROSS JOIN LATERAL (
+         SELECT 'the index ' || x.relname || ' is an exclusion constraint, which is not used' AS what
+          WHERE i.indisexclusion
+         UNION ALL
+         SELECT 'the unique index ' || x.relname || ' does not hold firm_id'
+          WHERE i.indisunique
+            AND EXISTS (SELECT FROM pg_catalog.pg_attribute a
+                         WHERE a.attrelid = c.oid AND a.attname = 'firm_id' AND NOT a.attisdropped)
+            AND NOT EXISTS (SELECT FROM pg_catalog.pg_attribute a
+                             WHERE a.attrelid = c.oid AND a.attname = 'firm_id'
+                               AND a.attnum = ANY ((i.indkey::int2[])[0:i.indnkeyatts - 1]))
+            AND NOT (i.indnkeyatts = 1
+                     AND EXISTS (SELECT FROM pg_catalog.pg_attribute a
+                                  WHERE a.attrelid = c.oid AND a.attnum = i.indkey[0]
+                                    AND a.attname = 'id'))) w
+   WHERE NOT c.relispartition AND ${ours}`;
+
+/**
+ * A table below another. Read by its own name it is outside its parent's policies, so it
+ * has row security forced and gives no role a right. Plain inheritance is not used: the
+ * parent would show the rows of its child under its own policies.
+ */
+const below = `
+  SELECT n.nspname || '.' || c.relname || ': ' || w.what AS difference
+    FROM pg_catalog.pg_inherits h
+    JOIN pg_catalog.pg_class c ON c.oid = h.inhrelid
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    JOIN pg_catalog.pg_class pc ON pc.oid = h.inhparent
+    JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace
+   CROSS JOIN LATERAL (
+         SELECT 'inherits from ' || pn.nspname || '.' || pc.relname AS what
+          WHERE NOT c.relispartition
+         UNION ALL
+         SELECT 'row security is not enabled and forced'
+          WHERE c.relispartition AND NOT (c.relrowsecurity AND c.relforcerowsecurity)
+         UNION ALL
+         SELECT ${grantText()} || ' is held on it'
+           FROM pg_catalog.aclexplode(c.relacl) a
+           LEFT JOIN pg_catalog.pg_roles g ON g.oid = a.grantee
+          WHERE c.relispartition AND a.grantee <> c.relowner
+         UNION ALL
+         SELECT ${grantText(`'(' || t.attname || ')'`)} || ' is held on it'
+           FROM pg_catalog.pg_attribute t, pg_catalog.aclexplode(t.attacl) a
+           LEFT JOIN pg_catalog.pg_roles g ON g.oid = a.grantee
+          WHERE c.relispartition AND t.attrelid = c.oid AND NOT t.attisdropped) w
+   WHERE c.relkind IN ('r', 'p') AND ${ours}`;
+
+/**
+ * What is not a table. A view reads with its reader's rights and gives a login nothing but
+ * SELECT; a sequence gives nothing; stored views and tables of another server are not used.
+ */
+const otherRelations = `
+  SELECT n.nspname || '.' || c.relname || ': ' || w.what AS difference
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+   CROSS JOIN LATERAL (
+         SELECT 'a materialised view is not allowed' AS what WHERE c.relkind = 'm'
+         UNION ALL
+         SELECT 'a table of another server is not allowed' WHERE c.relkind = 'f'
+         UNION ALL
+         SELECT 'the view does not read with its reader''s rights: write security_invoker = true'
+          WHERE c.relkind = 'v'
+            AND NOT coalesce(c.reloptions @> ARRAY['security_invoker=true'], false)
+         UNION ALL
+         SELECT ${grantText()} || ' is held on it'
+           FROM pg_catalog.aclexplode(c.relacl) a
+           LEFT JOIN pg_catalog.pg_roles g ON g.oid = a.grantee
+          WHERE a.grantee <> c.relowner
+            AND NOT (c.relkind = 'v' AND a.privilege_type = 'SELECT' AND NOT a.is_grantable
+                     AND coalesce(g.rolname IN (${loginNames}), false))
+         UNION ALL
+         SELECT ${grantText(`'(' || t.attname || ')'`)} || ' is held on it'
+           FROM pg_catalog.pg_attribute t, pg_catalog.aclexplode(t.attacl) a
+           LEFT JOIN pg_catalog.pg_roles g ON g.oid = a.grantee
+          WHERE t.attrelid = c.oid AND NOT t.attisdropped) w
+   WHERE c.relkind IN ('v', 'm', 'f', 'S') AND ${ours}`;
+
+/** Whatever of ours belongs to a role that is not an owner of roles.ts: that role could change it. */
+const strangeOwners = `
+  SELECT o.name || ': owned by ' || pg_catalog.pg_get_userbyid(o.owner)
+         || ', which is not an owner of roles.ts' AS difference
+    FROM (SELECT n.nspname || '.' || c.relname AS name, c.relowner AS owner
+            FROM pg_catalog.pg_class c
+            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+           WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S') AND ${ours}
+          UNION ALL
+          SELECT p.oid::pg_catalog.regprocedure::text, p.proowner
+            FROM pg_catalog.pg_proc p
+            JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+           WHERE ${ours}
+          UNION ALL
+          SELECT 'schema ' || n.nspname, n.nspowner
+            FROM pg_catalog.pg_namespace n
+           WHERE ${ours} AND n.nspname <> 'public') o
+   WHERE pg_catalog.pg_get_userbyid(o.owner) NOT IN (${ownerNames})`;
+
+/**
+ * Functions. None is for every role, and none runs with its owner's rights: the first
+ * that must comes with a list of its own.
+ */
+const functions = `
+  SELECT p.oid::pg_catalog.regprocedure || ': ' || w.what AS difference
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+   CROSS JOIN LATERAL (
+         SELECT 'every role may run this function' AS what
+          WHERE EXISTS (SELECT FROM pg_catalog.aclexplode(
+                                 coalesce(p.proacl, pg_catalog.acldefault('f', p.proowner))) a
+                         WHERE a.grantee = 0)
+         UNION ALL
+         SELECT 'runs with its owner''s rights' WHERE p.prosecdef
+         UNION ALL
+         SELECT ${grantText()} || ' is held on it'
+           FROM pg_catalog.aclexplode(p.proacl) a
+           LEFT JOIN pg_catalog.pg_roles g ON g.oid = a.grantee
+          WHERE a.is_grantable AND a.grantee <> p.proowner) w
+   WHERE ${ours}`;
+
+/** A trigger or a rule changes what a statement does. None is declared yet, so none is allowed. */
+const triggersAndRules = `
+  SELECT n.nspname || '.' || c.relname || ': ' || w.what AS difference
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+   CROSS JOIN LATERAL (
+         SELECT 'has the trigger ' || t.tgname AS what
+           FROM pg_catalog.pg_trigger t WHERE t.tgrelid = c.oid AND NOT t.tgisinternal
+         UNION ALL
+         SELECT 'the trigger ' || t.tgname || ' is switched off'
+           FROM pg_catalog.pg_trigger t WHERE t.tgrelid = c.oid AND t.tgenabled <> 'O'
+         UNION ALL
+         SELECT 'has the rule ' || r.rulename
+           FROM pg_catalog.pg_rewrite r WHERE r.ev_class = c.oid AND r.rulename <> '_RETURN') w
+   WHERE ${ours}`;
+
+/** On a schema a login holds USAGE and nothing else, and no other role holds anything. */
+const schemaRights = `
+  SELECT 'schema ' || n.nspname || ': ' || ${grantText()} || ' is held on it' AS difference
+    FROM pg_catalog.pg_namespace n
+   CROSS JOIN LATERAL pg_catalog.aclexplode(
+         coalesce(n.nspacl, pg_catalog.acldefault('n', n.nspowner))) a
+    LEFT JOIN pg_catalog.pg_roles g ON g.oid = a.grantee
+   WHERE ${ours} AND a.grantee <> n.nspowner
+     AND NOT (a.privilege_type = 'USAGE' AND NOT a.is_grantable
+              AND coalesce(g.rolname IN (${loginNames}), false))`;
+
+/** Nothing that is made later comes with a right for anybody but its maker. */
+const defaultRights = `
+  SELECT 'what ' || pg_catalog.pg_get_userbyid(d.defaclrole) || ' makes later'
+         || coalesce(' in ' || n.nspname, '') || ': ' || ${grantText()} || ' comes with it' AS difference
+    FROM pg_catalog.pg_default_acl d
+    LEFT JOIN pg_catalog.pg_namespace n ON n.oid = d.defaclnamespace
+   CROSS JOIN LATERAL pg_catalog.aclexplode(d.defaclacl) a
+    LEFT JOIN pg_catalog.pg_roles g ON g.oid = a.grantee
+   WHERE a.grantee <> d.defaclrole
+  UNION ALL
+  -- The bootstrap file takes EXECUTE on later functions from PUBLIC. That stands as a row
+  -- here; when the row is gone, the built-in default is back and gives it to everybody.
+  SELECT 'what ' || o.name || ' makes later: every role may run its functions'
+    FROM pg_catalog.unnest(ARRAY[${ownerNames}]) o (name)
+   WHERE NOT EXISTS (SELECT FROM pg_catalog.pg_default_acl d
+                      WHERE pg_catalog.pg_get_userbyid(d.defaclrole) = o.name
+                        AND d.defaclnamespace = 0 AND d.defaclobjtype = 'f')`;
+
+/**
+ * What belongs to no schema. An event trigger runs on every change of the schema. A right
+ * to set a server parameter can switch off what the rules of a table rest on: with
+ * `session_replication_role` a role would switch off foreign keys and triggers.
+ */
+const outsideSchemas = `
+  SELECT 'the event trigger ' || e.evtname || ' is not allowed' AS difference
+    FROM pg_catalog.pg_event_trigger e
+  UNION ALL
+  SELECT 'parameter ' || p.parname || ': ' || ${grantText()} || ' is held on it'
+    FROM pg_catalog.pg_parameter_acl p
+   CROSS JOIN LATERAL pg_catalog.aclexplode(p.paracl) a
+    LEFT JOIN pg_catalog.pg_roles g ON g.oid = a.grantee
+   WHERE NOT coalesce(g.rolsuper, false)`;

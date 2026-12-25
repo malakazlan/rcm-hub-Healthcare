@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { after, test } from 'node:test';
 import { startServer } from '@rcm/test-db';
 import { renderBootstrap } from './bootstrap.ts';
+import { catalogueDifferences } from './check-catalogue.ts';
 import { migrate } from './migrate.ts';
 import { logins, owners } from './roles.ts';
 
@@ -34,11 +35,16 @@ test('schema: bootstrap.sql is what roles.ts gives', () => {
   );
 });
 
-test('schema: from nothing it equals the committed schema.sql [ADR-041]', async () => {
+/** A database with the bootstrap file and every migration applied. */
+async function migrated(): Promise<string> {
   const database = server.createDatabase();
   server.sql(database, readFileSync(join(packageFolder, 'bootstrap.sql'), 'utf8'));
   await migrate({ url: server.url(database, 'rcm_migration'), folder: migrations });
-  const schema = comparable(server.dumpSchema(database));
+  return database;
+}
+
+test('schema: from nothing it equals the committed schema.sql [ADR-041]', async () => {
+  const schema = comparable(server.dumpSchema(await migrated()));
 
   if (writes) writeFileSync(schemaFile, schema);
   assert.equal(
@@ -46,6 +52,10 @@ test('schema: from nothing it equals the committed schema.sql [ADR-041]', async 
     schema,
     'the migrations give another schema: run `pnpm schema`, read the difference, and commit it',
   );
+});
+
+test('catalogue: what the migrations give is what tables.ts declares [ADR-041]', async () => {
+  assert.deepEqual(await catalogueDifferences(server.url(await migrated())), []);
 });
 
 test('migrations: a file that is on main is unchanged on the branch [ADR-041]', () => {
