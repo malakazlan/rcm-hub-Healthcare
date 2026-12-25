@@ -422,11 +422,16 @@ test('pooler: after its callers went away in a statement, a role works again wit
     Array.from({ length: declared }, () => connected('rcm_emergency')),
   );
   // Every connection the role may have is busy when its caller hangs up.
-  const asked = gone.map(async (client) => {
-    await ask(client, 'BEGIN');
-    return outcome(ask(client, 'SELECT pg_sleep(8)'));
-  });
-  await pause(300);
+  const asked = gone.map((client) =>
+    outcome(ask(client, 'BEGIN').then(() => ask(client, 'SELECT pg_sleep(8)'))),
+  );
+  // Not before every one of them is running: a slow machine needs more than a moment.
+  const running = `SELECT count(*) FROM pg_stat_activity
+                    WHERE usename = 'rcm_emergency' AND state = 'active' AND query LIKE '%pg_sleep%'`;
+  for (let tries = 0; server.sql(database, running) !== String(declared); tries += 1) {
+    assert.ok(tries < 100, 'the statements did not start');
+    await pause(100);
+  }
   // With a statement running, the driver ends by closing the socket.
   await Promise.all(gone.map((client) => client.end()));
   await Promise.all(asked);
