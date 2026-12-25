@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+
+/** The folder of the product's migration files. */
+export const migrationsFolder = resolve(import.meta.dirname, '../migrations');
 
 /** A migration file, cut at its markers. What is wrong with its form is found by the rules. */
 export interface Migration {

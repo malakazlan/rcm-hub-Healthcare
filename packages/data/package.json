@@ -11,7 +11,10 @@
   },
   "devDependencies": {
     "@rcm/test-db": "workspace:*",
-    "@types/pg": "8.23.1",
+    "@rcm/test-product": "workspace:*",
+    "@types/pg": "8.23.1"
+  },
+  "dependencies": {
     "pg": "8.23.1"
   }
 }
