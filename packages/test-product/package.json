@@ -1,0 +1,16 @@
+{
+  "name": "@rcm/test-product",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The product's database for a test: every migration applied, behind the pooler",
+  "license": "UNLICENSED",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "rcm": {
+    "kind": "support"
+  },
+  "dependencies": {
+    "@rcm/schema": "workspace:*",
+    "@rcm/test-db": "workspace:*"
+  }
+}

@@ -69,14 +69,18 @@ importers:
         version: 8.4.4(@types/node@22.20.8)
 
   packages/data:
+    dependencies:
+      pg:
+        specifier: 8.23.1
+        version: 8.23.1
     devDependencies:
       '@rcm/test-db':
         specifier: workspace:*
         version: link:../test-db
+      '@rcm/test-product':
+        specifier: workspace:*
+        version: link:../test-product
       '@types/pg':
-        specifier: 8.23.1
-        version: 8.23.1
-      pg:
         specifier: 8.23.1
         version: 8.23.1
 
@@ -102,6 +106,15 @@ importers:
         version: link:../logger
 
   packages/test-db: {}
+
+  packages/test-product:
+    dependencies:
+      '@rcm/schema':
+        specifier: workspace:*
+        version: link:../schema
+      '@rcm/test-db':
+        specifier: workspace:*
+        version: link:../test-db
 
   packages/ui: {}
 
