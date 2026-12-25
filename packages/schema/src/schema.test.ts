@@ -4,7 +4,6 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { after, test } from 'node:test';
 import { startServer } from '@rcm/test-db';
-import { Client } from 'pg';
 import { renderBootstrap } from './bootstrap.ts';
 import { catalogueDifferences } from './check-catalogue.ts';
 import { migrate } from './migrate.ts';
@@ -56,13 +55,7 @@ test('schema: from nothing it equals the committed schema.sql [ADR-041]', async 
 });
 
 test('catalogue: what the migrations give is what tables.ts declares [ADR-041]', async () => {
-  const client = new Client({ connectionString: server.url(await migrated()) });
-  await client.connect();
-  try {
-    assert.deepEqual(await catalogueDifferences(client), []);
-  } finally {
-    await client.end();
-  }
+  assert.deepEqual(await catalogueDifferences(server.url(await migrated())), []);
 });
 
 test('migrations: a file that is on main is unchanged on the branch [ADR-041]', () => {

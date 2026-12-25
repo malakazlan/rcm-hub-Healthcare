@@ -8,6 +8,9 @@ const base = {
   text: { note: 'firm', made_by: 'code' },
 } as const;
 
+/** What a role may state in a row; `id` and `made_by` are the database's. */
+const stated = ['firm_id', 'practice_id', 'account_id', 'note'];
+
 /** One table of each shape, and of the kinds whose rights differ. They exist in tests only. */
 export const samples: Table[] = [
   {
@@ -15,7 +18,9 @@ export const samples: Table[] = [
     name: 'sample.claim_event',
     kind: 'fact',
     shape: { by: 'practice' },
-    rights: { rcm_application: ['SELECT', 'INSERT'], rcm_emergency: ['SELECT'] },
+    // Not in the order of their names: the generator sorts the roles.
+    rights: { rcm_emergency: ['SELECT'], rcm_application: ['SELECT', 'INSERT'] },
+    writableColumns: stated,
   },
   {
     ...base,
@@ -38,6 +43,7 @@ export const samples: Table[] = [
     kind: 'versioned',
     shape: { by: 'firm', permission: 'settings.manage' },
     rights: { rcm_application: ['SELECT', 'INSERT', 'UPDATE'] },
+    writableColumns: stated,
   },
   {
     ...base,
@@ -45,6 +51,7 @@ export const samples: Table[] = [
     kind: 'editable',
     shape: { by: 'account', column: 'account_id' },
     rights: { rcm_application: ['SELECT', 'UPDATE'] },
+    writableColumns: ['account_id', 'note'],
   },
   {
     ...base,
@@ -58,7 +65,7 @@ export const samples: Table[] = [
   },
 ];
 
-const columns = `
+export const sampleColumns = `
   id uuid PRIMARY KEY DEFAULT uuidv7(),
   firm_id uuid NOT NULL,
   practice_id uuid,
@@ -69,9 +76,10 @@ const columns = `
 /**
  * The sample tables with what the generator gives for each, and stand-ins for the scope
  * readers of slice 4: here a session states its scope in plain settings, which the real
- * ones never allow.
+ * ones never allow. Everything is made by the owner of tables, as a migration makes it.
  */
 export const sampleSql = `
+SET ROLE rcm_owner_tables;
 CREATE FUNCTION platform.scope_firm() RETURNS uuid LANGUAGE sql STABLE
   AS $$ SELECT nullif(current_setting('test.firm', true), '')::uuid $$;
 CREATE FUNCTION platform.scope_account() RETURNS uuid LANGUAGE sql STABLE
@@ -82,13 +90,11 @@ CREATE FUNCTION platform.scope_practices() RETURNS uuid[] LANGUAGE sql STABLE
   AS $$ SELECT string_to_array(nullif(current_setting('test.practices', true), ''), ',')::uuid[] $$;
 CREATE FUNCTION platform.scope_has(text) RETURNS boolean LANGUAGE sql STABLE
   AS $$ SELECT $1 = ANY (string_to_array(coalesce(current_setting('test.permissions', true), ''), ',')) $$;
-REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA platform FROM PUBLIC;
 GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA platform TO rcm_application, rcm_emergency;
 GRANT USAGE ON SCHEMA platform TO rcm_application, rcm_emergency;
 
-CREATE SCHEMA sample AUTHORIZATION rcm_owner_tables;
+CREATE SCHEMA sample;
 GRANT USAGE ON SCHEMA sample TO rcm_application, rcm_emergency;
-SET ROLE rcm_owner_tables;
-${samples.map((table) => `CREATE TABLE ${table.name} (${columns});\n${render(table)}`).join('\n')}
+${samples.map((table) => `CREATE TABLE ${table.name} (${sampleColumns});\n${render(table)}`).join('\n')}
 RESET ROLE;
 `;

@@ -43,8 +43,11 @@ export interface Table {
   shape: Shape;
   /** The login roles and what each may do. A right outside the kind is refused. */
   rights: Record<string, Right[]>;
-  /** The columns a role may state on insert or update; the others are written by the database. Without it, all. */
-  writableColumns?: string[];
+  /**
+   * The columns a role may state on insert or update; the others are written by the
+   * database. Stated by every table that gives a write right: a list, or 'all'.
+   */
+  writableColumns?: string[] | 'all';
   /** The data class of `04`: C4 is health data. */
   dataClass: 'C1' | 'C2' | 'C3' | 'C4';
   /** With what its rows are erased, or why they are kept. */
@@ -73,6 +76,7 @@ export const tables: Table[] = [
     kind: 'technical',
     shape: { by: 'platform', reason: 'the record of applied migrations; no firm has a row in it' },
     rights: { rcm_migration: ['SELECT', 'INSERT'] },
+    writableColumns: 'all',
     dataClass: 'C1',
     erase: { kept: 'it holds file names and hashes, nothing of a customer' },
     export: { not: 'nothing of a firm is in it' },

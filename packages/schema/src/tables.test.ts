@@ -9,20 +9,23 @@ import { declarationProblems, draftMigration, generate, render } from './generat
 import { logins, owners } from './roles.ts';
 import { checkMigration } from './rules.ts';
 import { tables, type Table } from './tables.ts';
-import { samples, sampleSql } from './test-support/samples.ts';
+import { sampleColumns, samples, sampleSql } from './test-support/samples.ts';
 
 const server = startServer();
 after(() => {
   server.stop();
 });
 
-const loginNames = logins.map(({ name }) => name);
 const all = [...tables, ...samples];
 const sample = (name: string): Table => {
   const found = samples.find((table) => table.name === `sample.${name}`);
   assert.ok(found, name);
   return found;
 };
+const [migrationRecord] = tables;
+assert.ok(migrationRecord);
+const sorted = (lines: string[]): string[] => [...lines].sort();
+const notAnOwner = 'which is not an owner of roles.ts';
 
 /** A bootstrapped database with the sample tables as the generator makes them. */
 function database(): string {
@@ -31,6 +34,10 @@ function database(): string {
   server.sql(name, sampleSql);
   return name;
 }
+
+/** Runs statements as the owner of tables, as a migration would. */
+const asOwner = (name: string, statements: string): string =>
+  server.sql(name, `SET ROLE rcm_owner_tables;\n${statements}`);
 
 async function as<T>(role: string, name: string, work: (client: Client) => Promise<T>): Promise<T> {
   const client = new Client({ connectionString: server.url(name, role) });
@@ -43,7 +50,7 @@ async function as<T>(role: string, name: string, work: (client: Client) => Promi
 }
 
 const differences = (name: string, declared = all): Promise<string[]> =>
-  as('postgres', name, (client) => catalogueDifferences(client, declared));
+  catalogueDifferences(server.url(name), declared);
 
 /** The code PostgreSQL gave for refusing the statement, or the number of rows it reached. */
 async function outcome(client: Client, statement: string): Promise<string | number> {
@@ -82,46 +89,84 @@ const scope = (settings: {
   ].join('; ');
 
 test('kinds: the declarations are sound; a right outside the kind, an unknown role and an empty reason are refused', () => {
-  assert.deepEqual(declarationProblems(all, loginNames), []);
+  assert.deepEqual(declarationProblems(all), []);
 
   const event = sample('claim_event');
-  const wrong: [Partial<Table>, RegExp][] = [
+  const withoutColumns: Table = { ...event };
+  delete withoutColumns.writableColumns;
+  const wrong: [Table, RegExp][] = [
     [
-      { rights: { rcm_application: ['SELECT', 'UPDATE'] } },
-      /a table of the kind "fact" gives nobody UPDATE/,
+      { ...event, rights: { rcm_application: ['SELECT', 'UPDATE'] } },
+      /^sample\.claim_event: a table of the kind "fact" gives nobody UPDATE$/,
     ],
-    [{ kind: 'derived' }, /a table of the kind "derived" gives nobody INSERT/],
+    [{ ...event, kind: 'derived' }, /a table of the kind "derived" gives nobody INSERT/],
     [
-      { kind: 'versioned', rights: { rcm_application: ['DELETE'] } },
+      { ...event, kind: 'versioned', rights: { rcm_application: ['DELETE'] } },
       /"versioned" gives nobody DELETE/,
     ],
     [
-      { rights: { rcm_migration_two: ['SELECT'] } },
+      { ...event, rights: { rcm_migration_two: ['SELECT'] } },
       /rcm_migration_two is not a login of roles\.ts/,
     ],
-    [{ rights: { rcm_owner_tables: ['SELECT'] } }, /rcm_owner_tables is not a login/],
-    [{ shape: { by: 'none' } }, /a table no role reads gives no role a right/],
-    [{ shape: { by: 'platform', reason: ' ' } }, /say why it is not a customer table/],
+    [{ ...event, rights: { rcm_owner_tables: ['SELECT'] } }, /rcm_owner_tables is not a login/],
     [
-      { shape: { by: 'firm', permission: "x') or true --" } },
+      { ...event, rights: { rcm_application: ['SELECT', 'SELECT'] } },
+      /rcm_application holds a right twice/,
+    ],
+    [
+      { ...event, rights: { rcm_emergency: ['SELECT', 'INSERT'] } },
+      /rcm_emergency only reads and is given INSERT/,
+    ],
+    [
+      { ...event, rights: { rcm_migration: ['SELECT'] } },
+      /rcm_migration applies migrations and holds no right on a customer table/,
+    ],
+    [{ ...event, shape: { by: 'none' } }, /a table no role reads gives no role a right/],
+    [
+      { ...event, shape: { by: 'firm', permission: "x') or true --" } },
       /name the permission as area\.action/,
     ],
-    [{ shape: { by: 'account', column: 'id) or (true' } }, /is not a plain name/],
-    [{ name: 'claim_event' }, /name it with its schema/],
-    [{ erase: { kept: '' } }, /say why its rows are kept/],
-    [{ export: { not: '' } }, /say why it is not exported/],
-    [{ writableColumns: ['note; DROP'] }, /is not a plain name/],
+    [
+      { ...event, shape: { by: 'firm', permission: 'settings' } },
+      /name the permission as area\.action/,
+    ],
+    [
+      { ...event, shape: { by: 'account', column: 'id) or (true' } },
+      /"id\) or \(true" is not a plain name/,
+    ],
+    [{ ...event, name: 'claim_event' }, /name it with its schema/],
+    [{ ...event, name: 'sample.claim event' }, /"claim event" is not a plain name/],
+    [{ ...event, text: { 'no te': 'firm' } }, /"no te" is not a plain name/],
+    [{ ...event, erase: { kept: '' } }, /say why its rows are kept/],
+    [{ ...event, export: { not: '' } }, /say why it is not exported/],
+    [{ ...event, writableColumns: ['note; DROP'] }, /"note; DROP" is not a plain name/],
+    [withoutColumns, /state the columns a role may write, or 'all'/],
+    [{ ...event, writableColumns: [] }, /the list of columns a role may write is empty/],
+    [{ ...event, writableColumns: ['note', 'note'] }, /a column a role may write is listed twice/],
+    [
+      { ...migrationRecord, shape: { by: 'platform', reason: ' ' } },
+      /say why it is not a customer table/,
+    ],
+    [{ ...migrationRecord, dataClass: 'C3' }, /data of the class C3 belongs in a customer table/],
+    [{ ...migrationRecord, dataClass: 'C4' }, /data of the class C4 belongs in a customer table/],
+    [{ ...migrationRecord, text: { name: 'patient' } }, /name holds text about a person/],
+    [{ ...migrationRecord, text: { name: 'person' } }, /name holds text about a person/],
+    [{ ...migrationRecord, erase: { with: 'firm' } }, /is not erased with one/],
+    [{ ...migrationRecord, export: true }, /is not exported/],
   ];
-  for (const [change, problem] of wrong) {
-    const problems = declarationProblems([{ ...event, ...change }], loginNames);
-    assert.match(problems.join('\n'), problem, JSON.stringify(change));
+  for (const [table, problem] of wrong) {
+    const problems = declarationProblems([table]);
+    assert.equal(problems.length, 1, `${String(problem)}: ${problems.join('; ')}`);
+    assert.match(problems[0] ?? '', problem);
   }
-  assert.match(declarationProblems([event, event], loginNames).join('\n'), /declared twice/);
+  assert.deepEqual(declarationProblems([event, event]), ['sample.claim_event: declared twice']);
+  assert.deepEqual(declarationProblems([{ ...event, writableColumns: 'all' }]), []);
 });
 
 test('policies: each shape gives its generated text; a reader stands only inside a sub-select [ADR-002]', () => {
   const firm = 'firm_id = (select platform.scope_firm())';
   const practice = `${firm} and ((select platform.scope_all()) or practice_id = any((select platform.scope_practices())::uuid[]))`;
+  // The roles come in the order of their names, whatever the order of the declaration.
   assert.deepEqual(generate(sample('claim_event')).policies, [
     {
       name: 'rcm_application_select',
@@ -148,10 +193,6 @@ test('policies: each shape gives its generated text; a reader stands only inside
   const [, , update] = generate(sample('firm_setting')).policies;
   const byPermission = `${firm} and (select platform.scope_has('settings.manage'))`;
   assert.deepEqual([update?.using, update?.check], [byPermission, byPermission]);
-  assert.equal(
-    generate(sample('preference')).policies[0]?.using,
-    `${firm} and account_id = (select platform.scope_account())`,
-  );
   assert.deepEqual(generate(sample('signing_key')), { isForced: true, grants: [], policies: [] });
 
   // The statements themselves, word for word: the catalogue check trusts them on both sides.
@@ -163,15 +204,13 @@ test('policies: each shape gives its generated text; a reader stands only inside
       `CREATE POLICY rcm_application_select ON sample.preference FOR SELECT TO rcm_application USING (${own});`,
       `CREATE POLICY rcm_application_update ON sample.preference FOR UPDATE TO rcm_application USING (${own}) WITH CHECK (${own});`,
       'GRANT SELECT ON sample.preference TO rcm_application;',
-      'GRANT UPDATE ON sample.preference TO rcm_application;',
+      'GRANT UPDATE (account_id, note) ON sample.preference TO rcm_application;',
     ].join('\n'),
   );
   assert.equal(
     render(sample('signing_key')),
     'ALTER TABLE sample.signing_key ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;',
   );
-  const [migrationRecord] = tables;
-  assert.ok(migrationRecord);
   assert.equal(
     render(migrationRecord),
     'GRANT SELECT ON platform.schema_migration TO rcm_migration;\nGRANT INSERT ON platform.schema_migration TO rcm_migration;',
@@ -224,6 +263,12 @@ test('kinds: a drafted migration holds the generated statements and passes the r
     /not declared in tables\.ts/,
   );
   assert.throws(() => draftMigration('../x', [], at, samples), /is not a name/);
+  const unsound: Table = { ...sample('claim_event'), rights: { rcm_application: ['UPDATE'] } };
+  assert.throws(
+    () => draftMigration('x', [unsound.name], at, [unsound]),
+    /a table of the kind "fact" gives nobody UPDATE/,
+    'an unsound declaration is never rendered',
+  );
 });
 
 test('kinds: each kind gives exactly its rights to its roles [ADR-046]', async () => {
@@ -238,18 +283,16 @@ test('kinds: each kind gives exactly its rights to its roles [ADR-046]', async (
         WHERE has_table_privilege(r, t, p)
            OR (p IN ('SELECT', 'INSERT', 'UPDATE', 'REFERENCES') AND has_any_column_privilege(r, t, p))
         ORDER BY 1`,
-      [samples.map((table) => table.name), loginNames, rights],
+      [samples.map((table) => table.name), logins.map((login) => login.name), rights],
     );
     return rows.map((row) => row.held);
   });
-  const declared = samples
-    .flatMap((table) =>
-      Object.entries(table.rights).flatMap(([role, list]) =>
-        list.map((right) => `${table.name} ${role} ${right}`),
-      ),
-    )
-    .sort();
-  assert.deepEqual(held, declared);
+  const declared = samples.flatMap((table) =>
+    Object.entries(table.rights).flatMap(([role, list]) =>
+      list.map((right) => `${table.name} ${role} ${right}`),
+    ),
+  );
+  assert.deepEqual(held, sorted(declared));
 });
 
 test('kinds: a fact refuses UPDATE, DELETE and TRUNCATE to every runtime role [ADR-041]', async () => {
@@ -263,7 +306,8 @@ test('kinds: a fact refuses UPDATE, DELETE and TRUNCATE to every runtime role [A
         "UPDATE sample.claim_event SET note = 'changed'",
         'DELETE FROM sample.claim_event',
         'TRUNCATE sample.claim_event',
-        "INSERT INTO sample.claim_state (firm_id) VALUES ('" + firmA + "')",
+        `INSERT INTO sample.claim_event (firm_id, made_by) VALUES ('${firmA}', 'somebody else')`,
+        `INSERT INTO sample.claim_state (firm_id) VALUES ('${firmA}')`,
         'SELECT FROM sample.signing_key',
       ]) {
         assert.equal(await outcome(client, statement), notPermitted, `${role}: ${statement}`);
@@ -279,10 +323,7 @@ test('policies: on the test tables a role sees and writes only the rows of its s
     [firmA, second, other],
     [firmB, third, me],
   ]
-    .map(
-      ([firm, practice, account]) =>
-        `('${firm ?? ''}', '${practice ?? ''}', '${account ?? ''}', 'kept')`,
-    )
+    .map((row) => `(${row.map((value) => `'${value}'`).join(', ')}, 'kept')`)
     .join(', ');
   for (const table of ['claim_event', 'work_item', 'firm_setting', 'preference']) {
     server.sql(
@@ -360,63 +401,144 @@ test('policies: on the test tables a role sees and writes only the rows of its s
 
 test('catalogue: a table that is not declared, or not forced, is reported [SR-P2-021]', async () => {
   const name = database();
-  server.sql(
+  asOwner(
     name,
     `CREATE TABLE sample.stray (firm_id uuid);
+     CREATE SCHEMA pgx;
+     CREATE TABLE pgx.thing (id uuid PRIMARY KEY DEFAULT uuidv7());
+     CREATE TABLE sample.parted (id uuid NOT NULL DEFAULT uuidv7()) PARTITION BY RANGE (id);
+     CREATE TABLE sample.parted_rest PARTITION OF sample.parted DEFAULT;
      ALTER TABLE sample.claim_event NO FORCE ROW LEVEL SECURITY;
      ALTER TABLE sample.claim_state DISABLE ROW LEVEL SECURITY;
      ALTER TABLE platform.schema_migration ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;`,
   );
   const nowhere = { ...sample('work_item'), name: 'sample.nowhere' };
-  assert.deepEqual(await differences(name, [...all, nowhere]), [
-    'platform.schema_migration: has row security and is declared a platform table',
-    'sample.claim_event: row security is not enabled and forced',
-    'sample.claim_state: row security is not enabled and forced',
-    'sample.stray: not declared in tables.ts',
-    'sample.nowhere: declared in tables.ts and not in the database',
+  assert.deepEqual(
+    await differences(name, [...all, nowhere]),
+    sorted([
+      'pgx.thing: not declared in tables.ts',
+      'platform.schema_migration: has row security and is declared a platform table',
+      'sample.claim_event: row security is not enabled and forced',
+      'sample.claim_state: row security is not enabled and forced',
+      'sample.nowhere: declared in tables.ts and not in the database',
+      'sample.parted: not declared in tables.ts',
+      'sample.stray: not declared in tables.ts',
+    ]),
+  );
+});
+
+test('catalogue: a declaration that is not sound is reported before the database is asked', async () => {
+  const name = database();
+  asOwner(name, 'GRANT UPDATE ON sample.claim_event TO rcm_application;');
+  const event: Table = {
+    ...sample('claim_event'),
+    rights: { rcm_application: ['SELECT', 'INSERT', 'UPDATE'] },
+  };
+  assert.deepEqual(await differences(name, [event]), [
+    'sample.claim_event: a table of the kind "fact" gives nobody UPDATE',
   ]);
 });
 
 test('catalogue: a right that the declaration does not give, or one it gives and the table lacks, is reported', async () => {
   const name = database();
-  server.sql(
+  asOwner(
     name,
     `GRANT UPDATE, TRUNCATE ON sample.claim_event TO rcm_application;
      GRANT SELECT ON sample.signing_key TO PUBLIC;
      GRANT UPDATE (made_by) ON sample.work_item TO rcm_application;
-     REVOKE SELECT ON sample.claim_state FROM rcm_application;`,
+     GRANT SELECT (note) ON sample.claim_state TO PUBLIC;
+     REVOKE SELECT ON sample.claim_state FROM rcm_application;
+     GRANT SELECT ON sample.firm_setting TO rcm_application WITH GRANT OPTION;`,
   );
-  assert.deepEqual(await differences(name), [
-    'sample.claim_event: rcm_application TRUNCATE is held and not declared',
-    'sample.claim_event: rcm_application UPDATE is held and not declared',
-    'sample.claim_state: rcm_application SELECT is declared and not held',
-    'sample.signing_key: PUBLIC SELECT is held and not declared',
-    'sample.work_item: rcm_application UPDATE(made_by) is held and not declared',
-  ]);
+  assert.deepEqual(
+    await differences(name),
+    sorted([
+      'sample.claim_event: rcm_application TRUNCATE is held and not declared',
+      'sample.claim_event: rcm_application UPDATE is held and not declared',
+      'sample.claim_state: PUBLIC SELECT(note) is held and not declared',
+      'sample.claim_state: rcm_application SELECT is declared and not held',
+      'sample.firm_setting: rcm_application SELECT WITH GRANT OPTION is held and not declared',
+      'sample.firm_setting: rcm_application SELECT is declared and not held',
+      'sample.signing_key: PUBLIC SELECT is held and not declared',
+      'sample.work_item: rcm_application UPDATE(made_by) is held and not declared',
+    ]),
+  );
+});
+
+test('catalogue: a right on a schema, a sequence, a view or on what is made later is reported; so is a table of another server', async () => {
+  const name = database();
+  asOwner(
+    name,
+    `GRANT CREATE ON SCHEMA sample TO rcm_application;
+     GRANT USAGE ON SCHEMA platform TO PUBLIC;
+     ALTER DEFAULT PRIVILEGES IN SCHEMA sample GRANT SELECT ON TABLES TO rcm_application;
+     CREATE SEQUENCE sample.counter;
+     GRANT USAGE ON SEQUENCE sample.counter TO rcm_application;
+     CREATE VIEW sample.events WITH (security_invoker = true) AS SELECT id FROM sample.claim_event;
+     GRANT SELECT ON sample.events TO rcm_application;
+     GRANT INSERT ON sample.events TO rcm_emergency;
+     GRANT SELECT ON sample.events TO PUBLIC;`,
+  );
+  server.sql(
+    name,
+    `CREATE FOREIGN DATA WRAPPER nowhere;
+     CREATE SERVER far FOREIGN DATA WRAPPER nowhere;
+     CREATE FOREIGN TABLE sample.far_rows (id uuid) SERVER far;`,
+  );
+  assert.deepEqual(
+    await differences(name),
+    sorted([
+      'sample.counter: rcm_application USAGE is held on it',
+      'sample.events: PUBLIC SELECT is held on it',
+      'sample.events: rcm_emergency INSERT is held on it',
+      'sample.far_rows: a table of another server is not allowed',
+      `sample.far_rows: owned by postgres, ${notAnOwner}`,
+      'schema platform: PUBLIC USAGE is held on it',
+      'schema sample: rcm_application CREATE is held on it',
+      'what rcm_owner_tables makes later in sample: rcm_application SELECT comes with it',
+    ]),
+  );
 });
 
 test('policies: a policy that differs from the generated text is reported', async () => {
   const name = database();
-  server.sql(
+  const usingOf = (table: string, command: string): string => {
+    const policy = generate(sample(table)).policies.find(
+      (candidate) => candidate.command === command && candidate.role === 'rcm_application',
+    );
+    assert.ok(policy?.using, `${table} ${command}`);
+    return policy.using;
+  };
+  asOwner(
     name,
     `DROP POLICY rcm_application_select ON sample.work_item;
      CREATE POLICY rcm_application_select ON sample.work_item FOR SELECT TO rcm_application
        USING (firm_id = (select platform.scope_firm()));
      ALTER POLICY rcm_application_update ON sample.work_item WITH CHECK (firm_id = (select platform.scope_firm()));
+     DROP POLICY rcm_application_delete ON sample.work_item;
+     CREATE POLICY rcm_application_delete ON sample.work_item AS RESTRICTIVE FOR DELETE TO rcm_application
+       USING (${usingOf('work_item', 'DELETE')});
+     DROP POLICY rcm_application_select ON sample.firm_setting;
+     CREATE POLICY rcm_application_select ON sample.firm_setting FOR ALL TO rcm_application
+       USING (${usingOf('firm_setting', 'SELECT')});
      ALTER POLICY rcm_emergency_select ON sample.claim_event TO rcm_emergency, rcm_application;
      DROP POLICY rcm_application_insert ON sample.claim_event;
      CREATE POLICY helpful ON sample.claim_state FOR SELECT TO rcm_application USING (true);
      CREATE POLICY own ON sample.signing_key FOR SELECT TO rcm_application USING (firm_id IS NOT NULL);`,
   );
-  assert.deepEqual(await differences(name), [
-    'sample.claim_event: the policy rcm_application_insert is missing',
-    'sample.claim_event: the policy rcm_emergency_select differs from the generated one',
-    'sample.claim_state: a policy lets every row through',
-    'sample.claim_state: the policy helpful is not a generated one',
-    'sample.signing_key: the policy own is not a generated one',
-    'sample.work_item: the policy rcm_application_select differs from the generated one',
-    'sample.work_item: the policy rcm_application_update differs from the generated one',
-  ]);
+  assert.deepEqual(
+    await differences(name),
+    sorted([
+      'sample.claim_event: the policy rcm_application_insert is missing',
+      'sample.claim_event: the policy rcm_emergency_select differs from the generated one',
+      'sample.claim_state: the policy helpful is not a generated one',
+      'sample.firm_setting: the policy rcm_application_select differs from the generated one',
+      'sample.signing_key: the policy own is not a generated one',
+      'sample.work_item: the policy rcm_application_delete differs from the generated one',
+      'sample.work_item: the policy rcm_application_select differs from the generated one',
+      'sample.work_item: the policy rcm_application_update differs from the generated one',
+    ]),
+  );
   assert.equal(
     server.sql(name, "SELECT count(*) FROM pg_namespace WHERE nspname = 'rcm_compare'"),
     '0',
@@ -426,67 +548,162 @@ test('policies: a policy that differs from the generated text is reported', asyn
 
 test('catalogue: a key without the firm, or an id without its default, is reported [ADR-041]', async () => {
   const name = database();
+  const inFirm = 'FOREIGN KEY (firm_id, item) REFERENCES sample.work_item (firm_id, id)';
+  asOwner(
+    name,
+    `ALTER TABLE sample.work_item
+       ADD CONSTRAINT work_item_firm_id UNIQUE (firm_id, id),
+       ADD CONSTRAINT work_item_wide UNIQUE (id, account_id, firm_id),
+       ADD CONSTRAINT work_item_note UNIQUE (note);
+     CREATE TABLE sample.line (
+       id uuid PRIMARY KEY DEFAULT uuidv7(), firm_id uuid NOT NULL, practice_id uuid, note text,
+       item uuid, item_firm uuid,
+       applied text CONSTRAINT line_applied REFERENCES platform.schema_migration (name),
+       CONSTRAINT line_item FOREIGN KEY (item) REFERENCES sample.work_item (id),
+       CONSTRAINT line_in_firm ${inFirm},
+       CONSTRAINT line_swapped FOREIGN KEY (item, firm_id) REFERENCES sample.work_item (firm_id, id),
+       CONSTRAINT line_crossed FOREIGN KEY (item, firm_id, item_firm)
+         REFERENCES sample.work_item (id, account_id, firm_id),
+       CONSTRAINT line_cascade ${inFirm} ON DELETE CASCADE,
+       CONSTRAINT line_follow ${inFirm} ON UPDATE SET NULL,
+       CONSTRAINT line_loose ${inFirm} NOT ENFORCED);
+     CREATE TABLE sample.bare (id uuid PRIMARY KEY, firm_id uuid NOT NULL, practice_id uuid);
+     ALTER TABLE sample.line ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+     ALTER TABLE sample.bare ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;`,
+  );
+  const quiet = { ...sample('claim_state'), rights: {} };
+  const line: Table = { ...quiet, name: 'sample.line', text: { note: 'firm', applied: 'code' } };
+  const bare: Table = { ...quiet, name: 'sample.bare', text: {} };
+  assert.deepEqual(
+    await differences(name, [...all, line, bare]),
+    sorted([
+      'sample.bare: id does not default to uuidv7()',
+      'sample.line: the foreign key line_cascade changes or removes rows by itself',
+      'sample.line: the foreign key line_crossed does not pair firm_id with firm_id',
+      'sample.line: the foreign key line_follow changes or removes rows by itself',
+      'sample.line: the foreign key line_item does not pair firm_id with firm_id',
+      'sample.line: the foreign key line_loose is not enforced',
+      'sample.line: the foreign key line_swapped does not pair firm_id with firm_id',
+      'sample.work_item: the unique index work_item_note does not hold firm_id',
+    ]),
+  );
+});
+
+test('catalogue: whatever belongs to a role that is not an owner is reported', async () => {
+  const name = database();
   server.sql(
     name,
-    `CREATE TABLE sample.line (
-       id uuid PRIMARY KEY, firm_id uuid NOT NULL, practice_id uuid, note text,
-       item uuid CONSTRAINT line_item REFERENCES sample.work_item (id),
-       applied text CONSTRAINT line_applied REFERENCES platform.schema_migration (name));
-     ALTER TABLE sample.work_item ADD CONSTRAINT work_item_firm_id UNIQUE (firm_id, id);
-     ALTER TABLE sample.line ADD CONSTRAINT line_item_in_firm
-       FOREIGN KEY (firm_id, item) REFERENCES sample.work_item (firm_id, id);`,
+    `ALTER TABLE sample.signing_key OWNER TO rcm_application;
+     ALTER TABLE sample.claim_state OWNER TO postgres;
+     CREATE SCHEMA elsewhere;
+     CREATE FUNCTION elsewhere.helper() RETURNS integer LANGUAGE sql AS 'SELECT 1';`,
   );
-  const line: Table = {
-    ...sample('claim_state'),
-    name: 'sample.line',
-    rights: {},
-    text: { note: 'firm', applied: 'code' },
-  };
-  assert.deepEqual(await differences(name, [...all, line]), [
-    'sample.line: row security is not enabled and forced',
-    'sample.line: id does not default to uuidv7()',
-    'sample.line: the foreign key line_item does not hold firm_id on both sides',
-  ]);
+  assert.deepEqual(
+    await differences(name),
+    sorted([
+      'elsewhere.helper(): every role may run this function',
+      `elsewhere.helper(): owned by postgres, ${notAnOwner}`,
+      `sample.claim_state: owned by postgres, ${notAnOwner}`,
+      `sample.signing_key: owned by rcm_application, ${notAnOwner}`,
+      `schema elsewhere: owned by postgres, ${notAnOwner}`,
+    ]),
+  );
 });
 
 test('catalogue: an owner-rights view, a materialised view, a public function and an open policy are each reported [ADR-041]', async () => {
   const name = database();
-  server.sql(
+  asOwner(
     name,
     `CREATE VIEW sample.events AS SELECT id FROM sample.claim_event;
      CREATE VIEW sample.events_checked WITH (security_invoker = true) AS SELECT id FROM sample.claim_event;
      CREATE MATERIALIZED VIEW sample.events_kept AS SELECT id FROM sample.claim_event;
-     CREATE FUNCTION sample.for_all() RETURNS integer LANGUAGE sql AS 'SELECT 1';
-     SET ROLE rcm_owner_tables;
      CREATE FUNCTION sample.for_nobody() RETURNS integer LANGUAGE sql AS 'SELECT 1';
-     RESET ROLE;
-     CREATE POLICY open_door ON sample.work_item FOR INSERT TO rcm_application WITH CHECK (true);`,
+     CREATE FUNCTION sample.as_owner() RETURNS integer LANGUAGE sql SECURITY DEFINER
+       SET search_path = pg_catalog AS 'SELECT 1';
+     CREATE FUNCTION sample.for_all() RETURNS integer LANGUAGE sql AS 'SELECT 1';
+     GRANT EXECUTE ON FUNCTION sample.for_all() TO PUBLIC;
+     CREATE POLICY open_door ON sample.work_item FOR INSERT TO rcm_application WITH CHECK (true);
+     CREATE RULE swallow AS ON INSERT TO sample.claim_state DO INSTEAD NOTHING;`,
   );
-  assert.deepEqual(await differences(name), [
-    'sample.work_item: a policy lets every row through',
-    'sample.work_item: the policy open_door is not a generated one',
-    "sample.events: the view does not read with its reader's rights (security_invoker)",
-    'sample.events_kept: a materialised view is not allowed',
-    'sample.for_all(): every role may run this function',
-  ]);
+  // The owner of tables may not write in plpgsql, so the trigger function is handed to it.
+  server.sql(
+    name,
+    `CREATE FUNCTION sample.on_write() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END';
+     REVOKE EXECUTE ON FUNCTION sample.on_write() FROM PUBLIC;
+     ALTER FUNCTION sample.on_write() OWNER TO rcm_owner_tables;
+     CREATE TRIGGER watch AFTER INSERT ON sample.work_item FOR EACH ROW EXECUTE FUNCTION sample.on_write();
+     CREATE TRIGGER asleep AFTER INSERT ON sample.claim_event FOR EACH ROW EXECUTE FUNCTION sample.on_write();
+     ALTER TABLE sample.claim_event DISABLE TRIGGER asleep;`,
+  );
+  assert.deepEqual(
+    await differences(name),
+    sorted([
+      "sample.as_owner(): runs with its owner's rights",
+      'sample.claim_event: has the trigger asleep',
+      'sample.claim_event: the trigger asleep is switched off',
+      'sample.claim_state: has the rule swallow',
+      "sample.events: the view does not read with its reader's rights: write security_invoker = true",
+      'sample.events_kept: a materialised view is not allowed',
+      'sample.for_all(): every role may run this function',
+      'sample.work_item: has the trigger watch',
+      'sample.work_item: the policy open_door is not a generated one',
+    ]),
+  );
 });
 
 test('kinds: a text column that is classified nowhere fails; so does a column the declaration names and the table lacks [ADR-050]', async () => {
   const name = database();
-  server.sql(
+  asOwner(
     name,
-    `ALTER TABLE sample.firm_setting ADD COLUMN body jsonb, ADD COLUMN tags text[], ADD COLUMN amount integer;
-     ALTER TABLE sample.claim_event ADD COLUMN scan bytea;`,
+    `CREATE TYPE sample.mood AS ENUM ('calm');
+     CREATE DOMAIN sample.label AS text;
+     ALTER TABLE sample.firm_setting
+       ADD COLUMN body jsonb, ADD COLUMN tags text[], ADD COLUMN words tsvector, ADD COLUMN host inet,
+       ADD COLUMN label sample.label, ADD COLUMN "constructor" text, ADD COLUMN gone text,
+       ADD COLUMN amount integer, ADD COLUMN stamps timestamptz[], ADD COLUMN mood sample.mood;
+     ALTER TABLE sample.firm_setting DROP COLUMN gone;
+     ALTER TABLE sample.claim_event ADD COLUMN scan bytea;
+     ALTER TABLE sample.claim_state ALTER COLUMN firm_id DROP NOT NULL;
+     ALTER TABLE platform.schema_migration ADD COLUMN firm_id uuid;
+     CREATE TABLE sample.thin (${sampleColumns});
+     ALTER TABLE sample.thin ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;`,
   );
-  const renamed = {
-    ...sample('preference'),
+  const state: Table = {
+    ...sample('claim_state'),
     text: { note: 'firm', made_by: 'code', nickname: 'person' },
-  } as Table;
-  const declared = all.map((table) => (table.name === renamed.name ? renamed : table));
-  assert.deepEqual(await differences(name, declared), [
-    'sample.claim_event: the text column scan is not classified in tables.ts',
-    'sample.firm_setting: the text column body is not classified in tables.ts',
-    'sample.firm_setting: the text column tags is not classified in tables.ts',
-    'sample.preference: tables.ts names the column nickname, which is not there',
-  ]);
+  };
+  const preference: Table = {
+    ...sample('preference'),
+    writableColumns: ['account_id', 'note', 'pet_name'],
+  };
+  const thin: Table = {
+    ...sample('preference'),
+    name: 'sample.thin',
+    shape: { by: 'account', column: 'holder_id' },
+  };
+  const declared = [...all, thin].map(
+    (table) => [state, preference].find((changed) => changed.name === table.name) ?? table,
+  );
+  assert.deepEqual(
+    await differences(name, declared),
+    sorted([
+      'platform.schema_migration: holds firm_id and is declared a platform table',
+      'platform.schema_migration: the unique index schema_migration_pkey does not hold firm_id',
+      'sample.claim_event: the column scan is not classified in tables.ts',
+      'sample.claim_state: firm_id may be empty',
+      'sample.claim_state: tables.ts names the column nickname, which is not there',
+      'sample.firm_setting: the column body is not classified in tables.ts',
+      'sample.firm_setting: the column constructor is not classified in tables.ts',
+      'sample.firm_setting: the column host is not classified in tables.ts',
+      'sample.firm_setting: the column label is not classified in tables.ts',
+      'sample.firm_setting: the column tags is not classified in tables.ts',
+      'sample.firm_setting: the column words is not classified in tables.ts',
+      'sample.preference: rcm_application UPDATE(pet_name) is declared and not held',
+      'sample.preference: tables.ts names the column pet_name, which is not there',
+      'sample.thin: its shape needs the column holder_id, which is not there',
+      'sample.thin: rcm_application SELECT is declared and not held',
+      'sample.thin: rcm_application UPDATE(account_id) is declared and not held',
+      'sample.thin: rcm_application UPDATE(note) is declared and not held',
+    ]),
+  );
 });
