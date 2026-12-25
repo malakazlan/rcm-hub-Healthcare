@@ -15,6 +15,7 @@
     "dev": "node tools/dev/main.ts",
     "screens": "node tools/screens/main.ts",
     "prepare": "git config core.hooksPath tools/hooks",
+    "migration": "node packages/schema/src/new-migration.ts",
     "schema": "node packages/schema/src/schema.test.ts --write"
   },
   "devDependencies": {
