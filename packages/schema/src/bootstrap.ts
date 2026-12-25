@@ -9,7 +9,8 @@ export const revokedFunctions =
 /**
  * How often, in milliseconds, PostgreSQL looks whether the caller of a running statement
  * is still there. Without it a statement runs to its end after the pooler hung up on its
- * caller, and holds one of the role's connections all that time.
+ * caller, and holds one of the role's connections all that time. Like every limit of a
+ * role, a caller can lift it for itself, which is why the data package refuses `SET`.
  */
 export const connectionCheck = 1000;
 

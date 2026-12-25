@@ -68,12 +68,15 @@ export function verified(bytes: Buffer, { file, checksum }: PoolerPackage): Buff
   return bytes;
 }
 
-/** Fetches one package from the first of its addresses that serves the pinned file. */
-export async function fetchPackage(wanted: PoolerPackage): Promise<Buffer> {
+/**
+ * Fetches one package from the first of its addresses that serves the pinned file. An
+ * address is given up after `patience` milliseconds.
+ */
+export async function fetchPackage(wanted: PoolerPackage, patience = 30_000): Promise<Buffer> {
   const failures: string[] = [];
   for (const address of wanted.addresses) {
     try {
-      const response = await fetch(address, { signal: AbortSignal.timeout(30_000) });
+      const response = await fetch(address, { signal: AbortSignal.timeout(patience) });
       if (!response.ok) throw new Error(`answered ${String(response.status)}`);
       return verified(Buffer.from(await response.arrayBuffer()), wanted);
     } catch (error) {
