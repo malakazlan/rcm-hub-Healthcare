@@ -5,6 +5,7 @@ import { gitFiles, readText, root } from './repo-files.ts';
 
 // Documents and local settings stay on the computer; the code host gets code and READMEs.
 const localOnly = [
+  'screens/',
   '*.md',
   '!README.md',
   '.*/',
