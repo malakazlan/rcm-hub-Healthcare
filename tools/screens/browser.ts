@@ -3,7 +3,10 @@ import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import type { Picture } from './plan.ts';
 
-const windowsPlaces = ['Microsoft/Edge/Application/msedge.exe', 'Google/Chrome/Application/chrome.exe'];
+const windowsPlaces = [
+  'Microsoft/Edge/Application/msedge.exe',
+  'Google/Chrome/Application/chrome.exe',
+];
 const otherPlaces: Partial<Record<NodeJS.Platform, string[]>> = {
   darwin: [
     '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
