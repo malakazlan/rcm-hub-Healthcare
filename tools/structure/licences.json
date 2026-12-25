@@ -1,0 +1,14 @@
+{
+  "allowed": [
+    "MIT",
+    "ISC",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "0BSD",
+    "Apache-2.0",
+    "PostgreSQL",
+    "MPL-2.0",
+    "BlueOak-1.0.0"
+  ],
+  "exceptions": []
+}

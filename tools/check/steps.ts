@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { describePastFinding, findSecretsInHistory } from './history.ts';
 import { runNode, runTool, type Outcome } from './run-tool.ts';
 import { repoFiles, type Scope } from './scope.ts';
 import { describeFinding, findSecrets, secretsFix } from './secrets.ts';
@@ -46,15 +47,18 @@ export const steps: Step[] = [
   },
   {
     name: 'secrets',
-    fix: secretsFix,
+    fix:
+      `${secretsFix}. If a commit holds it, replace the secret at its issuer, ` +
+      'then remove the commit from the branch before it is pushed',
     run: (root, scope) => {
-      const findings = scope.files.flatMap((file) =>
+      const present = scope.files.flatMap((file) =>
         findSecrets(file, readFileSync(join(root, file), 'utf8')),
       );
-      return {
-        passed: findings.length === 0,
-        output: findings.map(describeFinding).join('\n'),
-      };
+      const findings = [
+        ...present.map(describeFinding),
+        ...findSecretsInHistory(root).map(describePastFinding),
+      ];
+      return { passed: findings.length === 0, output: findings.join('\n') };
     },
   },
 ];

@@ -1,0 +1,12 @@
+{
+  "name": "@rcm/logger",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The only writer of log lines",
+  "license": "UNLICENSED",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "rcm": {
+    "kind": "core"
+  }
+}
