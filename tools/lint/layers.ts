@@ -6,7 +6,16 @@ export interface Layer {
 }
 
 export type Kind =
-  'contract' | 'web' | 'ui' | 'core' | 'data' | 'context' | 'server' | 'tool' | 'worker';
+  | 'contract'
+  | 'web'
+  | 'ui'
+  | 'core'
+  | 'data'
+  | 'context'
+  | 'server'
+  | 'tool'
+  | 'worker'
+  | 'support';
 
 /** Every package states one of these kinds in its package.json: "rcm": { "kind": "..." }. */
 export const layers: Record<Kind, Layer> = {
@@ -48,7 +57,15 @@ export const layers: Record<Kind, Layer> = {
     mayImport: ['contract'],
     message: 'A sandboxed child knows only the contract it answers.',
   },
+  // What tests need and the product does not, such as a database for one test file.
+  support: {
+    mayImport: ['core', 'data', 'contract', 'support'],
+    message: 'Test support builds on the lower layers only, never on a context or a program.',
+  },
 };
+
+/** Said to anything but a test or other test support that imports a package of kind `support`. */
+export const supportIsForTests = 'Test support is for tests. Product code may not depend on it.';
 
 /** The one contract each web app may import. An app that is not listed may import none. */
 export const ownContract: Readonly<Record<string, string>> = {

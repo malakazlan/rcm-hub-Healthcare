@@ -4,7 +4,7 @@ RCM Hub is a billing operations platform for medical billing companies that serv
 
 ## Status
 
-Early development. The repository holds its tooling (the `check` command, the git hooks, the lint rules and the pipeline) the logger, a generator of invented people, the interface server with its health route, and a web application with a start page. There is no product screen yet.
+Early development. The repository holds its tooling (the `check` command, the git hooks, the lint rules and the pipeline), the logger, a generator of invented people, the database roles and migrations, the interface server with its health route, and a web application with a start page. There is no product screen yet.
 
 ## Stack
 
@@ -15,6 +15,7 @@ TypeScript on Node.js, Fastify, and React with Vite; ESLint, Prettier and Node's
 - Node.js 22.18 or later in the 22 line
 - pnpm 10.34.5 or later in the 10 line
 - git
+- Docker, or a container runtime with the same command line (name it in `CONTAINER_CLI`): the database tests start a PostgreSQL 18 in a container and remove it
 
 ## Getting started
 
@@ -44,24 +45,25 @@ pnpm dev
 | `pnpm check`       | Checks what changed since `origin/main`; types and structure are always whole |
 | `pnpm check --all` | Checks everything, as the pipeline does                                       |
 | `pnpm check --fix` | Writes the format and lint fixes, then checks                                 |
+| `pnpm schema`      | Builds the database from nothing and rewrites `packages/schema/schema.sql`    |
 
 The steps are format, lint, types, tests, structure and secrets. The secrets step also reads every commit of the branch. Each failure ends with a line that says how to fix it.
 
 ## Repository layout
 
-| Path              | Holds                                                                     |
-| ----------------- | ------------------------------------------------------------------------- |
-| `apps/`           | Programs that run: the interface server and the web application           |
-| `packages/`       | Libraries shared by the apps and the workers                              |
-| `workers/`        | Processes that do background work                                         |
-| `tools/check`     | The `check` command                                                       |
-| `tools/dev`       | The `dev` command                                                         |
-| `tools/hooks`     | The git hooks and the edit guards                                         |
-| `tools/lint`      | Our lint rules: what each kind of package may import, log calls           |
-| `tools/scan`      | The scan for personal data and secrets in what a program wrote            |
-| `tools/screens`   | The `screens` command and its list of pages                               |
-| `tools/structure` | Tests of the repository itself: dependencies, licences, colours, pipeline |
-| `versions.json`   | The Node.js and pnpm lines in use, and the day their support ends         |
+| Path              | Holds                                                                         |
+| ----------------- | ----------------------------------------------------------------------------- |
+| `apps/`           | Programs that run: the interface server and the web application               |
+| `packages/`       | Libraries shared by the apps and the workers                                  |
+| `workers/`        | Processes that do background work                                             |
+| `tools/check`     | The `check` command                                                           |
+| `tools/dev`       | The `dev` command                                                             |
+| `tools/hooks`     | The git hooks and the edit guards                                             |
+| `tools/lint`      | Our lint rules: what each kind of package may import, log calls               |
+| `tools/scan`      | The scan for personal data and secrets in what a program wrote                |
+| `tools/screens`   | The `screens` command and its list of pages                                   |
+| `tools/structure` | Tests of the repository itself: dependencies, licences, colours, pipeline     |
+| `versions.json`   | The Node.js, pnpm and PostgreSQL lines in use, and the day their support ends |
 
 ## How changes are made
 

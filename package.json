@@ -14,7 +14,8 @@
     "check": "node tools/check/main.ts",
     "dev": "node tools/dev/main.ts",
     "screens": "node tools/screens/main.ts",
-    "prepare": "git config core.hooksPath tools/hooks"
+    "prepare": "git config core.hooksPath tools/hooks",
+    "schema": "node packages/schema/src/schema.test.ts --write"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

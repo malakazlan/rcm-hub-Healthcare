@@ -6,11 +6,13 @@ import { gitFiles, readText } from './repo-files.ts';
 const allowed: Record<string, string> = {
   '@eslint/js': 'lint',
   '@types/node': 'types of Node',
+  '@types/pg': 'types of the PostgreSQL driver',
   '@types/react': 'types of React',
   '@types/react-dom': 'types of React',
   '@vitejs/plugin-react': 'React in the development server',
   eslint: 'lint',
   fastify: 'the interface server',
+  pg: 'the PostgreSQL driver',
   prettier: 'format',
   react: 'the web application',
   'react-dom': 'the web application',

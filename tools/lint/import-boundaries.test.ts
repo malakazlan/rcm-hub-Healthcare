@@ -22,6 +22,8 @@ const packages: WorkspacePackage[] = [
   { folder: 'packages/denials', kind: 'context' },
   { folder: 'apps/server', kind: 'server' },
   { folder: 'workers/packets', kind: 'worker' },
+  { folder: 'packages/test-db', kind: 'support' },
+  { folder: 'packages/test-people', kind: 'support' },
   { folder: 'packages/kindless', kind: null },
 ];
 
@@ -36,6 +38,8 @@ const context = 'Import another context through its package name, never a file i
 const server = 'A server program does not import interface code.';
 const tool = 'Tools are not part of the product. Product code may not import them.';
 const worker = 'A sandboxed child knows only the contract it answers.';
+const support = 'Test support builds on the lower layers only, never on a context or a program.';
+const forTests = 'Test support is for tests. Product code may not depend on it.';
 const byPath = 'Import another package by its name, not by a path.';
 const deep = 'Import a package through its name, never a file inside it.';
 const kindless =
@@ -76,6 +80,20 @@ const rows: [file: string, allowed: string[], refused: string[], message: string
   ],
   ['tools/sample/a.ts', ['../check/git.ts', './b.ts'], ['@rcm/logger'], tool],
   ['workers/packets/src/a.ts', ['@rcm/contract-staff'], ['@rcm/logger', '@rcm/claims'], worker],
+  [
+    'packages/test-db/src/a.ts',
+    ['@rcm/logger', '@rcm/data', '@rcm/contract-staff', '@rcm/test-people'],
+    ['@rcm/claims', '@rcm/server', '@rcm/buttons'],
+    support,
+  ],
+  // Test support is reached from a test file of any package, and from nothing else.
+  ['packages/data/src/a.test.ts', ['@rcm/test-db'], ['@rcm/claims'], data],
+  ['packages/claims/src/a.test.ts', ['@rcm/test-db'], ['@rcm/test-db/src/index.ts'], deep],
+  ['apps/web/src/a.test.tsx', ['@rcm/test-db'], ['@rcm/logger'], web],
+  ['packages/data/src/a.ts', [], ['@rcm/test-db'], forTests],
+  ['packages/data/src/test.ts', [], ['@rcm/test-db'], forTests],
+  ['apps/server/src/a.ts', [], ['@rcm/test-db'], forTests],
+  ['tools/sample/a.test.ts', [], ['@rcm/test-db'], forTests],
   // A path may not leave the package, whatever the kinds are.
   [
     'packages/dispatcher/src/deep/a.ts',

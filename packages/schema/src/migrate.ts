@@ -1,0 +1,219 @@
+import { setTimeout as pause } from 'node:timers/promises';
+import { Client, type DatabaseError } from 'pg';
+import { readExceptions, readMigrations, type Migration } from './files.ts';
+import { checkMigration, onlineIndexOf, withoutExcepted, type Finding } from './rules.ts';
+
+export interface MigrateOptions {
+  /** The address of the database, for the migration login. */
+  url: string;
+  /** The folder of the migration files. */
+  folder: string;
+  /** How often one file is tried when it could not get a lock in time. */
+  attempts?: number;
+  /** The pause before the second try; each later one is longer by the same amount. */
+  pauseMs?: number;
+  /** How long this run waits for another run on the same database to end. */
+  waitForRunMs?: number;
+  onRetry?: (file: string) => void;
+}
+
+/** Another run held the database for longer than this run was told to wait. */
+export class AnotherRunIsActive extends Error {
+  constructor() {
+    super('another migration run is active on this database: wait for it, then run again');
+  }
+}
+
+/** Nothing was run: a file breaks a rule, or differs from what the database recorded. */
+export class MigrationsRefused extends Error {
+  readonly findings: Finding[];
+
+  constructor(findings: Finding[]) {
+    super(['migrations refused:', ...findings.map(describe)].join('\n  '));
+    this.findings = findings;
+  }
+}
+
+const describe = ({ file, line, rule, reason }: Finding): string =>
+  `${file}:${String(line)} ${rule}: ${reason}`;
+
+/** One number for all runs on a database, so that a second run waits for the first. */
+export const runLock = 7_041_000_001;
+const lockNotAvailable = '55P03';
+
+const reasons = {
+  changed: 'this file was applied and has changed since: restore it and write a new migration',
+  missing: 'this file was applied and is gone: restore it',
+  'out-of-order':
+    'a later file was applied before this one: give it a name after the newest applied file',
+};
+
+/**
+ * Applies the files that the database has not recorded, in the order of their names, each
+ * as the owner its header names, and returns their names. Every file is checked before the
+ * first one runs. A failing file stops the run; the files before it stay applied.
+ */
+export async function migrate({
+  url,
+  folder,
+  attempts = 5,
+  pauseMs = 1000,
+  waitForRunMs = 10 * 60_000,
+  onRetry,
+}: MigrateOptions): Promise<string[]> {
+  const files = readMigrations(folder);
+  refuseIfAny(withoutExcepted(files.flatMap(checkMigration), readExceptions(folder)));
+
+  const client = new Client({ connectionString: url });
+  // A connection that breaks says so on the next statement; without a listener it would
+  // end the process beside that error.
+  client.on('error', () => undefined);
+  await client.connect();
+  try {
+    await waitForOtherRun(client, waitForRunMs);
+    const { rows } = await client.query<{ name: string; sha256: string }>(
+      'SELECT name, sha256 FROM platform.schema_migration ORDER BY name',
+    );
+    const recorded = new Map(rows.map(({ name, sha256 }) => [name, sha256]));
+    const pending = files.filter(({ name }) => !recorded.has(name));
+    refuseIfAny(differences(files, recorded, pending));
+
+    for (const file of pending) {
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          await apply(client, file);
+          break;
+        } catch (error) {
+          if (!gaveUpOnLock(error) || attempt >= attempts) throw error;
+          onRetry?.(file.name);
+          await pause(pauseMs * attempt);
+        }
+      }
+    }
+    // Only the migration login may give the lock back, so this also shows that the run
+    // ended as itself and not as an owner.
+    await client.query('SELECT pg_catalog.pg_advisory_unlock($1)', [runLock]);
+    return pending.map(({ name }) => name);
+  } finally {
+    await client.end();
+  }
+}
+
+const gaveUpOnLock = (error: unknown): boolean =>
+  (error as DatabaseError).code === lockNotAvailable;
+
+/**
+ * Takes the lock of the run. It is held by the session, so it is given back when the
+ * connection ends, however it ends. The login waits two seconds for any lock, so the
+ * question is asked again until the other run has ended or the time is over.
+ */
+async function waitForOtherRun(client: Client, waitMs: number): Promise<void> {
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    try {
+      await client.query('SELECT pg_catalog.pg_advisory_lock($1)', [runLock]);
+      return;
+    } catch (error) {
+      if (!gaveUpOnLock(error)) throw error;
+      if (Date.now() >= deadline) throw new AnotherRunIsActive();
+    }
+  }
+}
+
+function refuseIfAny(findings: Finding[]): void {
+  if (findings.length > 0) throw new MigrationsRefused(findings);
+}
+
+function differences(
+  files: Migration[],
+  recorded: Map<string, string>,
+  pending: Migration[],
+): Finding[] {
+  const hashes = new Map(files.map(({ name, sha256 }) => [name, sha256]));
+  const newest = [...recorded.keys()].at(-1) ?? '';
+  const found = (file: string, rule: keyof typeof reasons): Finding => ({
+    file,
+    line: 1,
+    rule,
+    reason: reasons[rule],
+  });
+  return [
+    ...[...recorded].flatMap(([name, sha256]) => {
+      if (!hashes.has(name)) return [found(name, 'missing')];
+      return hashes.get(name) === sha256 ? [] : [found(name, 'changed')];
+    }),
+    ...pending.filter(({ name }) => name < newest).map(({ name }) => found(name, 'out-of-order')),
+  ];
+}
+
+async function apply(client: Client, migration: Migration): Promise<void> {
+  const { name, sha256, transactional, up } = migration;
+  // The rules have passed, so the owner is a role of roles.ts and `up` is there.
+  const owner = migration.owner ?? '';
+  const statements = up ?? '';
+  const record = async (): Promise<void> => {
+    await client.query('INSERT INTO platform.schema_migration (name, sha256) VALUES ($1, $2)', [
+      name,
+      sha256,
+    ]);
+  };
+
+  if (!transactional) {
+    await buildOutsideTransaction(client, owner, statements, onlineIndexOf(migration));
+    await record();
+    return;
+  }
+  await client.query('BEGIN');
+  try {
+    await client.query(`SET LOCAL ROLE ${owner}`);
+    await client.query(statements);
+    await client.query('RESET ROLE');
+    await record();
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  }
+}
+
+/**
+ * Runs the one statement of a file marked `transaction:false`. A build that was ended
+ * leaves an index behind that is there and is not used: it is removed before the next
+ * try. An index that is whole is kept, because then only its record row was lost.
+ */
+async function buildOutsideTransaction(
+  client: Client,
+  owner: string,
+  statement: string,
+  index: { schema: string; name: string } | null,
+): Promise<void> {
+  const state = async (): Promise<boolean | null> => {
+    if (index === null) return null;
+    const { rows } = await client.query<{ is_valid: boolean }>(
+      `SELECT i.indisvalid AS is_valid
+         FROM pg_catalog.pg_index i
+         JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = $1 AND c.relname = $2`,
+      [index.schema, index.name],
+    );
+    return rows[0]?.is_valid ?? null;
+  };
+  const asOwner = async (sql: string): Promise<void> => {
+    await client.query(`SET ROLE ${owner}`);
+    try {
+      await client.query(sql);
+    } finally {
+      await client.query('RESET ROLE');
+    }
+  };
+
+  const before = await state();
+  if (before === true) return;
+  // The rules allow plain names only here, so the two can stand in a statement.
+  if (before === false && index) {
+    await asOwner(`DROP INDEX CONCURRENTLY ${index.schema}.${index.name}`);
+  }
+  await asOwner(statement);
+  if ((await state()) === false) throw new Error('the index was built and is not valid');
+}
