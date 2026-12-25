@@ -52,31 +52,39 @@ const kinds: Readonly<Record<string, ErrorKind>> = {
 };
 const sqlState = /^[0-9A-Z]{5}$/;
 const plainName = /^[a-z_][a-z0-9_]*$/;
-/** The pooler's word when no server connection came free in its time. */
-const poolerWait = 'query_wait_timeout';
+/**
+ * The pooler's words when it has no place: no server connection came free in its time, or
+ * a limit on clients is reached. Each names the setting.
+ */
+const poolerFull = /query_wait_timeout|max_\w*client_conn/;
 /** What the driver says of a connection that ended, where it gives no code. */
 const ended = /connection terminated|connection error|not queryable|connection ended/i;
+/** A code of the operating system for the network, as `ECONNRESET`. */
+const network = /^E[A-Z]+$/;
 
 const text = (value: unknown): string => (typeof value === 'string' ? value : '');
 
 /**
- * The error that leaves the package for whatever was thrown inside it. `withoutSign` is
- * the kind of a failure that has neither a code nor a sign of a lost connection: "busy"
- * where a connection was asked for, a defect anywhere else.
+ * The error that leaves the package for whatever was thrown inside it. Where a
+ * connection was asked for (`whileConnecting`), running out of time is "busy": the
+ * request should come again, and nothing is known to be broken.
  */
-export function mapped(error: unknown, withoutSign: ErrorKind = 'defect'): DatabaseError {
+export function mapped(error: unknown, whileConnecting = false): DatabaseError {
   if (error instanceof DatabaseError) return error;
   const { code, constraint, message } = (error ?? {}) as Record<string, unknown>;
   const state = text(code);
+  const said = text(message);
   if (sqlState.test(state)) {
     const name = text(constraint);
     const kind =
-      state === '08P01' && text(message).includes(poolerWait)
+      state === '08P01' && poolerFull.test(said)
         ? 'busy'
         : (kinds[state] ?? (state.startsWith('08') ? 'gone' : 'defect'));
     return new DatabaseError(kind, state, plainName.test(name) ? name : null);
   }
-  // A code of the network, or the driver's own words for a connection that ended.
-  if (state !== '' || ended.test(text(message))) return new DatabaseError('gone');
-  return new DatabaseError(withoutSign);
+  if (whileConnecting && /timeout/i.test(said)) return new DatabaseError('busy');
+  // A code of the network, or the driver's own words for a connection that ended. Any
+  // other code is of the runtime, and so a mistake of ours.
+  if (network.test(state) || ended.test(said)) return new DatabaseError('gone');
+  return new DatabaseError('defect');
 }

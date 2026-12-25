@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { createServer, type Socket } from 'node:net';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -12,12 +13,20 @@ import { openDatabase, type Database, type Lockable, type Transaction } from './
 
 const server = startServer();
 let name: string;
+/** A second database of the product, where the role has other settings. */
+let strict: string;
 let pooler: Pooler;
 /** Every database this file opened, to close them at the end. */
 const opened: Database[] = [];
+let isStopped = false;
+/** The last test takes the server away itself. */
+const stopServer = (): void => {
+  if (!isStopped) server.stop();
+  isStopped = true;
+};
 after(async () => {
   await Promise.all(opened.map((database) => database.end()));
-  server.stop();
+  stopServer();
 });
 
 const uuid = (tail: string): string => `0193a000-0000-7000-8000-0000000000${tail}`;
@@ -40,22 +49,25 @@ const hashOf = (token: string): string => createHash('sha256').update(token).dig
 /** Two firms, their people and sessions; and two tables the application may write and lock. */
 const fixture = `
 INSERT INTO identity.firm (id, state, restricted_administration)
-VALUES ('${firmA}', 'active', false), ('${firmB}', 'active', false);
+VALUES ('${firmA}', 'active', false), ('${firmB}', 'active', true);
 INSERT INTO identity.practice (id, firm_id, state)
 VALUES ('${a1}', '${firmA}', 'active'), ('${a2}', '${firmA}', 'active'), ('${b1}', '${firmB}', 'active');
 INSERT INTO identity.account (id, firm_id, kind, state) VALUES
 ${Object.values(people)
   .map(({ account, firm }) => `('${account}', '${firm}', 'firm_user', 'active')`)
   .join(', ')};
-INSERT INTO identity.permission_key (name, permission_group) VALUES ('claim.read', 'read');
+INSERT INTO identity.permission_key (name, permission_group)
+VALUES ('claim.read', 'read'), ('claim.work', 'work');
 INSERT INTO identity.permission
   (name, allows, permission_group, data_class, grantable, widest_scope, agent, release, state)
-VALUES ('claim.read', 'invented', 'read', 'C3', 'yes', 'firm', false, 'r1', 'in_force');
+VALUES ('claim.read', 'invented', 'read', 'C3', 'yes', 'firm', false, 'r1', 'in_force'),
+       ('claim.work', 'invented', 'work', 'C3', 'yes', 'firm', false, 'r1', 'in_force');
 INSERT INTO identity.role_key (code, side) VALUES ('biller', 'firm');
 INSERT INTO identity.role (code, name, version, release, state)
 VALUES ('biller', 'biller', 1, 'r1', 'in_force');
 INSERT INTO identity.role_permission (role_id, permission_id, scope_mark, second_person)
-SELECT r.id, p.id, 'assigned', false FROM identity.role r, identity.permission p;
+SELECT r.id, p.id, CASE p.name WHEN 'claim.read' THEN 'firm' ELSE 'assigned' END, false
+  FROM identity.role r, identity.permission p;
 INSERT INTO identity.role_grant (firm_id, account_id, account_kind, role_code, role_side, state) VALUES
   ('${firmA}', '${people.billerA.account}', 'firm_user', 'biller', 'firm', 'in_force');
 INSERT INTO identity.practice_assignment (firm_id, account_id, all_practices, practice_id, state) VALUES
@@ -81,7 +93,12 @@ CREATE TABLE sample.note (
   body text NOT NULL CHECK (body <> ''),
   UNIQUE (firm_id, body)
 );
-CREATE TABLE sample.item (id uuid PRIMARY KEY, firm_id uuid NOT NULL);
+CREATE TABLE sample.item (
+  id uuid PRIMARY KEY,
+  firm_id uuid NOT NULL,
+  -- Looked at when the transaction ends, so that a commit can be refused.
+  note_id uuid REFERENCES sample.note (id) DEFERRABLE INITIALLY DEFERRED
+);
 GRANT SELECT, INSERT, UPDATE ON sample.note, sample.item TO rcm_application;
 INSERT INTO sample.note (id, firm_id, body)
 VALUES ('${note1}', '${firmA}', 'first'), ('${note2}', '${firmA}', 'second');
@@ -99,9 +116,9 @@ const declared: Lockable[] = [
 const serverConnections = 2;
 
 let db: Database;
-function database(connections: number, checkLockOrder?: boolean): Database {
+function database(connections: number, checkLockOrder?: boolean, of = name): Database {
   const made = openDatabase({
-    connectionString: pooler.url(name, 'rcm_application'),
+    connectionString: pooler.url(of, 'rcm_application'),
     tables: declared,
     connections,
     ...(checkLockOrder === undefined ? {} : { checkLockOrder }),
@@ -111,6 +128,13 @@ function database(connections: number, checkLockOrder?: boolean): Database {
 }
 before(async () => {
   name = await productDatabase(server);
+  strict = await productDatabase(server);
+  server.sql(
+    strict,
+    `${fixture}
+     ALTER ROLE rcm_application IN DATABASE ${strict} SET default_transaction_isolation = 'serializable';
+     ALTER ROLE rcm_application IN DATABASE ${strict} SET idle_in_transaction_session_timeout = '500ms';`,
+  );
   server.sql(name, fixture);
   pooler = await productPooler(server, (login) =>
     login.name === 'rcm_application' ? { ...login, connections: serverConnections } : login,
@@ -155,7 +179,14 @@ const seen = (error: unknown): string =>
 
 test('inScope: the work runs under the scope of its token, and what it wrote is kept [SR-P2-024]', async () => {
   const answer = await db.inScope(tokenOf('billerA'), async (tx) => {
-    const { lastAuthenticatedAt, ...principal } = tx.principal;
+    const { lastAuthenticatedAt, permissions, ...principal } = tx.principal;
+    assert.deepEqual(
+      permissions.toSorted((one, other) => one.name.localeCompare(other.name)),
+      [
+        { name: 'claim.read', mark: 'firm' },
+        { name: 'claim.work', mark: 'assigned' },
+      ],
+    );
     assert.deepEqual(principal, {
       sessionId: people.billerA.session,
       accountId: people.billerA.account,
@@ -164,7 +195,6 @@ test('inScope: the work runs under the scope of its token, and what it wrote is 
       restrictedAdministration: false,
       everyPractice: false,
       practices: [a1],
-      permissions: [{ name: 'claim.read', mark: 'assigned' }],
       abroadFirm: false,
       abroadPractices: [],
     });
@@ -181,6 +211,12 @@ test('inScope: the work runs under the scope of its token, and what it wrote is 
   });
   assert.deepEqual(answer, { opened: true, value: 'done' });
   assert.equal(notes('kept'), 1);
+  assert.deepEqual(
+    await inside('adminB', (tx) =>
+      Promise.resolve([tx.principal.restrictedAdministration, tx.principal.everyPractice]),
+    ),
+    [true, true],
+  );
 
   // A throw of the work: its own error is thrown on, and nothing it wrote stays.
   const stop = new Error('the work stops');
@@ -199,18 +235,7 @@ test('inScope: the work runs under the scope of its token, and what it wrote is 
 test('inScope: the level of its transaction is stated, whatever the default of the connection [ADR-002]', async () => {
   // The opener refuses every level but one. A default of the role or of the database is
   // not relied on for it.
-  const other = await productDatabase(server);
-  server.sql(
-    other,
-    `${fixture}
-     ALTER ROLE rcm_application IN DATABASE ${other} SET default_transaction_isolation = 'serializable';`,
-  );
-  const elsewhere = openDatabase({
-    connectionString: pooler.url(other, 'rcm_application'),
-    tables: declared,
-    connections: 1,
-  });
-  opened.push(elsewhere);
+  const elsewhere = database(1, undefined, strict);
   const answer = await elsewhere.inScope(tokenOf('adminA'), async (tx) => [
     await firmOf(tx),
     (
@@ -305,27 +330,34 @@ test('inScope: two firms at once through the pooler see their own rows only [SR-
   };
   const order = Object.keys(expected) as Person[];
   const visits = Array.from({ length: 30 }, (_, index) => order[index % order.length] ?? 'adminA');
-  const answers = await Promise.all(
-    visits.map((who) =>
-      inside(
-        who,
-        async (tx) => {
-          const before = await ids(tx, 'identity.practice');
-          // Long enough for the others to take a turn on the same server connections.
-          await tx.query('SELECT pg_sleep(0.01)');
-          return {
-            who,
-            account: tx.principal.accountId,
-            firm: await firmOf(tx),
-            firms: await ids(tx, 'identity.firm'),
-            before,
-            after: await ids(tx, 'identity.practice'),
-            accounts: await ids(tx, 'identity.account'),
-          };
-        },
-        many,
-      ),
-    ),
+  // Four at once, as many as this side holds connections: nobody waits for one of them,
+  // and all wait their turn at the pooler's two.
+  const visit = (who: Person): Promise<Record<string, unknown> & { who: Person }> =>
+    inside(
+      who,
+      async (tx) => {
+        const before = await ids(tx, 'identity.practice');
+        // Long enough for the others to take a turn on the same server connections.
+        await tx.query('SELECT pg_sleep(0.01)');
+        return {
+          who,
+          account: tx.principal.accountId,
+          firm: await firmOf(tx),
+          firms: await ids(tx, 'identity.firm'),
+          before,
+          after: await ids(tx, 'identity.practice'),
+          accounts: await ids(tx, 'identity.account'),
+        };
+      },
+      many,
+    );
+  const answers: Awaited<ReturnType<typeof visit>>[] = [];
+  await Promise.all(
+    Array.from({ length: 4 }, async () => {
+      for (let who = visits.pop(); who !== undefined; who = visits.pop()) {
+        answers.push(await visit(who));
+      }
+    }),
   );
   for (const answer of answers) {
     const { firm, practices } = expected[answer.who];
@@ -347,7 +379,7 @@ test('inScope: a second opening inside the work is refused, and the first scope 
     tx.query('SELECT * FROM platform.scope_begin($1)', [tokenOf(who)]);
   await inside('adminA', async (tx) => {
     for (const who of ['adminB', 'adminA'] as const) {
-      assert.equal(seen(await refused(tx.attempt(() => again(tx, who)))), 'defect 25001');
+      assert.equal(seen(await refused(tx.attempt((inner) => again(inner, who)))), 'defect 25001');
     }
     assert.equal(await firmOf(tx), firmA);
     assert.deepEqual(await ids(tx, 'identity.firm'), [firmA]);
@@ -363,7 +395,7 @@ test('inScope: a second opening inside the work is refused, and the first scope 
   assert.equal(notes('before a second opening'), 0);
 });
 
-test('inScope: the handle refuses transaction and session statements [ADR-041]', async () => {
+test('inScope: the handle sends statements that read or write rows, and no other [ADR-041]', async () => {
   const words = [
     'BEGIN',
     'START TRANSACTION',
@@ -397,6 +429,19 @@ test('inScope: the handle refuses transaction and session statements [ADR-041]',
     'VACUUM',
     'CHECKPOINT',
     `LOAD 'auto_explain'`,
+    // A role may change its own settings, for every later connection of every firm.
+    'ALTER ROLE rcm_application SET statement_timeout = 0',
+    'ALTER ROLE rcm_application PASSWORD NULL',
+    'ANALYZE',
+    'GRANT SELECT ON sample.note TO PUBLIC',
+    'CREATE TEMP TABLE held (id int)',
+    'DROP TABLE sample.note',
+    'TRUNCATE sample.note',
+    'EXPLAIN ANALYZE DELETE FROM sample.note',
+    'SHOW statement_timeout',
+    'TABLE sample.note',
+    'REINDEX TABLE sample.note',
+    'COMMENT ON TABLE sample.note IS NULL',
   ];
   const dressed = (statement: string): string[] => [
     statement,
@@ -405,15 +450,22 @@ test('inScope: the handle refuses transaction and session statements [ADR-041]',
     `-- a remark\n${statement}`,
     `/* a remark */ ${statement}`,
     `/* one /* inside */ another */\n-- and a line\n ${statement.toLowerCase()}`,
+    // The server drops an empty statement, and ends a remark at either end of a line.
+    `;${statement}`,
+    ` ; ${statement}`,
+    `-- a remark\r${statement}`,
+    `(${statement})`,
   ];
+  const nothing = ['', '  \n', '-- only a remark', '/* never closed', ';', '$1', '42', '()'];
   await inside('adminA', async (tx) => {
-    for (const bare of words) {
-      const word = /^[A-Z]+/.exec(bare)?.[0] ?? '?';
-      for (const statement of dressed(bare)) {
-        const error = await refused(tx.query(statement));
-        assert.ok(error instanceof Error && !(error instanceof DatabaseError), statement);
-        assert.match(error.message, new RegExp(`may not begin with ${word}$`), statement);
-      }
+    for (const statement of [...words.flatMap(dressed), ...nothing]) {
+      const error = await refused(tx.query(statement));
+      assert.ok(error instanceof Error && !(error instanceof DatabaseError), statement);
+      assert.equal(
+        error.message,
+        'a statement of the work begins with SELECT, INSERT, UPDATE, DELETE, MERGE, WITH or VALUES',
+        statement,
+      );
     }
     for (const statement of [
       `SELECT set_config('rcm.scope_head', 'ff', true)`,
@@ -434,7 +486,44 @@ test('inScope: the handle refuses transaction and session statements [ADR-041]',
       ),
       [{ said: 'COMMIT; SET x' }],
     );
-    assert.deepEqual(await tx.query(`(SELECT 1 AS one)`), [{ one: 1 }]);
+    // Each word that is sent, in the forms a statement comes in.
+    for (const statement of [
+      'SELECT 1 AS one',
+      'select 1 as one',
+      '  \n\t(SELECT 1 AS one)',
+      '( ( SELECT 1 AS one ) )',
+      '/* one /*/ inside */ another */ SELECT 1 AS one',
+      '-- a remark\rSELECT 1 AS one',
+      '-- a remark\r\nSELECT 1 AS one',
+      'SELECT 1 AS one -- and a remark with no end of line',
+      'VALUES (1)',
+      'values (1)',
+    ]) {
+      assert.deepEqual(
+        (await tx.query<Record<string, number>>(statement)).map((row) => Object.values(row)),
+        [[1]],
+        statement,
+      );
+    }
+    assert.deepEqual(
+      await tx.query('UPDATE sample.note SET body = body WHERE id = $1 RETURNING id::text', [
+        note1,
+      ]),
+      [{ id: note1 }],
+    );
+    assert.deepEqual(
+      await tx.query(
+        `MERGE INTO sample.note n USING (SELECT $1::uuid AS id) s ON n.id = s.id
+         WHEN MATCHED THEN UPDATE SET body = n.body RETURNING n.id::text AS id`,
+        [note2],
+      ),
+      [{ id: note2 }],
+    );
+    // Sent, and refused by the role's rights: the application may not delete here.
+    assert.equal(
+      seen(await refused(tx.attempt((inner) => inner.query('DELETE FROM sample.note')))),
+      'denied 42501',
+    );
     assert.deepEqual(await tx.query(`SELECT 2 AS settled, 3 AS committed`), [
       { settled: 2, committed: 3 },
     ]);
@@ -464,24 +553,25 @@ test('inScope: a statement that failed and was swallowed is never reported as ke
     assert.equal(
       seen(
         await refused(
-          tx.attempt(async () => {
-            await add(tx, 'inside a failed attempt');
-            await tx.query('SELECT 1 / 0');
+          tx.attempt(async (inner) => {
+            await add(inner, 'inside a failed attempt');
+            await inner.query('SELECT 1 / 0');
           }),
         ),
       ),
       'defect 22012',
     );
     assert.equal(
-      await tx.attempt(async () => {
-        await add(tx, 'inside an attempt');
+      await tx.attempt(async (inner) => {
+        await add(inner, 'inside an attempt');
         // One inside another: the inner one fails alone.
         await refused(
-          tx.attempt(async () => {
-            await add(tx, 'inside an inner attempt');
+          inner.attempt(async (innermost) => {
+            await add(innermost, 'inside an inner attempt');
             throw new Error('the inner work stops');
           }),
         );
+        await add(inner, 'after an inner attempt');
         return 'tried';
       }),
       'tried',
@@ -490,13 +580,50 @@ test('inScope: a statement that failed and was swallowed is never reported as ke
     assert.equal(
       seen(
         await refused(
-          tx.attempt(async () => {
-            await add(tx, 'inside a swallowing attempt');
-            await tx.query('SELECT 1 / 0').catch(() => undefined);
+          tx.attempt(async (inner) => {
+            await add(inner, 'inside a swallowing attempt');
+            await inner.query('SELECT 1 / 0').catch(() => undefined);
           }),
         ),
       ),
-      'defect 25P02',
+      'defect null',
+    );
+    // An outer attempt that fails after an inner one ended well undoes both.
+    await refused(
+      tx.attempt(async (inner) => {
+        await add(inner, 'outer, before');
+        await refused(inner.attempt(() => Promise.reject(new Error('the first inner stops'))));
+        await inner.attempt((innermost) => add(innermost, 'inner, ended well'));
+        throw new Error('the outer work stops');
+      }),
+    );
+    await add(tx, 'after the attempts');
+  });
+
+  // A statement the driver refuses before the server hears of it: the server knows of no
+  // failure, and would keep the rest. A number too large for JSON is one.
+  const unsendable = (tx: Transaction): Promise<unknown> =>
+    tx.query('SELECT $1::jsonb AS held', [{ count: 1n }]).catch((caught: unknown) => caught);
+  const quiet = await refused(
+    db.inScope(tokenOf('adminA'), async (tx) => {
+      await add(tx, 'before a failure of the driver');
+      assert.equal(seen(await unsendable(tx)), 'defect null');
+      await add(tx, 'after a failure of the driver');
+      return 'all is well';
+    }),
+  );
+  assert.equal(seen(quiet), 'defect null');
+  await inside('adminA', async (tx) => {
+    assert.equal(
+      seen(
+        await refused(
+          tx.attempt(async (inner) => {
+            await add(inner, 'attempt with a failure of the driver');
+            await unsendable(inner);
+          }),
+        ),
+      ),
+      'defect null',
     );
   });
   assert.deepEqual(
@@ -506,8 +633,15 @@ test('inScope: a statement that failed and was swallowed is never reported as ke
       'inside an attempt',
       'inside an inner attempt',
       'inside a swallowing attempt',
+      'after an inner attempt',
+      'outer, before',
+      'inner, ended well',
+      'after the attempts',
+      'before a failure of the driver',
+      'after a failure of the driver',
+      'attempt with a failure of the driver',
     ].map(notes),
-    [1, 0, 1, 0, 0],
+    [1, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 0],
   );
 });
 
@@ -564,7 +698,8 @@ test('inScope: an error of the database leaves as a kind and a code only [ADR-04
   assert.equal(await kindOf('SELECT $1::uuid', ['not an id']), 'defect 22P02');
 
   // The table of kinds, by the codes a statement of this test cannot bring about.
-  const of = (thrown: object, withoutSign?: 'busy'): string => seen(mapped(thrown, withoutSign));
+  const of = (thrown: object, whileConnecting?: boolean): string =>
+    seen(mapped(thrown, whileConnecting));
   assert.deepEqual(
     [
       of({ code: '53300' }),
@@ -578,10 +713,22 @@ test('inScope: an error of the database leaves as a kind and a code only [ADR-04
       of({ code: '57P01' }),
       of({ code: '08006' }),
       of({ code: '08P01', message: 'query_wait_timeout' }),
+      // As the pooler of this version says them.
+      of({ code: '08P01', message: 'client connections exceeded (max_user_client_connections)' }),
+      of({ code: '08P01', message: 'no more connections allowed (max_client_conn)' }),
       of({ code: '08P01', message: 'something else of the protocol' }),
       of({ code: 'ECONNRESET' }),
       of(new Error('Connection terminated unexpectedly')),
-      of(new Error('timeout exceeded when trying to connect'), 'busy'),
+      of(new Error('Client has encountered a connection error and is not queryable')),
+      of(new Error('Connection ended unexpectedly')),
+      of(new Error('timeout exceeded when trying to connect'), true),
+      of(new Error('Connection terminated due to connection timeout'), true),
+      // Where no connection is asked for, a word of time is no sign of a full house.
+      of(new Error('timeout exceeded when trying to connect')),
+      of({ code: '57P03' }),
+      // A code of the runtime is a mistake of ours, not the network.
+      of({ code: 'ERR_INVALID_ARG_TYPE' }),
+      of(new Error('anything else'), true),
       of(new TypeError('anything else')),
       of({ code: 'XX000' }),
       of({ code: '99999' }),
@@ -598,10 +745,19 @@ test('inScope: an error of the database leaves as a kind and a code only [ADR-04
       'gone 57P01',
       'gone 08006',
       'busy 08P01',
+      'busy 08P01',
+      'busy 08P01',
       'gone 08P01',
       'gone null',
       'gone null',
+      'gone null',
+      'gone null',
       'busy null',
+      'busy null',
+      'defect null',
+      'gone 57P03',
+      'defect null',
+      'defect null',
       'defect null',
       'defect XX000',
       'defect 99999',
@@ -610,6 +766,7 @@ test('inScope: an error of the database leaves as a kind and a code only [ADR-04
   // A name that is not a plain name of ours is not passed on.
   assert.equal(mapped({ code: '23505', constraint: 'Key (x)=(4471)' }).constraint, null);
   assert.equal(mapped({ code: '23505', constraint: 'note_pkey' }).constraint, 'note_pkey');
+  assert.equal(mapped({ code: '23505', constraint: 'note_x (4471)' }).constraint, null);
   const own = new DatabaseError('busy');
   assert.equal(mapped(own), own);
 });
@@ -640,6 +797,12 @@ test('inScope: locks follow the order, and a failed attempt gives its locks back
     assert.ok(error instanceof Error && !(error instanceof DatabaseError));
     assert.match(error.message, /locks are taken in ascending place/);
     assert.ok(!held('sample.note', note1));
+    // A failed attempt does not forget what was taken before it.
+    await refused(tx.attempt(() => Promise.reject(new Error('the attempt stops'))));
+    assert.match(
+      String(await refused(tx.takeLocks(note([note1])))),
+      /locks are taken in ascending place/,
+    );
   });
   assert.ok(!held('sample.item', item1), 'the end of the transaction gives every lock back');
 
@@ -649,8 +812,8 @@ test('inScope: locks follow the order, and a failed attempt gives its locks back
     const stop = new Error('the attempt stops');
     assert.equal(
       await refused(
-        tx.attempt(async () => {
-          await tx.takeLocks(item([item1]));
+        tx.attempt(async (inner) => {
+          await inner.takeLocks(item([item1]));
           assert.ok(held('sample.item', item1));
           throw stop;
         }),
@@ -667,7 +830,7 @@ test('inScope: locks follow the order, and a failed attempt gives its locks back
       /held shared and asked again in the mode update/,
     );
     // An attempt that ends well keeps its locks and its place in the record.
-    assert.deepEqual(await tx.attempt(() => tx.takeLocks(item([item1]))), [
+    assert.deepEqual(await tx.attempt((inner) => inner.takeLocks(item([item1]))), [
       { table: 'sample.item', ids: [item1] },
     ]);
     assert.ok(held('sample.item', item1));
@@ -703,7 +866,7 @@ test('inScope: no free connection in two seconds is "busy" [NFR-RES-08]', async 
   release();
   await holder;
   assert.equal(seen(error), 'busy null');
-  assert.ok(waited >= 1900 && waited < 4000, `waited ${String(waited)} ms`);
+  assert.ok(waited >= 1900 && waited < 3000, `waited ${String(waited)} ms`);
   // The connection that was held serves the next one.
   assert.equal(await inside('adminB', (tx) => firmOf(tx), one), firmB);
 
@@ -713,11 +876,21 @@ test('inScope: no free connection in two seconds is "busy" [NFR-RES-08]', async 
   const door = new Promise<void>((resolve) => {
     open = resolve;
   });
-  const holders = Array.from({ length: serverConnections }, () =>
-    inside('adminA', () => door, wide),
-  );
-  // Both hold a server connection before the third asks.
-  await new Promise((resolve) => setTimeout(resolve, 300));
+  // Both hold a server connection before the third asks: each says when its work began.
+  const begun: Promise<void>[] = [];
+  const holders = Array.from({ length: serverConnections }, () => {
+    const { promise, resolve } = Promise.withResolvers<undefined>();
+    begun.push(promise);
+    return inside(
+      'adminA',
+      () => {
+        resolve(undefined);
+        return door;
+      },
+      wide,
+    );
+  });
+  await Promise.all(begun);
   const late = await refused(wide.inScope(tokenOf('adminB'), () => Promise.resolve(1)));
   open();
   await Promise.all(holders);
@@ -742,15 +915,273 @@ test('inScope: the handle is over with its transaction [ADR-041]', async () => {
     assert.ok(error instanceof Error && !(error instanceof DatabaseError));
     assert.match(error.message, /the transaction of this handle is over/);
   }
+  // After a work that threw as well.
+  let thrown: Transaction | undefined;
+  await refused(
+    db.inScope(tokenOf('adminA'), (tx) => {
+      thrown = tx;
+      return Promise.reject(new Error('the work stops'));
+    }),
+  );
+  assert.ok(thrown);
+  assert.match(String(await refused(thrown.query('SELECT 1'))), /this handle is over/);
 });
 
-test('inScope: every statement goes by the extended protocol, unnamed [ADR-031]', async () => {
+test('inScope: a handle carries one call at a time, and an attempt has its own [ADR-041]', async () => {
+  const alone = /one call at a time/;
+  const open = /an attempt is open on this handle/;
+  const early = /the work ended while/;
+  const lock = [{ table: 'sample.note', ids: [note1] }];
+
+  await inside('adminA', async (tx) => {
+    // Two calls side by side: the second is refused before anything of it is sent.
+    const [first, second] = await Promise.allSettled([
+      tx.query('SELECT pg_sleep(0.05)'),
+      add(tx, 'beside a running call'),
+    ]);
+    assert.equal(first.status, 'fulfilled');
+    assert.match(String(second.status === 'rejected' && second.reason), alone);
+    const [locking, beside] = await Promise.allSettled([tx.takeLocks(lock), tx.query('SELECT 1')]);
+    assert.equal(locking.status, 'fulfilled');
+    assert.match(String(beside.status === 'rejected' && beside.reason), alone);
+
+    // While an attempt is open, the handle outside it is not used: a second attempt
+    // beside the first could undo the first one's rows, or be undone with it.
+    const stop = new Error('the first attempt stops');
+    const inserted = Promise.withResolvers<undefined>();
+    const gate = Promise.withResolvers<undefined>();
+    let inner: Transaction | undefined;
+    const running = tx.attempt(async (given) => {
+      inner = given;
+      await add(given, 'first of two attempts');
+      inserted.resolve(undefined);
+      await gate.promise;
+      throw stop;
+    });
+    const second2 = (): Promise<unknown> =>
+      tx.attempt((given) => add(given, 'second of two attempts'));
+    // Its savepoint is on the way.
+    assert.match(String(await refused(second2())), alone);
+    await inserted.promise;
+    for (const use of [
+      second2,
+      () => add(tx, 'beside an open attempt'),
+      () => tx.takeLocks(lock),
+    ]) {
+      assert.match(String(await refused(use())), open);
+    }
+    gate.resolve(undefined);
+    assert.equal(await refused(running), stop);
+    // The handle of an attempt ends with it.
+    assert.ok(inner);
+    for (const use of [inner.query('SELECT 1'), inner.attempt(() => Promise.resolve(1))]) {
+      assert.match(String(await refused(use)), /the attempt of this handle is over/);
+    }
+    await add(tx, 'after the two attempts');
+  });
+
+  // A work that returns while an attempt of it is open: nothing of it is kept.
+  const begun = Promise.withResolvers<undefined>();
+  const door = Promise.withResolvers<undefined>();
+  let left: Promise<unknown> = Promise.resolve();
+  const hasty = await refused(
+    db.inScope(tokenOf('adminA'), async (tx) => {
+      await add(tx, 'before an attempt left open');
+      left = refused(
+        tx.attempt(async (given) => {
+          await add(given, 'in an attempt left open');
+          begun.resolve(undefined);
+          await door.promise;
+          await add(given, 'late in an attempt left open');
+        }),
+      );
+      await begun.promise;
+      return 'done';
+    }),
+  );
+  assert.ok(hasty instanceof Error && !(hasty instanceof DatabaseError));
+  assert.match(hasty.message, early);
+  door.resolve(undefined);
+  assert.match(String(await left), /handle is over/);
+
+  // … or while a call of it is on the way.
+  let onTheWay: Promise<unknown> = Promise.resolve();
+  const hastier = await refused(
+    db.inScope(tokenOf('adminA'), async (tx) => {
+      await add(tx, 'before a call left running');
+      onTheWay = tx.query(
+        `INSERT INTO sample.note (id, firm_id, body)
+           SELECT pg_catalog.uuidv7(), $1, 'a call left running' FROM pg_sleep(0.2)`,
+        [tx.principal.firmId],
+      );
+      return 'done';
+    }),
+  );
+  assert.match(String(hastier), early);
+  // The call itself came to its end, and was undone with the rest.
+  await onTheWay;
+
+  // An attempt whose work returns while an attempt inside it is open fails, with all of
+  // both, and the transaction goes on.
+  await inside('adminA', async (tx) => {
+    const within = Promise.withResolvers<undefined>();
+    const never = Promise.withResolvers<undefined>();
+    let innermost: Promise<unknown> = Promise.resolve();
+    const outer = await refused(
+      tx.attempt(async (given) => {
+        await add(given, 'outer part');
+        innermost = refused(
+          given.attempt(async (deeper) => {
+            await add(deeper, 'inner part');
+            within.resolve(undefined);
+            await never.promise;
+          }),
+        );
+        await within.promise;
+      }),
+    );
+    assert.match(String(outer), early);
+    await add(tx, 'after an attempt left open inside');
+    never.resolve(undefined);
+    assert.match(String(await innermost), /the attempt of this handle is over/);
+    await add(tx, 'and after its end');
+  });
+
+  assert.deepEqual(
+    [
+      'beside a running call',
+      'first of two attempts',
+      'second of two attempts',
+      'beside an open attempt',
+      'after the two attempts',
+      'before an attempt left open',
+      'in an attempt left open',
+      'late in an attempt left open',
+      'before a call left running',
+      'a call left running',
+      'outer part',
+      'inner part',
+      'after an attempt left open inside',
+      'and after its end',
+    ].map(notes),
+    [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 1],
+  );
+});
+
+test('inScope: a lost connection fails its own work, and the next call is served [ADR-041]', async () => {
+  const one = database(1);
+  const logins = (): number => (pooler.log().match(/login attempt/g) ?? []).length;
+  const stop = new Error('the work stops');
+  let afterwards: unknown;
+  const error = await refused(
+    one.inScope(tokenOf('adminA'), async (tx) => {
+      await add(tx, 'on a connection that is lost');
+      const [backend] = await tx.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      server.sql(name, `SELECT pg_terminate_backend(${String(backend?.pid)})`);
+      // The word of it arrives while the work does something else.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      afterwards = await refused(tx.query('SELECT 1'));
+      throw stop;
+    }),
+  );
+  assert.ok(afterwards instanceof DatabaseError);
+  assert.equal(afterwards.kind, 'gone');
+  // The work's own error, not that of the rollback that could not be sent.
+  assert.equal(error, stop);
+  assert.equal(notes('on a connection that is lost'), 0);
+  assert.equal(await inside('adminB', firmOf, one), firmB);
+
+  // The same inside an attempt: its own error is thrown on.
+  const lost = await refused(
+    one.inScope(tokenOf('adminA'), (tx) =>
+      tx.attempt(async (inner) => {
+        const [backend] = await inner.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+        server.sql(name, `SELECT pg_terminate_backend(${String(backend?.pid)})`);
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        throw stop;
+      }),
+    ),
+  );
+  assert.equal(lost, stop);
+
+  // The server ends a transaction that stays idle too long, and the work is told why.
+  const idle = await refused(
+    database(1, undefined, strict).inScope(tokenOf('adminA'), async (tx) => {
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      return tx.query('SELECT 1');
+    }),
+  );
+  assert.equal(seen(idle), 'timeout 25P03');
+
+  // A commit the database refuses: nothing is kept, and the connection serves on.
+  assert.equal(await inside('adminA', firmOf, one), firmA);
+  const before = logins();
+  const unkept = await refused(
+    one.inScope(tokenOf('adminA'), async (tx) => {
+      await add(tx, 'before a refused commit');
+      await tx.query(
+        `INSERT INTO sample.item (id, firm_id, note_id)
+         VALUES (pg_catalog.uuidv7(), $1, pg_catalog.uuidv7())`,
+        [tx.principal.firmId],
+      );
+    }),
+  );
+  assert.ok(unkept instanceof DatabaseError);
+  assert.deepEqual(
+    [unkept.kind, unkept.code, unkept.constraint],
+    ['reference', '23503', 'item_note_id_fkey'],
+  );
+  assert.equal(notes('before a refused commit'), 0);
+  assert.equal(await inside('adminB', firmOf, one), firmB);
+  assert.equal(logins(), before);
+
+  // Many transactions on one connection leave nothing behind on it.
+  const warnings: string[] = [];
+  const onWarning = (warning: Error): void => void warnings.push(warning.name);
+  process.on('warning', onWarning);
+  for (let turn = 0; turn < 12; turn += 1) await inside('adminA', firmOf, one);
+  await new Promise((resolve) => setImmediate(resolve));
+  process.off('warning', onWarning);
+  assert.deepEqual(warnings, []);
+});
+
+test('inScope: a server that does not answer is "busy", one that is not there is "gone" [NFR-RES-08]', async () => {
+  // It takes the connection and says nothing.
+  const taken = new Set<Socket>();
+  const silent = createServer((socket) => void taken.add(socket));
+  await new Promise<void>((resolve) => silent.listen(0, '127.0.0.1', resolve));
+  const address = silent.address();
+  assert.ok(address !== null && typeof address === 'object');
+  const at = `postgres://rcm_application@127.0.0.1:${String(address.port)}/nowhere`;
+  const mute = openDatabase({ connectionString: at, tables: declared, connections: 1 });
+  opened.push(mute);
+  const started = Date.now();
+  const unanswered = await refused(mute.inScope(tokenOf('adminA'), () => Promise.resolve(1)));
+  const waited = Date.now() - started;
+  for (const socket of taken) socket.destroy();
+  await new Promise((resolve) => silent.close(resolve));
+  assert.equal(seen(unanswered), 'busy null');
+  assert.ok(waited >= 1900 && waited < 3000, `waited ${String(waited)} ms`);
+  // Nobody listens there any more.
+  assert.equal(
+    seen(await refused(mute.inScope(tokenOf('adminA'), () => Promise.resolve(1)))),
+    'gone null',
+  );
+
+  // A database that was ended is a mistake of the caller, not a full house: no retry helps.
+  const ended = database(1);
+  assert.equal(await inside('adminA', firmOf, ended), firmA);
+  await ended.end();
+  await ended.end();
+  const late = await refused(ended.inScope(tokenOf('adminA'), () => Promise.resolve(1)));
+  assert.ok(late instanceof Error && !(late instanceof DatabaseError));
+  assert.match(late.message, /this database was ended/);
+});
+
+test('inScope: every statement goes by the extended protocol, unnamed [ADR-031]', () => {
   // The pooler of this file refuses the simple protocol and keeps no named statement, and
   // every test above went through it. What is left to show: the package has one place
   // that sends, and that place states the protocol.
-  await inside('adminA', (tx) => tx.query('SELECT 1'));
-  assert.doesNotMatch(pooler.log(), /PQexec|prepared statement/i);
-
   const folder = import.meta.dirname;
   const sources = readdirSync(folder)
     .filter((file) => file.endsWith('.ts') && !file.endsWith('.test.ts'))
@@ -771,4 +1202,18 @@ test('inScope: every statement goes by the extended protocol, unnamed [ADR-031]'
     ['database.ts'],
   );
   assert.doesNotMatch(readFileSync(join(folder, 'index.ts'), 'utf8'), /'pg'|\bPool/);
+});
+
+// The last test of the file: it takes the server away.
+test('inScope: when the server goes away, waiting connections end quietly and a call is "gone" [ADR-041]', async () => {
+  const last = database(1);
+  assert.equal(await inside('adminA', firmOf, last), firmA);
+  // Every database of this file now has a connection that waits. Without a listener of
+  // its pool, the end of one would end the process.
+  stopServer();
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  assert.equal(
+    seen(await refused(last.inScope(tokenOf('adminA'), () => Promise.resolve(1)))),
+    'gone null',
+  );
 });

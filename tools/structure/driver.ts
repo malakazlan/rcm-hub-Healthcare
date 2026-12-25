@@ -3,8 +3,12 @@
  * is therefore imported in the two packages of the data layer and nowhere else: the one
  * that owns the connections, and the one that migrates and checks the catalogue.
  */
-const driver =
-  /\bfrom\s+['"]pg(?:-[a-z-]+)?['"]|\b(?:import|require)\s*\(\s*['"]pg(?:-[a-z-]+)?['"]/;
+const between = String.raw`(?:\s|/\*.*?\*/)*`;
+const driver = new RegExp(
+  // The driver or a package of its family, or a file inside one, however it is quoted.
+  String.raw`\b(?:from|import|require)${between}\(?${between}['"\`]pg(?:-[a-z-]+)?(?:/[^'"\`]*)?['"\`]`,
+  's',
+);
 
 export const importsDriver = (text: string): boolean => driver.test(text);
 

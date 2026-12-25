@@ -19,11 +19,21 @@ test('structure: the database driver is imported in the data layer only [ADR-041
     `const pg = require("pg");`,
     `import Cursor from 'pg-cursor';`,
     `import { Pool } from 'pg-pool';`,
+    `import Client from 'pg/lib/client.js';`,
+    `import { Parser } from 'pg-protocol/dist/parser.js';`,
+    `import 'pg';`,
+    'await import(`pg`);',
+    `import {Pool} from'pg';`,
+    `import { Pool } from /* the driver */ 'pg';`,
+    `const pg = require( 'pg' );`,
   ];
   for (const line of importing) assert.ok(importsDriver(line), line);
   for (const line of [
     `import { openDatabase } from '@rcm/data';`,
     `import { png } from 'pgn';`,
+    `import { png } from 'pgn/lib/index.js';`,
+    `import 'page';`,
+    `const imported = 'pg';`,
     `const from = 'pg';`,
     `// the driver is called pg`,
   ]) {

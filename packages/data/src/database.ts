@@ -32,18 +32,22 @@ export interface Principal {
   lastAuthenticatedAt: Date;
 }
 
-/** What the work may do with its transaction. It ends with the call that made it. */
+/**
+ * What the work may do with its transaction. It ends with the call that made it, and it
+ * carries one call at a time: a second one beside a running one is refused.
+ */
 export interface Transaction {
   principal: Principal;
-  /** One statement, its values apart from its text. */
+  /** One statement that reads or writes rows, its values apart from its text. */
   query: <Row>(text: string, values?: readonly unknown[]) => Promise<Row[]>;
   /** Locks rows in the order of the product. */
   takeLocks: (requests: LockRequest[]) => Promise<Locked[]>;
   /**
    * Work that may fail without failing the transaction: what it wrote and locked is
-   * undone when it throws, and its error is thrown on.
+   * undone when it throws, and its error is thrown on. The work gets a handle of its own,
+   * and until it ends the handle outside it is not used.
    */
-  attempt: <T>(work: () => Promise<T>) => Promise<T>;
+  attempt: <T>(work: (tx: Transaction) => Promise<T>) => Promise<T>;
 }
 
 export type Opened<T> = { opened: true; value: T } | { opened: false };
@@ -73,44 +77,21 @@ export interface DatabaseOptions {
 const waitForConnection = 2000;
 
 /**
- * Statements the work may not send: those that end or split the transaction, and those
- * whose effect would outlive it or reach beyond it. A guard against a mistake, not the
+ * The words a statement of the work may begin with: those that read or write rows. Every
+ * other statement is refused before it is sent: the ones that end or split the
+ * transaction, the ones whose effect outlives it, and the ones that change the role
+ * itself, which a role may do to its own settings. A guard against a mistake, not the
  * wall: the walls are the role's rights, the signed scope, and the pooler that clears a
  * connection after every transaction.
  */
-const refusedWords = new Set([
-  'BEGIN',
-  'START',
-  'COMMIT',
-  'END',
-  'ROLLBACK',
-  'ABORT',
-  'SAVEPOINT',
-  'RELEASE',
-  'PREPARE',
-  'EXECUTE',
-  'DEALLOCATE',
-  'SET',
-  'RESET',
-  'DISCARD',
-  'LISTEN',
-  'UNLISTEN',
-  'NOTIFY',
-  'DECLARE',
-  'FETCH',
-  'MOVE',
-  'CLOSE',
-  'LOCK',
-  'COPY',
-  'DO',
-  'CALL',
-  'VACUUM',
-  'CHECKPOINT',
-  'LOAD',
-]);
+const sentWords = ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'MERGE', 'WITH', 'VALUES'];
+const notSent = `a statement of the work begins with ${sentWords.slice(0, -1).join(', ')} or ${sentWords.at(-1) ?? ''}`;
 const refusedInside = /set_config|pg_(?:try_)?advisory/i;
 
-/** Where the statement starts: after space and comments, which may hold comments. */
+/**
+ * Where the statement starts: after space and comments, as the server reads them. A
+ * comment may hold comments, and a line comment ends at either end-of-line character.
+ */
 function start(text: string): number {
   let at = 0;
   let depth = 0;
@@ -127,8 +108,8 @@ function start(text: string): number {
       depth = 1;
       at += 2;
     } else if (text.startsWith('--', at)) {
-      const end = text.indexOf('\n', at);
-      at = end === -1 ? text.length : end + 1;
+      const end = text.slice(at).search(/[\r\n]/);
+      at = end === -1 ? text.length : at + end + 1;
     } else if (/\s/.test(text.charAt(at))) at += 1;
     else break;
   }
@@ -137,8 +118,8 @@ function start(text: string): number {
 
 /** The reason a text is not sent, or null. */
 export function refusal(text: string): string | null {
-  const word = /^[A-Za-z_]+/.exec(text.slice(start(text)))?.[0].toUpperCase() ?? '';
-  if (refusedWords.has(word)) return `a statement of the work may not begin with ${word}`;
+  const word = /^[(\s]*([A-Za-z]+)/.exec(text.slice(start(text)))?.[1]?.toUpperCase() ?? '';
+  if (!sentWords.includes(word)) return notSent;
   const inside = refusedInside.exec(text)?.[0].toLowerCase();
   return inside === undefined ? null : `a statement of the work may not hold ${inside}`;
 }
@@ -179,6 +160,19 @@ interface Statement {
   queryMode: 'extended';
 }
 
+/** What the work did wrong when it ended before everything it had started. */
+const endedEarly = 'the work ended while a call or an attempt of its handle was still running';
+
+type Send = (text: string, values?: readonly unknown[]) => Promise<{ rows: unknown[] }>;
+
+/** One handle: the transaction's own, or that of an attempt. */
+interface Frame {
+  tx: Transaction;
+  /** A statement of it was refused, by the server or by the driver before the server. */
+  hasFailed: boolean;
+  isOver: boolean;
+}
+
 export function openDatabase({
   connectionString,
   tables,
@@ -194,25 +188,28 @@ export function openDatabase({
   // error would end the process.
   pool.on('error', () => undefined);
   const { takeLocks } = lockHelper(tables);
+  let ended: Promise<void> | undefined;
 
   async function taken(): Promise<PoolClient> {
+    // A mistake of the caller, not a full house: no later call can succeed.
+    if (ended !== undefined) throw new Error('this database was ended');
     try {
       return await pool.connect();
     } catch (error) {
-      throw mapped(error, 'busy');
+      throw mapped(error, true);
     }
   }
 
   return {
-    end: () => pool.end(),
+    end: () => (ended ??= pool.end()),
 
     async inScope(token, work) {
       const client = await taken();
-      // How the connection stands: whether its transaction was ended, and whether it
-      // reported an error of its own.
-      const state = { isOver: false, isLost: false };
-      const onError = (): void => {
-        state.isLost = true;
+      // How the connection stands: whether its transaction was ended, and what it
+      // reported of itself while no statement was on the way.
+      const state: { isOver: boolean; lost: DatabaseError | null } = { isOver: false, lost: null };
+      const onError = (error: unknown): void => {
+        state.lost ??= mapped(error);
       };
       client.on('error', onError);
 
@@ -222,7 +219,8 @@ export function openDatabase({
         try {
           return await client.query<Record<string, unknown>>(statement);
         } catch (error) {
-          throw mapped(error);
+          // What the connection said when it ended tells more than "it is not there".
+          throw state.lost ?? mapped(error);
         }
       };
       const over = async (word: 'COMMIT' | 'ROLLBACK'): Promise<string> => {
@@ -245,10 +243,16 @@ export function openDatabase({
           let value;
           try {
             value = await work(tx);
-          } finally {
-            close();
+          } catch (error) {
+            await close();
+            throw error;
           }
-          // A transaction that had failed answers ROLLBACK to a commit.
+          const { wasBusy, hasFailed } = await close();
+          if (wasBusy) throw new Error(endedEarly);
+          // A statement failed and the work went on: nothing of it is kept.
+          if (hasFailed) throw new DatabaseError('defect');
+          // A second wall, which no test reaches: a transaction that had failed answers
+          // ROLLBACK to a commit.
           if ((await over('COMMIT')) !== 'COMMIT') throw new DatabaseError('defect');
           return { opened: true, value };
         } catch (error) {
@@ -258,62 +262,133 @@ export function openDatabase({
       } finally {
         client.removeListener('error', onError);
         // A connection in an unknown state serves nobody: it is ended, not given back.
-        client.release(state.isOver && !state.isLost ? undefined : true);
+        client.release(state.isOver && state.lost === null ? undefined : true);
       }
     },
   };
 
   function handle(
     principal: Principal,
-    send: (text: string, values?: readonly unknown[]) => Promise<{ rows: unknown[] }>,
-  ): { tx: Transaction; close: () => void } {
-    let isClosed = false;
+    send: Send,
+  ): { tx: Transaction; close: () => Promise<{ wasBusy: boolean; hasFailed: boolean }> } {
     let record: LockRecord | undefined = checkLockOrder ? lockRecord() : undefined;
+    /** The open handles: the transaction's, then one for each attempt inside another. */
+    const open: Frame[] = [];
+    /** The call on the way, if any. */
+    let running: Promise<unknown> | null = null;
 
-    // After a statement that failed outside an attempt the server refuses every further
-    // one, and answers the commit with a rollback: an error the work swallowed cannot go on.
-    const run = async (text: string, values?: readonly unknown[]): Promise<unknown[]> => {
-      if (isClosed) throw new Error('the transaction of this handle is over');
-      return (await send(text, values)).rows;
+    /** Ends a handle and those of the attempts inside it. */
+    const end = (frame: Frame): void => {
+      for (const ended of open.splice(open.indexOf(frame))) ended.isOver = true;
     };
 
-    const tx: Transaction = {
-      principal,
-      async query<Row>(text: string, values?: readonly unknown[]) {
-        const why = refusal(text);
-        if (why !== null) throw new Error(why);
-        return (await run(text, values)) as Row[];
-      },
-      takeLocks: (requests) =>
-        takeLocks(
-          { query: async ({ text, values }) => ({ rows: await run(text, values) }) },
-          requests,
-          record,
-        ),
-      async attempt(work) {
-        // The locks held now are still held after a rollback to here; those taken inside
-        // are not.
-        const before = record && { ...record, rows: new Map(record.rows), taking: false };
-        // One name for every attempt: inside another, the name means the inner one.
-        await run('SAVEPOINT attempt');
+    /** Runs one call of a handle, when that handle is the one in use and is free. */
+    async function alone<T>(frame: Frame, call: () => Promise<T>): Promise<T> {
+      if (frame.isOver) {
+        throw new Error(`the ${frame === root ? 'transaction' : 'attempt'} of this handle is over`);
+      }
+      if (open.at(-1) !== frame) {
+        throw new Error('an attempt is open on this handle: use the one the attempt was given');
+      }
+      if (running !== null) {
+        throw new Error('a call of this handle has not ended: one call at a time');
+      }
+      const promise = call();
+      running = promise;
+      try {
+        return await promise;
+      } finally {
+        running = null;
+      }
+    }
+
+    /** What is still on the way has ended, one way or the other. */
+    const settled = async (): Promise<void> => {
+      await running?.catch(() => undefined);
+    };
+
+    function frameOf(): Frame {
+      /** A statement of this handle. That it failed is kept, however the work takes it. */
+      const sent: Send = async (text, values) => {
         try {
-          const value = await work();
-          // The server refuses this when a statement of the work failed and the work went
-          // on: a failure that was swallowed is a failure of the attempt all the same.
-          await run('RELEASE SAVEPOINT attempt');
-          return value;
+          return await send(text, values);
         } catch (error) {
-          await run('ROLLBACK TO SAVEPOINT attempt');
-          await run('RELEASE SAVEPOINT attempt');
-          record = before;
+          frame.hasFailed = true;
           throw error;
         }
-      },
-    };
+      };
+      const frame: Frame = {
+        hasFailed: false,
+        isOver: false,
+        tx: {
+          principal,
+          async query<Row>(text: string, values?: readonly unknown[]) {
+            const why = refusal(text);
+            if (why !== null) throw new Error(why);
+            return alone(frame, async () => (await sent(text, values)).rows as Row[]);
+          },
+          takeLocks: (requests) =>
+            alone(frame, () =>
+              takeLocks({ query: ({ text, values }) => sent(text, values) }, requests, record),
+            ),
+          async attempt<T>(work: (tx: Transaction) => Promise<T>): Promise<T> {
+            // The locks held now are still held after a rollback to here; those taken
+            // inside are not.
+            const before = record && { ...record, rows: new Map(record.rows), taking: false };
+            // Its depth in its name: when an attempt left open inside it has a savepoint
+            // of its own, the rollback must not meet that one.
+            const savepoint = `attempt_${String(open.length)}`;
+            await alone(frame, () => sent(`SAVEPOINT ${savepoint}`));
+            const inner = frameOf();
+            open.push(inner);
+            let outcome: { value: T } | { error: unknown };
+            try {
+              outcome = { value: await work(inner.tx) };
+            } catch (error) {
+              outcome = { error };
+            }
+            // Ended from outside, with the attempt or the transaction around it: nothing
+            // is left to undo, and nothing may be sent.
+            if (inner.isOver) throw new Error('the attempt of this handle is over');
+            const wasBusy = open.at(-1) !== inner || running !== null;
+            // Ended first, so that nothing new begins while the last call comes to its end.
+            end(inner);
+            await settled();
+            if (!('error' in outcome)) {
+              // A statement that failed while the work went on is a failure all the same.
+              if (wasBusy) outcome = { error: new Error(endedEarly) };
+              else if (inner.hasFailed) outcome = { error: new DatabaseError('defect') };
+            }
+            if (!('error' in outcome)) {
+              await alone(frame, () => sent(`RELEASE SAVEPOINT ${savepoint}`));
+              return outcome.value;
+            }
+            try {
+              await alone(frame, async () => {
+                await sent(`ROLLBACK TO SAVEPOINT ${savepoint}`);
+                await sent(`RELEASE SAVEPOINT ${savepoint}`);
+              });
+            } catch {
+              // The attempt could not be undone, so the transaction cannot be kept, which
+              // its handle now knows. The first error says more than this one.
+            }
+            record = before;
+            throw outcome.error;
+          },
+        },
+      };
+      return frame;
+    }
+
+    const root = frameOf();
+    open.push(root);
     return {
-      tx,
-      close: () => {
-        isClosed = true;
+      tx: root.tx,
+      async close() {
+        const wasBusy = open.at(-1) !== root || running !== null;
+        end(root);
+        await settled();
+        return { wasBusy, hasFailed: root.hasFailed };
       },
     };
   }
