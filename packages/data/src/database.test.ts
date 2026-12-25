@@ -184,6 +184,9 @@ async function refused(promise: Promise<unknown>): Promise<unknown> {
   }
   return assert.fail('it was not refused');
 }
+/** What a work is told when it ended before all it began had ended. */
+const early = /the work ended while/;
+
 const seen = (error: unknown): string =>
   error instanceof DatabaseError
     ? `${error.kind} ${String(error.code)}`
@@ -949,7 +952,6 @@ test('inScope: the handle is over with its transaction [ADR-041]', async () => {
 test('inScope: a handle carries one call at a time, and an attempt has its own [ADR-041]', async () => {
   const alone = /one call at a time/;
   const open = /an attempt is open on this handle/;
-  const early = /the work ended while/;
   const lock = [{ table: 'sample.note', ids: [note1] }];
 
   await inside('adminA', async (tx) => {
@@ -979,8 +981,8 @@ test('inScope: a handle carries one call at a time, and an attempt has its own [
     });
     const second2 = (): Promise<unknown> =>
       tx.attempt((given) => add(given, 'second of two attempts'));
-    // Its savepoint is on the way.
-    assert.match(String(await refused(second2())), alone);
+    // Its savepoint is on the way: an attempt is open from there to the end of it.
+    assert.match(String(await refused(second2())), open);
     await inserted.promise;
     for (const use of [
       second2,
@@ -1086,6 +1088,203 @@ test('inScope: a handle carries one call at a time, and an attempt has its own [
     ].map(notes),
     [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 1],
   );
+});
+
+test('inScope: an attempt never outlives the transaction it began in [SR-P2-025]', async () => {
+  // One connection, so the next caller is served by the one this work had.
+  const one = database(1);
+  const hold = Promise.withResolvers<undefined>();
+  const strays: Promise<unknown>[] = [];
+  for (const leave of ['throws', 'returns'] as const) {
+    const given: Transaction[] = [];
+    const outcome = await refused(
+      one.inScope(tokenOf('adminA'), async (tx) => {
+        // Its savepoint is on the way when the work ends.
+        const stray = refused(
+          tx.attempt(async (inner) => {
+            given.push(inner);
+            await hold.promise;
+          }),
+        );
+        strays.push(stray);
+        if (leave === 'throws') await Promise.all([stray, tx.query('SELECT 1')]);
+      }),
+    );
+    assert.match(String(outcome), leave === 'throws' ? /an attempt is open/ : early);
+    // Another firm has the connection now. The attempt's work was never run, so no handle
+    // of the first firm reads or writes here.
+    const read = await inside(
+      'adminB',
+      async (tx) => {
+        const through = await Promise.all(
+          given.map((handle) => handle.query('SELECT platform.scope_firm() AS firm').catch(String)),
+        );
+        return { through, firm: await firmOf(tx) };
+      },
+      one,
+    );
+    assert.deepEqual(read, { through: [], firm: firmB });
+  }
+  hold.resolve(undefined);
+  for (const stray of strays) {
+    assert.match(String(await stray), /the transaction of this handle is over/);
+  }
+});
+
+test('inScope: what an attempt reported is what was kept, whenever the work moves on [ADR-041]', async () => {
+  const turns = async (count: number): Promise<void> => {
+    for (let turn = 0; turn < count; turn += 1) await Promise.resolve();
+  };
+  const wrong: string[] = [];
+  for (const ends of ['well', 'badly'] as const) {
+    for (const then of ['calls', 'returns'] as const) {
+      for (let wait = 0; wait < 6; wait += 1) {
+        const body = `an attempt that ends ${ends}, the work ${then} ${String(wait)} turns on`;
+        const done = Promise.withResolvers<undefined>();
+        let attempt: Promise<string> = Promise.resolve('');
+        const outcome = await db
+          .inScope(tokenOf('adminA'), async (tx) => {
+            attempt = tx
+              .attempt(async (inner) => {
+                await add(inner, body);
+                done.resolve(undefined);
+                if (ends === 'badly') throw new Error('stop');
+              })
+              .then(
+                () => 'kept',
+                () => 'undone',
+              );
+            // The work of the attempt has ended; the attempt itself has not.
+            await done.promise;
+            await turns(wait);
+            if (then === 'returns') return;
+            await add(tx, `${body}, beside`).catch(() => undefined);
+            await attempt;
+          })
+          .then(
+            () => 'kept',
+            () => 'undone',
+          );
+        const said = outcome === 'kept' ? await attempt : 'undone';
+        const kept = notes(body) === 1 ? 'kept' : 'undone';
+        if (said !== kept) wrong.push(`${body}: said ${said}, was ${kept}`);
+        // A work that returns before its attempt has ended keeps nothing.
+        if (then === 'returns' && outcome === 'kept') wrong.push(`${body}: the work was kept`);
+      }
+    }
+  }
+  assert.deepEqual(wrong, []);
+
+  // An attempt whose work returns while a call of its own handle runs: that attempt alone
+  // is undone.
+  let late: Promise<unknown> = Promise.resolve();
+  const hasty = await inside('adminA', async (tx) => {
+    await add(tx, 'before an attempt with a call left running');
+    const error = await refused(
+      tx.attempt((inner) => {
+        late = inner.query(
+          `INSERT INTO sample.note (id, firm_id, body)
+             SELECT pg_catalog.uuidv7(), $1, 'a call left running in an attempt'
+               FROM pg_sleep(0.2)`,
+          [inner.principal.firmId],
+        );
+        return Promise.resolve();
+      }),
+    );
+    await add(tx, 'after an attempt with a call left running');
+    return error;
+  });
+  assert.match(String(hasty), early);
+  // The call itself came to its end, and was undone with its attempt.
+  await late;
+  assert.deepEqual(
+    [
+      'before an attempt with a call left running',
+      'a call left running in an attempt',
+      'after an attempt with a call left running',
+    ].map(notes),
+    [1, 0, 1],
+  );
+  assert.deepEqual(await warned(), []);
+});
+
+test('inScope: in works made by chance, a row is kept when all around it said so, and only then [ADR-041]', async () => {
+  // The same works on every run: a small generator with a fixed start.
+  let state = 20261226;
+  const pick = (below: number): number => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return Math.floor((state / 2 ** 32) * below);
+  };
+  const said = (promise: Promise<unknown>): Promise<boolean> =>
+    promise.then(
+      () => true,
+      () => false,
+    );
+  /** A row, and all that must have ended well for it to be kept. */
+  const rows: { body: string; around: Promise<boolean>[] }[] = [];
+  const lock = [{ table: 'sample.note', ids: [note1] }];
+
+  for (let run = 0; run < 400; run += 1) {
+    /** Every handle the work was given, with what stands around a row sent through it. */
+    const handles: { tx: Transaction; around: Promise<boolean>[] }[] = [];
+    const loose: Promise<unknown>[] = [];
+
+    async function play(tx: Transaction, around: Promise<boolean>[], depth: number): Promise<void> {
+      handles.push({ tx, around });
+      for (let steps = 1 + pick(4); steps > 0; steps -= 1) {
+        const step = pick(10);
+        // A call or an attempt is waited for, or left to run beside what follows.
+        const isAwaited = pick(3) > 0;
+        let begun: Promise<unknown> = Promise.resolve();
+        if (step < 4) {
+          // A row: mostly through this handle, at times through any the work has seen.
+          const through = pick(4) > 0 ? { tx, around } : handles[pick(handles.length)];
+          assert.ok(through);
+          const body = `by chance ${String(rows.length)}`;
+          begun = said(add(through.tx, body));
+          rows.push({ body, around: [...through.around, begun as Promise<boolean>] });
+        } else if (step < 7 && depth < 3) {
+          const fails = pick(3) === 0;
+          const mine = Promise.withResolvers<boolean>();
+          begun = said(
+            tx.attempt(async (inner) => {
+              await play(inner, [...around, mine.promise], depth + 1);
+              if (fails) throw new Error('stop');
+            }),
+          ).then(mine.resolve);
+        } else if (step === 7) {
+          begun = said(tx.takeLocks(lock));
+        } else {
+          for (let turns = pick(5); turns > 0; turns -= 1) await Promise.resolve();
+        }
+        loose.push(begun);
+        if (isAwaited) await begun;
+      }
+    }
+
+    const whole = Promise.withResolvers<boolean>();
+    whole.resolve(await said(db.inScope(tokenOf('adminA'), (tx) => play(tx, [whole.promise], 0))));
+    await Promise.all(loose);
+  }
+
+  const kept = new Set(
+    server.sql(name, `SELECT body FROM sample.note WHERE body LIKE 'by chance %'`).split('\n'),
+  );
+  const wrong: string[] = [];
+  for (const { body, around } of rows) {
+    const wasSaid = (await Promise.all(around)).every(Boolean);
+    if (wasSaid !== kept.has(body)) {
+      wrong.push(`${body}: ${wasSaid ? 'said kept, is gone' : 'said undone, is kept'}`);
+    }
+  }
+  assert.deepEqual(wrong, []);
+  // Enough of both, or the works prove nothing.
+  const all = rows.length;
+  assert.ok(
+    kept.size > all / 20 && kept.size < all - all / 20,
+    `${String(kept.size)} of ${String(all)}`,
+  );
+  assert.deepEqual(await warned(), []);
 });
 
 test('inScope: a lost connection fails its own work, and the next call is served [ADR-041]', async () => {
