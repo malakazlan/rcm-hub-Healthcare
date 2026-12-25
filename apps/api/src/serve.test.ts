@@ -54,6 +54,8 @@ test('api: a port that cannot be used ends it with a code that says so', async (
     const { status, stdout, stderr } = spawnSync(process.execPath, [main], {
       env: { ...process.env, PORT: port },
       encoding: 'utf8',
+      // A server that starts after all would run for ever.
+      timeout: 20_000,
     });
     assert.deepEqual([status, stderr], [1, ''], port);
     const { error } = JSON.parse(stdout.split('\n')[0] ?? '') as { error: { code: string } };
