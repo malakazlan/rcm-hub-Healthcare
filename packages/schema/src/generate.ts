@@ -105,9 +105,20 @@ const personal = ['patient', 'patient-maskable', 'person'];
  */
 export function declarationProblems(tables: Table[], logins: Login[] = declaredLogins): string[] {
   const seen = new Set<string>();
+  const placed = new Map<string, string>();
   return tables.flatMap((table) => {
     const said = (text: string): string => `${table.name}: ${text}`;
-    const { shape, kind, writableColumns, monthly } = table;
+    const { shape, kind, writableColumns, monthly, lockPlace } = table;
+    const isPlace =
+      lockPlace !== undefined &&
+      Number.isInteger(lockPlace.place) &&
+      lockPlace.place >= 0 &&
+      lockPlace.place <= 8 &&
+      Number.isInteger(lockPlace.within) &&
+      lockPlace.within >= 0;
+    const position = isPlace ? `${String(lockPlace.place)} ${String(lockPlace.within)}` : null;
+    const sharedWith = position === null ? undefined : placed.get(position);
+    if (position !== null && sharedWith === undefined) placed.set(position, table.name);
     const isTwice = seen.has(table.name);
     seen.add(table.name);
     const columns = Array.isArray(writableColumns) ? writableColumns : [];
@@ -166,6 +177,12 @@ export function declarationProblems(tables: Table[], logins: Login[] = declaredL
       ...(monthly && (writableColumns === 'all' || columns.includes(monthly.key))
         ? [said(`its months are divided by ${monthly.key}, which only the database writes`)]
         : []),
+      ...(lockPlace !== undefined && !isPlace
+        ? [said('its lock place is not a place from 0 to 8 with a position inside it')]
+        : []),
+      ...(sharedWith === undefined
+        ? []
+        : [said(`its place in the lock order is the place of ${sharedWith}`)]),
       // A name holds 63 characters, and a month adds eight to it.
       ...(monthly && (table.name.split('.')[1] ?? '').length > 55
         ? [said('its name leaves no room for the month')]

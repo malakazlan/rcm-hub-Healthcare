@@ -160,6 +160,33 @@ test('kinds: the declarations are sound; a right outside the kind, an unknown ro
     assert.match(problems[0] ?? '', problem);
   }
   assert.deepEqual(declarationProblems([event, event]), ['sample.claim_event: declared twice']);
+
+  // A table whose rows are locked says where it stands in the one lock order (record 055).
+  const placed = (name: string, place: number, within: number): Table => ({
+    ...event,
+    name,
+    lockPlace: { place, within },
+  });
+  assert.deepEqual(declarationProblems([placed('sample.a', 0, 0), placed('sample.b', 8, 3)]), []);
+  assert.deepEqual(
+    declarationProblems([
+      placed('sample.a', 3, 1),
+      placed('sample.b', 3, 1),
+      placed('sample.c', 9, 0),
+      placed('sample.d', -1, 0),
+      placed('sample.e', 2.5, 0),
+      placed('sample.f', 2, -1),
+      placed('sample.g', 2, 0.5),
+    ]),
+    [
+      'sample.b: its place in the lock order is the place of sample.a',
+      'sample.c: its lock place is not a place from 0 to 8 with a position inside it',
+      'sample.d: its lock place is not a place from 0 to 8 with a position inside it',
+      'sample.e: its lock place is not a place from 0 to 8 with a position inside it',
+      'sample.f: its lock place is not a place from 0 to 8 with a position inside it',
+      'sample.g: its lock place is not a place from 0 to 8 with a position inside it',
+    ],
+  );
   assert.deepEqual(declarationProblems([{ ...event, writableColumns: 'all' }]), []);
 });
 
