@@ -5,9 +5,10 @@ coverage/
 /screens/
 *.log
 
-# Local only: these never go to the code host
+# Never on the code host. The working notes of the repository are the one exception.
 *.md
 !README.md
+!/CLAUDE.md
 .*/
 !.github/
 design/
