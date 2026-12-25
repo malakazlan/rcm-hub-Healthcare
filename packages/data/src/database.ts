@@ -373,15 +373,12 @@ export function openDatabase({
               } catch (error) {
                 outcome = { error };
               }
-              // Ended from outside, with what is around it: nothing is left to undo, and
-              // nothing may be sent.
-              if (isOver(frame)) throw over(inner);
               const wasBusy = inner.busy !== null;
               // Ended first, so that nothing new begins while the last statement comes
-              // to its end.
+              // to its end. When the attempt was ended from outside, with what is around
+              // it, nothing below is sent: there is nothing left to undo.
               inner.wasEnded = true;
               await settled();
-              if (isOver(frame)) throw over(inner);
               if (!('error' in outcome)) {
                 // A statement that failed while the work went on is a failure all the same.
                 if (wasBusy) outcome = { error: new Error(endedEarly) };
