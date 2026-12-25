@@ -3,6 +3,12 @@
   "compilerOptions": {
     "types": ["node"]
   },
-  "include": ["packages/**/*.ts", "tools/**/*.ts"],
+  "include": [
+    "apps/api/**/*.ts",
+    "apps/web/*.ts",
+    "apps/web/**/*.test.ts",
+    "packages/**/*.ts",
+    "tools/**/*.ts"
+  ],
   "exclude": ["packages/ui"]
 }
