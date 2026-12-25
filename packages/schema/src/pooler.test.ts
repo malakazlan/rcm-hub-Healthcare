@@ -430,13 +430,26 @@ test('pooler: after its callers went away in a statement, a role works again wit
                     WHERE usename = 'rcm_emergency' AND state = 'active' AND query LIKE '%pg_sleep%'`;
   for (let tries = 0; server.sql(database, running) !== String(declared); tries += 1) {
     if (tries === 50) {
+      const answers = await Promise.all(
+        asked.map((one) => Promise.race([one, pause(10).then(() => 'still running')])),
+      );
       const seen = server.sql(
         database,
-        `SELECT string_agg(usename || ' ' || state || ' ' || left(query, 40), ' | ')
+        `SELECT string_agg(usename || ' ' || state || ' ' || left(query, 20), ' | ')
            FROM pg_stat_activity WHERE usename LIKE 'rcm%'`,
       );
-      const said = pooler.log().split('\n').slice(-25).join('\n');
-      assert.fail(`the statements did not start. PostgreSQL holds: ${seen}\n${said}`);
+      const said = pooler
+        .log()
+        .split('\n')
+        .filter((line) => /emergency|WARNING|ERROR/.test(line))
+        .slice(-8)
+        .map(
+          (line) =>
+            line.slice(11, 23) +
+            line.slice(line.indexOf(']') + 1).replace(/[CS]-0x[0-9a-f]+: test_\d+\//, ''),
+        )
+        .join(' ## ');
+      assert.fail(`not started: ${answers.join(', ')}; held: ${seen}; log: ${said}`);
     }
     await pause(100);
   }
