@@ -59,7 +59,7 @@ test('check: prints the seconds of each step and the total [NFR-MNT-09]', async 
 test('check: the stamp is the tree of a clean pass; uncommitted changes leave none', async (t) => {
   const repo = throwawayRepo(t);
   const stamp = join(repo.dir, '.git/check-passed');
-  repo.write('notes.md', 'A note.\n');
+  repo.write('notes.txt', 'A note.\n');
 
   const dirty = await repo.node('tools/check/main.ts');
   assert.equal(dirty.code, 0, dirty.output);
