@@ -3,6 +3,8 @@ import { randomBytes } from 'node:crypto';
 import { image } from './image.ts';
 
 export interface Server {
+  /** The name of its container. */
+  container: string;
   /** Makes an empty database and returns its name. */
   createDatabase: () => string;
   /** The address of a database for a role. Login needs no password: see `startServer`. */
@@ -16,6 +18,13 @@ export interface Server {
 
 const superuser = 'postgres';
 const secondsToWait = 60;
+/**
+ * A process that is ended by force cannot remove its container. The server therefore ends
+ * itself after this time, which no test file comes near, and the container goes with it.
+ */
+const secondsToLive = 900;
+const needsRuntime =
+  'this test needs a database in a container: start Docker (or set CONTAINER_CLI), then run the test again';
 /** The containers this process started, with the program that started each. Nothing else is ever stopped. */
 const started = new Map<string, string>();
 
@@ -29,23 +38,34 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
 
 /**
  * Starts a PostgreSQL that lives in memory and is published on a free port of the local
- * address only. Login is `trust` for that reason alone: the server is empty, is reachable
- * from this computer only, and is removed with the test run, so no password exists.
+ * address only. Login is `trust` for that reason alone: the server holds invented rows
+ * only, is reachable from this computer and from the other containers of its own network
+ * only, and is removed with the test run, so no password exists.
  */
 export function startServer({ cli = process.env.CONTAINER_CLI ?? 'docker' } = {}): Server {
   const name = `rcm-test-${randomBytes(6).toString('hex')}`;
-  run(cli, [
-    'run',
-    '--detach',
-    '--rm',
-    `--name=${name}`,
-    '--env=POSTGRES_HOST_AUTH_METHOD=trust',
-    '--tmpfs=/var/lib/postgresql',
-    '--publish=127.0.0.1::5432',
-    image,
-    // Nothing here outlives the run, so nothing needs to reach a disk.
-    ...['fsync', 'synchronous_commit', 'full_page_writes'].flatMap((name) => ['-c', `${name}=off`]),
-  ]);
+  try {
+    run(cli, [
+      'run',
+      '--detach',
+      '--rm',
+      `--name=${name}`,
+      '--env=POSTGRES_HOST_AUTH_METHOD=trust',
+      '--tmpfs=/var/lib/postgresql',
+      '--publish=127.0.0.1::5432',
+      '--entrypoint=timeout',
+      image,
+      ...[String(secondsToLive), 'docker-entrypoint.sh', 'postgres'],
+      // Nothing here outlives the run, so nothing needs to reach a disk.
+      ...['fsync', 'synchronous_commit', 'full_page_writes'].flatMap((setting) => [
+        '-c',
+        `${setting}=off`,
+      ]),
+    ]);
+  } catch (error) {
+    // The program is there and could not start a container: most often it is not running.
+    throw new Error(`${needsRuntime} (${(error as Error).message})`, { cause: error });
+  }
   started.set(name, cli);
 
   const inContainer = (args: string[], input?: string): string =>
@@ -70,6 +90,7 @@ export function startServer({ cli = process.env.CONTAINER_CLI ?? 'docker' } = {}
 
   let databases = 0;
   return {
+    container: name,
     createDatabase: () => {
       databases += 1;
       const database = `test_${String(databases)}`;
@@ -123,12 +144,7 @@ function run(cli: string, args: string[], input?: string): string {
     input,
     maxBuffer: 1024 ** 3,
   });
-  if (error) {
-    throw new Error(
-      `this test needs a database in a container: start Docker (or set CONTAINER_CLI), then run the test again`,
-      { cause: error },
-    );
-  }
+  if (error) throw new Error(needsRuntime, { cause: error });
   if (status !== 0) throw new Error(`${cli} ${args[0] ?? ''} failed: ${stderr.trim()}`);
   return stdout;
 }

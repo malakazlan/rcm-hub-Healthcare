@@ -59,14 +59,27 @@ ${ownerNames.map((name) => `ALTER ROLE ${name} NOLOGIN ${neverThese} PASSWORD NU
 ${logins.map(renderLogin).join('\n\n')}
 
 -- The migration login acts as an owner only when it asks to, never by default.
-${actors.flatMap((actor) => ownerNames.map((owner) => `GRANT ${owner} TO ${actor} WITH INHERIT FALSE, SET TRUE;`)).join('\n')}
+${actors.flatMap((actor) => ownerNames.map((owner) => `GRANT ${owner} TO ${actor} WITH INHERIT FALSE, SET TRUE;\nREVOKE ADMIN OPTION FOR ${owner} FROM ${actor};`)).join('\n')}
 
 -- What every role would otherwise have without being given it.
 DO $$
 DECLARE
   found pg_catalog.regprocedure;
+  other name;
+  ours text;
 BEGIN
-  EXECUTE pg_catalog.format('REVOKE ALL ON DATABASE %I FROM PUBLIC', pg_catalog.current_database());
+  -- A limit can also be set for one role in one database, where it wins over the role's own.
+  FOREACH ours IN ARRAY ARRAY[${[...ownerNames, ...loginNames].map(quote).join(', ')}] LOOP
+    EXECUTE pg_catalog.format('ALTER ROLE %I IN DATABASE %I RESET ALL', ours, pg_catalog.current_database());
+  END LOOP;
+  -- The other databases of the server are no way round: there the lists below are whole.
+  FOR other IN
+    SELECT d.datname FROM pg_catalog.pg_database d
+     WHERE d.datallowconn AND d.datname <> pg_catalog.current_database()
+  LOOP
+    EXECUTE pg_catalog.format('REVOKE CONNECT ON DATABASE %I FROM PUBLIC', other);
+  END LOOP;
+  EXECUTE pg_catalog.format('REVOKE ALL ON DATABASE %I FROM PUBLIC, ${[...ownerNames, ...loginNames].join(', ')}', pg_catalog.current_database());
   EXECUTE pg_catalog.format('GRANT CONNECT ON DATABASE %I TO ${loginNames.join(', ')}', pg_catalog.current_database());
   EXECUTE pg_catalog.format('GRANT CREATE ON DATABASE %I TO ${ownerNames.join(', ')}', pg_catalog.current_database());
   FOR found IN

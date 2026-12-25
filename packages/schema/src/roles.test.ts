@@ -103,14 +103,99 @@ test('roles: no login role owns an object or holds a forbidden attribute [ADR-00
     assert.deepEqual(await differences(database), [
       'rcm_application: BYPASSRLS is set',
       'rcm_application: CREATEROLE is set',
-      'rcm_application: owns platform.stray',
+      'rcm_application: owns table platform.stray',
       'rcm_emergency: is a member of rcm_owner_tables',
       'rcm_owner_tables: an owner can log in',
     ]);
   } finally {
-    server.sql(database, 'REVOKE rcm_owner_tables FROM rcm_emergency');
+    // Roles belong to the whole server, so what this leaves would be found by every test after it.
+    server.sql(database, 'REVOKE rcm_owner_tables FROM rcm_emergency; DROP TABLE platform.stray');
     server.sql(database, bootstrap);
   }
+});
+
+test('roles: every other way to hold a limit, a right or an object is reported, and the bootstrap file takes back what it declares', async () => {
+  const database = bootstrapped();
+  const other = server.createDatabase();
+  server.sql(
+    database,
+    `ALTER ROLE rcm_application IN DATABASE ${database} SET statement_timeout = 0;
+     GRANT TEMPORARY, CREATE ON DATABASE ${database} TO rcm_application;
+     GRANT rcm_owner_tables TO rcm_migration WITH ADMIN TRUE, INHERIT TRUE;
+     GRANT pg_read_all_data TO rcm_emergency;
+     CREATE TYPE platform.stray_type AS ENUM ('a');
+     ALTER TYPE platform.stray_type OWNER TO rcm_application;
+     CREATE DOMAIN platform.stray_domain AS text;
+     ALTER DOMAIN platform.stray_domain OWNER TO rcm_application;`,
+  );
+  server.sql(other, 'CREATE TABLE stray (); ALTER TABLE stray OWNER TO rcm_emergency');
+  try {
+    assert.deepEqual(await differences(database), [
+      `rcm_application: has settings of its own in database ${database}`,
+      'rcm_application: holds CREATE on this database',
+      'rcm_application: holds TEMPORARY on this database',
+      'rcm_application: owns type platform.stray_domain',
+      'rcm_application: owns type platform.stray_type',
+      `rcm_emergency: owns an object in database ${other}`,
+      'rcm_emergency: is a member of pg_read_all_data',
+      'rcm_migration: holds rcm_owner_tables with "ADMIN INHERIT SET", declared "SET"',
+      `PUBLIC: holds CONNECT on database ${other}`,
+    ]);
+    await as('rcm_application', database, async (client) => {
+      const { rows } = await client.query<{ statement_timeout: string }>('SHOW statement_timeout');
+      assert.equal(rows[0]?.statement_timeout, '0', 'the setting of the database wins');
+    });
+
+    server.sql(database, bootstrap);
+    assert.deepEqual(await differences(database), [
+      'rcm_application: owns type platform.stray_domain',
+      'rcm_application: owns type platform.stray_type',
+      `rcm_emergency: owns an object in database ${other}`,
+      'rcm_emergency: is a member of pg_read_all_data',
+    ]);
+    await as('rcm_application', database, async (client) => {
+      const { rows } = await client.query<{ statement_timeout: string }>('SHOW statement_timeout');
+      assert.equal(rows[0]?.statement_timeout, '10s');
+      const path = await client.query<{ search_path: string }>('SHOW search_path');
+      assert.equal(path.rows[0]?.search_path, 'pg_catalog, pg_temp');
+    });
+  } finally {
+    server.sql(other, 'DROP TABLE stray');
+    server.sql(
+      database,
+      'REVOKE pg_read_all_data FROM rcm_emergency; DROP DOMAIN platform.stray_domain; DROP TYPE platform.stray_type',
+    );
+  }
+  assert.deepEqual(await differences(database), []);
+});
+
+test('roles: the other databases of the server are closed, and a setting made by hand is gone after the bootstrap file', async () => {
+  const database = bootstrapped();
+  const connecting = as('rcm_application', 'postgres', () => Promise.resolve('connected'));
+  await assert.rejects(connecting, { code: notPermitted });
+
+  server.sql(database, "ALTER ROLE rcm_application SET work_mem = '1GB'");
+  assert.deepEqual(await differences(database), [
+    'rcm_application: work_mem is 1GB, declared not set',
+  ]);
+  server.sql(database, bootstrap);
+  assert.deepEqual(await differences(database), []);
+});
+
+test('roles: what an owner creates later is not open to every role', async () => {
+  const database = bootstrapped();
+  server.sql(
+    database,
+    `SET ROLE rcm_owner_tables;
+     CREATE FUNCTION platform.later() RETURNS integer LANGUAGE sql AS 'SELECT 1';
+     CREATE TABLE platform.later_table ();
+     RESET ROLE;
+     GRANT USAGE ON SCHEMA platform TO rcm_application;`,
+  );
+  await as('rcm_application', database, async (client) => {
+    assert.equal(await refusal(client, 'SELECT platform.later()'), notPermitted);
+    assert.equal(await refusal(client, 'SELECT FROM platform.later_table'), notPermitted);
+  });
 });
 
 test('roles: a runtime role is refused CREATE TABLE and CREATE TEMP TABLE [ADR-041]', async () => {

@@ -3,10 +3,11 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test, type TestContext } from 'node:test';
+import { setTimeout as pause } from 'node:timers/promises';
 import { startServer } from '@rcm/test-db';
 import { Client } from 'pg';
 import { renderBootstrap } from './bootstrap.ts';
-import { migrate, MigrationsRefused } from './migrate.ts';
+import { AnotherRunIsActive, migrate, MigrationsRefused, runLock } from './migrate.ts';
 import { logins, owners } from './roles.ts';
 
 const server = startServer();
@@ -19,7 +20,11 @@ interface Fixture {
   url: string;
   folder: string;
   write: (name: string, up: string, options?: { owner?: string; marker?: string }) => void;
-  run: (options?: { attempts?: number; onRetry?: () => void }) => Promise<string[]>;
+  run: (options?: {
+    attempts?: number;
+    waitForRunMs?: number;
+    onRetry?: () => void;
+  }) => Promise<string[]>;
 }
 
 /** A bootstrapped database and an empty folder of migrations, both removed with the test. */
@@ -136,27 +141,38 @@ test('migrations: a failing file stops the run and leaves the files before it ap
   assert.equal(server.sql(database, 'SELECT name FROM platform.schema_migration'), first);
 });
 
-test('migrations: a file that meets a held lock gives up after its limit and succeeds when repeated [NFR-RES-09]', async (t) => {
-  const { database, write, run } = fixture(t);
-  write(first, 'CREATE TABLE platform.a (id integer);');
-  await run();
-  write(second, 'ALTER TABLE platform.a ADD COLUMN note text;');
+/** A second session of the superuser, ended with the test. */
+async function connect(t: TestContext, database: string): Promise<Client> {
+  const client = new Client({ connectionString: server.url(database) });
+  await client.connect();
+  t.after(() => client.end());
+  return client;
+}
 
-  const holder = new Client({ connectionString: server.url(database) });
-  await holder.connect();
-  t.after(() => holder.end());
-  await holder.query('BEGIN; LOCK TABLE platform.a IN ACCESS SHARE MODE');
+// The time limit is the test of "and no more": without an end to the tries it never returns.
+test(
+  'migrations: a file that meets a held lock gives up after its limit and succeeds when repeated [NFR-RES-09]',
+  { timeout: 60_000 },
+  async (t) => {
+    const { database, write, run } = fixture(t);
+    write(first, 'CREATE TABLE platform.a (id integer);');
+    await run();
+    write(second, 'ALTER TABLE platform.a ADD COLUMN note text;');
 
-  const started = Date.now();
-  let retries = 0;
-  await assert.rejects(run({ attempts: 2, onRetry: () => (retries += 1) }), { code: '55P03' });
-  assert.equal(retries, 1, 'it tried twice and no more');
-  const waited = Date.now() - started;
-  assert.ok(waited > 3_500 && waited < 8_000, `two waits of 2 s, took ${String(waited)} ms`);
+    const holder = await connect(t, database);
+    await holder.query('BEGIN; LOCK TABLE platform.a IN ACCESS SHARE MODE');
 
-  const repeated = run({ onRetry: () => void holder.query('ROLLBACK') });
-  assert.deepEqual(await repeated, [second]);
-});
+    const started = Date.now();
+    let retries = 0;
+    await assert.rejects(run({ onRetry: () => (retries += 1) }), { code: '55P03' });
+    assert.equal(retries, 4, 'it tried five times and no more');
+    const waited = Date.now() - started;
+    assert.ok(waited > 9_500 && waited < 20_000, `five waits of 2 s, took ${String(waited)} ms`);
+
+    const repeated = run({ onRetry: () => void holder.query('ROLLBACK') });
+    assert.deepEqual(await repeated, [second]);
+  },
+);
 
 test('migrations: a second run waits for the first and then finds nothing to do', async (t) => {
   const { database, write, run } = fixture(t);
@@ -170,14 +186,80 @@ test('migrations: a second run waits for the first and then finds nothing to do'
   assert.equal(server.sql(database, 'SELECT count(*) FROM platform.schema_migration'), '2');
 });
 
+test('migrations: a run waits for a long run longer than the login waits for a lock', async (t) => {
+  const { database, write, run } = fixture(t);
+  write(first, 'CREATE TABLE platform.a (id integer);');
+  const other = await connect(t, database);
+  await other.query('SELECT pg_advisory_lock($1)', [runLock]);
+
+  await assert.rejects(run({ waitForRunMs: 100 }), AnotherRunIsActive);
+  assert.equal(server.sql(database, 'SELECT count(*) FROM platform.schema_migration'), '0');
+
+  const started = Date.now();
+  const waiting = run();
+  await pause(4_000);
+  await other.query('SELECT pg_advisory_unlock($1)', [runLock]);
+  assert.deepEqual(await waiting, [first]);
+  assert.ok(Date.now() - started >= 4_000, 'it ran after the other run had ended');
+});
+
+test('migrations: a connection that is ended stops the run with its error', async (t) => {
+  const { database, write, run } = fixture(t);
+  write(first, 'CREATE TABLE platform.a (id integer);');
+  const other = await connect(t, database);
+  await other.query('SELECT pg_advisory_lock($1)', [runLock]);
+
+  const stopped = assert.rejects(run(), { code: '57P01' });
+  await pause(500);
+  server.sql(
+    database,
+    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'rcm_migration'",
+  );
+  await stopped;
+});
+
+const outside = { marker: '-- migrate:up transaction:false' };
+const indexState = (database: string, name: string): string =>
+  server.sql(
+    database,
+    `SELECT i.indisvalid::text || ' ' || pg_get_userbyid(c.relowner)
+       FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = '${name}'`,
+  );
+
 test('migrations: an index is built online in a file that runs outside a transaction', async (t) => {
   const { database, write, run } = fixture(t);
   write(first, 'CREATE TABLE platform.a (id integer);');
-  write(second, 'CREATE INDEX CONCURRENTLY a_id ON platform.a (id);', {
-    marker: '-- migrate:up transaction:false',
-  });
+  write(second, 'CREATE INDEX CONCURRENTLY a_id ON platform.a (id);', outside);
+  // The run gives its lock back at the end, which only the migration login may do: so
+  // this also fails when the run is still an owner after such a file.
   assert.deepEqual(await run(), [first, second]);
-  const index =
-    "SELECT indexdef LIKE '%(id)' AND tableowner = 'rcm_owner_tables' FROM pg_indexes JOIN pg_tables USING (schemaname, tablename) WHERE indexname = 'a_id'";
-  assert.equal(server.sql(database, index), 't');
+  assert.equal(indexState(database, 'a_id'), 'true rcm_owner_tables');
+});
+
+test('migrations: an online build that was ended is removed and built again, never recorded half-built', async (t) => {
+  const { database, write, run } = fixture(t);
+  write(first, 'CREATE TABLE platform.a (id integer);');
+  await run();
+  write(second, 'CREATE INDEX CONCURRENTLY a_id ON platform.a (id);', outside);
+
+  // A build waits for every transaction that has written the table, and gives up.
+  const writer = await connect(t, database);
+  await writer.query('BEGIN; INSERT INTO platform.a VALUES (1)');
+  await assert.rejects(run({ attempts: 1 }), { code: '55P03' });
+  assert.equal(indexState(database, 'a_id'), 'false rcm_owner_tables', 'the leftover');
+  assert.equal(server.sql(database, 'SELECT count(*) FROM platform.schema_migration'), '1');
+
+  assert.deepEqual(await run({ onRetry: () => void writer.query('COMMIT') }), [second]);
+  assert.equal(indexState(database, 'a_id'), 'true rcm_owner_tables');
+});
+
+test('migrations: an index that is whole and not recorded is recorded, not built twice', async (t) => {
+  const { database, write, run } = fixture(t);
+  write(first, 'CREATE TABLE platform.a (id integer);');
+  await run();
+  // As after a run that ended between the build and its record row.
+  server.sql(database, 'SET ROLE rcm_owner_tables; CREATE INDEX a_id ON platform.a (id);');
+  write(second, 'CREATE INDEX CONCURRENTLY a_id ON platform.a (id);', outside);
+  assert.deepEqual(await run(), [second]);
+  assert.equal(server.sql(database, 'SELECT count(*) FROM platform.schema_migration'), '2');
 });

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { after, test } from 'node:test';
 import { startServer } from '@rcm/test-db';
@@ -61,13 +61,13 @@ test('migrations: a file that is on main is unchanged on the branch [ADR-041]', 
     null,
     'origin/main is not known here: fetch it, so that the files can be compared with it',
   );
-  for (const name of readdirSync(migrations)) {
-    const path = `packages/schema/migrations/${name}`;
-    const onMain = git('rev-parse', '--verify', '--quiet', `origin/main:${path}`);
-    if (onMain === null || name === 'exceptions.json') continue;
+  // The list is main's, so a file that was removed here is found as well as a changed one.
+  const folder = 'packages/schema/migrations';
+  const onMain = git('ls-tree', '-r', '--name-only', 'origin/main', '--', folder) ?? '';
+  for (const path of onMain.split('\n').filter((file) => file.endsWith('.sql'))) {
     assert.equal(
-      git('hash-object', '--', path),
-      onMain,
+      existsSync(join(root, path)) ? git('hash-object', '--', path) : 'removed',
+      git('rev-parse', `origin/main:${path}`),
       `${path} is on main and may have run: restore it and write a new migration`,
     );
   }

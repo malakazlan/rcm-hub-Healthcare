@@ -42,7 +42,9 @@ export const logins: Login[] = [
   {
     name: 'rcm_migration',
     connections: 2,
-    // No limit on the whole transaction: an index built online must not be ended by time.
+    // No limit on the whole transaction, because a file may hold many statements. One
+    // statement, an online index build among them, is ended after a minute: a build that
+    // needs longer needs a decision first, not a silent wait.
     limits: {
       statement: seconds(60),
       idleInTransaction: seconds(5),

@@ -43,13 +43,27 @@ ALTER ROLE rcm_emergency SET default_transaction_read_only = on;
 
 -- The migration login acts as an owner only when it asks to, never by default.
 GRANT rcm_owner_tables TO rcm_migration WITH INHERIT FALSE, SET TRUE;
+REVOKE ADMIN OPTION FOR rcm_owner_tables FROM rcm_migration;
 
 -- What every role would otherwise have without being given it.
 DO $$
 DECLARE
   found pg_catalog.regprocedure;
+  other name;
+  ours text;
 BEGIN
-  EXECUTE pg_catalog.format('REVOKE ALL ON DATABASE %I FROM PUBLIC', pg_catalog.current_database());
+  -- A limit can also be set for one role in one database, where it wins over the role's own.
+  FOREACH ours IN ARRAY ARRAY['rcm_owner_tables', 'rcm_migration', 'rcm_application', 'rcm_emergency'] LOOP
+    EXECUTE pg_catalog.format('ALTER ROLE %I IN DATABASE %I RESET ALL', ours, pg_catalog.current_database());
+  END LOOP;
+  -- The other databases of the server are no way round: there the lists below are whole.
+  FOR other IN
+    SELECT d.datname FROM pg_catalog.pg_database d
+     WHERE d.datallowconn AND d.datname <> pg_catalog.current_database()
+  LOOP
+    EXECUTE pg_catalog.format('REVOKE CONNECT ON DATABASE %I FROM PUBLIC', other);
+  END LOOP;
+  EXECUTE pg_catalog.format('REVOKE ALL ON DATABASE %I FROM PUBLIC, rcm_owner_tables, rcm_migration, rcm_application, rcm_emergency', pg_catalog.current_database());
   EXECUTE pg_catalog.format('GRANT CONNECT ON DATABASE %I TO rcm_migration, rcm_application, rcm_emergency', pg_catalog.current_database());
   EXECUTE pg_catalog.format('GRANT CREATE ON DATABASE %I TO rcm_owner_tables', pg_catalog.current_database());
   FOR found IN

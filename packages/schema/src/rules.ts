@@ -25,14 +25,17 @@ const reasons = {
   rows: 'a migration changes no rows: old rows are filled by a job, in batches',
   'type-change': 'add a new column, fill it by a job, and remove the old one in a later release',
   'index-not-online':
-    'build an index on an existing table with CONCURRENTLY, alone in a file marked "transaction:false"',
+    'build an index on an existing table with CONCURRENTLY, under a plain name of its own, on a table named with its schema, alone in a file marked "transaction:false"',
   'not-alone':
-    'a file marked "transaction:false" holds exactly one statement, and CONCURRENTLY needs such a file',
-  'constraint-not-valid': 'add the constraint NOT VALID, then VALIDATE CONSTRAINT in a later file',
+    'a file marked "transaction:false" holds one statement, an index built with CONCURRENTLY, and CONCURRENTLY needs such a file',
+  'constraint-not-valid':
+    'end the constraint with NOT VALID, then VALIDATE CONSTRAINT in a later file; a key is built as an index first and added as "UNIQUE USING INDEX <name>"',
   'column-default':
-    'a new column on an existing table is nullable or has a constant default; fill old rows by a job',
+    'a new column on an existing table has a plain type and is nullable or has a constant default, and carries no constraint; fill old rows by a job',
   'second-lock':
-    'this is the second statement that locks an existing table: give it a file of its own',
+    'this file already locks an existing table against its readers: give this statement a file of its own',
+  grant:
+    'a migration grants SELECT, INSERT, UPDATE, DELETE, USAGE or EXECUTE on tables, sequences, functions and schemas to named roles, never to PUBLIC and never with the grant option',
   'row-security-off': 'row security is never switched off, and no role may bypass it',
   definer:
     "a function runs with its caller's rights; one that needs its owner's rights needs a line in exceptions.json",
@@ -40,7 +43,7 @@ const reasons = {
   role: 'roles are declared in roles.ts; a migration acts only as the owner of its header',
   transaction: 'the runner opens and ends the transaction',
   'view-not-invoker':
-    "create the view WITH (security_invoker = true), so that it reads with its reader's rights",
+    'write "WITH (security_invoker = true)" right after the name of the view, so that it reads with its reader\'s rights',
   'not-listed':
     'not on the list of allowed statements (see rules.ts); another kind needs a line in exceptions.json',
   'unused-exception':
@@ -52,6 +55,11 @@ type Rule = keyof typeof reasons;
 const fileName = /^\d{14}_[a-z0-9_]+\.sql$/;
 const constant = /^(?:'\?'|[0-9.]+|TRUE|FALSE|NULL)$/;
 const constraintStart = /^(?:CONSTRAINT|CHECK|FOREIGN|UNIQUE|PRIMARY|EXCLUDE)$/;
+const plainName = /^[a-z_][a-z0-9_]*$/;
+/** The types a new column of an existing table may have: none of them brings a default, a sequence or a check. */
+const plainType =
+  /^(?:TEXT|INTEGER|INT|BIGINT|SMALLINT|BOOLEAN|UUID|DATE|TIMESTAMPTZ|TIMESTAMP|TIME|WITH|WITHOUT|ZONE|NUMERIC|JSONB|BYTEA|INET|INTERVAL|[0-9]+|[(),[\]])$/;
+const grantable = /^(?:SELECT|INSERT|UPDATE|DELETE|USAGE|EXECUTE|,)$/;
 
 /** Everything wrong with one migration file. A file with a finding is never run. */
 export function checkMigration(migration: Migration): Finding[] {
@@ -108,46 +116,95 @@ export function withoutExcepted(findings: Finding[], exceptions: Exception[]): F
   ];
 }
 
+/** The index that a file marked `transaction:false` builds, or null when it holds anything else. */
+export function onlineIndexOf(migration: Migration): { schema: string; name: string } | null {
+  try {
+    const statements = readStatements(migration.up ?? '');
+    const [only] = statements;
+    return only && statements.length === 1 ? plainOnlineIndex(only.words) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** An index built online in the one form the runner can look for afterwards: plain names, schema given. */
+function plainOnlineIndex(words: string[]): { schema: string; name: string } | null {
+  const index = indexOf(words);
+  if (!index?.isOnline || index.name === null) return null;
+  const [schema = '', table = '', ...more] = index.table.split('.');
+  const isPlain = [schema, table, index.name].every((part) => plainName.test(part));
+  return isPlain && more.length === 0 ? { schema, name: index.name } : null;
+}
+
 function statementFindings(statements: Statement[], isTransactional: boolean): [Rule, number][] {
   const created = new Set(
-    statements.flatMap(({ words }) => {
-      const kind = startOf(words);
-      return kind === 'CREATE TABLE' ? [tableOf(words, 2)] : [];
-    }),
+    statements.flatMap(({ words }) =>
+      startOf(words) === 'CREATE TABLE' ? [nameAt(words, 2).name] : [],
+    ),
   );
-  const isOnline = (words: string[]): boolean => words.includes('CONCURRENTLY');
   const findings: [Rule, number][] = [];
-  let locksTaken = 0;
+  /** The table of the one statement that may lock an existing table against its readers. */
+  let locked: string | null = null;
+  const sharing: { line: number; tables: string[] }[] = [];
 
-  if (!isTransactional && statements.length !== 1)
-    findings.push(['not-alone', statements[0]?.line ?? 1]);
+  const [first] = statements;
+  const isOneOnlineIndex = statements.length === 1 && first && indexOf(first.words)?.isOnline;
+  if (!isTransactional && !isOneOnlineIndex) findings.push(['not-alone', first?.line ?? 1]);
+
   for (const { words, line } of statements) {
     const rule = ruleBroken(words, created);
+    const locks = locksOf(words, created);
     if (rule !== null) {
       findings.push([rule, line]);
-    } else if (isOnline(words) && isTransactional) {
+    } else if (isTransactional && indexOf(words)?.isOnline) {
       findings.push(['not-alone', line]);
-    } else if (startOf(words) === 'ALTER TABLE' && !created.has(tableOf(words, 2))) {
-      // Each of these waits for every reader and writer of a table that is in use.
-      locksTaken += 1;
-      if (locksTaken > 1) findings.push(['second-lock', line]);
+    } else if (locks.against !== null) {
+      if (locked !== null) findings.push(['second-lock', line]);
+      locked ??= locks.against;
+    } else if (locks.shared.length > 0) {
+      sharing.push({ line, tables: locks.shared });
     }
   }
-  return findings;
+  // A statement that only references an existing table waits for its writers. Beside a
+  // statement that shuts another table, the two locks are held together.
+  for (const { line, tables } of sharing) {
+    if (locked !== null && tables.some((table) => table !== locked)) {
+      findings.push(['second-lock', line]);
+    }
+  }
+  return findings.sort(([, a], [, b]) => a - b);
+}
+
+/**
+ * The existing tables a statement locks: `against` every reader and writer (a change of the
+ * table, a policy on it), and `shared` with readers (a foreign key that points at it).
+ */
+function locksOf(
+  words: string[],
+  created: Set<string>,
+): { against: string | null; shared: string[] } {
+  const start = startOf(words);
+  const existing = (name: string): string[] => (created.has(name) ? [] : [name]);
+  const referenced = words.flatMap((word, at) =>
+    word === 'REFERENCES' ? existing(nameAt(words, at + 1).name) : [],
+  );
+  const target =
+    start === 'ALTER TABLE'
+      ? existing(nameAt(words, words[2] === 'ONLY' ? 3 : 2).name)
+      : start === 'CREATE POLICY'
+        ? existing(nameAt(words, 4).name)
+        : [];
+  return { against: target[0] ?? null, shared: referenced };
 }
 
 /** The first two words, which say what kind of statement it is. */
 const startOf = (words: string[]): string => words.slice(0, 2).join(' ');
 
-/** The table a statement names at a place, after the words that may stand before a name. */
-function tableOf(words: string[], start: number): string {
-  let at = start;
-  while (/^(?:IF|NOT|EXISTS|ONLY)$/.test(words[at] ?? '')) at += 1;
-  return nameAt(words, at).name;
-}
-
 const has = (words: string[], ...sequence: string[]): boolean =>
   words.some((_, start) => sequence.every((word, offset) => words[start + offset] === word));
+
+const startsWith = (words: string[], ...sequence: string[]): boolean =>
+  sequence.every((word, at) => words[at] === word);
 
 function ruleBroken(words: string[], created: Set<string>): Rule | null {
   const [first = ''] = words;
@@ -159,36 +216,86 @@ function ruleBroken(words: string[], created: Set<string>): Rule | null {
   if (first === 'DROP') return 'removal';
   if (/^(?:CREATE|ALTER) (?:ROLE|USER|GROUP)$/.test(start)) return 'role';
   if (/^(?:SET|RESET) (?:ROLE|SESSION)$/.test(start)) return 'role';
-  if (/^(?:GRANT|REVOKE)$/.test(first)) return words.includes('ON') ? null : 'role';
+  if (first === 'GRANT') return grantRule(words);
+  if (first === 'REVOKE') return words.includes('ON') ? null : 'role';
   if (has(words, 'OWNER', 'TO') || words.includes('BYPASSRLS')) return 'role';
   if (has(words, 'DISABLE', 'ROW', 'LEVEL', 'SECURITY')) return 'row-security-off';
   if (has(words, 'NO', 'FORCE', 'ROW', 'LEVEL', 'SECURITY')) return 'row-security-off';
   if (has(words, 'SECURITY', 'DEFINER')) return 'definer';
 
   if (start === 'ALTER TABLE') return alterTableRule(words, created);
-  if (start === 'CREATE INDEX' || has(words.slice(0, 3), 'CREATE', 'UNIQUE', 'INDEX')) {
-    const on = words.indexOf('ON');
-    const isOnNewTable = created.has(tableOf(words, on + 1));
-    return isOnNewTable || words.includes('CONCURRENTLY') ? null : 'index-not-online';
+  if (start === 'CREATE INDEX' || startsWith(words, 'CREATE', 'UNIQUE', 'INDEX')) {
+    const index = indexOf(words);
+    if (index === null) return 'not-listed';
+    if (created.has(index.table)) return null;
+    return plainOnlineIndex(words) !== null ? null : 'index-not-online';
   }
-  if (start === 'CREATE VIEW' || has(words.slice(0, 4), 'CREATE', 'OR', 'REPLACE', 'VIEW')) {
-    const at = words.indexOf('SECURITY_INVOKER');
-    const isOff = words[at + 1] === '=' && /^(?:FALSE|OFF|0|NO)$/.test(words[at + 2] ?? '');
-    return at < 0 || isOff ? 'view-not-invoker' : null;
+  if (start === 'CREATE VIEW' || startsWith(words, 'CREATE', 'OR', 'REPLACE', 'VIEW')) {
+    const { next } = nameAt(words, words.indexOf('VIEW') + 1);
+    const asked = ['WITH', '(', 'SECURITY_INVOKER', '=', 'TRUE', ')', 'AS'];
+    return startsWith(words.slice(next), ...asked) ? null : 'view-not-invoker';
   }
-  if (has(words.slice(0, 4), 'CREATE', 'OR', 'REPLACE', 'FUNCTION')) return 'function-replaced';
-  // CREATE TABLE ... AS copies rows; the AS of a generated column stands inside the brackets.
-  if (start === 'CREATE TABLE') return outsideBrackets(words).includes('AS') ? 'rows' : null;
-  if (/^CREATE (?:SCHEMA|FUNCTION|POLICY)$/.test(start)) return null;
-  if (start === 'COMMENT ON') return null;
+  if (startsWith(words, 'CREATE', 'OR', 'REPLACE', 'FUNCTION')) return 'function-replaced';
+  if (start === 'CREATE TABLE') return createTableRule(words);
+  // A schema alone: one that brings tables or views along would pass them unread.
+  if (start === 'CREATE SCHEMA') return words.length === 3 ? null : 'not-listed';
+  if (start === 'CREATE POLICY') return words[3] === 'ON' ? null : 'not-listed';
+  if (start === 'CREATE FUNCTION' || start === 'COMMENT ON') return null;
   return 'not-listed';
+}
+
+interface Index {
+  isOnline: boolean;
+  /** Null when PostgreSQL is left to choose it. */
+  name: string | null;
+  table: string;
+}
+
+/** What a CREATE INDEX says before its columns, or null when it is not in the plain form. */
+function indexOf(words: string[]): Index | null {
+  let at = startsWith(words, 'CREATE', 'UNIQUE', 'INDEX') ? 3 : 2;
+  if (words[at - 1] !== 'INDEX' || words[0] !== 'CREATE') return null;
+  const isOnline = words[at] === 'CONCURRENTLY';
+  if (isOnline) at += 1;
+  let name: string | null = null;
+  if (words[at] !== 'ON') ({ name, next: at } = nameAt(words, at));
+  // "IF NOT EXISTS" ends here: it would pass over an index that a failed build left behind.
+  if (words[at] !== 'ON') return null;
+  at += words[at + 1] === 'ONLY' ? 2 : 1;
+  const table = nameAt(words, at).name;
+  return table === '' ? null : { isOnline, name, table };
+}
+
+/** A table is created by its columns, never from rows and never as a part of another table. */
+function createTableRule(words: string[]): Rule | null {
+  // CREATE TABLE ... AS copies rows; the AS of a generated column stands inside the brackets.
+  if (outsideBrackets(words).includes('AS')) return 'rows';
+  const { name, next } = nameAt(words, 2);
+  if (name === '' || words[next] !== '(') return 'not-listed';
+  const after = outsideBrackets(words.slice(next));
+  return after.length === 0 || startsWith(after, 'PARTITION', 'BY') ? null : 'not-listed';
+}
+
+function grantRule(words: string[]): Rule | null {
+  const on = words.indexOf('ON');
+  if (on < 0) return 'role';
+  const kind = words[on + 1] ?? '';
+  const isWholeSchema =
+    kind === 'ALL' &&
+    /^(?:TABLES|SEQUENCES|FUNCTIONS)$/.test(words[on + 2] ?? '') &&
+    startsWith(words.slice(on + 3), 'IN', 'SCHEMA');
+  const isOther = /^(?:ALL|DATABASE|DOMAIN|FOREIGN|LANGUAGE|LARGE|PARAMETER|TABLESPACE|TYPE)$/;
+  const isAllowed =
+    outsideBrackets(words.slice(1, on)).every((word) => grantable.test(word)) &&
+    (isWholeSchema || !isOther.test(kind)) &&
+    !words.includes('PUBLIC') &&
+    !has(words, 'GRANT', 'OPTION');
+  return isAllowed ? null : 'grant';
 }
 
 /** An ALTER TABLE may hold several actions; each must be one of the allowed ones. */
 function alterTableRule(words: string[], created: Set<string>): Rule | null {
-  let at = 2;
-  while (/^(?:IF|EXISTS|ONLY)$/.test(words[at] ?? '')) at += 1;
-  const { name, next } = nameAt(words, at);
+  const { name, next } = nameAt(words, words[2] === 'ONLY' ? 3 : 2);
   const isNew = created.has(name);
 
   for (const action of actionsOf(words.slice(next))) {
@@ -196,12 +303,11 @@ function alterTableRule(words: string[], created: Set<string>): Rule | null {
     if (verb === 'DROP' || action.includes('DROP')) return 'removal';
     if (has(action, 'TYPE') && verb === 'ALTER') return 'type-change';
     if (verb === 'ADD' && constraintStart.test(what)) {
-      const isSafe = isNew || has(action, 'NOT', 'VALID') || has(action, 'USING', 'INDEX');
-      if (!isSafe) return 'constraint-not-valid';
+      if (!isNew && !isSafeConstraint(action)) return 'constraint-not-valid';
     } else if (verb === 'ADD') {
-      if (!isNew && !hasSafeDefault(action)) return 'column-default';
+      if (!isNew && !isSafeColumn(action)) return 'column-default';
     } else if (
-      !has(action, 'VALIDATE', 'CONSTRAINT') &&
+      !(action.length === 3 && startsWith(action, 'VALIDATE', 'CONSTRAINT')) &&
       !(action.join(' ') === 'ENABLE ROW LEVEL SECURITY') &&
       !(action.join(' ') === 'FORCE ROW LEVEL SECURITY')
     ) {
@@ -233,12 +339,47 @@ const outsideBrackets = (words: string[]): string[] => {
   });
 };
 
-/** A new column rewrites no row when it may be empty or its default is a constant. */
-function hasSafeDefault(action: string[]): boolean {
-  const at = action.indexOf('DEFAULT');
-  if (at < 0) return !has(action, 'NOT', 'NULL');
-  const value = action[at + 1] === '-' ? action[at + 2] : action[at + 1];
-  const after = action[at + 1] === '-' ? action[at + 3] : action[at + 2];
-  // A constant is followed by the end or by the next clause, never by a call or an operator.
-  return constant.test(value ?? '') && /^(?:|[A-Z_]+)$/.test(after ?? '');
+/**
+ * On a table in use a constraint is added without reading the rows: it ends with NOT VALID,
+ * or it is a key over an index that was built before.
+ */
+function isSafeConstraint(action: string[]): boolean {
+  const key = action.slice(3).join(' ');
+  const isKeyOverIndex =
+    action.length <= 8 &&
+    startsWith(action, 'ADD', 'CONSTRAINT') &&
+    /^(?:UNIQUE|PRIMARY KEY) USING INDEX \S+$/.test(key);
+  // Inside brackets the two words are a condition on a column that is named "valid".
+  return isKeyOverIndex || outsideBrackets(action).slice(-2).join(' ') === 'NOT VALID';
+}
+
+/**
+ * A new column of a table in use rewrites no row and reads none: a plain type, then a
+ * constant default or none, then NOT NULL only beside a default. Nothing else may follow,
+ * so a key, a check, a reference or a generated value is refused.
+ */
+function isSafeColumn(action: string[]): boolean {
+  let at = action[1] === 'COLUMN' ? 3 : 2;
+  const typeStart = at;
+  while (plainType.test(action[at] ?? '')) at += 1;
+  if (at === typeStart) return false;
+
+  let hasDefault = false;
+  let isRequired = false;
+  while (at < action.length) {
+    if (action[at] === 'DEFAULT' && !hasDefault) {
+      at += action[at + 1] === '-' ? 2 : 1;
+      if (!constant.test(action[at] ?? '')) return false;
+      hasDefault = true;
+      at += 1;
+    } else if (action[at] === 'NOT' && action[at + 1] === 'NULL') {
+      isRequired = true;
+      at += 2;
+    } else if (action[at] === 'NULL') {
+      at += 1;
+    } else {
+      return false;
+    }
+  }
+  return hasDefault || !isRequired;
 }
