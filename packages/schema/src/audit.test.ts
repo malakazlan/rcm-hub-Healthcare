@@ -332,6 +332,8 @@ test('audit: an event holds its fixed fields, each present or empty [FR-P3-003]'
     (await eventOf(await appended(everywhere, { ...exported, records: many(101) }))).part_count,
     101,
   );
+  // An export has its limit too.
+  assert.equal(await refusal(everywhere, { ...exported, records: many(10_001) }), notAValue);
   for (const wrong of [
     '{}',
     '"claim"',
@@ -515,6 +517,11 @@ test('audit: an event holds no field that takes words [FR-P3-037]', async () => 
   ]) {
     assert.equal(await refusal(everywhere, { ...listed, detail: wrong }), notAValue, wrong);
   }
+  // Nor is a value a place for bulk: a number of any length is still one value.
+  assert.equal(
+    await refusal(everywhere, { ...listed, detail: `{"count": ${'7'.repeat(20_000)}}` }),
+    notAllowed,
+  );
   // The list of another action does not open a key.
   assert.equal(await refusal(everywhere, { ...base, detail: '{"filter": "x"}' }), notAValue);
 });
@@ -560,6 +567,48 @@ test('audit: a subject is named by one random identifier, the same each time [FR
       { firm_id: firmB, practice_id: b1, subject_type: 'claim', state: 'current', erased_at: null },
     ],
   );
+
+  // A subject of the firm is of no practice, under whichever practice it is first named.
+  const person = uuid('94');
+  await appended(everywhere, { ...base, practice: a1, record_type: 'account', record: person });
+  await appended(everywhere, {
+    ...base,
+    records: JSON.stringify([{ type: 'role', id: uuid('95'), practice: a1 }]),
+  });
+  assert.deepEqual(
+    await read(
+      `SELECT subject_type, practice_id FROM audit.identity_record
+        WHERE subject_id IN ($1, $2) ORDER BY 1`,
+      [person, uuid('95')],
+    ),
+    [
+      { subject_type: 'account', practice_id: null },
+      { subject_type: 'role', practice_id: null },
+    ],
+  );
+
+  // Two calls that name the same new subjects in another order both end, with the same
+  // identifiers: neither waits for the other in a ring.
+  for (let round = 0; round < 3; round += 1) {
+    const claims = Array.from({ length: 25 }, (_, index) => ({
+      type: 'claim',
+      id: uuid(String(index).padStart(2, '0')).replace('0193a000', `0193a0f${String(round)}`),
+      patient: uuid(String(40 + ((index * 7) % 25))),
+    }));
+    const listed: Given = { action: 'claim.list', outcome: 'done', practice: a1 };
+    const [forward, backward] = await Promise.all([
+      appended(everywhere, { ...listed, records: JSON.stringify(claims) }),
+      appended(inOne, { ...listed, records: JSON.stringify([...claims].reverse()) }),
+    ]);
+    const of = async (event: string): Promise<unknown[]> =>
+      (
+        await read(
+          'SELECT record_identifier FROM audit.event_record WHERE event_id = $1 ORDER BY position',
+          [event],
+        )
+      ).map((row) => row.record_identifier);
+    assert.deepEqual(await of(forward), (await of(backward)).reverse());
+  }
 
   // Two transactions that name a new subject at once end with one identifier.
   const fresh = uuid('92');
@@ -761,6 +810,33 @@ test('audit: the firm and the actor are those of the scope, whatever the caller 
   assert.equal(await refusal(everywhere, ofType('account')), 'written');
   assert.equal(await refusal(everywhere, ofType('practice')), notAllowed);
   assert.equal(await refusal(everywhere, ofType('patient')), notAllowed);
+  // A practice is named under itself, and a patient as the patient of the event: so the
+  // scope's hold on practices is not walked around by naming one as a record.
+  const asRecord = (type: string, id: string): Given => ({
+    ...base,
+    practice: a1,
+    record_type: type,
+    record: id,
+  });
+  assert.equal(await refusal(inOne, asRecord('practice', a2)), notAllowed);
+  assert.equal(await refusal(everywhere, asRecord('practice', b1)), notAllowed);
+  assert.equal(await refusal(inOne, asRecord('practice', a1)), 'written');
+  assert.equal(await refusal(everywhere, { ...asRecord('patient', claim), patient }), notAllowed);
+  assert.equal(await refusal(everywhere, { ...asRecord('patient', patient), patient }), 'written');
+  assert.equal(await refusal(everywhere, asRecord('patient', patient)), 'written');
+  const asPart = (more: object): Given => ({ ...base, records: JSON.stringify([more]) });
+  assert.equal(
+    await refusal(everywhere, asPart({ type: 'practice', id: b1, practice: a1 })),
+    notAllowed,
+  );
+  assert.equal(
+    await refusal(everywhere, asPart({ type: 'practice', id: a2, practice: a2 })),
+    'written',
+  );
+  assert.equal(
+    await refusal(everywhere, asPart({ type: 'patient', id: claim, patient, practice: a1 })),
+    notAllowed,
+  );
   const loose = (more: object): string => JSON.stringify([{ type: 'claim', id: other, ...more }]);
   assert.equal(await refusal(everywhere, { ...base, records: loose({}) }), notAllowed);
   assert.equal(

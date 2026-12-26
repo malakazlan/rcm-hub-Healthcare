@@ -69,6 +69,7 @@ DECLARE
   uuid_text constant text := '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
   listed record;
   part record;
+  named record;
   part_practice uuid;
   parts integer := 0;
 BEGIN
@@ -95,6 +96,13 @@ BEGIN
                       WHERE t.code = audit_append.record_type AND t.of_practice)) THEN
     RAISE EXCEPTION 'a record has its type, a patient its record, and both their practice'
       USING ERRCODE = 'check_violation';
+  END IF;
+  -- A practice is named under itself and a patient as the patient of the event, or the
+  -- scope's hold on practices would be walked around by naming one as a record.
+  IF (audit_append.record_type = 'practice' AND audit_append.record <> audit_append.practice)
+     OR (audit_append.record_type = 'patient'
+         AND audit_append.record IS DISTINCT FROM coalesce(audit_append.patient, audit_append.record)) THEN
+    RAISE EXCEPTION 'a practice or a patient is named as itself' USING ERRCODE = 'check_violation';
   END IF;
   -- The further values: under the names the action lists. What a value may be is the
   -- check of the column.
@@ -123,6 +131,29 @@ BEGIN
       USING ERRCODE = 'invalid_parameter_value';
   END IF;
 
+  -- Every subject of the call gets its identifier here, each once and in one order. Two
+  -- calls that name the same new subjects then wait for each other in a line, never in a
+  -- ring, whatever the order of their lists.
+  FOR named IN
+    SELECT DISTINCT ON (s.kind, s.subject) s.kind, s.subject, s.practice
+      FROM (VALUES ('practice', audit_append.practice, audit_append.practice),
+                   ('account', platform.scope_account(), NULL),
+                   ('account', audit_append.second_person, NULL),
+                   (audit_append.record_type, audit_append.record, audit_append.practice),
+                   ('patient', audit_append.patient, audit_append.practice)
+            UNION ALL
+            SELECT field.kind, field.subject,
+                   coalesce((given.one ->> 'practice')::uuid, audit_append.practice)
+              FROM jsonb_array_elements(coalesce(audit_append.records, '[]')) AS given (one),
+                   LATERAL (VALUES (given.one ->> 'type', (given.one ->> 'id')::uuid),
+                                   ('patient', (given.one ->> 'patient')::uuid))
+                           AS field (kind, subject)) AS s (kind, subject, practice)
+     WHERE s.subject IS NOT NULL
+     ORDER BY s.kind, s.subject, s.practice
+  LOOP
+    PERFORM platform.audit_identifier(append.firm, named.practice, named.kind, named.subject);
+  END LOOP;
+
   FOR part IN
     SELECT given.position::integer AS position, given.one ->> 'type' AS kind,
            (given.one ->> 'id')::uuid AS subject, (given.one ->> 'patient')::uuid AS patient,
@@ -149,6 +180,11 @@ BEGIN
         RAISE EXCEPTION 'a record of a practice names its practice'
           USING ERRCODE = 'check_violation';
       END IF;
+    END IF;
+    IF (part.kind = 'practice' AND part.subject IS DISTINCT FROM part_practice)
+       OR (part.kind = 'patient' AND part.subject <> part.patient) THEN
+      RAISE EXCEPTION 'a practice or a patient is named as itself'
+        USING ERRCODE = 'check_violation';
     END IF;
     INSERT INTO audit.event_record
            (event_id, position, firm_id, practice_id, record_type, record_identifier,
@@ -206,7 +242,10 @@ BEGIN
   END IF;
   INSERT INTO audit.identity_record AS r
          (firm_id, practice_id, internal_identifier, subject_type, subject_id, state)
-  VALUES (firm, practice, gen_random_uuid(), kind, subject, 'current')
+  VALUES (firm,
+          (SELECT practice WHERE EXISTS (SELECT FROM audit.record_type AS t
+                                          WHERE t.code = kind AND t.of_practice)),
+          gen_random_uuid(), kind, subject, 'current')
   ON CONFLICT (firm_id, subject_type, subject_id) DO NOTHING;
   SELECT r.internal_identifier INTO STRICT found
     FROM audit.identity_record AS r
@@ -666,6 +705,7 @@ CREATE TABLE audit.event (
     CONSTRAINT event_content_hash_check CHECK ((octet_length(content_hash) = 32)),
     CONSTRAINT event_country_check CHECK ((country ~ '^[A-Z]{2}$'::text)),
     CONSTRAINT event_detail_check CHECK (((jsonb_typeof(detail) = 'object'::text) AND (NOT jsonb_path_exists(detail, '$.*[*].type()?(@ == "object" || @ == "array")'::jsonpath)) AND (NOT jsonb_path_exists(detail, '$.*.size()?(@ > 100)'::jsonpath)) AND (NOT jsonb_path_exists(detail, '$.**?(@.type() == "string" && !(@ like_regex "^[A-Za-z0-9_.:+-]{1,64}$"))'::jsonpath)))),
+    CONSTRAINT event_detail_size CHECK ((octet_length((detail)::text) <= 16384)),
     CONSTRAINT event_instruction_entry_hash_check CHECK ((octet_length(instruction_entry_hash) = 32)),
     CONSTRAINT event_on_behalf_check CHECK ((on_behalf = ANY (ARRAY['none'::text, 'agent'::text, 'support'::text]))),
     CONSTRAINT event_outcome_check CHECK ((outcome = ANY (ARRAY['done'::text, 'refused'::text, 'failed'::text]))),

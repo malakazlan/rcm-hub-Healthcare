@@ -18,5 +18,15 @@
     "file": "20261226030000_audit_append.sql",
     "rule": "definer",
     "reason": "The function that writes an audit event inserts into tables on which no role that logs in holds a right, so that an event is written in one way only (record 005, FR-P3-005). It is declared in functions.ts and its definition is pinned."
+  },
+  {
+    "file": "20261226050000_audit_append_names_in_order.sql",
+    "rule": "definer",
+    "reason": "The function that writes an audit event, replaced with the same arguments, owner and rights (record 005, FR-P3-005). It is declared in functions.ts and its definition is pinned."
+  },
+  {
+    "file": "20261226050000_audit_append_names_in_order.sql",
+    "rule": "function-replaced",
+    "reason": "No release holds these two functions yet and no code calls them: they were made in the files just before this one, and their review changed them before first use. The names, arguments, owner and rights stay, so nothing that will call them has two forms to meet."
   }
 ]
