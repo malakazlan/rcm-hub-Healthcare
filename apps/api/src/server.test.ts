@@ -260,12 +260,18 @@ test('server: a database that fell silent does not hold a stop [NFR-AVL]', patie
 });
 
 test('server: a stop signal during the start is a stop [NFR-AVL]', patience, async (t) => {
-  for (const at of ['routes', 'ready', 'listen']) {
+  const stopped = ['service.stop'];
+  const started = ['service.start', ...stopped];
+  for (const [at, codes] of [
+    // Before it listens, nothing is started; after that, its start is told before its stop.
+    ['routes', stopped],
+    ['ready', started],
+    ['listen', started],
+  ] as const) {
     const one = await launched(t, { RCM_DATABASE_URL: withPassword(), TEST_SIGNAL_AT: at });
     const status = await one.ended;
     assert.equal(status, 0, one.output());
-    const codes = codesOf(one.output()).filter((code) => code !== 'service.start');
-    assert.deepEqual(codes, ['service.stop'], at);
+    assert.deepEqual(codesOf(one.output()), codes, at);
   }
 });
 

@@ -49,7 +49,8 @@ await serve(process.env, {
       ),
     );
 
-    if (signalAt === 'routes') signal();
+    // The other signal, alone.
+    if (signalAt === 'routes') signal('SIGINT');
     if (signalAt === 'ready') app.addHook('onReady', () => void signal());
     if (signalAt === 'listen') app.addHook('onListen', () => void signal());
   },
