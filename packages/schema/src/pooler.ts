@@ -2,8 +2,12 @@ import type { Login } from './roles.ts';
 
 /** Where a pooler stands: what differs between a test and a deployment. */
 export interface PoolerPlace {
-  /** The folder of its log and of the file that holds its process number. */
-  folder: string;
+  /**
+   * The folder of its log and of the file that holds its process number. `null` is a pooler
+   * alone in its container: it logs to its standard error, needs no such file, and opens no
+   * socket of its own, where its own user would be let in as the administrator.
+   */
+  folder: string | null;
   listen: { address: string; port: number };
   /** PostgreSQL, as the pooler reaches it. */
   server: { host: string; port: number };
@@ -56,7 +60,7 @@ function refuseUnsound(roles: Pooled[], place: PoolerPlace): void {
     }
   }
   const values = {
-    folder: place.folder,
+    ...(place.folder === null ? {} : { folder: place.folder }),
     'listen address': place.listen.address,
     'server host': place.server.host,
   };
@@ -117,8 +121,9 @@ export function renderPooler(logins: Login[], place: PoolerPlace): string {
     `listen_addr = ${place.listen.address}`,
     `listen_port = ${String(place.listen.port)}`,
     ...Object.entries(place.login).map(([setting, value]) => `${setting} = ${value}`),
-    `logfile = ${place.folder}/log`,
-    `pidfile = ${place.folder}/pid`,
+    ...(place.folder === null
+      ? ['unix_socket_dir =']
+      : [`logfile = ${place.folder}/log`, `pidfile = ${place.folder}/pid`]),
     'pool_mode = transaction',
     'server_reset_query = DISCARD ALL',
     'server_reset_query_always = 1',

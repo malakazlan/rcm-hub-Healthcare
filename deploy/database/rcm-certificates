@@ -1,0 +1,212 @@
+#!/bin/sh
+# Makes the certificates of the pooler's door, once at a deployment, or says when they end.
+#
+#   rcm-certificates <folder> --pooler-names <name,...> --owner <role>=<number> ...
+#                    [--days <1 to 90>] [--replace]
+#   rcm-certificates --ends <folder>
+#
+# Every process gets a folder of its own, and with it no key but its own. The folders are
+# links into one set, so that a new set takes the place of the old one in a single step.
+# Whoever holds the authority's key can be any role, so that key stays in memory and goes
+# with this command: new certificates mean a new authority, and all of them again.
+#
+# Ends with 0; 1 refused, or a certificate ends within 30 days; 2 used wrongly, or one has
+# ended; 3 could not write.
+set -eu
+umask 077
+# In another locale a range of letters can hold capitals.
+export LC_ALL=C
+
+roles=$(sed 's/^"\([a-z0-9_]*\)" ""$/\1/' /etc/rcm/pgbouncer_users.txt)
+
+say() {
+  echo "rcm-certificates: $1" >&2
+}
+
+misused() {
+  say "$1"
+  exit 2
+}
+
+# The pooler does not tell capitals apart, so two such names would open each other's door.
+if [ -z "$roles" ] || echo "$roles" | grep -Evqx '[a-z][a-z0-9_]*'; then
+  say 'a role of the pooler is not a plain name in lower case'
+  exit 1
+fi
+
+ends() {
+  folder=$1
+  code=0
+  now=$(date +%s)
+  for certificate in "$folder/authority.crt" "$folder"/*/server.crt "$folder"/*/client.crt; do
+    [ -e "$certificate" ] || misused "$folder does not hold a whole set of certificates"
+    end=$(openssl x509 -in "$certificate" -noout -enddate -dateopt iso_8601 2>/dev/null) ||
+      misused "$certificate cannot be read"
+    end=$(echo "${end#notAfter=}" | tr ' ' T)
+    echo "$end ${certificate#"$folder"/}"
+    left=$(($(date --date="$end" +%s) - now))
+    if [ "$left" -le 0 ]; then
+      code=2
+    elif [ "$left" -le $((30 * 86400)) ] && [ "$code" -eq 0 ]; then
+      code=1
+    fi
+  done
+  exit "$code"
+}
+
+if [ "${1:-}" = --ends ]; then
+  [ $# -eq 2 ] || misused 'give --ends and one folder'
+  ends "${2%/}"
+fi
+
+folder=${1:-}
+case $folder in
+  /?*) folder=${folder%/} ;;
+  *) misused 'give the folder first, as a whole path' ;;
+esac
+[ -d "$folder" ] || misused "$folder is not a folder"
+shift
+
+names=
+owners=
+days=90
+replace=
+while [ $# -gt 0 ]; do
+  case $1 in
+    --replace)
+      replace=1
+      shift
+      continue
+      ;;
+    --pooler-names | --owner | --days) [ $# -ge 2 ] || misused "$1 needs a value" ;;
+    *) misused "$1 is not known" ;;
+  esac
+  case $1 in
+    --pooler-names) names=$2 ;;
+    --owner) owners="$owners $2" ;;
+    --days) days=$2 ;;
+  esac
+  shift 2
+done
+
+# Every value goes into a file of settings or a command, so each is plain or refused.
+label='[a-z0-9]([a-z0-9-]*[a-z0-9])?'
+matches() {
+  [ "$(printf '%s' "$1" | wc -l)" -eq 0 ] && printf '%s\n' "$1" | grep -Eqx "$2"
+}
+matches "$names" "$label(\\.$label)*(,$label(\\.$label)*)*" ||
+  misused '--pooler-names takes host names, with commas between'
+matches "$days" '[1-9]|[1-8][0-9]|90' || misused '--days takes 1 to 90'
+
+owner_of() {
+  found=
+  for owner in $owners; do
+    [ "${owner%%=*}" != "$1" ] || found="$found ${owner#*=}"
+  done
+  echo "${found# }"
+}
+for owner in $owners; do
+  matches "$owner" '[a-z0-9_]+=[1-9][0-9]{0,8}' || misused '--owner takes <role>=<number>'
+  echo "$roles" | grep -Fqx "${owner%%=*}" || misused "${owner%%=*} is not a role of the pooler"
+done
+for role in $roles; do
+  matches "$(owner_of "$role")" '[0-9]+' || misused "give one --owner for $role"
+done
+
+exec 9<"$folder"
+if ! flock --nonblock 9; then
+  say 'another run works on this folder'
+  exit 1
+fi
+if [ -e "$folder/current" ] && [ -z "$replace" ]; then
+  say "$folder already holds certificates: --replace makes all of them again"
+  exit 1
+fi
+
+# From here on it either ends whole, or removes what it began and leaves the old set.
+code=3
+secret=
+new=
+finish() {
+  [ -z "$secret" ] || rm -rf "${secret:?}"
+  if [ "$code" -ne 0 ]; then
+    [ -z "$new" ] || rm -rf "${folder:?}/${new:?}"
+    say 'nothing was changed: the certificates could not be made or written'
+  fi
+  exit "$code"
+}
+trap finish EXIT
+trap 'exit 3' HUP INT TERM
+
+[ "$(stat --file-system --format=%T /dev/shm)" = tmpfs ]
+secret=$(mktemp --directory /dev/shm/authority.XXXXXXXX)
+# What a run that was cut off left behind: every set but the one in use.
+in_use=$(readlink "$folder/current" || :)
+for set in "$folder"/set.*; do
+  [ "${set##*/}" = "$in_use" ] || rm -rf "${folder:?}/${set##*/}"
+done
+new=$(basename "$(mktemp --directory "$folder/set.XXXXXXXX")")
+
+make_key() {
+  openssl genpkey -quiet -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$1"
+}
+
+# A certificate signed by the authority: <file without its ending> <common name> <settings>
+issue() {
+  make_key "$1.key"
+  openssl req -new -config /dev/null -key "$1.key" -subj "/CN=$2" -out "$secret/request"
+  {
+    echo 'basicConstraints = critical, CA:FALSE'
+    echo 'keyUsage = critical, digitalSignature'
+    echo 'subjectKeyIdentifier = hash'
+    echo 'authorityKeyIdentifier = keyid'
+    echo "$3"
+  } >"$secret/settings"
+  openssl x509 -req -in "$secret/request" -days "$days" -set_serial "0x01$(openssl rand -hex 15)" \
+    -CA "$secret/authority.crt" -CAkey "$secret/authority.key" -extfile "$secret/settings" \
+    -out "$1.crt" 2>/dev/null
+}
+
+# The folder of one process, closed to every other: <name> <owner>
+close() {
+  cp "$secret/authority.crt" "$folder/$new/$1/authority.crt"
+  chmod 0400 "$folder/$new/$1"/*
+  chmod 0500 "$folder/$new/$1"
+  chown --recursive "$2" "$folder/$new/$1"
+}
+
+make_key "$secret/authority.key"
+openssl req -x509 -config /dev/null -key "$secret/authority.key" -days "$days" \
+  -subj '/CN=rcm stage 1 pooler door' -out "$secret/authority.crt" \
+  -addext 'basicConstraints = critical, CA:TRUE, pathlen:0' \
+  -addext 'keyUsage = critical, keyCertSign' \
+  -addext 'subjectKeyIdentifier = hash'
+
+mkdir "$folder/$new/pooler"
+issue "$folder/$new/pooler/server" 'rcm stage 1 pooler' "extendedKeyUsage = serverAuth
+subjectAltName = DNS:$(echo "$names" | sed 's/,/, DNS:/g')"
+close pooler "$(id -u pgbouncer)"
+for role in $roles; do
+  mkdir "$folder/$new/$role"
+  issue "$folder/$new/$role/client" "$role" 'extendedKeyUsage = clientAuth'
+  close "$role" "$(owner_of "$role")"
+done
+cp "$secret/authority.crt" "$folder/$new/authority.crt"
+chmod 0444 "$folder/$new/authority.crt"
+chmod 0755 "$folder/$new"
+
+for part in authority.crt pooler $roles; do
+  [ "$(readlink "$folder/$part" || :)" = "current/$part" ] ||
+    ln --symbolic --force --no-dereference "current/$part" "$folder/$part"
+done
+sync --file-system "$folder"
+# The one step that counts: before it the old set stands whole, after it the new one.
+ln --symbolic --force --no-dereference "$new" "$folder/.next"
+mv --no-target-directory "$folder/.next" "$folder/current"
+code=0
+[ -z "$in_use" ] || rm -rf "${folder:?}/${in_use:?}"
+# A role that is no longer one has no folder.
+for link in "$folder"/*; do
+  [ -e "$link" ] || rm -f "$link"
+done
+echo "made in $folder, for $days days: authority.crt pooler $(echo $roles)"

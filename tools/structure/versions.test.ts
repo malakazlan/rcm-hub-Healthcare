@@ -12,8 +12,8 @@ test('structure: every pinned line has an end date; check warns within 6 months 
   // What the package manager cannot pin is pinned in its own file, named here.
   // PgBouncer names no end date for a line: the date here is when we look again.
   const pinnedElsewhere: Record<string, string> = {
-    pgbouncer: 'packages/test-db/src/pooler.ts',
-    postgres: 'packages/test-db/src/image.ts',
+    pgbouncer: 'deploy/database/pins.json',
+    postgres: 'deploy/database/pins.json',
   };
   assert.deepEqual(
     Object.keys(lines).sort(),
@@ -22,7 +22,12 @@ test('structure: every pinned line has an end date; check warns within 6 months 
   for (const [name, { line, end }] of Object.entries(lines)) {
     const file = pinnedElsewhere[name];
     if (file === undefined) assert.match(manifest.engines[name] ?? '', new RegExp(`^>=${line}\\.`));
-    else assert.match(readText(file), new RegExp(`\\b${line}\\.\\d`), `${file} names another line`);
+    else
+      assert.match(
+        readText(file),
+        new RegExp(`"${name}": \\{\\s*"version": "${line}\\.\\d`),
+        `${file} names another line`,
+      );
     assert.match(end, /^\d{4}-\d{2}-\d{2}$/);
   }
   assert.ok(manifest.packageManager.startsWith(`pnpm@${lines.pnpm?.line ?? '?'}.`));

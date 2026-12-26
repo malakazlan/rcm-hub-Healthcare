@@ -196,6 +196,11 @@ rcm_emergency = pool_size=2 max_user_client_connections=4 query_wait_timeout=2 q
     / query_wait_timeout=5 query_timeout=17 /,
   );
 
+  // Alone in its container it writes no file and opens no socket beside its port.
+  const alone = renderPooler(logins, { ...place, folder: null });
+  assert.match(alone, /^unix_socket_dir =$/m);
+  assert.doesNotMatch(alone, /logfile|pidfile/);
+
   // Nothing of a place or a role reaches the file unless it is plain: a space in a host
   // would name another user to connect as, and a line break would add a setting.
   const refused: [string, PoolerPlace | Login[], RegExp][] = [
