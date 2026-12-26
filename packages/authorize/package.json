@@ -1,0 +1,19 @@
+{
+  "name": "@rcm/authorize",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Whether a caller may run an operation on its target, in one place and one order",
+  "license": "UNLICENSED",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "rcm": {
+    "kind": "core"
+  },
+  "dependencies": {
+    "@rcm/catalogue": "workspace:*",
+    "@rcm/contract-answers": "workspace:*"
+  },
+  "devDependencies": {
+    "zod": "4.6.7"
+  }
+}
