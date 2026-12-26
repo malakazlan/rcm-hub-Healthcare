@@ -1,7 +1,7 @@
 import { createHmac, hkdfSync, KeyObject, timingSafeEqual } from 'node:crypto';
 import { forms } from './forms.ts';
 import { fieldsOf, isBytes, refuse } from './plain.ts';
-import { isListed, type Purpose, type PurposeVersion } from './purpose.ts';
+import type { Purpose, PurposeList, PurposeVersion } from './purpose.ts';
 
 /** The hash key of each version, of one firm or of the platform: 32 bytes. */
 export type HashKeys = (keyVersion: number) => Uint8Array | KeyObject | undefined;
@@ -44,21 +44,17 @@ export function messageOf(purpose: string, { fields }: PurposeVersion, held: Hel
   return Buffer.concat([Uint8Array.of(fields.length), ...encoded]);
 }
 
-function withLength(bytes: Uint8Array, place: string): Uint8Array {
+const withLength = (bytes: Uint8Array, place: string): Uint8Array =>
+  Buffer.concat([lengthBytes(bytes.length, place), bytes]);
+
+/** A length as 4 bytes. */
+export function lengthBytes(length: number, place: string): Uint8Array {
   // A longer one would be cut to 4 bytes, and be the length of another value.
-  if (bytes.length > 0xffffffff) refuse(place, 'too long');
-  const length = new Uint8Array(4);
-  new DataView(length.buffer).setUint32(0, bytes.length);
-  return Buffer.concat([length, bytes]);
+  if (length > 0xffffffff) refuse(place, 'too long');
+  const bytes = new Uint8Array(4);
+  new DataView(bytes.buffer).setUint32(0, length);
+  return bytes;
 }
-
-/** The versions of a purpose. Only the very object that a checked list holds has any. */
-function versionsOf(purpose: Purpose): Numbered[] {
-  if (!isListed(purpose)) refuse('purpose', 'not one of a checked list');
-  return purpose.versions.map((version, index) => ({ ...version, place: index + 1 }));
-}
-
-const liveOf = (purpose: Purpose): Numbered[] => versionsOf(purpose).filter(({ live }) => live);
 
 const heldIn = ({ name }: Purpose, values: Values): Held =>
   fieldsOf(values) ?? refuse(name, 'its values are no plain object');
@@ -111,49 +107,63 @@ function hashesUnder(
 
 const shortened = (stored: Uint8Array): Uint8Array => stored.slice(0, shortLength);
 
-/** The hash to store, of 33 bytes, under the newest live version. */
-export function hashOf(purpose: Purpose, keys: HashKeys, values: Values): Uint8Array {
-  // A purpose of a checked list has a live version.
-  const [stored] = hashesUnder(liveOf(purpose).slice(-1), purpose, keys, values) as [Uint8Array];
-  return stored;
-}
-
-/** The hashes a stored one can equal: one for each live version, the oldest first. */
-export const hashesOf = (purpose: Purpose, keys: HashKeys, values: Values): Uint8Array[] =>
-  hashesUnder(liveOf(purpose), purpose, keys, values);
-
-/** The short form, of 8 bytes, under the newest live version. */
-export const shortOf = (purpose: Purpose, keys: HashKeys, values: Values): Uint8Array =>
-  shortened(hashOf(purpose, keys, values));
-
-/** The short form for each live version, the oldest first. */
-export const shortsOf = (purpose: Purpose, keys: HashKeys, values: Values): Uint8Array[] =>
-  hashesOf(purpose, keys, values).map(shortened);
-
 /** The version of the purpose that a stored hash or a short form was made under. */
 export function versionOf(stored: Uint8Array): number {
   if (!isBytes(stored) || (stored.length !== storedLength && stored.length !== shortLength)) {
     refuse('stored hash', 'not of 33 bytes, nor of 8');
   }
-  const [place = 0] = stored;
-  return place;
+  return stored[0] ?? 0;
 }
 
-/**
- * Whether a stored hash is that of these values, made again under the version it names,
- * also when that is no longer live. A short form is no stored hash: `false`.
- */
-export function isHashOf(
-  stored: Uint8Array,
-  purpose: Purpose,
-  keys: HashKeys,
-  values: Values,
-): boolean {
-  const versions = versionsOf(purpose);
-  if (!isBytes(stored) || stored.length !== storedLength) return false;
-  const version = versions.find(({ place }) => place === stored[0]);
-  if (version === undefined) return false;
-  const key = keyOf(purpose, version, keys);
-  if (key === undefined && !version.live) return false;
-  return timingSafeEqual(hashWith(key, purpose, version, heldIn(purpose, values)), stored);
+/** What makes hashes for the purposes of one list, and for no other purpose. */
+export interface Hashes {
+  /** The purpose of the list with this name. It throws when there is none. */
+  purpose: (name: string) => Purpose;
+  /** The hash to store, of 33 bytes, under the newest live version. */
+  hashOf: (purpose: Purpose, keys: HashKeys, values: Values) => Uint8Array;
+  /** The hashes a stored one can equal: one for each live version, the oldest first. */
+  hashesOf: (purpose: Purpose, keys: HashKeys, values: Values) => Uint8Array[];
+  /** The short form, of 8 bytes, under the newest live version. */
+  shortOf: (purpose: Purpose, keys: HashKeys, values: Values) => Uint8Array;
+  /** The short form for each live version, the oldest first. */
+  shortsOf: (purpose: Purpose, keys: HashKeys, values: Values) => Uint8Array[];
+  /**
+   * Whether a stored hash is that of these values, made again under the version it names,
+   * also when that is no longer live. A short form is no stored hash: `false`.
+   */
+  isHashOf: (stored: Uint8Array, purpose: Purpose, keys: HashKeys, values: Values) => boolean;
+}
+
+export function hashesFor(list: PurposeList): Hashes {
+  /** The versions of a purpose. Only the very object that the list holds has any. */
+  const versionsOf = (purpose: Purpose): Numbered[] => {
+    if (!list.holds(purpose)) refuse('purpose', 'not one of the list');
+    return purpose.versions.map((version, index) => ({ ...version, place: index + 1 }));
+  };
+  const liveOf = (purpose: Purpose): Numbered[] => versionsOf(purpose).filter(({ live }) => live);
+
+  const hashOf: Hashes['hashOf'] = (purpose, keys, values) => {
+    // A purpose of a checked list has a live version.
+    const [stored] = hashesUnder(liveOf(purpose).slice(-1), purpose, keys, values) as [Uint8Array];
+    return stored;
+  };
+  const hashesOf: Hashes['hashesOf'] = (purpose, keys, values) =>
+    hashesUnder(liveOf(purpose), purpose, keys, values);
+
+  return {
+    purpose: (name) => list.find(name) ?? refuse('purpose', 'no such name in the list'),
+    hashOf,
+    hashesOf,
+    shortOf: (purpose, keys, values) => shortened(hashOf(purpose, keys, values)),
+    shortsOf: (purpose, keys, values) => hashesOf(purpose, keys, values).map(shortened),
+    isHashOf: (stored, purpose, keys, values) => {
+      const versions = versionsOf(purpose);
+      if (!isBytes(stored) || stored.length !== storedLength) return false;
+      const version = versions.find(({ place }) => place === stored[0]);
+      if (version === undefined) return false;
+      const key = keyOf(purpose, version, keys);
+      if (key === undefined && !version.live) return false;
+      return timingSafeEqual(hashWith(key, purpose, version, heldIn(purpose, values)), stored);
+    },
+  };
 }

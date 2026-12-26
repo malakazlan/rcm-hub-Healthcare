@@ -1,4 +1,6 @@
-import { definePurposes, type Form, type Purpose, type PurposeVersion } from '../index.ts';
+import { hashesFor } from '../hash.ts';
+import type { Form, Purpose, PurposeVersion } from '../index.ts';
+import { checkedPurposes } from '../purpose.ts';
 
 /** One version, live and with key version 1 unless something else is asked for. */
 export const version = (
@@ -17,14 +19,21 @@ export const purpose = (name: string, ...versions: PurposeVersion[]): Purpose =>
   versions,
 });
 
+const samples = new Set<Purpose>();
+
+/** The hash functions of the product, made for the samples of the tests in place of its list. */
+export const { hashOf, hashesOf, shortOf, shortsOf, isHashOf } = hashesFor({
+  ok: true,
+  find: () => undefined,
+  holds: (one) => samples.has(one),
+});
+
 /** The purposes of a list that has to be right, in their order. */
-export function checked(...list: Purpose[]): Purpose[] {
-  const result = definePurposes(list);
-  if (!result.ok) throw new Error(result.problems.join('\n'));
+export function checked(...list: readonly Purpose[]): Purpose[] {
+  const { purpose: found } = hashesFor(checkedPurposes(list));
   return list.map(({ name }) => {
-    const found = result.find(name);
-    if (found === undefined) throw new Error(`${name} is not found`);
-    return found;
+    samples.add(found(name));
+    return found(name);
   });
 }
 

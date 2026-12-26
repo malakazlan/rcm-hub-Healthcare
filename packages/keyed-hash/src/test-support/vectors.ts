@@ -3,7 +3,9 @@ import { join } from 'node:path';
 import type { HashKeys, Purpose, Values } from '../index.ts';
 
 interface VectorFile {
+  /** Those of the product, and those of the file alone. */
   purposes: Purpose[];
+  samples: Purpose[];
   vectors: {
     name: string;
     purpose: string;
@@ -30,14 +32,15 @@ const file = JSON.parse(
   readFileSync(join(import.meta.dirname, '../../vectors.json'), 'utf8'),
 ) as VectorFile;
 
-export const vectorPurposes: readonly Purpose[] = file.purposes;
+export const { purposes: productInFile, samples: samplesInFile } = file;
+const everyPurpose = [...samplesInFile, ...productInFile];
 
 const versionIn = (list: readonly Purpose[], name: string, version: number) =>
   list.find((purpose) => purpose.name === name)?.versions[version - 1];
 
 /** Bytes and large numbers, which JSON has no form for, as the values they stand for. */
 function valuesOf({ purpose, version, values }: VectorFile['vectors'][number]): Values {
-  const fields = versionIn(file.purposes, purpose, version)?.fields ?? [];
+  const fields = versionIn(everyPurpose, purpose, version)?.fields ?? [];
   const formOf = (field: string) => fields.find(({ name }) => name === field)?.form;
   return Object.fromEntries(
     Object.entries(values).map(([field, value]): [string, Values[string]] => {
@@ -51,19 +54,34 @@ function valuesOf({ purpose, version, values }: VectorFile['vectors'][number]): 
 export const vectors = file.vectors.map((vector) => ({ ...vector, values: valuesOf(vector) }));
 
 /**
- * The versions in a list of purposes that the vector file does not hold: those with no
- * vector, and those that were edited after they had one. Whether a version is live is no
- * part of a hash, and can change.
+ * Where a list of purposes and what the vector file holds of it are not the same: a version
+ * with no vector, one that was edited after it had one, and one that is gone from the list
+ * though rows can still have its hashes. Whether a version is live is no part of a hash,
+ * and can change.
  */
-export const withoutVector = (list: readonly Purpose[]): string[] =>
-  list.flatMap(({ name, key, versions }) =>
-    versions.flatMap((version, index) => {
-      const held = versionIn(file.purposes, name, index + 1);
-      const isHeld =
-        file.purposes.some((purpose) => purpose.name === name && purpose.key === key) &&
-        file.vectors.some((one) => one.purpose === name && one.version === index + 1) &&
-        JSON.stringify([held?.keyVersion, held?.fields.map((one) => [one.name, one.form])]) ===
-          JSON.stringify([version.keyVersion, version.fields.map((one) => [one.name, one.form])]);
-      return isHeld ? [] : [`${name} version ${String(index + 1)}`];
-    }),
-  );
+export function differences(list: readonly Purpose[], inFile: readonly Purpose[]): string[] {
+  const written = (from: readonly Purpose[], name: string, version: number): string => {
+    const { keyVersion, fields } = versionIn(from, name, version) ?? {};
+    const key = from.find((purpose) => purpose.name === name)?.key;
+    return JSON.stringify([key, keyVersion, fields?.map((field) => [field.name, field.form])]);
+  };
+  const each = (from: readonly Purpose[], differs: (name: string, version: number) => boolean) =>
+    from.flatMap(({ name, versions }) =>
+      versions.flatMap((_, index) =>
+        differs(name, index + 1) ? [`${name} version ${String(index + 1)}`] : [],
+      ),
+    );
+  const hasVector = (name: string, version: number): boolean =>
+    file.vectors.some((one) => one.purpose === name && one.version === version);
+  return [
+    ...each(
+      list,
+      (name, version) =>
+        !hasVector(name, version) ||
+        written(list, name, version) !== written(inFile, name, version),
+    ).map((version) => `${version} is not in the file as it is in the list`),
+    ...each(inFile, (name, version) => versionIn(list, name, version) === undefined).map(
+      (version) => `${version} is gone from the list`,
+    ),
+  ];
+}

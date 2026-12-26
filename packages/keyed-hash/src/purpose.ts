@@ -24,6 +24,8 @@ export interface PurposeList {
   ok: true;
   /** The list's own purpose of this name, the only one a hash is made for. */
   find: (name: string) => Purpose | undefined;
+  /** Whether this very object is a purpose of the list, and not one that looks like it. */
+  holds: (purpose: Purpose) => boolean;
 }
 
 export interface Refusal {
@@ -31,11 +33,6 @@ export interface Refusal {
   /** Every problem of every purpose, sorted: `<name>: <what is wrong>; <what to do>`. */
   problems: string[];
 }
-
-/** The purposes of every checked list. */
-const listed = new WeakSet<Purpose>();
-
-export const isListed = (purpose: Purpose): boolean => listed.has(purpose);
 
 const isName = (value: unknown): value is string =>
   typeof value === 'string' && /^[a-z][a-z0-9_]{0,62}$/.test(value);
@@ -111,8 +108,19 @@ function purposeFrom(value: unknown, say: Say): Purpose | null {
   if (versions.length > 0 && versions.every(({ live }) => !live)) {
     say('it has no live version; add a version that is live');
   }
+  // A value has to be found under every live version, so each must take the same values.
+  const live = versions.filter((version) => version.live).map(namesIn);
+  if (new Set(live.filter((names) => names !== null)).size > 1) {
+    say('its live versions have different fields; give each the same names in the same order');
+  }
   return Object.freeze({ name, key, versions: Object.freeze(versions) }) as Purpose;
 }
+
+/** The names of the fields of a version, in order; null when one of them is wrong. */
+const namesIn = ({ fields }: PurposeVersion): string | null =>
+  fields.length > 0 && fields.every(({ name }) => isName(name))
+    ? fields.map(({ name }) => name).join()
+    : null;
 
 /**
  * Checks every purpose and gives the list, or every problem and no list. It takes any
@@ -136,6 +144,17 @@ export function definePurposes(list: readonly Purpose[]): PurposeList | Refusal 
     problems.push(...own.map((problem) => `${name}: ${problem}`));
   });
   if (problems.length > 0) return { ok: false, problems: problems.sort() };
-  for (const purpose of found.values()) listed.add(purpose);
-  return Object.freeze({ ok: true, find: (name: string) => found.get(name) });
+  const held = new Set(found.values());
+  return Object.freeze({
+    ok: true,
+    find: (name: string) => found.get(name),
+    holds: (purpose: Purpose) => held.has(purpose),
+  });
+}
+
+/** The list of these purposes, for a program that cannot start with a wrong one. */
+export function checkedPurposes(list: readonly Purpose[]): PurposeList {
+  const result = definePurposes(list);
+  if (!result.ok) throw new Error(result.problems.join('\n'));
+  return result;
 }

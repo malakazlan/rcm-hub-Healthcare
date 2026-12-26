@@ -3,9 +3,14 @@ export function refuse(place: string, problem: string): never {
   throw new TypeError(`${place}: ${problem}`);
 }
 
-/** Bytes in truth, and not something else that says it is. */
+const typedArray = Object.getPrototypeOf(Uint8Array.prototype) as object;
+
+/** Bytes in truth, as many as they say, and not something else that says it is bytes. */
 export const isBytes = (value: unknown): value is Uint8Array =>
-  ArrayBuffer.isView(value) && value instanceof Uint8Array;
+  ArrayBuffer.isView(value) &&
+  value instanceof Uint8Array &&
+  !Object.hasOwn(value, 'length') &&
+  value.length === Reflect.get(typedArray, 'length', value);
 
 // Both readers ask for each thing once and run nothing of what they read, so that a value
 // which answers differently the next time cannot pass a check with one answer and be
@@ -23,7 +28,11 @@ export function fieldsOf(value: unknown): Map<string, unknown> | null {
     const fields = new Map<string, unknown>();
     for (const name of Reflect.ownKeys(value)) {
       const field = Object.getOwnPropertyDescriptor(value, name);
-      if (typeof name === 'symbol' || field?.enumerable !== true || !('value' in field)) {
+      if (
+        typeof name === 'symbol' ||
+        field?.enumerable !== true ||
+        !Object.hasOwn(field, 'value')
+      ) {
         return null;
       }
       fields.set(name, field.value);
@@ -44,7 +53,7 @@ export function itemsOf(value: unknown): unknown[] | null {
     const items: unknown[] = [];
     for (let index = 0; index < length; index += 1) {
       const item = Object.getOwnPropertyDescriptor(value, index);
-      if (item === undefined || !('value' in item)) return null;
+      if (item === undefined || !Object.hasOwn(item, 'value')) return null;
       items.push(item.value);
     }
     return items;

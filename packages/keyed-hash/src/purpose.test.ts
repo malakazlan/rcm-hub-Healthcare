@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { definePurposes, purposes, type Purpose } from './index.ts';
+import type { Purpose } from './index.ts';
+import { checkedPurposes, definePurposes } from './purpose.ts';
+import { purposes } from './purposes.ts';
 import { purpose, version } from './test-support/samples.ts';
 
 const right = purpose('member_identifier', version({ value: 'text' }));
@@ -65,6 +67,18 @@ const rules: Record<string, [problem: string, ...broken: unknown[]]> = {
     'member_identifier: it has no live version; add a version that is live',
     inVersion({ live: false }),
     { ...right, versions: many(2, () => ({ ...rightVersion, live: false })) },
+  ],
+  'the live versions have the same fields in the same order': [
+    'member_identifier: its live versions have different fields; give each the same names in the same order',
+    ...[
+      version({ other: 'text' }),
+      version({ value: 'text', other: 'text' }),
+      version({ other: 'text', value: 'text' }),
+    ].map((second) => ({ ...right, versions: [rightVersion, second] })),
+    {
+      ...right,
+      versions: [version({ a: 'text', b: 'text' }), version({ b: 'text', a: 'text' })],
+    },
   ],
   'a version is a plain object of its three fields': [
     `member_identifier: version 1 is not an object of keyVersion, fields, live; ${exactly}`,
@@ -177,10 +191,25 @@ test('purposes: what is right is a list, at every limit and when it is empty [AD
   assert.equal(list.find('other'), undefined);
   assert.ok(Object.isFrozen(list));
 
+  // Between live versions the forms may differ, and one that is not live has its own fields.
+  const changing = [
+    version({ a: 'text', b: 'text' }),
+    version({ other: 'text' }, { live: false }),
+    version({ a: 'bytes', b: 'uuid' }),
+  ];
+  assert.deepEqual(problemsOf(purpose('changing', ...changing)), []);
+
   // The product has none yet, and its list is a right one.
   assert.deepEqual(purposes, []);
   assert.ok(Object.isFrozen(purposes));
   assert.ok(definePurposes(purposes).ok);
+
+  // A program that needs the list does not start with a wrong one.
+  assert.deepEqual(checkedPurposes([right]).find('member_identifier'), right);
+  const wrong = { ...right, versions: [] };
+  assert.throws(() => checkedPurposes([{ ...wrong, name: 'other' }, wrong]), {
+    message: `${noVersions}\n${noVersions.replace('member_identifier', 'other')}`,
+  });
 });
 
 test('purposes: what is no list is refused, and nothing throws [ADR-053]', () => {
@@ -208,6 +237,15 @@ test('purposes: what is no list is refused, and nothing throws [ADR-053]', () =>
       problems: ['purposes: this is no list; give a list of purposes'],
     });
   }
+  // An item that is computed does not pass because every object has come to inherit a `value`.
+  const everyObject = Object.prototype as unknown as Record<string, unknown>;
+  try {
+    everyObject.value = right;
+    assert.equal(definePurposes(computed).ok, false);
+  } finally {
+    delete everyObject.value;
+  }
+
   const trapped = new Proxy({ ...right }, { getOwnPropertyDescriptor: trap });
   assert.deepEqual(problemsOf(trapped), [
     `purpose 1: it is not an object of name, key, versions; ${exactly}`,

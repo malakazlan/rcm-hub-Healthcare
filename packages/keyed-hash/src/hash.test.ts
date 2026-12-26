@@ -3,15 +3,8 @@ import { createHmac, createSecretKey, generateKeyPairSync, type KeyObject } from
 import { test } from 'node:test';
 import { inspect } from 'node:util';
 import { fieldsOf } from './plain.ts';
-import { infoOf, messageOf } from './hash.ts';
+import { hashesFor, infoOf, lengthBytes, messageOf } from './hash.ts';
 import {
-  definePurposes,
-  hashesOf,
-  hashOf,
-  isHashOf,
-  purposes,
-  shortOf,
-  shortsOf,
   versionOf,
   type Form,
   type HashKeys,
@@ -19,15 +12,28 @@ import {
   type PurposeVersion,
   type Values,
 } from './index.ts';
-import { checked, purpose, sample, version } from './test-support/samples.ts';
+import { checkedPurposes, definePurposes } from './purpose.ts';
+import { purposes } from './purposes.ts';
 import {
+  checked,
+  hashesOf,
+  hashOf,
+  isHashOf,
+  purpose,
+  sample,
+  shortOf,
+  shortsOf,
+  version,
+} from './test-support/samples.ts';
+import {
+  differences,
   firstKey,
   hex,
   keys,
+  productInFile,
+  samplesInFile,
   secondKey,
-  vectorPurposes,
   vectors,
-  withoutVector,
 } from './test-support/vectors.ts';
 
 const uuid = '0193a000-0000-7000-8000-0000000000af';
@@ -51,6 +57,10 @@ const without =
   (keyVersion) =>
     keyVersion === missing ? undefined : threeKeys(keyVersion);
 
+/** Bytes with a field of their own that says how many they are. */
+const saying = (bytes: Uint8Array, length: number): Uint8Array =>
+  Object.defineProperty(bytes, 'length', { value: length });
+
 /** The message of the error that is thrown; it is a `TypeError` of ours. */
 function messageFrom(act: () => unknown): string {
   try {
@@ -68,7 +78,7 @@ test('keyed hash: the construction gives its vectors [ADR-053]', () => {
   const [several] = checked(
     purpose(
       'by_hand',
-      version({ only: 'text' }),
+      version({ only: 'text' }, { live: false }),
       version({ reference: 'text', amount: 'whole_number' }, { keyVersion: 2 }),
     ),
   ) as [Purpose];
@@ -91,11 +101,10 @@ test('keyed hash: the construction gives its vectors [ADR-053]', () => {
   assert.equal(hex(shortOf(several, keys, values)), `02${full.slice(0, 14)}`);
 
   // The vectors, which another implementation in another language reaches as well.
-  const list = definePurposes(vectorPurposes);
-  assert.ok(list.ok);
+  const list = checked(...samplesInFile, ...productInFile);
   for (const vector of vectors) {
     const { name, version: place, values: given } = vector;
-    const found = list.find(vector.purpose);
+    const found = list.find((one) => one.name === vector.purpose);
     const made: PurposeVersion | undefined = found?.versions[place - 1];
     assert.ok(found && made, name);
     assert.equal(hex(infoOf(found.name, place)), vector.info, name);
@@ -109,7 +118,7 @@ test('keyed hash: the construction gives its vectors [ADR-053]', () => {
     assert.equal(hex(hashesOf(found, keys, given)[at] ?? new Uint8Array()), vector.stored, name);
     assert.equal(hex(shortsOf(found, keys, given)[at] ?? new Uint8Array()), vector.short, name);
   }
-  const forms = vectorPurposes.flatMap(({ versions }) =>
+  const forms = samplesInFile.flatMap(({ versions }) =>
     versions.flatMap(({ fields }) => fields.map(({ form }) => form)),
   );
   assert.deepEqual([...new Set(forms)].sort(), ['bytes', 'text', 'uuid', 'whole_number']);
@@ -117,24 +126,43 @@ test('keyed hash: the construction gives its vectors [ADR-053]', () => {
 });
 
 test('keyed hash: a version, once it has a vector, gives that vector for ever [ADR-053]', () => {
-  // Every version of every purpose of the product stands in the vector file, unedited.
-  assert.deepEqual(withoutVector(purposes), []);
+  // The purposes of the product, both ways: none without its vectors, none edited, none gone.
+  assert.deepEqual(differences(purposes, productInFile), []);
 
   // That this finds what it looks for is shown with the samples, all of which stand there.
-  assert.ok(vectorPurposes.length > 0);
-  assert.deepEqual(withoutVector(vectorPurposes), []);
-  const [one] = vectorPurposes;
+  assert.ok(samplesInFile.length > 0);
+  assert.deepEqual(differences(samplesInFile, samplesInFile), []);
+  const one = samplesInFile.find(({ name }) => name === 'sample_after_leak');
   assert.ok(one);
-  const [only] = one.versions as [PurposeVersion];
-  const changed = (...versions: PurposeVersion[]): string[] =>
-    withoutVector([{ ...one, versions }]);
-  assert.deepEqual(changed({ ...only, live: false }), []);
-  assert.deepEqual(changed(only, only), ['sample_text version 2']);
-  assert.deepEqual(changed(version({ value: 'bytes' })), ['sample_text version 1']);
-  assert.deepEqual(changed(version({ other: 'text' })), ['sample_text version 1']);
-  assert.deepEqual(changed({ ...only, keyVersion: 2 }), ['sample_text version 1']);
-  assert.deepEqual(withoutVector([{ ...one, key: 'platform' }]), ['sample_text version 1']);
-  assert.deepEqual(withoutVector([{ ...one, name: 'sample_new' }]), ['sample_new version 1']);
+  const [first, second] = one.versions as [PurposeVersion, PurposeVersion];
+  const inPlace = (changed: Partial<Purpose>): string[] =>
+    differences([{ ...one, ...changed }], [one]);
+  const withFirst = (changed: Partial<PurposeVersion>): string[] =>
+    inPlace({ versions: [{ ...first, ...changed }, second] });
+  const notAsInFile = (place: number): string =>
+    `sample_after_leak version ${String(place)} is not in the file as it is in the list`;
+  assert.deepEqual(withFirst({ live: false }), []);
+  assert.deepEqual(withFirst({ keyVersion: 2 }), [notAsInFile(1)]);
+  assert.deepEqual(withFirst(version({ reference: 'bytes' })), [notAsInFile(1)]);
+  assert.deepEqual(withFirst(version({ other: 'text' })), [notAsInFile(1)]);
+  assert.deepEqual(inPlace({ key: 'platform' }), [notAsInFile(1), notAsInFile(2)]);
+  const third = [first, second, second];
+  assert.deepEqual(inPlace({ versions: third }), [notAsInFile(3)]);
+  // In both, and still without a vector.
+  assert.deepEqual(differences([{ ...one, versions: third }], [{ ...one, versions: third }]), [
+    notAsInFile(3),
+  ]);
+  assert.deepEqual(differences([one], []), [notAsInFile(1), notAsInFile(2)]);
+
+  // What is gone: the last version, a version from the middle, a whole purpose.
+  const secondIsGone = 'sample_after_leak version 2 is gone from the list';
+  assert.deepEqual(inPlace({ versions: [first] }), [secondIsGone]);
+  assert.deepEqual(inPlace({ versions: [second] }), [notAsInFile(1), secondIsGone]);
+  const others = samplesInFile.filter((other) => other !== one);
+  assert.deepEqual(differences(others, samplesInFile), [
+    'sample_after_leak version 1 is gone from the list',
+    secondIsGone,
+  ]);
 });
 
 test('keyed hash: two purposes never share a hash, nor two splits of the same bytes [ADR-053]', () => {
@@ -217,9 +245,20 @@ test('keyed hash: a value of another form than that of its field is refused [ADR
   assert.notEqual(inForm('bytes', new Uint8Array()), inForm('bytes', Uint8Array.of(0)));
   refused('bytes', 'not bytes', ...nothing, 'ab', [1, 2], Uint16Array.of(1), lying);
   refused('bytes', 'not bytes', new ArrayBuffer(2), new DataView(new ArrayBuffer(2)));
-  // One whose length does not fit in 4 bytes: the check asks before any byte is read.
-  const long = Object.defineProperty(new Uint8Array(1), 'length', { value: 2 ** 32 });
-  refused('bytes', 'too long', long);
+  // Fewer or more than they are, said by themselves or by their class.
+  class Lying extends Uint8Array {
+    override get length(): number {
+      return 1;
+    }
+  }
+  refused('bytes', 'not bytes', saying(Uint8Array.of(1, 2, 3), 1), saying(Uint8Array.of(1), 1));
+  refused('bytes', 'not bytes', new Lying(3));
+  // A length that does not fit in 4 bytes would be written as that of another value.
+  assert.equal(hex(lengthBytes(0xffffffff, 'a')), 'ffffffff');
+  assert.equal(
+    messageFrom(() => lengthBytes(2 ** 32, 'sample value')),
+    'sample value: too long',
+  );
 
   const five = inForm('whole_number', 5);
   assert.equal(inForm('whole_number', 5n), five);
@@ -244,7 +283,16 @@ test('keyed hash: a long value and an empty one have a hash [ADR-053]', () => {
 
 test('keyed hash: a purpose is on the list, or it is refused [ADR-053]', () => {
   const given = purpose('listed', version({ value: 'text' }));
-  const [listed] = checked(given) as [Purpose];
+  const ofList = hashesFor(checkedPurposes([given]));
+  const { purpose: find, hashOf, isHashOf } = ofList;
+  const listed = find('listed');
+  assert.equal(listed, find('listed'));
+  for (const name of ['', 'other', 'constructor', 'LISTED']) {
+    assert.equal(
+      messageFrom(() => find(name)),
+      'purpose: no such name in the list',
+    );
+  }
   const values = { value: 'INVENTED-0001' };
   const stored = hashOf(listed, keys, values);
   assert.equal(stored.length, 33);
@@ -268,6 +316,7 @@ test('keyed hash: a purpose is on the list, or it is refused [ADR-053]', () => {
     'one behind a proxy': new Proxy(listed, {}),
     'one that inherits from it': Object.create(listed) as unknown,
     'the one that was given to the list': given,
+    'one of another checked list': checked(given)[0],
     'one that no list has': purpose('listed', version({ value: 'text' })),
     'one of a list that was refused': inWrongList,
     'its name': 'listed',
@@ -277,13 +326,13 @@ test('keyed hash: a purpose is on the list, or it is refused [ADR-053]', () => {
   for (const [what, other] of Object.entries(others)) {
     for (const act of [
       () => hashOf(other as Purpose, keys, values),
-      () => hashesOf(other as Purpose, keys, values),
-      () => shortOf(other as Purpose, keys, values),
-      () => shortsOf(other as Purpose, keys, values),
+      () => ofList.hashesOf(other as Purpose, keys, values),
+      () => ofList.shortOf(other as Purpose, keys, values),
+      () => ofList.shortsOf(other as Purpose, keys, values),
       () => isHashOf(stored, other as Purpose, keys, values),
       () => isHashOf(new Uint8Array(), other as Purpose, keys, values),
     ]) {
-      assert.equal(messageFrom(act), 'purpose: not one of a checked list', what);
+      assert.equal(messageFrom(act), 'purpose: not one of the list', what);
     }
   }
 });
@@ -340,6 +389,17 @@ test('keyed hash: the values are the fields of the purpose, each read once [ADR-
   }
   assert.equal(asked, 0);
 
+  // Nor does one pass for a value because every object has come to inherit a `value`.
+  const everyObject = Object.prototype as unknown as Record<string, unknown>;
+  try {
+    everyObject.value = 5;
+    assert.equal(refusal(computed), 'sample: its values are no plain object');
+    assert.deepEqual(hashOf(two, keys, good), expected);
+  } finally {
+    delete everyObject.value;
+  }
+  assert.equal(asked, 0);
+
   // Also for several versions: one that changes its answer is hashed with the first alone.
   const twins = sample(version({ value: 'text' }), version({ value: 'text' }));
   let read = 0;
@@ -369,7 +429,13 @@ test('keyed hash: a stored hash says which key and form made it [ADR-053]', () =
     const message = messageFrom(() => versionOf(new Uint8Array(length).fill(1)));
     assert.equal(message, 'stored hash: not of 33 bytes, nor of 8');
   }
-  const noBytes: unknown[] = [undefined, 'a'.repeat(33), Array.from(first), new Uint16Array(33)];
+  const noBytes: unknown[] = [
+    saying(new Uint8Array(9), 33),
+    undefined,
+    'a'.repeat(33),
+    Array.from(first),
+    new Uint16Array(33),
+  ];
   for (const wrong of noBytes) {
     assert.throws(() => versionOf(wrong as Uint8Array), /^TypeError: stored hash: not of 33/);
   }
@@ -399,6 +465,8 @@ test('keyed hash: a stored hash says which key and form made it [ADR-053]', () =
     first.with(0, 4),
     first.with(0, 255),
     first.subarray(0, 32),
+    saying(first.slice(0, 32), 33),
+    saying(first.slice(), 33),
     Uint8Array.of(...first, 0),
     shortOf(three, threeKeys, values),
     new Uint8Array(),
@@ -499,6 +567,7 @@ test('keyed hash: a key has 32 bytes, or nothing is hashed [ADR-053]', () => {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
   const wrong: unknown[] = [
     firstKey.subarray(1),
+    saying(Uint8Array.of(1, 2, 3), 32),
     Uint8Array.of(...firstKey, 0),
     new Uint8Array(),
     createSecretKey(firstKey.subarray(1)),
@@ -593,7 +662,7 @@ test('keyed hash: an error names no key and no value [NFR-KEY-01]', () => {
       'sample key version 1: no key was given',
       'sample key version 1: not a key of 32 bytes',
       'sample key version 1: the key could not be had',
-      'purpose: not one of a checked list',
+      'purpose: not one of the list',
       'stored hash: not of 33 bytes, nor of 8',
     ],
   );

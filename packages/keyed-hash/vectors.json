@@ -1,12 +1,13 @@
 {
   "about": [
     "Vectors of the keyed hashes, construction rcm.keyed-hash.1. Invented data only.",
-    "The purposes here are samples. A purpose of the product stands here too, as it is in the list, with a vector for each version.",
+    "The samples are purposes of this file alone. The purposes are those of the product, each as it is in the list, with a vector for each version. What once stands here is never taken out or edited.",
     "Bytes are in hexadecimal. A whole number is a number, or a text of decimal digits when it is too large for one.",
     "Version 1 of the hash key is of 32 bytes: the numbers 1 to 32, in order. Version 2 is the numbers 33 to 64. They are no keys of the product.",
     "The info makes the sub-key of a purpose; the message is what is hashed with it; stored is the hash of 33 bytes; short is the form of 8 bytes."
   ],
-  "purposes": [
+  "purposes": [],
+  "samples": [
     {
       "name": "sample_text",
       "key": "firm",
