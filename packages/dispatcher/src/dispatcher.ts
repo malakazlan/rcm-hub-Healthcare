@@ -70,13 +70,32 @@ export function dispatcher({ registry, database, logger }: DispatcherOptions): D
   }
 
   /** Logs what a call came to, and gives its answer. */
-  function ended(error: unknown, op: string): Result {
+  function ended(error: unknown, op?: string): Result {
     const { answer, code, reason } = endingOf(error);
-    const fields = { op, answer };
+    const fields = { ...(op !== undefined && { op }), answer };
     // A refusal is an answer, not an error of ours, whoever gave it.
     if (code === 'operation.refused') told(code, { ...fields, ...(reason && { reason }) });
     else told(code, fields, { error });
     return { answer };
+  }
+
+  /**
+   * An answer that comes before the act is opened and says something of the operations. Of
+   * those who come with a session, only one who has it is given it: a token that anybody
+   * made up would else tell which operations there are, and what they take.
+   */
+  async function toHolder(
+    { caller, token }: Pick<Call, 'caller' | 'token'>,
+    early: Result,
+    op?: string,
+  ): Promise<Result> {
+    if (caller !== 'session') return early;
+    try {
+      const { opened } = await database.inScope(token, () => Promise.resolve());
+      return opened ? early : { answer: 'signed_out' };
+    } catch (error) {
+      return ended(error, op);
+    }
   }
 
   async function dispatch(call: Call): Promise<Result> {
@@ -85,22 +104,34 @@ export function dispatcher({ registry, database, logger }: DispatcherOptions): D
     try {
       // Read once, before anything else: nothing that is changed later is used.
       const { name, caller, token, key, origin } = call;
+      const whose = { caller, token };
       const input = copied(call.input);
       const from = origin && Object.freeze({ ...origin });
 
       // By a text alone: another value could be turned into the name of an entry.
       const found = typeof name === 'string' ? registry.find(name) : undefined;
-      if (!found?.callers.includes(caller)) return { answer: 'not_found' };
+      if (!found?.callers.includes(caller)) {
+        return await toHolder(whose, { answer: 'not_found' });
+      }
       entry = found;
 
       const parsed = parsedBy(found.input, input);
-      if ('fields' in parsed) return { answer: 'invalid_input', fields: parsed.fields };
+      if ('fields' in parsed) {
+        return await toHolder(
+          whose,
+          { answer: 'invalid_input', fields: parsed.fields },
+          found.name,
+        );
+      }
       /** The change its key stands for. A read has none: a key that comes is not looked at. */
       let asked: Asked | null = null;
       if (found.idempotency === 'client_key') {
         if (!isKey(key)) {
-          told('operation.refused', { op: found.name, answer: 'key_missing' });
-          return { answer: 'key_missing' };
+          const result = await toHolder(whose, { answer: 'key_missing' }, found.name);
+          if (result.answer === 'key_missing') {
+            told('operation.refused', { op: found.name, answer: 'key_missing' });
+          }
+          return result;
         }
         asked = { operation: found.name, key, input: parsed.value };
       } else if (found.idempotency !== 'none') {

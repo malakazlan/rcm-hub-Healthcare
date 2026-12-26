@@ -17,8 +17,6 @@ export interface Operations {
   tokenOf?: ((request: FastifyRequest) => string | undefined) | undefined;
 }
 
-type Named = FastifyRequest<{ Params: { name: string } }>;
-
 /** The largest body of a call, in bytes. */
 const bodyLimit = 1_048_576;
 const jsonType = /^application\/json(?:[ \t]*;[ \t]*charset=(?:utf-8|"utf-8"))?$/i;
@@ -76,18 +74,17 @@ export const operationRoute =
           } else next();
         },
       },
-      async (request, reply) => told(reply, await resultOf(request)),
+      async (request, reply) => told(reply, await dispatch(callOf(request))),
     );
     done();
-
-    async function resultOf(request: Named): Promise<Result> {
-      const { params, body: input, sessionToken: token } = request;
-      if (typeof input !== 'object' || input === null || Array.isArray(input)) {
-        return { answer: 'invalid_input', fields: [] };
-      }
-      return dispatch({ name: params.name, caller: 'session', token, input, ...sentWith(request) });
-    }
   };
+
+function callOf(request: FastifyRequest<{ Params: { name: string } }>): Call {
+  const { params, body, sessionToken: token } = request;
+  // No other value is the input of an operation, not even a list, which is an object too.
+  const input = typeof body === 'object' && !Array.isArray(body) ? body : null;
+  return { name: params.name, caller: 'session', token, input, ...sentWith(request) };
+}
 
 /** The client key and the address of a call, each only when it has its form. */
 function sentWith({ raw, ip }: FastifyRequest): Pick<Call, 'key' | 'origin'> {
