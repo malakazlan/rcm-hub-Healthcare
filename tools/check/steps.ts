@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { describePastFinding, findSecretsInHistory } from './history.ts';
 import { runNode, runTool, type Outcome } from './run-tool.ts';
 import { repoFiles, type Scope } from './scope.ts';
@@ -100,10 +101,12 @@ function typeCheck(root: string): Outcome {
   };
 }
 
+const failedTestsReporter = pathToFileURL(join(import.meta.dirname, 'failed-tests.ts')).href;
+
 function nodeTests(root: string, files: string[]): Outcome {
   if (files.length === 0) return nothingToDo;
-  // The dot reporter prints only the failures in full.
-  return runNode(root, ['--test', '--test-reporter=dot', ...files]);
+  // Dots, then each failed test with its file and its error.
+  return runNode(root, ['--test', `--test-reporter=${failedTestsReporter}`, ...files]);
 }
 
 const testFiles = (root: string): string[] =>
