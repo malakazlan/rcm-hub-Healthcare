@@ -562,6 +562,7 @@ test('isolation: every boundary of every table has a caller on each side [X8]', 
 const byHand: Record<string, Table['shape']['by']> = {
   'platform.schema_migration': 'platform',
   'platform.scope_key': 'platform',
+  'platform.request_key': 'account',
   'identity.firm': 'tenant',
   'identity.practice': 'practice',
   'identity.account': 'account',

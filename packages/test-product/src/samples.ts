@@ -6,6 +6,12 @@ import type { Samples } from './rows.ts';
  * column. The generator names the column when one is missing here.
  */
 export const samples: Samples = {
+  'platform.request_key': {
+    operation: () => 'generated.request',
+    // Both or neither: a settled row, so that an update has a value to write again.
+    outcome: () => 'done',
+    made: () => '{}',
+  },
   'identity.firm': {
     // Empty only for a closed firm.
     restricted_administration: () => 'false',
