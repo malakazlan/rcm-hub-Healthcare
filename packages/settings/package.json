@@ -1,0 +1,12 @@
+{
+  "name": "@rcm/settings",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Every setting of the product, what it may hold and which change of it weakens a protection",
+  "license": "UNLICENSED",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "rcm": {
+    "kind": "core"
+  }
+}
