@@ -35,6 +35,12 @@ test(
             const verdict = each === step ? 'FAIL' : 'PASS';
             assert.match(output, new RegExp(`^${verdict} ${each} \\d`, 'm'), output);
           }
+          // A failed test is named with its file, whatever Node's own reporter would print.
+          if (seed.path.endsWith('.test.ts')) {
+            assert.match(output, /^failed: (sample|shape)$/m, output);
+            assert.match(output, new RegExp(`^ {2}file: .*${seed.path}$`, 'm'), output);
+            assert.match(output, /seeded/, output);
+          }
           assert.match(output, /^fix: \S/m);
           assert.equal(existsSync(join(repo.dir, '.git/check-passed')), false);
         }),
