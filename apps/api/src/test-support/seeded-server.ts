@@ -36,12 +36,12 @@ await serve(process.env, {
       await new Promise(() => setInterval(() => undefined, 1000));
     });
     // Waits for the database as long as the database lets it.
-    app.get('/scope', { config: { op: 'sample.scope' } }, () => {
+    app.get('/scope', { config: { op: 'sample.scope' } }, async () => {
       begun += 1;
       return database?.inScope('of nobody', () => Promise.resolve(0));
     });
     // An act whose action the database does not know: no event of it can be written.
-    app.post('/act', { config: { op: 'sample.act' } }, (request) =>
+    app.post('/act', { config: { op: 'sample.act' } }, async (request) =>
       database?.act(
         String(request.headers.authorization),
         { action: 'sample.unknown', subject: { record: { type: 'note', id: 'of the act' } } },

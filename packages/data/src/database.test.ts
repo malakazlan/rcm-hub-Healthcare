@@ -1945,80 +1945,92 @@ async function until(isSo: () => boolean): Promise<void> {
   }
 }
 
-test('reachable: true when the database answers, a thousand times, and nothing is left [NFR-AVL]', async () => {
-  const one = database(1);
-  assert.equal(await one.reachable(1000), true);
-  const [made, waiting] = [connected(), timers()];
-  for (let turn = 0; turn < 1000; turn += 1) assert.equal(await one.reachable(60_000), true);
-  // All were served by the one connection, and no timer of a minute waits for its end.
-  assert.equal(connected(), made);
-  assert.equal(timers(), waiting);
-  assert.equal(await inside('adminA', firmOf, one), firmA);
-  await one.end();
-  assert.equal(await one.reachable(1000), false);
-  assert.deepEqual([await warned(), untaken], [[], []]);
-});
+test(
+  'reachable: true when the database answers, a thousand times, and nothing is left [NFR-AVL]',
+  patience,
+  async () => {
+    const one = database(1);
+    assert.equal(await one.reachable(1000), true);
+    const [made, waiting] = [connected(), timers()];
+    for (let turn = 0; turn < 1000; turn += 1) assert.equal(await one.reachable(60_000), true);
+    // All were served by the one connection, and no timer of a minute waits for its end.
+    assert.equal(connected(), made);
+    assert.equal(timers(), waiting);
+    assert.equal(await inside('adminA', firmOf, one), firmA);
+    await one.end();
+    assert.equal(await one.reachable(1000), false);
+    assert.deepEqual([await warned(), untaken], [[], []]);
+  },
+);
 
-test('reachable: false within the limit when every connection is busy, and the pool is not harmed [NFR-AVL]', async () => {
-  const one = database(1);
-  const go = Promise.withResolvers<undefined>();
-  const begun = Promise.withResolvers<undefined>();
-  const work = inside(
-    'adminA',
-    async (tx) => {
-      begun.resolve(undefined);
-      await go.promise;
-      return firmOf(tx);
-    },
-    one,
-  );
-  await begun.promise;
-  const made = connected();
-  const answers = await Promise.all([reached(one, 200), reached(one, 200), reached(one, 200)]);
-  for (const { is, took } of answers) {
+test(
+  'reachable: false within the limit when every connection is busy, and the pool is not harmed [NFR-AVL]',
+  patience,
+  async () => {
+    const one = database(1);
+    const go = Promise.withResolvers<undefined>();
+    const begun = Promise.withResolvers<undefined>();
+    const work = inside(
+      'adminA',
+      async (tx) => {
+        begun.resolve(undefined);
+        await go.promise;
+        return firmOf(tx);
+      },
+      one,
+    );
+    await begun.promise;
+    const made = connected();
+    const answers = await Promise.all([reached(one, 200), reached(one, 200), reached(one, 200)]);
+    for (const { is, took } of answers) {
+      assert.equal(is, false);
+      assert.ok(took >= 190 && took < 1000, `it took ${String(took)} ms`);
+    }
+    // The connection comes to those that wait no more, and each passes it on unspoiled.
+    go.resolve(undefined);
+    assert.equal(await work, firmA);
+    assert.equal(await inside('adminB', firmOf, one), firmB);
+    assert.equal(await one.reachable(1000), true);
+    assert.equal(connected(), made, 'the connection was not kept');
+    assert.deepEqual([await warned(), untaken], [[], []]);
+  },
+);
+
+test(
+  'reachable: a connection that does not answer in time, or is lost, serves nobody after it [NFR-AVL]',
+  patience,
+  async (t) => {
+    const { to, does, held } = await relay(t);
+    const one = openDatabase({ connectionString: to, tables: declared, connections: 1 });
+    opened.push(one);
+    assert.equal(await one.reachable(1000), true);
+    assert.equal(held(), 1);
+
+    does('mute');
+    const { is, took } = await reached(one, 200);
     assert.equal(is, false);
     assert.ok(took >= 190 && took < 1000, `it took ${String(took)} ms`);
-  }
-  // The connection comes to those that wait no more, and each passes it on unspoiled.
-  go.resolve(undefined);
-  assert.equal(await work, firmA);
-  assert.equal(await inside('adminB', firmOf, one), firmB);
-  assert.equal(await one.reachable(1000), true);
-  assert.equal(connected(), made, 'the connection was not kept');
-  assert.deepEqual([await warned(), untaken], [[], []]);
-});
+    await until(() => held() === 0);
+    // A connection that is taken and never let in: the limit counts there too, and the pool
+    // gives the connection up at the end of its own wait.
+    const again = await reached(one, 200);
+    assert.equal(again.is, false);
+    assert.ok(again.took < 1000, `it took ${String(again.took)} ms`);
+    await until(() => held() === 0);
 
-test('reachable: a connection that does not answer in time, or is lost, serves nobody after it [NFR-AVL]', async (t) => {
-  const { to, does, held } = await relay(t);
-  const one = openDatabase({ connectionString: to, tables: declared, connections: 1 });
-  opened.push(one);
-  assert.equal(await one.reachable(1000), true);
-  assert.equal(held(), 1);
-
-  does('mute');
-  const { is, took } = await reached(one, 200);
-  assert.equal(is, false);
-  assert.ok(took >= 190 && took < 1000, `it took ${String(took)} ms`);
-  await until(() => held() === 0);
-  // A connection that is taken and never let in: the limit counts there too, and the pool
-  // gives the connection up at the end of its own wait.
-  const again = await reached(one, 200);
-  assert.equal(again.is, false);
-  assert.ok(again.took < 1000, `it took ${String(again.took)} ms`);
-  await until(() => held() === 0);
-
-  does('pass');
-  assert.equal(await one.reachable(1000), true);
-  // Ended while the question is on the way: no error of it reaches the process.
-  does('cut');
-  const cut = await reached(one, 5000);
-  assert.equal(cut.is, false);
-  assert.ok(cut.took < 1000, `it took ${String(cut.took)} ms`);
-  does('pass');
-  assert.equal(await inside('adminA', firmOf, one), firmA);
-  await one.end();
-  assert.deepEqual([await warned(), untaken], [[], []]);
-});
+    does('pass');
+    assert.equal(await one.reachable(1000), true);
+    // Ended while the question is on the way: no error of it reaches the process.
+    does('cut');
+    const cut = await reached(one, 5000);
+    assert.equal(cut.is, false);
+    assert.ok(cut.took < 1000, `it took ${String(cut.took)} ms`);
+    does('pass');
+    assert.equal(await inside('adminA', firmOf, one), firmA);
+    await one.end();
+    assert.deepEqual([await warned(), untaken], [[], []]);
+  },
+);
 
 test('inScope: every statement goes by the extended protocol, unnamed [ADR-031]', () => {
   // The pooler of this file refuses the simple protocol and keeps no named statement, and

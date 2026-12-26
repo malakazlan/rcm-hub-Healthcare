@@ -92,7 +92,8 @@ test('settings: each that is wrong is refused by its code and its name, never it
       assert.equal(error.cause, undefined);
       assert.deepEqual(Object.keys(error), ['code']);
       assert.equal(all.includes(password), false, name);
-      if (value.length > 9) assert.equal(all.includes(value), false, name);
+      // The same sentence whatever the value: it can hold none of it.
+      assert.equal(error.message, refusedWith({ [name]: '' }).message);
     }
   }
 });

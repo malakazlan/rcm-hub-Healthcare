@@ -17,6 +17,8 @@ import {
   type RunningServer,
 } from './test-support/run-server.ts';
 
+/** A server that does not stop fails its test, which then ends it. */
+const patience = { timeout: 60_000 };
 const main = join(import.meta.dirname, 'main.ts');
 const server = startServer();
 let name: string;
@@ -135,45 +137,49 @@ test('server: without a database it is up and not ready [NFR-AVL]', async (t) =>
   assert.equal(status, 0, output);
 });
 
-test('server: it is ready when the database answers, and says so within a second [NFR-AVL]', async (t) => {
-  const relay = await relayTo(t, withPassword());
-  await relay.goAway();
-  // The database is away at the start, and that does not stop the start.
-  const one = await running(t, { RCM_DATABASE_URL: relay.url, RCM_DATABASE_CONNECTIONS: '2' });
-  const isReady = async (): Promise<boolean> => {
-    const { status, said, headers } = await ask(`${one.address}/readyz`);
-    assert.equal(headers.get('cache-control'), 'no-store');
-    assert.equal(said, JSON.stringify({ status: status === 200 ? 'ready' : 'unavailable' }));
-    assert.ok(status === 200 || status === 503);
-    return status === 200;
-  };
-  assert.equal(await isReady(), false);
-  assert.equal((await ask(`${one.address}/healthz`)).status, 200);
+test(
+  'server: it is ready when the database answers, and says so within a second [NFR-AVL]',
+  patience,
+  async (t) => {
+    const relay = await relayTo(t, withPassword());
+    await relay.goAway();
+    // The database is away at the start, and that does not stop the start.
+    const one = await running(t, { RCM_DATABASE_URL: relay.url, RCM_DATABASE_CONNECTIONS: '2' });
+    const isReady = async (): Promise<boolean> => {
+      const { status, said, headers } = await ask(`${one.address}/readyz`);
+      assert.equal(headers.get('cache-control'), 'no-store');
+      assert.equal(said, JSON.stringify({ status: status === 200 ? 'ready' : 'unavailable' }));
+      assert.ok(status === 200 || status === 503);
+      return status === 200;
+    };
+    assert.equal(await isReady(), false);
+    assert.equal((await ask(`${one.address}/healthz`)).status, 200);
 
-  // There, away, and back, without a restart.
-  await relay.comeBack();
-  assert.equal(await isReady(), true);
-  await relay.goAway();
-  assert.equal(await isReady(), false);
-  await relay.comeBack();
-  assert.equal(await isReady(), true);
+    // There, away, and back, without a restart.
+    await relay.comeBack();
+    assert.equal(await isReady(), true);
+    await relay.goAway();
+    assert.equal(await isReady(), false);
+    await relay.comeBack();
+    assert.equal(await isReady(), true);
 
-  // There and silent: on the connection it has, then on new ones it never lets in.
-  relay.hush();
-  for (let turn = 0; turn < 5; turn += 1) assert.equal(await isReady(), false);
-  relay.speak();
-  await until(isReady);
+    // There and silent: on the connection it has, then on new ones it never lets in.
+    relay.hush();
+    for (let turn = 0; turn < 5; turn += 1) assert.equal(await isReady(), false);
+    relay.speak();
+    await until(isReady);
 
-  const { status, output } = await one.stop();
-  assert.equal(status, 0, output);
-  const probes = linesOf(output).filter((line) => line.op === 'readiness.read');
-  assert.ok(probes.length >= 10);
-  for (const { level, ms } of probes) {
-    assert.equal(level, 'info');
-    assert.ok(Number(ms) < 1200, `it took ${String(ms)} ms`);
-  }
-  assert.equal(codesOf(output).includes('error.unhandled'), false);
-});
+    const { status, output } = await one.stop();
+    assert.equal(status, 0, output);
+    const probes = linesOf(output).filter((line) => line.op === 'readiness.read');
+    assert.ok(probes.length >= 10);
+    for (const { level, ms } of probes) {
+      assert.equal(level, 'info');
+      assert.ok(Number(ms) < 1200, `it took ${String(ms)} ms`);
+    }
+    assert.equal(codesOf(output).includes('error.unhandled'), false);
+  },
+);
 
 test('server: an address with no database behind it is not ready, and nothing more [NFR-AVL]', async (t) => {
   // It lets in nobody of this name: another failure than one of the network.
@@ -183,54 +189,62 @@ test('server: an address with no database behind it is not ready, and nothing mo
   assert.equal((await one.stop()).status, 0);
 });
 
-test('server: a stop lets what runs end, then gives its connections back [NFR-AVL]', async (t) => {
-  const one = await running(t, { RCM_DATABASE_URL: withPassword() });
-  assert.equal((await ask(`${one.address}/readyz`)).status, 200);
-  const closings = (): number => (pooler.log().match(/client close request/g) ?? []).length;
-  const closed = closings();
-  // A connection that asks for nothing, as a browser opens ahead of time.
-  const quiet = connect(Number(new URL(one.address).port), '127.0.0.1');
-  t.after(() => quiet.destroy());
-  await once(quiet, 'connect');
-  const work = ask(`${one.address}/work`);
-  await begun(one.address);
-  const started = performance.now();
-  // Three signals at once, and a fourth from the work: one stop.
-  const stopping = one.stop();
-  const answer = await work;
-  assert.deepEqual([answer.status, answer.said], [200, '{"reached":true}']);
-  await assert.rejects(fetch(`${one.address}/healthz`), 'it still takes new requests');
+test(
+  'server: a stop lets what runs end, then gives its connections back [NFR-AVL]',
+  patience,
+  async (t) => {
+    const one = await running(t, { RCM_DATABASE_URL: withPassword() });
+    assert.equal((await ask(`${one.address}/readyz`)).status, 200);
+    const closings = (): number => (pooler.log().match(/client close request/g) ?? []).length;
+    const closed = closings();
+    // A connection that asks for nothing, as a browser opens ahead of time.
+    const quiet = connect(Number(new URL(one.address).port), '127.0.0.1');
+    t.after(() => quiet.destroy());
+    await once(quiet, 'connect');
+    const work = ask(`${one.address}/work`);
+    await begun(one.address);
+    const started = performance.now();
+    // Three signals at once, and a fourth from the work: one stop.
+    const stopping = one.stop();
+    const answer = await work;
+    assert.deepEqual([answer.status, answer.said], [200, '{"reached":true}']);
+    await assert.rejects(fetch(`${one.address}/healthz`), 'it still takes new requests');
 
-  const { status, output } = await stopping;
-  assert.equal(status, 0, output);
-  assert.ok(performance.now() - started < 5000, 'it waited for what had ended');
-  const codes = codesOf(output);
-  assert.equal(codes.filter((code) => code === 'service.stop').length, 1);
-  assert.equal(codes.at(-1), 'service.stop');
-  const last = linesOf(output).at(-2);
-  assert.deepEqual([last?.op, last?.status], ['sample.work', 200]);
-  assert.equal(codes.includes('error.unhandled'), false);
-  // Said goodbye, not cut off by the end of the process.
-  await until(() => Promise.resolve(closings() > closed));
-});
+    const { status, output } = await stopping;
+    assert.equal(status, 0, output);
+    assert.ok(performance.now() - started < 5000, 'it waited for what had ended');
+    const codes = codesOf(output);
+    assert.equal(codes.filter((code) => code === 'service.stop').length, 1);
+    assert.equal(codes.at(-1), 'service.stop');
+    const last = linesOf(output).at(-2);
+    assert.deepEqual([last?.op, last?.status], ['sample.work', 200]);
+    assert.equal(codes.includes('error.unhandled'), false);
+    // Said goodbye, not cut off by the end of the process.
+    await until(() => Promise.resolve(closings() > closed));
+  },
+);
 
-test('server: a request that never ends is closed at the limit of a stop [NFR-AVL]', async (t) => {
-  assert.equal(defaultStopLimit, 20_000);
-  const one = await running(t, { RCM_DATABASE_URL: withPassword(), TEST_STOP_LIMIT: '500' });
-  const cut = assert.rejects(fetch(`${one.address}/endless`));
-  await begun(one.address);
-  const started = performance.now();
-  const { status, output } = await one.stop();
-  const took = performance.now() - started;
-  await cut;
-  assert.equal(status, 0, output);
-  assert.ok(took >= 490 && took < 5000, `it took ${String(took)} ms`);
-  const codes = codesOf(output);
-  assert.equal(codes.filter((code) => code === 'service.stop').length, 1);
-  assert.equal(codes.includes('error.unhandled'), false);
-});
+test(
+  'server: a request that never ends is closed at the limit of a stop [NFR-AVL]',
+  patience,
+  async (t) => {
+    assert.equal(defaultStopLimit, 20_000);
+    const one = await running(t, { RCM_DATABASE_URL: withPassword(), TEST_STOP_LIMIT: '500' });
+    const cut = assert.rejects(fetch(`${one.address}/endless`));
+    await begun(one.address);
+    const started = performance.now();
+    const { status, output } = await one.stop();
+    const took = performance.now() - started;
+    await cut;
+    assert.equal(status, 0, output);
+    assert.ok(took >= 490 && took < 5000, `it took ${String(took)} ms`);
+    const codes = codesOf(output);
+    assert.equal(codes.filter((code) => code === 'service.stop').length, 1);
+    assert.equal(codes.includes('error.unhandled'), false);
+  },
+);
 
-test('server: a database that fell silent does not hold a stop [NFR-AVL]', async (t) => {
+test('server: a database that fell silent does not hold a stop [NFR-AVL]', patience, async (t) => {
   const relay = await relayTo(t, withPassword());
   const one = await running(t, { RCM_DATABASE_URL: relay.url, TEST_STOP_LIMIT: '500' });
   assert.equal((await ask(`${one.address}/readyz`)).status, 200);
@@ -245,7 +259,7 @@ test('server: a database that fell silent does not hold a stop [NFR-AVL]', async
   assert.equal(codesOf(output).filter((code) => code === 'service.stop').length, 1);
 });
 
-test('server: a stop signal during the start is a stop [NFR-AVL]', async (t) => {
+test('server: a stop signal during the start is a stop [NFR-AVL]', patience, async (t) => {
   for (const at of ['routes', 'ready', 'listen']) {
     const one = await launched(t, { RCM_DATABASE_URL: withPassword(), TEST_SIGNAL_AT: at });
     const status = await one.ended;
