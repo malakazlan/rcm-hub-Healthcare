@@ -87,22 +87,40 @@ export async function claim(tx: Transaction, asked: Asked): Promise<Claimed> {
   return { is: 'done', outcome: row.outcome, made: row.made };
 }
 
-/** The text of what a change made: a flat object, checked before anything is sent. */
-function madeText(made: unknown): string {
+/** The most bytes of what a change made, as the table writes them. */
+const mostBytes = 4096;
+
+/** The fields of what a change made: texts and numbers, each read once and nothing run. */
+function madeFields(made: unknown): [string, string | number][] {
   if (typeof made !== 'object' || made === null || Array.isArray(made)) {
     return refuse('made', 'not an object');
   }
-  for (const [name, value] of fieldsOf(made, 'made')) {
-    if (typeof value !== 'string' && typeof value !== 'number') {
-      refuse(`made.${name}`, 'not a text or a number');
-    }
+  return fieldsOf(made, 'made').map(([name, value]) =>
+    typeof value === 'string' || typeof value === 'number'
+      ? [name, value]
+      : refuse(`made.${name}`, 'not a text or a number'),
+  );
+}
+
+/**
+ * What a change made, as it is at this moment: a frozen copy, which no later change of the
+ * object reaches. It throws for what `settle` would not keep.
+ */
+export function madeOf(values: unknown): Made {
+  const fields = madeFields(values);
+  const made = Object.freeze(Object.fromEntries(fields));
+  // The table writes a space after each colon and each comma.
+  const spaces = Math.max(0, 2 * fields.length - 1);
+  if (Buffer.byteLength(canonicalJson(made, 'made')) + spaces > mostBytes) {
+    refuse('made', `longer than ${String(mostBytes)} bytes`);
   }
-  return canonicalJson(made, 'made');
+  return made;
 }
 
 /**
  * Keeps what a claimed change answered, once. Without a claim before it, or a second time,
- * it is a `defect`, undone alone as in `claim`: the caller decides about its transaction.
+ * or with a row that the table refuses, it is a `defect`, undone alone as in `claim`: the
+ * caller decides about its transaction.
  */
 export async function settle(
   tx: Transaction,
@@ -110,7 +128,7 @@ export async function settle(
   { outcome, made }: { outcome: string; made: Made },
 ): Promise<void> {
   const hash = keyHash(key);
-  const text = madeText(made);
+  const text = canonicalJson(Object.fromEntries(madeFields(made)), 'made');
   try {
     await tx.attempt((inner) =>
       inner.query(
@@ -120,18 +138,22 @@ export async function settle(
       ),
     );
   } catch (error) {
-    // The outcome is there already, or its key is not.
-    const isMisplaced =
-      error instanceof DatabaseError && (error.kind === 'unique' || error.kind === 'reference');
-    throw isMisplaced ? new DatabaseError('defect') : error;
+    // The outcome is there already, its key is not, or the table takes no such row.
+    const isOurs =
+      error instanceof DatabaseError && ['unique', 'reference', 'check'].includes(error.kind);
+    throw isOurs ? new DatabaseError('defect') : error;
   }
 }
 
-/** How many keys of the scope have no outcome: none, when a transaction may commit. */
+/**
+ * How many keys that this transaction claimed have no outcome: none, when it may commit. A
+ * key has the time of its row, which is never before the start of its transaction.
+ */
 export async function unsettled(tx: Transaction): Promise<number> {
   const rows = await tx.query(
     `SELECT 1 FROM platform.request_key k
-      WHERE NOT EXISTS (SELECT FROM platform.request_key_outcome o
+      WHERE k.created_at >= pg_catalog.transaction_timestamp()
+        AND NOT EXISTS (SELECT FROM platform.request_key_outcome o
                          WHERE o.firm_id = k.firm_id AND o.account_id = k.account_id
                            AND o.key_hash = k.key_hash)`,
   );

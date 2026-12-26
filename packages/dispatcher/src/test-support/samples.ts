@@ -108,6 +108,7 @@ export const noteAdd = defineOperation({
   handler: async (input, context: HandlerContext) => {
     const row = await addNote(input, context);
     await context.audit({ practice: input.practice_id });
+    context.made({ note: row.id, version: 1 });
     return row;
   },
 });
