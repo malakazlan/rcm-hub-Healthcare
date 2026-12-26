@@ -262,7 +262,9 @@ export function seedRows(
       if (inherited !== undefined) return inherited;
       const sample = samples[table.name]?.[column.name];
       if (sample !== undefined) return sample(n);
-      if (column.nullable) return null;
+      // A column of a unique index holds a value: an empty one meets no other row's.
+      const isCompared = table.uniques.some((columns) => columns.includes(column.name));
+      if (column.nullable && !isCompared) return null;
       return lists[column.name]?.[0] ?? ofType(column);
     };
     return Object.fromEntries(

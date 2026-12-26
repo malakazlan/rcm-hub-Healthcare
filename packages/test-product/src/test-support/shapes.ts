@@ -26,7 +26,7 @@ export const shapeTables: Table[] = [
     shape: { by: 'firm', permission: 'sample.folder.manage' },
     rights: { rcm_application: every },
     writableColumns: 'all',
-    text: { label: 'firm' },
+    text: { label: 'firm', note: 'firm' },
   },
   {
     ...base,
@@ -35,7 +35,27 @@ export const shapeTables: Table[] = [
     shape: { by: 'practice' },
     rights: { rcm_application: every, rcm_emergency: ['SELECT'] },
     writableColumns: 'all',
-    text: { label: 'firm', about: 'person' },
+    text: { label: 'firm', about: 'person', ref: 'firm' },
+  },
+  {
+    ...base,
+    // Its key is its practice, as the key of a practice itself is.
+    name: 'sample.desk',
+    kind: 'editable',
+    shape: { by: 'practice', column: 'id' },
+    rights: { rcm_application: every },
+    writableColumns: 'all',
+    text: { label: 'firm' },
+  },
+  {
+    ...base,
+    // The login writes one column of it, and not where a row stands.
+    name: 'sample.stamp',
+    kind: 'editable',
+    shape: { by: 'practice' },
+    rights: { rcm_application: ['SELECT', 'UPDATE', 'DELETE'] },
+    writableColumns: ['label'],
+    text: { label: 'firm' },
   },
   {
     ...base,
@@ -81,6 +101,7 @@ CREATE TABLE sample.folder (
   id uuid PRIMARY KEY DEFAULT uuidv7(),
   firm_id uuid NOT NULL REFERENCES identity.firm (id),
   label text NOT NULL,
+  note text NOT NULL,
   UNIQUE (firm_id, id),
   CONSTRAINT folder_label UNIQUE (firm_id, label)
 );
@@ -91,9 +112,24 @@ CREATE TABLE sample.paper (
   folder_id uuid NOT NULL,
   label text NOT NULL,
   about text NOT NULL,
-  FOREIGN KEY (firm_id, practice_id) REFERENCES identity.practice (firm_id, id),
+  ref text,
+  CONSTRAINT paper_practice
+    FOREIGN KEY (firm_id, practice_id) REFERENCES identity.practice (firm_id, id),
   CONSTRAINT paper_folder FOREIGN KEY (firm_id, folder_id) REFERENCES sample.folder (firm_id, id),
-  CONSTRAINT paper_label UNIQUE (firm_id, label)
+  CONSTRAINT paper_label UNIQUE (firm_id, label),
+  CONSTRAINT paper_ref UNIQUE (firm_id, ref)
+);
+CREATE TABLE sample.desk (
+  id uuid PRIMARY KEY,
+  firm_id uuid NOT NULL REFERENCES identity.firm (id),
+  label text NOT NULL
+);
+CREATE TABLE sample.stamp (
+  id uuid PRIMARY KEY DEFAULT uuidv7(),
+  firm_id uuid NOT NULL REFERENCES identity.firm (id),
+  practice_id uuid NOT NULL,
+  label text NOT NULL,
+  FOREIGN KEY (firm_id, practice_id) REFERENCES identity.practice (firm_id, id)
 );
 CREATE TABLE sample.preference (
   id uuid PRIMARY KEY DEFAULT uuidv7(),

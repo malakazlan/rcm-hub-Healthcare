@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
+import { openDatabase, type Principal } from '@rcm/data';
 import { logins, render, tables, type Table } from '@rcm/schema';
 import { startServer, type Pooler } from '@rcm/test-db';
 import { cast, type Caller } from './cast.ts';
@@ -73,8 +74,26 @@ test('isolation: every declared table, as every caller [SR-P2-025]', async (t) =
 
 test('isolation: without a scope every login reads nothing and writes nothing [SR-P2-007]', async () => {
   // The first test ran the probe; here it is counted, and shown from its other side.
-  const without = lines.reduce((sum, line) => sum + line.probes.P9.ran, 0);
-  assert.ok(without >= all.length * 2, `only ${String(without)} probes ran with no scope`);
+  // Five tries for each table and login, each one run or counted as one that cannot be.
+  const count = (which: 'ran' | 'notApplicable'): number =>
+    lines.reduce((sum, line) => sum + line.probes.P9[which], 0);
+  assert.equal(count('ran') + count('notApplicable'), all.length * logins.length * 5);
+  // Not run: the read of a list every login may read, and the insert of the migration
+  // login into its own record.
+  assert.equal(count('notApplicable'), 9);
+  // The two logins of the pooler went through it: the emergency login does nothing else here.
+  for (const login of logins.filter(({ pool }) => pool !== null)) {
+    assert.match(pooler.log(), new RegExp(`user=${login.name}\\b`), login.name);
+  }
+  // And so does every caller: with no pooler to reach, nothing is probed.
+  await assert.rejects(
+    isolation(
+      setting({
+        pooler: { ...pooler, url: () => 'postgres://rcm_application@127.0.0.1:1/nothing' },
+        only: ['sample.letterhead'],
+      }),
+    ),
+  );
   for (const login of logins) {
     assert.match(
       server.script(
@@ -221,15 +240,85 @@ const weaknesses: {
              USING ((select platform.scope_firm()) IS NULL OR ${firmOnly});`,
     by: ['P1', 'P8', 'P9'],
   },
+  // From here on the read policy stands: only a write that reads no column feels these.
+  {
+    name: 'W12 the update policy reaching every row, its check kept',
+    table: 'sample.paper',
+    done: `ALTER POLICY ${policy('update')} ON sample.paper USING (true);`,
+    by: ['P2', 'P9'],
+  },
+  {
+    name: 'W13 the update policy open on a table with a list of columns',
+    table: 'sample.stamp',
+    done: `ALTER POLICY ${policy('update')} ON sample.stamp USING (true) WITH CHECK (true);`,
+    by: ['P2', 'P9'],
+  },
+  {
+    name: 'W14 the update policy comparing the firm only',
+    table: 'sample.stamp',
+    done: `ALTER POLICY ${policy('update')} ON sample.stamp USING (${firmOnly}) WITH CHECK (${firmOnly});`,
+    by: ['P2'],
+  },
+  {
+    name: 'W15 the removal policy comparing the firm only',
+    table: 'sample.paper',
+    done: `ALTER POLICY ${policy('delete')} ON sample.paper USING (${firmOnly});`,
+    by: ['P3'],
+  },
+  {
+    name: 'W16 the removal policy open on a table that others refer to',
+    table: 'sample.folder',
+    done: `ALTER POLICY ${policy('delete')} ON sample.folder USING (true);`,
+    by: ['P3', 'P9'],
+  },
+  {
+    name: 'W17 the check of new rows made true on a table keyed by its practice',
+    table: 'sample.desk',
+    done: `ALTER POLICY ${policy('insert')} ON sample.desk WITH CHECK (true);`,
+    by: ['P4', 'P9'],
+  },
+  {
+    name: 'W18 a unique index without the firm on a column that may be empty',
+    table: 'sample.paper',
+    done: `ALTER TABLE sample.paper DROP CONSTRAINT paper_ref;
+           ALTER TABLE sample.paper ADD CONSTRAINT paper_ref UNIQUE (ref);`,
+    undone: `ALTER TABLE sample.paper DROP CONSTRAINT paper_ref;
+             ALTER TABLE sample.paper ADD CONSTRAINT paper_ref UNIQUE (firm_id, ref);`,
+    by: ['P7'],
+  },
+  {
+    name: 'W19 the foreign key to the practice without the firm',
+    table: 'sample.paper',
+    done: `ALTER TABLE sample.paper DROP CONSTRAINT paper_practice;
+           ALTER TABLE sample.paper ADD CONSTRAINT paper_practice
+             FOREIGN KEY (practice_id) REFERENCES identity.practice (id);`,
+    undone: `ALTER TABLE sample.paper DROP CONSTRAINT paper_practice;
+             ALTER TABLE sample.paper ADD CONSTRAINT paper_practice
+               FOREIGN KEY (firm_id, practice_id) REFERENCES identity.practice (firm_id, id);`,
+    by: ['P6'],
+  },
+  {
+    name: 'W20 writes granted on a table of no login',
+    table: 'sample.server_key',
+    done: 'GRANT INSERT, UPDATE, DELETE ON sample.server_key TO rcm_application;',
+    by: ['P9'],
+  },
+  {
+    name: 'W21 the right to empty a table',
+    table: 'sample.paper',
+    done: 'GRANT TRUNCATE ON sample.paper TO rcm_emergency;',
+    by: ['P9'],
+  },
 ];
 
 /** What a finding may hold: names, counts and codes. */
 const plain = /^[a-z_.]+: (?:\w+: P[1-9]: [\w ,.':;]+|[\w ]+)$/;
 
 test('isolation: each seeded weakness of each shape is found [ADR-002]', async (t) => {
+  assert.equal(weaknesses.length, 21);
   assert.deepEqual(
     weaknesses.map(({ name }) => name.split(' ')[0]),
-    Array.from({ length: 11 }, (_, index) => `W${String(index + 1)}`),
+    Array.from({ length: weaknesses.length }, (_, index) => `W${String(index + 1)}`),
   );
   const texts = seeded.rows.flatMap(({ values }) =>
     Object.values(values).filter((value) => value !== null && /[a-z]_[a-z]|ZZSYN/.test(value)),
@@ -286,6 +375,41 @@ test('isolation: a wall that keeps a caller from its own rows is found too', asy
   ]) {
     assert.ok(findings.includes(expected), `${expected}; found: ${findings.join(' | ')}`);
   }
+
+  // Kept out for another reason than the policy is not kept out by the wall.
+  server.sql(
+    database,
+    `ALTER POLICY ${policy('insert')} ON sample.preference
+       WITH CHECK (1 / (length(note) - length(note)) = 1);`,
+  );
+  try {
+    findings = await isolation(setting({ only: ['sample.preference'] }));
+  } finally {
+    server.sql(database, remade('sample.preference'));
+  }
+  for (const expected of [
+    'sample.preference: a: P4: a row in a place of others: refused 22012',
+    'sample.preference: rcm_application: P9: an insert with no scope: 22012',
+  ]) {
+    assert.ok(findings.includes(expected), `${expected}; found: ${findings.join(' | ')}`);
+  }
+
+  // A right the application holds and no probe tried is a finding, unless written down.
+  const declared = all.map((table) =>
+    table.name === 'sample.stamp'
+      ? { ...table, rights: { rcm_application: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'] } }
+      : table,
+  ) satisfies Table[];
+  const untried = 'sample.stamp: the right INSERT is held and P4 never ran';
+  assert.deepEqual(await isolation(setting({ tables: declared, only: ['sample.stamp'] })), [
+    untried,
+  ]);
+  assert.deepEqual(
+    await isolation(
+      setting({ tables: declared, only: ['sample.stamp'], unprobed: { 'sample.stamp': ['P4'] } }),
+    ),
+    [],
+  );
 });
 
 test('isolation: a read that is refused, and a reference looked at only at the end, are findings', async () => {
@@ -367,6 +491,37 @@ test('isolation: every boundary of every table has a caller on each side [X8]', 
       'sample.folder: no caller shows the boundary without the permission',
     ],
   );
+  // Each of the cast is who the cast says: the firm, the practices and the permissions.
+  const db = openDatabase({
+    connectionString: pooler.url(database, 'rcm_application'),
+    tables: all,
+    connections: 1,
+  });
+  try {
+    const who = new Map<string, Principal>();
+    for (const { name, token } of callers) {
+      const answer = await db.inScope(token, (tx) => Promise.resolve(tx.principal));
+      assert.ok(answer.opened, name);
+      who.set(name, answer.value);
+    }
+    const [A, B] = [seeded.firm('A'), seeded.firm('B')];
+    const stands = (name: string): [string, boolean, string[], boolean] => {
+      const one = who.get(name);
+      assert.ok(one, name);
+      return [one.firmId, one.everyPractice, one.practices, one.permissions.length > 0];
+    };
+    assert.deepEqual(stands('adminA'), [A, true, [], true]);
+    assert.deepEqual(stands('adminB'), [B, true, [], true]);
+    assert.deepEqual(stands('staffA1'), [A, false, [seeded.practice('A1')], false]);
+    // A bystander is of its place; what the generated rows grant it is not said here.
+    assert.deepEqual(
+      ['a', 'b', 'c'].map((name) => who.get(name)?.firmId),
+      [A, A, B],
+    );
+  } finally {
+    await db.end();
+  }
+
   // A caller whose token opens nothing is a finding, not a silence.
   const stranger = { name: 'stranger', token: 'A'.repeat(43) };
   assert.ok(

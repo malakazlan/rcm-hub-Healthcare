@@ -80,13 +80,16 @@ test('rows: every table gets a row the database accepts, for every place [SR-P2-
   // A value from a list is the first of the list, and an empty column stays empty.
   assert.equal(server.sql(firstDatabase, 'SELECT DISTINCT state FROM identity.practice'), 'setup');
   assert.equal(count(firstDatabase, 'identity.role_grant WHERE ended_at IS NULL'), 3);
+  // But not a column of a unique index: an empty value there would meet no other row's.
+  assert.equal(count(firstDatabase, 'sample.paper WHERE ref IS NOT NULL'), 3);
   // One more row is valid and is not in the database.
   const more = first.rowFor('sample.folder', places[2] ?? assert.fail());
   assert.equal(more.firm_id, first.firm('B'));
   assert.equal(count(firstDatabase, `sample.folder WHERE id = '${more.id ?? ''}'`), 0);
   server.sql(
     firstDatabase,
-    `INSERT INTO sample.folder (id, firm_id, label) VALUES ('${more.id ?? ''}', '${first.firm('B')}', '${more.label ?? ''}')`,
+    `INSERT INTO sample.folder (id, firm_id, label, note)
+     VALUES ('${more.id ?? ''}', '${first.firm('B')}', '${more.label ?? ''}', '${more.note ?? ''}')`,
   );
 });
 

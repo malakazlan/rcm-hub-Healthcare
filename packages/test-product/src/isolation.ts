@@ -30,6 +30,11 @@ export interface Setting {
   seeded: Seeded;
   places: Place[];
   callers: Caller[];
+  /**
+   * The probes that cannot run for a table although the application holds the right
+   * they try, by table: a list written by hand. Any other one that never ran is a finding.
+   */
+  unprobed?: Record<string, Probe[]>;
   report?: (line: Line) => void;
 }
 
@@ -195,6 +200,33 @@ export async function isolation(setting: Setting): Promise<string[]> {
     described.key
       .map((column, index) => `${column} = $${String(first + index)}::${typeOf(described, column)}`)
       .join(' AND ');
+
+  /**
+   * A column a write can set to a constant, and the constant: a statement that reads no
+   * column is judged by the policy of the write alone, where one with a condition is
+   * also judged by the policy of the read. Not a column of the key, of a scope, of a
+   * unique index or of a foreign key: the same value in every row must be allowed.
+   */
+  const constantOf = (table: Table): { column: string; value: string } | undefined => {
+    const described = seeded.described(table.name);
+    const held = [
+      ...described.key,
+      ...scopeColumns(table.shape),
+      ...described.uniques.flat(),
+      ...described.references.flatMap(({ columns }) => columns),
+    ];
+    const values = seeded.rows.find((row) => row.table === table.name)?.values;
+    const column = described.columns.find(
+      ({ name, fixed }) =>
+        !fixed &&
+        !held.includes(name) &&
+        writable(table, name) &&
+        (values?.[name] ?? null) !== null,
+    );
+    return column === undefined
+      ? undefined
+      : { column: column.name, value: `${literal(values?.[column.name] ?? null)}::${column.type}` };
+  };
 
   // The rows as the superuser reads them: no policy and no right stands in the way.
   const live = new Map<string, Live[]>();
@@ -364,6 +396,25 @@ export async function isolation(setting: Setting): Promise<string[]> {
           }
         }
 
+        // P2 again, reading no column: the policy of the update alone says which rows change.
+        if (rights.includes('UPDATE')) {
+          const constant = constantOf(table);
+          if (constant === undefined) say('P2', 'no column to write without reading one');
+          else {
+            ran(table.name, 'P2');
+            const outcome = await tried(
+              tx,
+              `UPDATE ${table.name} SET ${constant.column} = ${constant.value} RETURNING 1`,
+            );
+            if (!('rows' in outcome) || outcome.rows !== own.length) {
+              say(
+                'P2',
+                `a write that reads no column: ${said(outcome)} where ${String(own.length)} are its own`,
+              );
+            }
+          }
+        }
+
         const stated = described.columns.filter(
           (column) => !column.fixed && writable(table, column.name),
         );
@@ -386,10 +437,25 @@ export async function isolation(setting: Setting): Promise<string[]> {
         });
 
         // P4: a new row is taken where the oracle says it is the caller's, and nowhere else.
-        if (!rights.includes('INSERT')) notApplicable(table.name, 'P4');
-        else {
+        // A row whose key is its practice or its account is new with a key nobody holds.
+        const [onlyKey] = described.key;
+        const isKeyedByScope =
+          described.key.length === 1 &&
+          onlyKey !== undefined &&
+          onlyKey !== firmColumn(shape) &&
+          scopeColumns(shape).includes(onlyKey) &&
+          typeOf(described, onlyKey) === 'uuid';
+        if (
+          !rights.includes('INSERT') ||
+          // Where the login may not write where a row stands, it cannot say where it puts one.
+          !scopeColumns(shape).every((column) => writable(table, column))
+        ) {
+          notApplicable(table.name, 'P4');
+        } else {
           for (const place of boundariesOf(shape).length === 0 ? places.slice(0, 1) : places) {
-            const values = seeded.rowFor(table.name, place);
+            const made = seeded.rowFor(table.name, place);
+            const values =
+              isThere(made) && isKeyedByScope ? { ...made, [onlyKey]: seeded.unused() } : made;
             if (isThere(values)) {
               notApplicable(table.name, 'P4');
               continue;
@@ -453,9 +519,9 @@ export async function isolation(setting: Setting): Promise<string[]> {
         // P6: a parent row of another firm is refused as a row that does not exist is.
         const parents = described.references.flatMap((reference) => {
           const parent = setting.tables.find(({ name }) => name === reference.parent);
+          // The practice and the account are parents too: only the firm itself is not tried.
           const index = reference.columns.findIndex(
-            (column) =>
-              !scopeColumns(shape).includes(column) && typeOf(described, column) === 'uuid',
+            (column) => column !== firmColumn(shape) && typeOf(described, column) === 'uuid',
           );
           const column = reference.columns[index];
           const parentColumn = reference.parentColumns[index];
@@ -465,14 +531,18 @@ export async function isolation(setting: Setting): Promise<string[]> {
               row.place !== null &&
               seeded.firm(row.place.firm) !== who.firmId,
           );
-          return parent === undefined ||
+          const theirs = ofOthers?.values[parentColumn ?? ''] ?? null;
+          if (
+            parent === undefined ||
             parent.shape.by === 'platform' ||
             column === undefined ||
-            parentColumn === undefined ||
-            ofOthers === undefined ||
+            theirs === null ||
             !writable(table, column)
-            ? []
-            : [{ column, theirs: ofOthers.values[parentColumn] ?? null }];
+          ) {
+            if (rights.includes('INSERT')) notApplicable(table.name, 'P6');
+            return [];
+          }
+          return [{ column, theirs }];
         });
         if (!rights.includes('INSERT') || home === undefined || parents.length === 0) {
           notApplicable(table.name, 'P6');
@@ -513,6 +583,11 @@ export async function isolation(setting: Setting): Promise<string[]> {
         } else {
           for (const columns of felt) {
             ran(table.name, 'P7');
+            // An empty value meets no other: the probe would pass whatever the index is.
+            if (columns.some((column) => (theirs.values[column] ?? null) === null)) {
+              say('P7', `nothing to compare in ${columns.join(', ')}`);
+              continue;
+            }
             const outcome = await insert({
               ...seeded.rowFor(table.name, home),
               ...Object.fromEntries(
@@ -567,6 +642,64 @@ export async function isolation(setting: Setting): Promise<string[]> {
           );
         }
       });
+
+      // P3 again, reading no column: the policy of the removal alone says which rows go.
+      // As the role of the application under the superuser, with the triggers of foreign
+      // keys asleep: a row that others refer to is counted like any other.
+      const removed = tables.filter((table) => rightsOf(table, application).includes('DELETE'));
+      const removals =
+        removed.length === 0
+          ? ''
+          : server.sql(
+              database,
+              [
+                '\\set ON_ERROR_STOP 0',
+                'BEGIN;',
+                'SET LOCAL session_replication_role = replica;',
+                `SET LOCAL ROLE ${application};`,
+                `SELECT count(*) FROM platform.scope_begin(${literal(token)});`,
+                ...removed.flatMap((table, index) => [
+                  'SAVEPOINT removal;',
+                  `DELETE FROM ${table.name};`,
+                  `\\echo #${String(index)} :SQLSTATE :ROW_COUNT`,
+                  'ROLLBACK TO SAVEPOINT removal;',
+                ]),
+                'ROLLBACK;',
+              ].join('\n'),
+            );
+      removed.forEach((table, index) => {
+        ran(table.name, 'P3');
+        const answer = new RegExp(`^#${String(index)} (\\w+) (\\d+)$`, 'm').exec(removals);
+        const mine = rowsOf(table.name).filter((row) => isOwn(table.shape, row, who)).length;
+        if (answer?.[1] !== '00000' || Number(answer[2]) !== mine) {
+          found(
+            table.name,
+            caller,
+            'P3',
+            `a removal that reads no column: ${
+              answer?.[1] === '00000' ? `${answer[2] ?? ''} rows` : (answer?.[1] ?? 'no answer')
+            } where ${String(mine)} are its own`,
+          );
+        }
+      });
+    }
+
+    // A probe that never ran for a right the application holds proved nothing of that right.
+    for (const table of tables) {
+      for (const [right, probe] of [
+        ['SELECT', 'P1'],
+        ['UPDATE', 'P2'],
+        ['DELETE', 'P3'],
+        ['INSERT', 'P4'],
+      ] as const) {
+        if (
+          rightsOf(table, application).includes(right) &&
+          lineOf(table.name).probes[probe].ran === 0 &&
+          !(setting.unprobed?.[table.name] ?? []).includes(probe)
+        ) {
+          findings.push(`${table.name}: the right ${right} is held and ${probe} never ran`);
+        }
+      }
     }
 
     // A write that is held must be shown from both sides, or the probe proved nothing.
@@ -587,8 +720,8 @@ export async function isolation(setting: Setting): Promise<string[]> {
     await db.end();
   }
 
-  // P9: without a scope a login reads no row and writes none; a table it holds no right
-  // on refuses it.
+  // P9: without a scope a login reads no row and writes none, and what it holds no right
+  // to do is refused. Five tries for each table and login: read, update, remove, insert, empty.
   for (const login of logins) {
     const isPooled = login.pool !== null;
     const end = isPooled ? ' \\bind \\g' : ';';
@@ -605,7 +738,9 @@ export async function isolation(setting: Setting): Promise<string[]> {
       passes: (code: string, count: number) => boolean,
     ): void => {
       script.push(
-        `BEGIN${end}`,
+        // A login that only reads by default is tried as one that asked to write: the
+        // right is the wall, not the default.
+        `BEGIN READ WRITE${end}`,
         `${statement}${end}`,
         `\\echo #${String(steps.length)} :SQLSTATE :ROW_COUNT`,
         `ROLLBACK${end}`,
@@ -616,27 +751,49 @@ export async function isolation(setting: Setting): Promise<string[]> {
       const rights = rightsOf(table, login.name);
       const described = seeded.described(table.name);
       const isOpen = table.shape.by === 'platform';
-      const none = (code: string, count: number): boolean => code !== '00000' || count === 0;
+      // Nothing but a clean answer with no row: a refusal for another reason reached rows.
+      const none = (code: string, count: number): boolean => code === '00000' && count === 0;
+      const refused = (code: string): boolean => code === '42501';
+      const [first] = described.columns;
+      const constant = constantOf(table);
+
       if (!rights.includes('SELECT')) {
-        step(
-          table,
-          'a read without the right',
-          `SELECT 1 FROM ${table.name} LIMIT 1`,
-          (code) => code === '42501',
-        );
+        step(table, 'a read without the right', `SELECT 1 FROM ${table.name} LIMIT 1`, refused);
       } else if (isOpen) notApplicable(table.name, 'P9');
       else step(table, 'a read', `SELECT 1 FROM ${table.name}`, none);
-      if (isOpen) continue;
-      const still = described.columns.find(
-        (column) =>
-          !column.fixed && !described.key.includes(column.name) && writable(table, column.name),
-      );
-      if (rights.includes('UPDATE') && still !== undefined) {
-        step(table, 'an update', `UPDATE ${table.name} SET ${still.name} = ${still.name}`, none);
+
+      if (!rights.includes('UPDATE')) {
+        step(
+          table,
+          'an update without the right',
+          `UPDATE ${table.name} SET ${first?.name ?? 'id'} = DEFAULT`,
+          refused,
+        );
+      } else if (isOpen || constant === undefined) notApplicable(table.name, 'P9');
+      else {
+        step(
+          table,
+          'an update',
+          `UPDATE ${table.name} SET ${constant.column} = ${constant.value}`,
+          none,
+        );
       }
-      if (rights.includes('DELETE')) step(table, 'a removal', `DELETE FROM ${table.name}`, none);
+
+      if (!rights.includes('DELETE')) {
+        step(table, 'a removal without the right', `DELETE FROM ${table.name}`, refused);
+      } else if (isOpen) notApplicable(table.name, 'P9');
+      else step(table, 'a removal', `DELETE FROM ${table.name}`, none);
+
       const [place] = places;
-      if (rights.includes('INSERT') && place !== undefined) {
+      if (!rights.includes('INSERT')) {
+        step(
+          table,
+          'an insert without the right',
+          `INSERT INTO ${table.name} DEFAULT VALUES`,
+          refused,
+        );
+      } else if (isOpen || place === undefined) notApplicable(table.name, 'P9');
+      else {
         const values = seeded.rowFor(table.name, place);
         const stated = described.columns.filter(
           (column) => !column.fixed && writable(table, column.name),
@@ -644,14 +801,15 @@ export async function isolation(setting: Setting): Promise<string[]> {
         step(
           table,
           'an insert',
-          `INSERT INTO ${table.name} (${stated.map((column) => column.name).join(', ')})
-           VALUES (${stated.map((column) => `${literal(values[column.name] ?? null)}::${column.type}`).join(', ')})`.replaceAll(
-            /\s*\n\s*/g,
-            ' ',
-          ),
-          (code) => code !== '00000',
+          `INSERT INTO ${table.name} (${stated.map((column) => column.name).join(', ')}) VALUES (${stated
+            .map((column) => `${literal(values[column.name] ?? null)}::${column.type}`)
+            .join(', ')})`,
+          refused,
         );
       }
+
+      // Emptying a table asks no policy: no login holds that right.
+      step(table, 'emptying it', `TRUNCATE ${table.name}`, refused);
     }
     if (steps.length === 0) continue;
     const start = performance.now();
