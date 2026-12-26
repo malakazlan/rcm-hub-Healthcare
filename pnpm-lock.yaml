@@ -135,6 +135,8 @@ importers:
         specifier: workspace:*
         version: link:../test-product
 
+  packages/keyed-hash: {}
+
   packages/logger: {}
 
   packages/schema:

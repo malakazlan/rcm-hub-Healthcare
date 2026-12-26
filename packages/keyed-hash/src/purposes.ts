@@ -1,0 +1,7 @@
+import type { Purpose } from './purpose.ts';
+
+/**
+ * The purposes of the product: the closed list. A module that needs a hash adds its
+ * purpose here and to `vectors.json`, with a vector for each version, in its own change.
+ */
+export const purposes: readonly Purpose[] = Object.freeze([]);

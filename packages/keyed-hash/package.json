@@ -1,0 +1,12 @@
+{
+  "name": "@rcm/keyed-hash",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The one construction of a hash that is guarded by a key, for a closed list of purposes",
+  "license": "UNLICENSED",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "rcm": {
+    "kind": "core"
+  }
+}
