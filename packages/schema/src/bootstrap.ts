@@ -22,6 +22,7 @@ export function settingsOf({ limits, readOnly }: Login): Record<string, string> 
     idleInTransaction: 'idle_in_transaction_session_timeout',
     transaction: 'transaction_timeout',
     lockWait: 'lock_timeout',
+    deadlock: 'deadlock_timeout',
   };
   return {
     ...Object.fromEntries(
@@ -37,12 +38,22 @@ export function settingsOf({ limits, readOnly }: Login): Record<string, string> 
   };
 }
 
+/** Refuses a login whose lock wait would end before the database looked for a deadlock. */
+function refuseLateDeadlock({ name, limits: { deadlock, lockWait } }: Login): void {
+  if (Number.isInteger(deadlock) && deadlock > 0 && deadlock < (lockWait ?? Infinity)) return;
+  throw new Error(
+    `${name}: the time to look for a deadlock is ${String(deadlock)} ms, not a whole number above 0 and below its lock wait of ${String(lockWait ?? 'any')} ms`,
+  );
+}
+
 /**
  * The SQL that creates the roles with their limits and takes from PUBLIC what no role of
  * ours may have by default. The superuser runs it on a database of the product; it can run
- * any number of times and puts a changed limit back.
+ * any number of times and puts a changed limit back. PostgreSQL takes `deadlock_timeout`
+ * from a superuser only, or from a role that was given the right to set it.
  */
 export function renderBootstrap(owners: Owner[], logins: Login[]): string {
+  logins.forEach(refuseLateDeadlock);
   const ownerNames = owners.map(({ name }) => name);
   const loginNames = logins.map(({ name }) => name);
   const actors = logins.filter(({ actsAsOwners }) => actsAsOwners).map(({ name }) => name);

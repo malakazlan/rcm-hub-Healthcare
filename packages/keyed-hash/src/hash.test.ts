@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHmac, createSecretKey, generateKeyPairSync, type KeyObject } from 'node:crypto';
+import { createHmac, createSecretKey, generateKeyPairSync, KeyObject } from 'node:crypto';
 import { test } from 'node:test';
 import { inspect } from 'node:util';
 import { fieldsOf } from './plain.ts';
@@ -61,6 +61,17 @@ const without =
 const saying = (bytes: Uint8Array, length: number): Uint8Array =>
   Object.defineProperty(bytes, 'length', { value: length });
 
+/** A key object with a field of its own that says it has 32 bytes. */
+const ofSize = (key: KeyObject): KeyObject =>
+  Object.defineProperty(key, 'symmetricKeySize', { value: 32 });
+
+/** The keys of the vectors, as key objects. */
+const keyObjects: HashKeys = (keyVersion) => {
+  const key = keys(keyVersion);
+  assert.ok(key instanceof Uint8Array);
+  return createSecretKey(key);
+};
+
 /** The message of the error that is thrown; it is a `TypeError` of ours. */
 function messageFrom(act: () => unknown): string {
   try {
@@ -113,6 +124,7 @@ test('keyed hash: the construction gives its vectors [ADR-053]', () => {
     assert.equal(hex(messageOf(found.name, made, held)), vector.message, name);
     // A version that is not live makes no new hash: its old one is made again and compared.
     assert.equal(isHashOf(Buffer.from(vector.stored, 'hex'), found, keys, given), true, name);
+    assert.equal(isHashOf(Buffer.from(vector.stored, 'hex'), found, keyObjects, given), true, name);
     if (!made.live) continue;
     const at: number = found.versions.slice(0, place - 1).filter(({ live }) => live).length;
     assert.equal(hex(hashesOf(found, keys, given)[at] ?? new Uint8Array()), vector.stored, name);
@@ -565,7 +577,17 @@ test('keyed hash: a key has 32 bytes, or nothing is hashed [ADR-053]', () => {
   );
 
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const secretKey = createSecretKey(firstKey);
   const wrong: unknown[] = [
+    ofSize(createSecretKey(firstKey.subarray(0, 16))),
+    // The platform ends the whole process when it is given one of these for a secret key.
+    ofSize(generateKeyPairSync('ed25519').privateKey),
+    new Proxy(secretKey, {}),
+    Object.create(KeyObject.prototype),
+    ofSize(Object.create(KeyObject.prototype) as KeyObject),
+    Object.create(Object.getPrototypeOf(secretKey) as object),
+    Object.create(secretKey),
+    createSecretKey(firstKey.subarray(0, 16)),
     firstKey.subarray(1),
     saying(Uint8Array.of(1, 2, 3), 32),
     Uint8Array.of(...firstKey, 0),
@@ -630,6 +652,9 @@ test('keyed hash: an error names no key and no value [NFR-KEY-01]', () => {
     () => hashOf(several, keys, secret as unknown as Values),
     () => hashOf(several, () => undefined, good),
     () => hashOf(several, () => short, good),
+    () => hashOf(several, () => ofSize(createSecretKey(short)), good),
+    () => hashOf(several, () => new Proxy(createSecretKey(short), {}), good),
+    () => hashOf(several, () => Object.create(KeyObject.prototype) as KeyObject, good),
     () =>
       hashOf(
         several,
@@ -660,7 +685,7 @@ test('keyed hash: an error names no key and no value [NFR-KEY-01]', () => {
       'sample id: missing',
       'sample: its values are no plain object',
       'sample key version 1: no key was given',
-      'sample key version 1: not a key of 32 bytes',
+      ...new Array<string>(4).fill('sample key version 1: not a key of 32 bytes'),
       'sample key version 1: the key could not be had',
       'purpose: not one of the list',
       'stored hash: not of 33 bytes, nor of 8',

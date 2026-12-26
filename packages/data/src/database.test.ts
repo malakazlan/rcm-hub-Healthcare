@@ -7,7 +7,7 @@ import { after, before, test } from 'node:test';
 import { inspect } from 'node:util';
 import { startServer, type Pooler } from '@rcm/test-db';
 import { productDatabase, productPooler, tables } from '@rcm/test-product';
-import { Client } from 'pg';
+import { Client, type QueryResult } from 'pg';
 import { DatabaseError, mapped } from './errors.ts';
 import { openDatabase, type Database, type Lockable, type Transaction } from './index.ts';
 
@@ -961,6 +961,51 @@ test('inScope: locks follow the order, and a failed attempt gives its locks back
     },
     unchecked,
   );
+});
+
+test('locks: two transactions that wait for each other get the deadlock answer before their lock wait ends [ADR-055]', async (t) => {
+  // Raw clients, because the handle of a scope orders the locks and lets no such ring be made.
+  const clients = [1, 2].map(
+    () => new Client({ connectionString: pooler.url(name, 'rcm_application') }),
+  );
+  const ask = (client: Client, text: string): Promise<QueryResult> =>
+    client.query({ text, queryMode: 'extended' } as { text: string });
+  const lock = (row: string): string => `SELECT id FROM sample.item WHERE id = '${row}' FOR UPDATE`;
+  try {
+    await Promise.all(clients.map((client) => client.connect()));
+    const sides = clients.map((client, at) => ({
+      client,
+      own: at === 0 ? item1 : item2,
+      other: at === 0 ? item2 : item1,
+    }));
+    await Promise.all(
+      sides.map(async ({ client, own }) => {
+        await ask(client, 'BEGIN');
+        assert.equal((await ask(client, lock(own))).rowCount, 1);
+      }),
+    );
+
+    // Each holds its row by now, so whoever asks second closes the ring.
+    const started = performance.now();
+    const ends = await Promise.all(
+      sides.map(async ({ client, other }) => {
+        try {
+          await ask(client, lock(other));
+          // A transaction that had failed would answer ROLLBACK here.
+          return (await ask(client, 'COMMIT')).command;
+        } catch (error) {
+          await ask(client, 'ROLLBACK');
+          return (error as { code?: string }).code;
+        }
+      }),
+    );
+    const took = Math.round(performance.now() - started);
+    t.diagnostic(`ended as ${ends.join(' and ')} after ${String(took)} ms`);
+    assert.deepEqual(ends.toSorted(), ['40P01', 'COMMIT']);
+    assert.ok(took < 2000, `it took ${String(took)} ms`);
+  } finally {
+    await Promise.all(clients.map((client) => client.end()));
+  }
 });
 
 test('inScope: no free connection in two seconds is "busy" [NFR-RES-08]', async () => {
