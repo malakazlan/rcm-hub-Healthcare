@@ -34,7 +34,11 @@ test('check: a failed test is named with its file and its error, on any Node [NF
     ),
     passed('three'),
   ]);
-  assert.match(output, /^\.X\.\n/);
+  // Said where it happened, before the tests that follow, and again at the end.
+  assert.match(
+    output,
+    /^\.X\nfailed: the second \[X-1\]\n[\s\S]*\n\.\n\nfailed tests: 1\nfailed: the second/,
+  );
   assert.match(output, /^failed: the second \[X-1\]$/m);
   assert.match(output, /^ {2}file: \/repo\/tools\/sample\/a\.test\.ts$/m);
   assert.match(output, /1 is not 2/);
@@ -49,7 +53,8 @@ test('check: a file that failed only because its tests did is not named a second
       Object.assign(new Error('1 subtest failed'), { failureType: 'subtestsFailed' }),
     ),
   ]);
-  assert.equal(output.match(/^failed: /gm)?.length, 1);
+  assert.equal(output.match(/^failed: /gm)?.length, 2);
+  assert.match(output, /^failed tests: 1$/m);
   assert.match(output, /^failed: inner$/m);
 });
 

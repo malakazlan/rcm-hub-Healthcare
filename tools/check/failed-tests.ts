@@ -22,7 +22,8 @@ const shown = (error: unknown): string =>
 
 /**
  * A reporter for `node --test`: a dot for each test, and at the end every failed test with
- * its file and its error. Node's own dot reporter names the failed tests only from 22.24.
+ * its file and its error, said when it fails and again at the end. Node's own dot reporter
+ * names the failed tests only from 22.24.
  */
 export default async function* failedTests(source: AsyncIterable<Told>): AsyncGenerator<string> {
   const failures: string[] = [];
@@ -37,11 +38,16 @@ export default async function* failedTests(source: AsyncIterable<Told>): AsyncGe
     }
     yield type === 'test:pass' ? '.' : 'X';
     inLine += 1;
-    if (inLine === perLine) {
+    // Said at once as well: on the pipeline's Node the end of the output was lost.
+    if (type === 'test:fail') {
+      yield `\n${failures.at(-1) ?? ''}`;
+      inLine = 0;
+    } else if (inLine === perLine) {
       yield '\n';
       inLine = 0;
     }
   }
   if (inLine > 0) yield '\n';
-  if (failures.length > 0) yield `\n${failures.join('\n')}`;
+  if (failures.length > 0)
+    yield `\nfailed tests: ${String(failures.length)}\n${failures.join('\n')}`;
 }
