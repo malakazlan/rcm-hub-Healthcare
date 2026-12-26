@@ -22,6 +22,12 @@ export interface Server {
   url: (database: string, role?: string) => string;
   /** Runs SQL as the superuser and returns what it printed, one row a line. */
   sql: (database: string, text: string) => string;
+  /**
+   * Runs a script as a role and returns what it printed. A statement that fails does not
+   * end it: the script prints what it wants to know. `pooled` sends it through the pooler,
+   * which takes no statement of the simple protocol: end each with \bind \g there.
+   */
+  script: (database: string, role: string, text: string, pooled?: boolean) => string;
   /** The schema of a database as `pg_dump` writes it, owners and rights included. */
   dumpSchema: (database: string) => string;
   /**
@@ -120,6 +126,13 @@ export function startServer({ cli = process.env.CONTAINER_CLI ?? 'docker' } = {}
     },
     url: (database, role = superuser) => `postgres://${role}@127.0.0.1:${port}/${database}`,
     sql: psql,
+    script: (database, role, text, pooled = false) =>
+      inContainer(
+        ['psql', '--username', role, '--host=127.0.0.1', '--dbname', database, '--no-psqlrc']
+          .concat([`--port=${String(pooled ? poolerPlace.listen.port : poolerPlace.server.port)}`])
+          .concat(['--quiet', '--tuples-only', '--no-align']),
+        text,
+      ).trim(),
     dumpSchema: (database) =>
       inContainer([
         'pg_dump',
