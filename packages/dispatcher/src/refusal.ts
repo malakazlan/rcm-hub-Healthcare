@@ -6,6 +6,10 @@ import type { Code } from '@rcm/logger';
 /** Every answer but the good one. */
 export type RefusalAnswer = Exclude<Answer, 'ok'>;
 
+/** Whether a value is an answer that can be given for an error. */
+const isRefusal = (answer: unknown): answer is RefusalAnswer =>
+  typeof answer === 'string' && answer !== 'ok' && Object.hasOwn(answers, answer);
+
 /**
  * Thrown by a handler to say no with an answer of the list. A row that it does not find is
  * `not_found`, whether there is none or row security shows none: it cannot tell, and
@@ -14,7 +18,9 @@ export type RefusalAnswer = Exclude<Answer, 'ok'>;
 export class RefusedWith extends Refused {
   readonly answer: RefusalAnswer;
 
+  /** Past the types it throws, so that the act is failed for its caller and in its event. */
   constructor(answer: RefusalAnswer) {
+    if (!isRefusal(answer)) throw new TypeError('a refusal has an answer of the list, but not ok');
     super(`refused: ${answer}`);
     this.answer = answer;
   }
@@ -39,10 +45,6 @@ export interface Ending {
 
 /** Any other error is ours, whatever it says of itself. */
 const failed: Ending = { answer: 'failed', code: 'operation.failed' };
-
-/** Whether a value is an answer that can be given for an error. */
-const isRefusal = (answer: unknown): answer is RefusalAnswer =>
-  typeof answer === 'string' && answer !== 'ok' && Object.hasOwn(answers, answer);
 
 /** The ending of a call whose work threw. It throws for no value. */
 export function endingOf(error: unknown): Ending {
