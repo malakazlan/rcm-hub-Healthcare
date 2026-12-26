@@ -80,6 +80,7 @@ function isHashKey(key: unknown): key is KeyObject {
     return (
       !types.isProxy(key) &&
       Object.getPrototypeOf(key) === secretKeys &&
+      Reflect.get(secretKeys, 'type', key) === 'secret' &&
       Reflect.get(secretKeys, 'symmetricKeySize', key) === 32
     );
   } catch {
