@@ -1,0 +1,138 @@
+{
+  "about": [
+    "Vectors of the protected fields, format 1. Invented data only. What once stands here is never taken out or edited.",
+    "Bytes are in hexadecimal. A row is a uuid, or the bytes of its key when that is no uuid.",
+    "The data key of version 1 is of 32 bytes: the numbers 1 to 32, in order. Version 2 is the numbers 33 to 64. They are no keys of the product.",
+    "The sub-key is made of the data key, the salt and the info. The salts and nonces are fixed here alone: a value of the product has fresh ones.",
+    "The text is the value as UTF-8; stored is the format byte, the key version, the salt, the nonce, the ciphertext and the tag."
+  ],
+  "vectors": [
+    {
+      "name": "short_text",
+      "keyVersion": 1,
+      "place": {
+        "firm": "0193a000-0000-7000-8000-00000000000a",
+        "table": "audit.identity_record_version",
+        "column": "display_reference",
+        "row": {
+          "uuid": "0193a000-0000-7000-8000-000000000031"
+        }
+      },
+      "text": "Invented name",
+      "salt": "404142434445464748494a4b4c4d4e4f",
+      "info": "rcm.protected-field.1",
+      "nonce": "a0a1a2a3a4a5a6a7a8a9aaab",
+      "additionalData": "01010193a00000007000800000000000000a0000001d61756469742e6964656e746974795f7265636f72645f76657273696f6e00000011646973706c61795f7265666572656e6365000000100193a00000007000800000000000003100000000",
+      "stored": "0101404142434445464748494a4b4c4d4e4fa0a1a2a3a4a5a6a7a8a9aaabc9c683e30b61c376b13bd704e0ec1fbd8cf10b50df6058bc1aa90141d9"
+    },
+    {
+      "name": "empty_value",
+      "keyVersion": 1,
+      "place": {
+        "firm": "0193a000-0000-7000-8000-00000000000a",
+        "table": "audit.identity_record_version",
+        "column": "display_reference",
+        "row": {
+          "uuid": "0193a000-0000-7000-8000-000000000031"
+        }
+      },
+      "text": "",
+      "salt": "505152535455565758595a5b5c5d5e5f",
+      "info": "rcm.protected-field.1",
+      "nonce": "acadaeafb0b1b2b3b4b5b6b7",
+      "additionalData": "01010193a00000007000800000000000000a0000001d61756469742e6964656e746974795f7265636f72645f76657273696f6e00000011646973706c61795f7265666572656e6365000000100193a00000007000800000000000003100000000",
+      "stored": "0101505152535455565758595a5b5c5d5e5facadaeafb0b1b2b3b4b5b6b7d7f070e11f8793eebff7cc7ceaa98fe7"
+    },
+    {
+      "name": "another_alphabet",
+      "keyVersion": 1,
+      "place": {
+        "firm": "0193a000-0000-7000-8000-00000000000a",
+        "table": "audit.identity_record_version",
+        "column": "display_reference",
+        "row": {
+          "uuid": "0193a000-0000-7000-8000-000000000031"
+        }
+      },
+      "text": "Вымышленное имя 架空の名前",
+      "salt": "606162636465666768696a6b6c6d6e6f",
+      "info": "rcm.protected-field.1",
+      "nonce": "b8b9babbbcbdbebfc0c1c2c3",
+      "additionalData": "01010193a00000007000800000000000000a0000001d61756469742e6964656e746974795f7265636f72645f76657273696f6e00000011646973706c61795f7265666572656e6365000000100193a00000007000800000000000003100000000",
+      "stored": "0101606162636465666768696a6b6c6d6e6fb8b9babbbcbdbebfc0c1c2c316a1ea662b87c180fbe504412105e5d847831fcd87e8ac290994c3859a9f8d026a4219f2980285d6b6e7189cc96ec07fbdfa907fd3b9c2cc36cdf2418d"
+    },
+    {
+      "name": "row_of_bytes",
+      "keyVersion": 1,
+      "place": {
+        "firm": "0193a000-0000-7000-8000-00000000000a",
+        "table": "audit.access_reason",
+        "column": "reason",
+        "row": {
+          "bytes": "636c61696d2f30303037"
+        }
+      },
+      "text": "Invented reason",
+      "salt": "707172737475767778797a7b7c7d7e7f",
+      "info": "rcm.protected-field.1",
+      "nonce": "c4c5c6c7c8c9cacbcccdcecf",
+      "additionalData": "01010193a00000007000800000000000000a0000001361756469742e6163636573735f726561736f6e00000006726561736f6e0000000a636c61696d2f3030303700000000",
+      "stored": "0101707172737475767778797a7b7c7d7e7fc4c5c6c7c8c9cacbcccdcecfd3294887ad4b43083991572f4fdac0a96ab9bd39f308f2d8f504a038adc8aa"
+    },
+    {
+      "name": "with_extra",
+      "keyVersion": 1,
+      "place": {
+        "firm": "0193a000-0000-7000-8000-00000000000a",
+        "table": "audit.identity_record_version",
+        "column": "display_reference",
+        "row": {
+          "uuid": "0193a000-0000-7000-8000-000000000031"
+        },
+        "extra": "00000003"
+      },
+      "text": "Invented name",
+      "salt": "808182838485868788898a8b8c8d8e8f",
+      "info": "rcm.protected-field.1",
+      "nonce": "d0d1d2d3d4d5d6d7d8d9dadb",
+      "additionalData": "01010193a00000007000800000000000000a0000001d61756469742e6964656e746974795f7265636f72645f76657273696f6e00000011646973706c61795f7265666572656e6365000000100193a0000000700080000000000000310000000400000003",
+      "stored": "0101808182838485868788898a8b8c8d8e8fd0d1d2d3d4d5d6d7d8d9dadbfdaa0b0c248244b9117bdca57efd46b5de68f31bddfa22b47db0f62a3c"
+    },
+    {
+      "name": "key_version_2",
+      "keyVersion": 2,
+      "place": {
+        "firm": "0193a000-0000-7000-8000-00000000000a",
+        "table": "audit.identity_record_version",
+        "column": "display_reference",
+        "row": {
+          "uuid": "0193a000-0000-7000-8000-000000000031"
+        }
+      },
+      "text": "Invented name",
+      "salt": "909192939495969798999a9b9c9d9e9f",
+      "info": "rcm.protected-field.1",
+      "nonce": "dcdddedfe0e1e2e3e4e5e6e7",
+      "additionalData": "01020193a00000007000800000000000000a0000001d61756469742e6964656e746974795f7265636f72645f76657273696f6e00000011646973706c61795f7265666572656e6365000000100193a00000007000800000000000003100000000",
+      "stored": "0102909192939495969798999a9b9c9d9e9fdcdddedfe0e1e2e3e4e5e6e7100f72879e3b1247ceb04d493b6e492795e347a466994f70dad0b9080c"
+    },
+    {
+      "name": "names_as_given",
+      "keyVersion": 1,
+      "place": {
+        "firm": "0193a000-0000-7000-8000-00000000000a",
+        "table": "Audit.Prüfung",
+        "column": "Cafe\u0301_Größe",
+        "row": {
+          "uuid": "0193a000-0000-7000-8000-000000000031"
+        }
+      },
+      "text": "Invented name",
+      "salt": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+      "info": "rcm.protected-field.1",
+      "nonce": "e8e9eaebecedeeeff0f1f2f3",
+      "additionalData": "01010193a00000007000800000000000000a0000000e41756469742e5072c3bc66756e670000000e43616665cc815f4772c3b6c39f65000000100193a00000007000800000000000003100000000",
+      "stored": "0101a0a1a2a3a4a5a6a7a8a9aaabacadaeafe8e9eaebecedeeeff0f1f2f390bfb97b3a694adbbec9e33d81bd27efce994b3aa45598c78993b41920"
+    }
+  ]
+}

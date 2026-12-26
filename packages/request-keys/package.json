@@ -1,0 +1,19 @@
+{
+  "name": "@rcm/request-keys",
+  "version": "0.0.0",
+  "private": true,
+  "description": "A change that is sent twice has one effect",
+  "license": "UNLICENSED",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "rcm": {
+    "kind": "context"
+  },
+  "dependencies": {
+    "@rcm/data": "workspace:*"
+  },
+  "devDependencies": {
+    "@rcm/test-db": "workspace:*",
+    "@rcm/test-product": "workspace:*"
+  }
+}

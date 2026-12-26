@@ -95,7 +95,8 @@ export async function catalogueDifferences(
       const owner = declaration.owner ?? tablesOwner;
       // A policy on a column that is not there cannot be made, so it cannot be compared.
       if (lacking.length === 0) comparable.push(declaration);
-      const named = Array.isArray(declaration.writableColumns) ? declaration.writableColumns : [];
+      const written = Array.isArray(declaration.writableColumns) ? declaration.writableColumns : [];
+      const named = new Set([...written, ...(declaration.updatableColumns ?? [])]);
       const forced = generated.isForced
         ? 'row security is not enabled and forced'
         : 'has row security and is declared a platform table';

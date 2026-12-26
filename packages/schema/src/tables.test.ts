@@ -549,6 +549,94 @@ test('catalogue: a change to what an owner writes is reported [ADR-005]', async 
   ]);
 });
 
+/** A table whose rows a role adds whole and then changes in one column only. */
+const receipt: Table = {
+  ...sample('firm_setting'),
+  name: 'sample.receipt',
+  shape: { by: 'account', column: 'account_id' },
+  updatableColumns: ['note'],
+};
+
+test('policies: a table may name the columns an update states, apart from those of an insert [ADR-002]', () => {
+  const own =
+    'firm_id = (select platform.scope_firm()) and account_id = (select platform.scope_account())';
+  assert.equal(
+    render(receipt),
+    [
+      'ALTER TABLE sample.receipt ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;',
+      `CREATE POLICY rcm_application_select ON sample.receipt FOR SELECT TO rcm_application USING (${own});`,
+      `CREATE POLICY rcm_application_insert ON sample.receipt FOR INSERT TO rcm_application WITH CHECK (${own});`,
+      `CREATE POLICY rcm_application_update ON sample.receipt FOR UPDATE TO rcm_application USING (${own}) WITH CHECK (${own});`,
+      'GRANT SELECT ON sample.receipt TO rcm_application;',
+      'GRANT INSERT (firm_id, practice_id, account_id, note) ON sample.receipt TO rcm_application;',
+      'GRANT UPDATE (note) ON sample.receipt TO rcm_application;',
+    ].join('\n'),
+  );
+  // Beside an insert of every column, the update keeps its own list.
+  assert.deepEqual(
+    render({ ...receipt, writableColumns: 'all' })
+      .split('\n')
+      .slice(-2),
+    [
+      'GRANT INSERT ON sample.receipt TO rcm_application;',
+      'GRANT UPDATE (note) ON sample.receipt TO rcm_application;',
+    ],
+  );
+
+  const problems = (more: Partial<Table>): string[] =>
+    declarationProblems([{ ...receipt, ...more }]);
+  assert.deepEqual(problems({}), []);
+  assert.deepEqual(problems({ writableColumns: 'all' }), []);
+  assert.deepEqual(problems({ rights: { rcm_application: ['SELECT', 'INSERT'] } }), [
+    'sample.receipt: it lists the columns of an update and gives no role UPDATE',
+  ]);
+  assert.deepEqual(problems({ writableColumns: 'all', updatableColumns: ['note; DROP'] }), [
+    'sample.receipt: "note; DROP" is not a plain name',
+  ]);
+  assert.deepEqual(problems({ updatableColumns: [] }), [
+    'sample.receipt: the list of columns a role may update is empty',
+  ]);
+  assert.deepEqual(problems({ updatableColumns: ['note', 'note'] }), [
+    'sample.receipt: a column a role may update is listed twice',
+  ]);
+  assert.deepEqual(problems({ updatableColumns: ['note', 'made_by'] }), [
+    'sample.receipt: made_by may be updated and is not a column a role may write',
+  ]);
+});
+
+test('catalogue: a right to update another column than the declaration lists, or one that is missing, is reported [ADR-002]', async () => {
+  const name = database();
+  asOwner(name, `CREATE TABLE sample.receipt (${sampleColumns});\n${render(receipt)}`);
+  assert.deepEqual(await differences(name, [...all, receipt]), []);
+  asOwner(
+    name,
+    `GRANT UPDATE (account_id) ON sample.receipt TO rcm_application;
+     REVOKE UPDATE (note) ON sample.receipt FROM rcm_application;`,
+  );
+  assert.deepEqual(await differences(name, [...all, receipt]), [
+    'sample.receipt: rcm_application UPDATE(account_id) is held and not declared',
+    'sample.receipt: rcm_application UPDATE(note) is declared and not held',
+  ]);
+  // The right to update the whole table is another right than that of a list.
+  asOwner(name, 'GRANT UPDATE ON sample.receipt TO rcm_application;');
+  assert.ok(
+    (await differences(name, [...all, receipt])).includes(
+      'sample.receipt: rcm_application UPDATE is held and not declared',
+    ),
+  );
+  // A listed column that is not there is named, also where an insert may state every column.
+  const beyond: Table = {
+    ...receipt,
+    writableColumns: 'all',
+    updatableColumns: ['gone'],
+  };
+  assert.ok(
+    (await differences(name, [...all, beyond])).includes(
+      'sample.receipt: tables.ts names the column gone, which is not there',
+    ),
+  );
+});
+
 test('kinds: a drafted migration holds the generated statements and passes the rules of a migration', () => {
   const at = new Date('2027-03-04T05:06:07.890Z');
   const names = ['sample.work_item', 'sample.signing_key'];
