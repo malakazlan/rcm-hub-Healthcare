@@ -58,7 +58,7 @@ before(async () => {
   db = openDatabase({
     connectionString: pooler.url(name, 'rcm_application'),
     tables,
-    connections: 4,
+    connections: 10,
   });
 });
 
@@ -248,6 +248,8 @@ test('keys: a key that comes back with other content is refused [ADR-040]', asyn
     assert.deepEqual(await send({ ...asked, ...other }), { is: 'reused' }, JSON.stringify(other));
   }
   assert.equal(notes(asked.key), 1);
+  // Any other refusal of the row is no key that came back: it stays the error it is.
+  assert.equal(await refused(send({ ...asked, operation: 'Note' })), 'check 23514');
   // The same content with its fields in another order, at every depth, is the same request.
   const turned = { to: { note: null, lines: [{ count: 2, code: 'x' }] }, amount: 1.0 };
   assert.deepEqual(await send({ ...asked, input: turned }), done);
@@ -603,7 +605,12 @@ test('keys: the application changes no settled row and removes none [ADR-040]', 
   assert.equal(
     await refused(
       inside('first', (tx) =>
-        tx.query('INSERT INTO platform.request_key (created_at) VALUES (pg_catalog.now())'),
+        tx.query(
+          `INSERT INTO platform.request_key
+             (firm_id, account_id, key_hash, operation, input_hash, created_at)
+           VALUES ($1, $2, $3, 'note.add', $3, pg_catalog.now())`,
+          [firmA, people.first.account, Buffer.alloc(32, 9)],
+        ),
       ),
     ),
     'denied 42501',
@@ -663,11 +670,11 @@ test('keys: the table refuses a row that is not one of a request [ADR-040]', () 
 test('keys: a thousand claims of one account take under two seconds, by the one index [ADR-040]', async (t) => {
   const asked = Array.from({ length: 1000 }, () => asking());
   const start = performance.now();
-  // Four requests side by side, as the connections of this file allow.
+  // Ten requests side by side, as the connections of this file allow.
   await Promise.all(
-    [0, 1, 2, 3].map((part) =>
+    Array.from({ length: 10 }, (_, part) =>
       inside('second', async (tx) => {
-        for (const one of asked.slice(part * 250, (part + 1) * 250)) {
+        for (const one of asked.slice(part * 100, (part + 1) * 100)) {
           assert.deepEqual(await claim(tx, one), { is: 'new' });
         }
       }),
