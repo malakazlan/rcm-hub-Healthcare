@@ -692,6 +692,19 @@ test('keys: the application changes no settled row and removes none [ADR-040]', 
       'request_key_outcome rcm_application SELECT',
     ].join(', '),
   );
+  // And none of the rights that are of a table as a whole.
+  assert.equal(
+    server.sql(
+      name,
+      `SELECT count(*)
+         FROM (VALUES ('request_key'), ('request_key_outcome')) t (name)
+        CROSS JOIN pg_roles r
+        CROSS JOIN (VALUES ('DELETE'), ('TRUNCATE'), ('TRIGGER'), ('MAINTAIN')) p (name)
+        WHERE r.rolcanlogin AND NOT r.rolsuper
+          AND has_table_privilege(r.oid, 'platform.' || t.name, p.name)`,
+    ),
+    '0',
+  );
   // What the review sent: another answer for a change that was settled.
   for (const forged of [
     `UPDATE platform.request_key_outcome SET outcome = 'forged', made = '{"x": 9}'`,

@@ -32,6 +32,6 @@
   {
     "file": "20261226072000_request_key_insert_only.sql",
     "rule": "removal",
-    "reason": "The table was made in the file before and no release holds it; its review changed it before first use."
+    "reason": "The table was made in 20261226070000_request_key.sql and no release holds it; its review changed it before first use."
   }
 ]
