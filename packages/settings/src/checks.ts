@@ -16,7 +16,9 @@ import { textOf } from './values.ts';
 /** The form of a key and of a permission code: two to four words with dots between them. */
 const dotted = /^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*){1,3}$/;
 const choiceCode = /^[a-z][a-z0-9_]{0,39}$/;
-const furthest = 2 ** 31;
+/** The ends of a signed number of 32 bits. */
+const lowest = -(2 ** 31);
+const highest = 2 ** 31 - 1;
 
 type Read<Value> =
   { readonly value: Value } | { readonly problem: 'range_reversed' | 'choice_named_none' } | null;
@@ -32,7 +34,11 @@ const oneOf =
   };
 
 const isWhole = (value: unknown): value is number =>
-  Number.isInteger(value) && !Object.is(value, -0) && Math.abs(Number(value)) <= furthest;
+  typeof value === 'number' &&
+  Number.isInteger(value) &&
+  !Object.is(value, -0) &&
+  value >= lowest &&
+  value <= highest;
 
 const isCode = (value: unknown): value is string =>
   typeof value === 'string' && choiceCode.test(value);
@@ -106,6 +112,12 @@ const broken: Readonly<Record<Contradiction, (entry: Partial<Setting>) => boolea
     weaker === 'none' && secondPerson === 'to_weaken',
   direction_without_second_person: ({ weaker, secondPerson }) =>
     weaker !== undefined && weaker !== 'none' && secondPerson === 'never',
+  // Nothing would be in force that the first value could be judged against.
+  direction_without_default: ({ weaker, default: value }) =>
+    weaker !== undefined && weaker !== 'none' && value === 'none',
+  // For a practice, its own value or the firm's could be the one in force.
+  direction_with_override: ({ weaker, practiceMayOverride }) =>
+    weaker !== undefined && weaker !== 'none' && practiceMayOverride === true,
   ordered_without_choice: ({ weaker, type }) => weaker === 'ordered' && type?.kind === 'whole',
   direction_without_whole: ({ weaker, type }) =>
     (weaker === 'lower' || weaker === 'higher') && type?.kind === 'choice',
@@ -117,6 +129,8 @@ const broken: Readonly<Record<Contradiction, (entry: Partial<Setting>) => boolea
     change?.by === 'release' && secondPerson !== undefined && secondPerson !== 'never',
   fixed_with_direction: ({ change, weaker }) =>
     change?.by === 'release' && weaker !== undefined && weaker !== 'none',
+  fixed_without_default: ({ change, default: value }) =>
+    change?.by === 'release' && value === 'none',
   second_person_without_reauthentication: ({ change, secondPerson }) =>
     change?.by === 'permission' &&
     !change.reauthentication &&

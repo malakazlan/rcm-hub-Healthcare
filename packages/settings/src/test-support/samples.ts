@@ -14,18 +14,21 @@ export const sampleDays = defineSetting({
   type: { kind: 'whole', min: 1, max: 30 },
   unit: 'days',
   level: 'firm',
-  practiceMayOverride: true,
+  practiceMayOverride: false,
   default: 10,
   change,
   secondPerson: 'to_weaken',
   weaker: 'lower',
 });
 
-/** Protects something: the codes stand from the weakest to the strongest. */
+/**
+ * Protects something: the codes stand from the weakest to the strongest, in an order that is
+ * neither that of the alphabet nor that of their lengths.
+ */
 export const samplePlace = defineSetting({
   key: 'sample.place',
   module: 'B11',
-  type: { kind: 'choice', values: ['open', 'mixed', 'closed'] },
+  type: { kind: 'choice', values: ['open', 'closed', 'mixed'] },
   level: 'platform',
   default: 'mixed',
   change,

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { productSettings, settingsCatalogue } from './index.ts';
+import { productSettings, settingsCatalogue, weakens } from './index.ts';
 
 const whole = (min: number, max: number): object => ({ kind: 'whole', min, max });
 const by = (permission: string, reauthentication: boolean): object => ({
@@ -84,4 +84,13 @@ test("settings: the product's list is Table E, part 1 [FR-P6-170]", () => {
       weaker,
     })),
   );
+});
+
+test('settings: people of ours outside the US weaken the protection, and back does not [FR-P6-005]', () => {
+  const result = settingsCatalogue(productSettings);
+  assert.ok(result.ok);
+  const place = result.find('operator.staff_location');
+  assert.ok(place);
+  assert.equal(weakens(place, 'us_only', 'disclosed_offshore'), true);
+  assert.equal(weakens(place, 'disclosed_offshore', 'us_only'), false);
 });

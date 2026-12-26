@@ -49,9 +49,11 @@ export function read(entry: Setting, text: string): number | string {
 }
 
 /**
- * Whether the change from the text in force to the next one weakens a protection. In force is
- * what is set, or else the text of the default, or `none` when there is neither. It throws for
- * a text it cannot judge, and for `none` where there is a default.
+ * Whether the change from the text in force to the next one weakens a protection. `inForce` is
+ * the value in force for the target of the change: its current row, or else the text of the
+ * default. Whoever applies the change reads it and passes it, in the transaction that writes
+ * the next one. It throws for a text it cannot judge; only a setting that protects nothing can
+ * have `none` in force, and a change of it never weakens.
  */
 export function weakens(entry: Setting, inForce: string, next: string): boolean {
   const { type, weaker } = entry;
@@ -61,9 +63,7 @@ export function weakens(entry: Setting, inForce: string, next: string): boolean 
     const value = read(entry, text);
     return type.kind === 'choice' ? type.values.indexOf(text) : Number(value);
   };
-  const after = rank(next);
-  if (inForce === 'none' && entry.default === 'none') return false;
-  const before = rank(inForce);
+  const [before, after] = [rank(inForce), rank(next)];
   return weaker === 'higher' ? after > before : after < before;
 }
 

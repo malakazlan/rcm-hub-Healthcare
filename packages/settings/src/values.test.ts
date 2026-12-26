@@ -15,8 +15,6 @@ const phone = (): Setting => settingOf(samplePhone);
 const fixed = (): Setting => settingOf(sampleFixed);
 const ranging = (min: number, max: number): Setting =>
   settingOf(sampleDays, { type: { kind: 'whole', min, max }, default: 0 });
-/** With no default. */
-const bare = (): Setting => settingOf(sampleDays, { default: 'none' });
 
 const taken = (entry: Setting, input: unknown, text: string): void => {
   assert.deepEqual(stored(entry, input), { ok: true, text });
@@ -65,10 +63,13 @@ test('settings: a value has one stored text, and every other spelling is refused
     taken(aroundZero, String(number), String(number));
   }
   refused(aroundZero, 'range', [-6, 6, '-6', '6']);
-  const widest = ranging(-(2 ** 31), 2 ** 31);
-  taken(widest, 2 ** 31, '2147483648');
-  taken(widest, '-2147483648', '-2147483648');
-  refused(widest, 'range', [2 ** 31 + 1, '-2147483649']);
+  // Both ends of a signed number of 32 bits, and one beyond each.
+  const widest = ranging(-2147483648, 2147483647);
+  for (const number of [-2147483648, 2147483647]) {
+    taken(widest, number, String(number));
+    taken(widest, String(number), String(number));
+  }
+  refused(widest, 'range', [-2147483649, 2147483648, '-2147483649', '2147483648']);
 });
 
 test('settings: nobody sets a fixed setting [SR-P6-09]', () => {
@@ -118,7 +119,7 @@ test('settings: weaker is judged against what is in force, the default too [FR-P
   assert.equal(weakens(ranging(-5, 5), '-2', '-3'), true);
   assert.equal(weakens(ranging(-5, 5), '-3', '-2'), false);
 
-  const order = ['open', 'mixed', 'closed'];
+  const order = ['open', 'closed', 'mixed'];
   for (const [before, inForce] of order.entries()) {
     for (const [after, next] of order.entries()) {
       assert.equal(weakens(place(), inForce, next), after < before, `${inForce} to ${next}`);
@@ -133,12 +134,7 @@ test('settings: weaker is judged against what is in force, the default too [FR-P
   // A stricter value is set: going back to the default weakens too.
   assert.equal(weakens(days(), '20', byDefault), true);
 
-  // No default and nothing set: the first value weakens nothing.
-  assert.equal(weakens(bare(), 'none', '1'), false);
-  assert.equal(weakens(bare(), 'none', '30'), false);
-  assert.equal(weakens(bare(), '2', '1'), true);
-
-  // A setting that protects nothing.
+  // A setting that protects nothing, and it alone may have nothing in force.
   assert.equal(weakens(phone(), 'none', '+12025550123'), false);
   assert.equal(weakens(phone(), '+12025550124', '+12025550123'), false);
   const free = settingOf(sampleDays, { weaker: 'none', secondPerson: 'never' });
@@ -151,13 +147,13 @@ test('settings: a weakening that cannot be judged throws, and is never a no [FR-
     // There is a default, and the caller did not hand it in.
     [days(), 'none', '1'],
     [place(), 'none', 'open'],
+    // Not even past the list, which refuses a direction without a default.
+    [{ ...days(), default: 'none' }, 'none', '1'],
     [days(), '31', '1'],
     [days(), '010', '1'],
     [days(), '10', '0'],
     [days(), '10', ' 9'],
     [days(), '10', 'none'],
-    [bare(), 'none', '0'],
-    [bare(), '2', 'none'],
     [place(), 'shut', 'open'],
     [place(), 'closed', 'shut'],
   ] as const) {

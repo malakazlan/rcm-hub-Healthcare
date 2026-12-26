@@ -33,6 +33,9 @@ const byPermission = {
   reauthentication: true,
 };
 
+/** What is changed in an entry that protects something, so that it protects nothing. */
+const protectsNothing = { weaker: 'none', secondPerson: 'never' };
+
 const without = (entry: object, field: string): object =>
   Object.fromEntries(Object.entries(entry).filter(([key]) => key !== field));
 
@@ -96,14 +99,14 @@ test('settings: the lists that an entry is written from are closed [FR-P6-002]',
 test('settings: a field that is not of its form is refused [FR-P6-002]', () => {
   const change = (part: object): object => ({ ...byPermission, ...part });
   const whole = (min: unknown, max: unknown): object => ({ kind: 'whole', min, max });
-  const most = 2 ** 31;
+  const [least, most] = [-2147483648, 2147483647];
   const forms: [string, unknown[], unknown[]][] = [
     ['module', [...modules], ['P0', 'P10', 'B0', 'B12', 'p1', 'P1 ', 'toString', 1]],
     ['level', ['firm'], ['Firm', 'client', '', 0]],
     ['secondPerson', ['to_weaken', 'always'], ['sometimes', 'none', false]],
     ['weaker', ['lower', 'higher'], ['down', 'Lower', '', false]],
     ['unit', [...units], ['day', 'seconds', '', 1]],
-    ['practiceMayOverride', [true, false], ['true', 1, 0]],
+    ['practiceMayOverride', [false], ['true', 1, 0]],
     [
       'change',
       [byPermission, change({ permission: 'a.b' }), change({ permission: 'a1.b_2.c.d' })],
@@ -118,11 +121,11 @@ test('settings: a field that is not of its form is refused [FR-P6-002]', () => {
     ],
     [
       'type',
-      [whole(10, 10), whole(-most, most)],
+      [whole(10, 10), whole(least, most)],
       [
         ...['whole', { kind: 'text' }, { kind: 'whole' }, { kind: 'whole', min: 1 }],
         ...[whole('1', 30), whole(1, '30'), whole(1.5, 30), whole(1, 30.5), whole(-0, 30)],
-        ...[whole(1, Infinity), whole(NaN, 30), whole(1, most + 1), whole(-most - 1, 30)],
+        ...[whole(1, Infinity), whole(NaN, 30), whole(1, most + 1), whole(least - 1, 30)],
         ...[
           { ...whole(1, 30), step: 1 },
           { ...whole(1, 30), kind: 'choice' },
@@ -205,6 +208,23 @@ test('settings: what can weaken a protection always needs a second person [FR-P6
   }
 });
 
+test('settings: what can weaken a protection has a default, and no practice of its own value [FR-P6-005]', () => {
+  for (const [entry, weaker] of [
+    [sampleDays, 'lower'],
+    [sampleDays, 'higher'],
+    [samplePlace, 'ordered'],
+  ] as const) {
+    // With no value in force there is nothing to judge the first one against.
+    assert.deepEqual(wrongWith(entry, { weaker, default: 'none' }), ['direction_without_default']);
+    // For a practice without its own value, the firm's would be in force.
+    assert.deepEqual(wrongWith(entry, { weaker, level: 'firm', practiceMayOverride: true }), [
+      'direction_with_override',
+    ]);
+  }
+  const free = { ...sampleDays, ...protectsNothing };
+  assert.deepEqual(wrongWith(free, { default: 'none', practiceMayOverride: true }), []);
+});
+
 test('settings: an entry that contradicts itself is refused, each way with its code [FR-P6-002]', () => {
   const unsigned = { change: { ...byPermission, reauthentication: false } };
   const second = 'second_person_without_reauthentication';
@@ -214,7 +234,7 @@ test('settings: an entry that contradicts itself is refused, each way with its c
     [samplePlace, { weaker: 'higher' }, ['direction_without_whole']],
     ...['lower', 'higher', 'ordered'].map((weaker): [object, object, string[]] => [
       samplePhone,
-      { weaker, change: byPermission, secondPerson: 'to_weaken' },
+      { weaker, change: byPermission, secondPerson: 'to_weaken', default: '+12025550123' },
       ['phone_with_direction'],
     ]),
     [sampleDays, { type: { kind: 'whole', min: 11, max: 10 } }, ['range_reversed']],
@@ -242,10 +262,11 @@ test('settings: an entry that contradicts itself is refused, each way with its c
     ]),
     [sampleDays, unsigned, [second, 'direction_without_reauthentication']],
     ...['platform', 'practice', 'insurer'].map((level): [object, object, string[]] => [
-      sampleDays,
-      { level },
+      samplePhone,
+      { level, practiceMayOverride: true },
       ['override_outside_firm'],
     ]),
+    [sampleFixed, { default: 'none' }, ['fixed_without_default']],
     [samplePlace, { unit: 'days' }, ['unit_without_whole']],
     [samplePhone, { unit: 'count' }, ['unit_without_whole']],
   ];
@@ -254,8 +275,10 @@ test('settings: an entry that contradicts itself is refused, each way with its c
 
 test('settings: a default is a value of the type, or none [FR-P6-002]', () => {
   const outside: [object, unknown[], unknown[]][] = [
-    [sampleDays, [1, 30, 'none'], [0, 31, 1.5, NaN, '10', 'text']],
-    [samplePlace, ['open', 'closed', 'none'], ['shut', 'Open', 0]],
+    [sampleDays, [1, 30], [0, 31, 1.5, NaN, '10', 'text']],
+    [samplePlace, ['open', 'closed'], ['shut', 'Open', 0]],
+    [{ ...sampleDays, ...protectsNothing }, [30, 'none'], [31]],
+    [{ ...samplePlace, ...protectsNothing }, ['open', 'none'], ['shut']],
     [samplePhone, ['none', '+12025550123'], ['12025550123', 12025550123, '']],
     [{ ...sampleDays, type: { kind: 'whole', min: -1, max: 1 } }, [0, -1], [-0, '0']],
   ];
@@ -268,9 +291,10 @@ test('settings: a default is a value of the type, or none [FR-P6-002]', () => {
 });
 
 test('settings: only an entry that says so falls back to the firm [ADR-049]', () => {
-  assert.equal(settingOf(sampleDays).practiceMayOverride, true);
-  assert.equal(settingOf(without(sampleDays, 'practiceMayOverride')).practiceMayOverride, false);
-  assert.equal(settingOf(sampleDays, { practiceMayOverride: false }).practiceMayOverride, false);
+  const firmPhone = { ...samplePhone, level: 'firm' };
+  assert.equal(settingOf(firmPhone, { practiceMayOverride: true }).practiceMayOverride, true);
+  assert.equal(settingOf(firmPhone, { practiceMayOverride: false }).practiceMayOverride, false);
+  assert.equal(settingOf(firmPhone).practiceMayOverride, false);
   assert.equal(settingOf(samplePhone).practiceMayOverride, false);
   assert.deepEqual(wrongWith(samplePhone, { practiceMayOverride: false }), []);
   assert.deepEqual(wrongWith(samplePhone, { practiceMayOverride: true }), [
