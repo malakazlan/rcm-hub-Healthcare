@@ -77,7 +77,7 @@ export function createApp(
   });
   app.setNotFoundHandler((_request, reply) => reply.code(404).send(notFound));
   app.setErrorHandler((error, request, reply) => {
-    const status = callersMistake(error);
+    const status = callersMistake(error, request);
     if (status !== null) return reply.code(status).send({ error: 'bad_request' });
     log.error('error.unhandled', error, { op: nameOf(request), request: request.id });
     return reply.code(500).send({ error: 'internal', reference: request.id });
@@ -114,10 +114,13 @@ const nameOf = (request: FastifyRequest): string =>
   request.routeOptions.config.op ?? 'request.unmatched';
 
 /**
- * The status of a request that Fastify itself refused, such as one with a malformed body.
- * An error of our own code is our failure, whatever status it carries.
+ * The status of a request that Fastify itself refused, such as one with a malformed body, or
+ * that ended before all of it was there. An error of our own code is our failure, whatever
+ * status it carries.
  */
-function callersMistake(error: unknown): number | null {
+function callersMistake(error: unknown, { raw }: FastifyRequest): number | null {
+  // The very error with which the request broke off; one of ours can have the same code.
+  if (error !== null && error === raw.errored) return 400;
   const { code, statusCode } = Object(error) as { code?: unknown; statusCode?: unknown };
   const isFastifys = typeof code === 'string' && code.startsWith('FST_ERR_');
   return isFastifys && typeof statusCode === 'number' && statusCode < 500 ? statusCode : null;
