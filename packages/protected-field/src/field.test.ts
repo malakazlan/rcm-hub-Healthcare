@@ -502,6 +502,7 @@ test('protected field: the stored bytes and the errors tell nothing of the value
     ),
     () => reveal(keys, place, Uint8Array.of(...stored, 0)),
     () => reveal(keys, place, stored.subarray(0, -1)),
+    () => reveal(keys, place, Uint8Array.from(stored).fill(2, 1, 2)),
   ];
   const told = (error: unknown): unknown => {
     assert.ok(error instanceof Error);

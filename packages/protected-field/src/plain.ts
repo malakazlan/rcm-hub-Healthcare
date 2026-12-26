@@ -35,18 +35,18 @@ export function joined(...parts: readonly Uint8Array[]): Uint8Array {
 
 /**
  * The fields of a plain object, each read once and nothing of it run. What an object only
- * inherits is no field of it. One that is computed, hidden or a symbol is refused.
+ * inherits is no field of it. One that is computed or hidden is refused.
  */
-export function fieldsOf(value: unknown, place: string): Map<string, unknown> {
+export function fieldsOf(value: unknown, place: string): Map<string | symbol, unknown> {
   if (typeof value !== 'object' || value === null || types.isProxy(value)) {
     return refuse(place, 'not a plain object');
   }
   const prototype: unknown = Object.getPrototypeOf(value);
   if (prototype !== null && prototype !== Object.prototype) refuse(place, 'not a plain object');
-  const fields = new Map<string, unknown>();
+  const fields = new Map<string | symbol, unknown>();
   for (const name of Reflect.ownKeys(value)) {
     const field = Object.getOwnPropertyDescriptor(value, name);
-    if (typeof name === 'symbol' || field?.enumerable !== true || !Object.hasOwn(field, 'value')) {
+    if (field?.enumerable !== true || !Object.hasOwn(field, 'value')) {
       return refuse(place, 'something that is no part of one');
     }
     fields.set(name, field.value);

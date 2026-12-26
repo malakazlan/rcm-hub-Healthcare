@@ -11,7 +11,7 @@ export interface Place {
   extra?: Uint8Array;
 }
 
-const parts: readonly string[] = ['firm', 'table', 'column', 'row', 'extra'];
+const parts: readonly (string | symbol)[] = ['firm', 'table', 'column', 'row', 'extra'];
 const longestName = 200;
 
 function uuidBytes(value: unknown): Uint8Array | null {
