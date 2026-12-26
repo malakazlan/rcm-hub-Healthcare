@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import {
   createDecipheriv,
   createPrivateKey,
@@ -548,6 +549,67 @@ test('key wrap: nothing that is no key is wrapped, used or given out [ADR-021]',
   );
   refusedAs('malformed', () => unwrap(keys, dataKey, noughts));
   refusedAs('malformed', () => rewrap(keys, dataKey, noughts, byFirm));
+});
+
+test('key wrap: a key that calls itself a secret one is refused, and ends no process [ADR-021]', () => {
+  // In a program of its own: the platform ends the whole process when it is given one.
+  const program = `
+    import { createSecretKey, generateKeyPairSync } from 'node:crypto';
+    import { rewrap, unwrap, wrap } from './index.ts';
+    import { counting, firm, reference } from './test-support/samples.ts';
+    const about = { kind: 'data', firm, reference };
+    const right = { level: 'firm', version: 1, key: counting(65) };
+    const stored = wrap(right, about, counting(200));
+    const secretKeys = Object.getPrototypeOf(createSecretKey(new Uint8Array(32)));
+    const curve = generateKeyPairSync('ed25519');
+    const rsa = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    for (const other of [curve.privateKey, curve.publicKey, rsa.privateKey]) {
+      const key = Object.setPrototypeOf(other, secretKeys);
+      for (const act of [
+        () => wrap({ ...right, key }, about, counting(200)),
+        () => unwrap(() => key, about, stored),
+        () => rewrap(() => right.key, about, stored, { ...right, key }),
+      ]) {
+        try {
+          act();
+          console.log('taken');
+        } catch (error) {
+          console.log(String(error));
+        }
+      }
+    }
+  `;
+  const { status, stdout } = spawnSync(
+    process.execPath,
+    ['--input-type=module', '--eval', program],
+    { cwd: import.meta.dirname, encoding: 'utf8' },
+  );
+  assert.equal(status, 0);
+  assert.deepEqual(
+    stdout.trim().split('\n'),
+    new Array<string>(9).fill('TypeError: wrapping key: not a key of 32 bytes'),
+  );
+});
+
+test('key wrap: no two results share their memory [ADR-021]', () => {
+  const other = counting(150);
+  const [one, two] = [wrap(byFirm, dataKey, key), wrap(byFirm, dataKey, other)];
+  const apart = (act: (stored: Uint8Array) => Uint8Array): void => {
+    const first = act(one);
+    const before = hex(first);
+    const second = act(two);
+    // The first is still what it was when the second was made, and when that is changed.
+    assert.equal(hex(first), before);
+    assert.notEqual(first.buffer, second.buffer);
+    second.fill(0);
+    assert.equal(hex(first), before);
+  };
+  const first = unwrap(keys, dataKey, one);
+  assert.deepEqual(unwrap(keys, dataKey, two), other);
+  assert.deepEqual(first, key);
+  apart((stored) => unwrap(keys, dataKey, stored));
+  apart((stored) => rewrap(keys, dataKey, stored, byFirm));
+  apart((stored) => wrap(byFirm, dataKey, stored === one ? key : other));
 });
 
 test('key wrap: an error tells nothing of a key, the stored bytes or the reference [ADR-021]', () => {

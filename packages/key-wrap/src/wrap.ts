@@ -43,6 +43,7 @@ const secretKeys = Object.getPrototypeOf(createSecretKey(new Uint8Array(keyLengt
 function exported(key: unknown): Uint8Array | null {
   try {
     if (types.isProxy(key) || Object.getPrototypeOf(key) !== secretKeys) return null;
+    if (Reflect.get(secretKeys, 'type', key) !== 'secret') return null;
     return copyOf(Reflect.apply(Reflect.get(secretKeys, 'export') as () => unknown, key, []));
   } catch {
     return null;
