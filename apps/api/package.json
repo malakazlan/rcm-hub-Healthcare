@@ -6,11 +6,16 @@
   "license": "UNLICENSED",
   "type": "module",
   "dependencies": {
+    "@rcm/data": "workspace:*",
+    "@rcm/dispatcher": "workspace:*",
     "@rcm/logger": "workspace:*",
+    "@rcm/schema": "workspace:*",
     "fastify": "5.12.10"
   },
   "devDependencies": {
-    "@rcm/synthetic": "workspace:*"
+    "@rcm/synthetic": "workspace:*",
+    "@rcm/test-db": "workspace:*",
+    "@rcm/test-product": "workspace:*"
   },
   "rcm": {
     "kind": "server"

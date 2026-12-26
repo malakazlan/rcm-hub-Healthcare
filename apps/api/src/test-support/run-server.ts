@@ -4,41 +4,65 @@ import { createServer, type AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import type { TestContext } from 'node:test';
 
+export interface LaunchedServer {
+  port: number;
+  /** All it wrote so far, on either stream. */
+  output: () => string;
+  /** Its status, when it has ended and all it wrote was read. */
+  ended: Promise<number | null>;
+}
+
 export interface RunningServer {
   address: string;
+  output: () => string;
   /** Asks the server to stop, waits for its end, and gives all it wrote and its status. */
   stop: () => Promise<{ status: number | null; output: string }>;
 }
 
-/** Starts the seeded server as a process of its own and waits until it answers. */
-export async function runServer(t: TestContext): Promise<RunningServer> {
+/** Starts the seeded server as a process of its own. */
+export async function launchServer(
+  t: TestContext,
+  env: Record<string, string> = {},
+): Promise<LaunchedServer> {
   const port = await freePort();
   const child = spawn(process.execPath, [join(import.meta.dirname, 'seeded-server.ts')], {
-    env: { ...process.env, PORT: String(port), BUILD: 'abc1234' },
+    env: { ...process.env, PORT: String(port), BUILD: 'abc1234', ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  t.after(() => child.kill());
+  t.after(() => child.kill('SIGKILL'));
   let output = '';
   child.stdout.on('data', (chunk: Buffer) => (output += chunk.toString()));
   child.stderr.on('data', (chunk: Buffer) => (output += chunk.toString()));
-  const ended = once(child, 'close') as Promise<[number | null]>;
+  const ended = once(child, 'close').then(([status]) => status as number | null);
+  return { port, output: () => output, ended };
+}
 
-  while (!output.includes('service.start')) {
-    if (child.exitCode !== null) throw new Error(`the server ended: ${output}`);
-    await new Promise((next) => setTimeout(next, 20));
+/** Starts the seeded server and waits until it answers. */
+export async function runServer(
+  t: TestContext,
+  env: Record<string, string> = {},
+): Promise<RunningServer> {
+  const { port, output, ended } = await launchServer(t, env);
+  const early = ended.then(() => {
+    throw new Error(`the server ended: ${output()}`);
+  });
+  // It ends in every test, and only before its start does anybody ask.
+  early.catch(() => undefined);
+  while (!output().includes('service.start')) {
+    await Promise.race([early, new Promise((next) => setTimeout(next, 20))]);
   }
   const address = `http://127.0.0.1:${String(port)}`;
   return {
     address,
+    output,
     stop: async () => {
       await fetch(`${address}/stop`, { method: 'POST' });
-      const [status] = await ended;
-      return { status, output };
+      return { status: await ended, output: output() };
     },
   };
 }
 
-async function freePort(): Promise<number> {
+export async function freePort(): Promise<number> {
   const server = createServer().listen(0, '127.0.0.1');
   await once(server, 'listening');
   const { port } = server.address() as AddressInfo;

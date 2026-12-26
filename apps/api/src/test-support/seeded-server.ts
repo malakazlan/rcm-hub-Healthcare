@@ -1,14 +1,56 @@
+import { setTimeout as pause } from 'node:timers/promises';
 import { serve } from '../serve.ts';
 
-// The real server with two more routes: one that fails with what it was sent, as a careless
-// handler would, and one that gives the stop signal. Windows cannot send that signal to
-// another process without ending it at once.
-await serve(process.env, (app) => {
-  app.post('/people/:member', { config: { op: 'person.fail' } }, (request) => {
-    throw new Error(JSON.stringify([request.url, request.headers, request.params, request.body]));
-  });
-  app.post('/stop', { config: { op: 'service.stop' } }, () => {
-    process.emit('SIGTERM');
-    return {};
-  });
+const { TEST_STOP_LIMIT: limit, TEST_SIGNAL_AT: signalAt } = process.env;
+// Windows cannot send a stop signal to another process without ending it at once.
+const signal = (name: 'SIGINT' | 'SIGTERM' = 'SIGTERM'): boolean => process.emit(name);
+let begun = 0;
+
+// The real server with a few more routes, for what no route of its own does yet.
+await serve(process.env, {
+  ...(limit === undefined ? {} : { stopLimit: Number(limit) }),
+  addRoutes: (app, database) => {
+    // Fails with what it was sent, as a careless handler would.
+    app.post('/people/:member', { config: { op: 'person.fail' } }, (request) => {
+      throw new Error(JSON.stringify([request.url, request.headers, request.params, request.body]));
+    });
+    // Gives the stop signals: all that a person or a system may send, one after the other.
+    app.post('/stop', { config: { op: 'service.stop' } }, () => {
+      signal();
+      signal();
+      signal('SIGINT');
+      return {};
+    });
+
+    app.get('/begun', () => ({ begun }));
+    // Works for a while, and then still needs the database.
+    app.get('/work', { config: { op: 'sample.work' } }, async () => {
+      begun += 1;
+      await pause(800);
+      signal();
+      return { reached: await database?.reachable(1000) };
+    });
+    // Never ends, and keeps the process awake.
+    app.get('/endless', { config: { op: 'sample.endless' } }, async () => {
+      begun += 1;
+      await new Promise(() => setInterval(() => undefined, 1000));
+    });
+    // Waits for the database as long as the database lets it.
+    app.get('/scope', { config: { op: 'sample.scope' } }, () => {
+      begun += 1;
+      return database?.inScope('of nobody', () => Promise.resolve(0));
+    });
+    // An act whose action the database does not know: no event of it can be written.
+    app.post('/act', { config: { op: 'sample.act' } }, (request) =>
+      database?.act(
+        String(request.headers.authorization),
+        { action: 'sample.unknown', subject: { record: { type: 'note', id: 'of the act' } } },
+        (tx) => tx.audit(),
+      ),
+    );
+
+    if (signalAt === 'routes') signal();
+    if (signalAt === 'ready') app.addHook('onReady', () => void signal());
+    if (signalAt === 'listen') app.addHook('onListen', () => void signal());
+  },
 });

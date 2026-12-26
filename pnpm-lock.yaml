@@ -32,9 +32,18 @@ importers:
 
   apps/api:
     dependencies:
+      '@rcm/data':
+        specifier: workspace:*
+        version: link:../../packages/data
+      '@rcm/dispatcher':
+        specifier: workspace:*
+        version: link:../../packages/dispatcher
       '@rcm/logger':
         specifier: workspace:*
         version: link:../../packages/logger
+      '@rcm/schema':
+        specifier: workspace:*
+        version: link:../../packages/schema
       fastify:
         specifier: 5.12.10
         version: 5.12.10
@@ -42,6 +51,12 @@ importers:
       '@rcm/synthetic':
         specifier: workspace:*
         version: link:../../packages/synthetic
+      '@rcm/test-db':
+        specifier: workspace:*
+        version: link:../../packages/test-db
+      '@rcm/test-product':
+        specifier: workspace:*
+        version: link:../../packages/test-product
 
   apps/web:
     dependencies:

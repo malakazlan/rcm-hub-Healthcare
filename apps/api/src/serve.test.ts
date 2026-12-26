@@ -24,6 +24,33 @@ test('api: it listens on the local address only', async (t) => {
   );
 });
 
+test('api: it listens where it is told to, on every address too [NFR-OPS]', async (t) => {
+  for (const host of ['0.0.0.0', '::']) {
+    const app = createApp(
+      createLogger({ service: 'api', build: 'dev' }, () => undefined),
+      'dev',
+    );
+    t.after(() => app.close());
+    try {
+      await listen(app, 0, host);
+    } catch (error) {
+      // A computer without IPv6 says which address it was asked for.
+      const { code, address } = error as NodeJS.ErrnoException & { address?: string };
+      assert.deepEqual([code, address, host], ['EAFNOSUPPORT', '::', '::']);
+      continue;
+    }
+    const bound = app.server.address();
+    assert.ok(typeof bound === 'object' && bound !== null);
+    assert.equal(bound.address, host);
+  }
+
+  // The setting reaches it: the default would not be found at this address.
+  const server = await runServer(t, { LISTEN_HOST: '0.0.0.0' });
+  const health = await fetch(`${server.address.replace('127.0.0.1', '127.0.0.2')}/healthz`);
+  assert.equal(health.status, 200);
+  assert.equal((await server.stop()).status, 0);
+});
+
 test('api: its start and stop are logged, and a stop signal closes it first', async (t) => {
   const server = await runServer(t);
   const health = await fetch(`${server.address}/healthz`);
@@ -46,9 +73,9 @@ test('api: a port that cannot be used ends it with a code that says so', async (
   const taken = String((holder.address() as AddressInfo).port);
 
   for (const [port, code] of [
-    ['http', 'port.invalid'],
-    ['', 'port.invalid'],
-    ['65536', 'port.invalid'],
+    ['http', 'setting.port'],
+    ['', 'setting.port'],
+    ['65536', 'setting.port'],
     [taken, 'port.taken'],
   ] as const) {
     const { status, stdout, stderr } = spawnSync(process.execPath, [main], {
