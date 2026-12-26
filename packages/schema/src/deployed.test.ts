@@ -238,27 +238,35 @@ before(async () => {
   second = start('second', poolerOptions(volumes.invented, volumes.socket), image, 'rcm-pooler');
   await until('the database is healthy', 60, () => isHealthy(database));
 
-  // As the database command will come: on the socket, as the user the map names.
-  sql(readFileSync(join(root, 'packages/schema/bootstrap.sql'), 'utf8'));
-  const migrated = once(
-    [
-      '--user=rcm_release',
-      '--network=none',
-      `--volume=${volumes.socket}:${inside.socket}`,
-      `--volume=${process.execPath}:/usr/local/bin/node:ro`,
-      `--volume=${root}:/work:ro`,
-    ],
-    image,
-    ['node', '--input-type=module', '--eval'].concat(
-      `import { migrate, migrationsFolder } from '/work/packages/schema/src/index.ts';
-       const applied = await migrate({
-         url: 'postgres://rcm_migration@/rcm?host=${inside.socket}',
-         folder: migrationsFolder,
-       });
-       console.log(applied.length > 0 ? 'applied' : 'nothing');`,
-    ),
-  );
-  assert.equal(migrated.stdout, 'applied\n', migrated.stderr);
+  // The database command comes on the socket, as the user the map names, with these addresses:
+  // the socket stands behind `host`, where the driver takes it over the name before it.
+  const command = (user: string, word: string, variable: string, role: string): Ended =>
+    once(
+      [
+        `--user=${user}`,
+        '--network=none',
+        `--volume=${volumes.socket}:${inside.socket}`,
+        `--volume=${process.execPath}:/usr/local/bin/node:ro`,
+        `--volume=${root}:/work:ro`,
+        `--env=${variable}=postgres://${role}@localhost/rcm?host=${inside.socket}`,
+      ],
+      image,
+      ['node', '/work/packages/schema/src/command.ts', word],
+    );
+  const superuser = ['RCM_DATABASE_SUPERUSER_URL', 'postgres'] as const;
+  const migration = ['RCM_DATABASE_MIGRATION_URL', 'rcm_migration'] as const;
+  assert.deepEqual(command('postgres', 'roles', ...superuser), {
+    status: 0,
+    stdout: 'roles: applied\n',
+    stderr: '',
+  });
+  const migrated = command('rcm_release', 'migrate', ...migration);
+  assert.deepEqual([migrated.status, migrated.stderr], [0, '']);
+  const checked = command('postgres', 'check', ...superuser);
+  assert.deepEqual([checked.status, checked.stderr], [0, '']);
+  // And the user of one is not the other.
+  assert.equal(command('rcm_release', 'check', ...superuser).status, 3);
+  assert.equal(command('postgres', 'migrate', ...migration).status, 3);
   sql(`INSERT INTO identity.firm (id, state, restricted_administration)
          VALUES ('${firm}', 'active', false);
        INSERT INTO identity.account (id, firm_id, kind, state)
