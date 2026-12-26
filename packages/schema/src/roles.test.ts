@@ -65,6 +65,43 @@ test('roles: the live limits of every role equal the declaration; an extra role 
   assert.deepEqual(await differences(database), [], 'the bootstrap file puts the limits back');
 });
 
+test('roles: a time to look for a deadlock that was changed or taken away is reported [ADR-055]', async () => {
+  const database = bootstrapped();
+  server.sql(database, 'ALTER ROLE rcm_application SET deadlock_timeout = 1000');
+  server.sql(database, 'ALTER ROLE rcm_migration RESET deadlock_timeout');
+  try {
+    assert.deepEqual(await differences(database), [
+      'rcm_application: deadlock_timeout is 1000, declared 100',
+      'rcm_migration: deadlock_timeout is not set, declared 500',
+    ]);
+  } finally {
+    server.sql(database, bootstrap);
+  }
+  assert.deepEqual(await differences(database), []);
+});
+
+test('roles: a login that would not look for a deadlock before its lock wait ends is refused [ADR-055]', () => {
+  const [login] = logins;
+  assert.ok(login);
+  const rendered = (deadlock: unknown, lockWait: number | null = 300): string =>
+    renderBootstrap(owners, [
+      { ...login, limits: { ...login.limits, lockWait, deadlock: deadlock as number } },
+    ]);
+  for (const wrong of [undefined, null, 0, -1, 0.5, 300, 301]) {
+    assert.throws(
+      () => rendered(wrong),
+      {
+        message: `rcm_migration: the time to look for a deadlock is ${String(wrong)} ms, not a whole number above 0 and below its lock wait of 300 ms`,
+      },
+      String(wrong),
+    );
+  }
+  assert.match(rendered(299), /^ALTER ROLE rcm_migration SET deadlock_timeout = 299;$/m);
+  // Without a limit on the wait every time comes before its end; none at all is still refused.
+  assert.match(rendered(5000, null), /^ALTER ROLE rcm_migration SET deadlock_timeout = 5000;$/m);
+  assert.throws(() => rendered(0, null), /is 0 ms, not a whole number above 0/);
+});
+
 test('roles: a statement past its limit is ended by the database [NFR-RES-19]', async () => {
   const database = bootstrapped();
   server.sql(

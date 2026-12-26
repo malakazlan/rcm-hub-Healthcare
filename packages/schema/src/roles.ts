@@ -4,12 +4,18 @@
  * A role is added here by the change that first uses it.
  */
 
-/** Milliseconds; `null` is no limit. The four limits of one role, enforced by the database. */
+/** Milliseconds; `null` is no limit. The limits of one role, enforced by the database. */
 export interface Limits {
   statement: number | null;
   idleInTransaction: number | null;
   transaction: number | null;
   lockWait: number | null;
+  /**
+   * How long a transaction waits for a lock before the database looks for a deadlock.
+   * Always below `lockWait`: otherwise the wait ends first, and a deadlock is told as a
+   * lock that was busy. The database looks once in a wait, so this is far below it.
+   */
+  deadlock: number;
 }
 
 /** Owns tables or functions and can never log in. */
@@ -42,6 +48,7 @@ const screen: Limits = {
   idleInTransaction: seconds(5),
   transaction: seconds(15),
   lockWait: 300,
+  deadlock: 100,
 };
 
 /**
@@ -70,6 +77,7 @@ export const logins: Login[] = [
       idleInTransaction: seconds(5),
       transaction: null,
       lockWait: seconds(2),
+      deadlock: 500,
     },
     readOnly: false,
     actsAsOwners: true,
