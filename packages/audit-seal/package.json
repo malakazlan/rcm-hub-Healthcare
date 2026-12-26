@@ -1,0 +1,12 @@
+{
+  "name": "@rcm/audit-seal",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The bytes, hashes, seals and signatures of the audit trail, with test vectors",
+  "license": "UNLICENSED",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "rcm": {
+    "kind": "core"
+  }
+}

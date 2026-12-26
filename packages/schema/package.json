@@ -13,6 +13,7 @@
     "pg": "8.23.1"
   },
   "devDependencies": {
+    "@rcm/audit-seal": "workspace:*",
     "@rcm/test-db": "workspace:*",
     "@types/pg": "8.23.1"
   }

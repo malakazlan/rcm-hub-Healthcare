@@ -706,6 +706,7 @@ CREATE TABLE audit.event (
     CONSTRAINT event_country_check CHECK ((country ~ '^[A-Z]{2}$'::text)),
     CONSTRAINT event_detail_check CHECK (((jsonb_typeof(detail) = 'object'::text) AND (NOT jsonb_path_exists(detail, '$.*[*].type()?(@ == "object" || @ == "array")'::jsonpath)) AND (NOT jsonb_path_exists(detail, '$.*.size()?(@ > 100)'::jsonpath)) AND (NOT jsonb_path_exists(detail, '$.**?(@.type() == "string" && !(@ like_regex "^[A-Za-z0-9_.:+-]{1,64}$"))'::jsonpath)))),
     CONSTRAINT event_detail_size CHECK ((octet_length((detail)::text) <= 16384)),
+    CONSTRAINT event_detail_whole_numbers CHECK ((NOT jsonb_path_exists(detail, '$.*[*]?((@ > 9007199254740991 || @ < -9007199254740991) || @.floor() != @)'::jsonpath))),
     CONSTRAINT event_instruction_entry_hash_check CHECK ((octet_length(instruction_entry_hash) = 32)),
     CONSTRAINT event_on_behalf_check CHECK ((on_behalf = ANY (ARRAY['none'::text, 'agent'::text, 'support'::text]))),
     CONSTRAINT event_outcome_check CHECK ((outcome = ANY (ARRAY['done'::text, 'refused'::text, 'failed'::text]))),
