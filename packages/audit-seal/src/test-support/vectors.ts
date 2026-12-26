@@ -24,6 +24,7 @@ interface VectorFile {
     };
     keyVersion: number;
     bytes: string;
+    digest: string;
     seal: string;
     header: string;
   }[];

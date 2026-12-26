@@ -50,6 +50,11 @@ export function uuidBytes(value: unknown, place: string): Uint8Array {
   return Buffer.from(value.replaceAll('-', ''), 'hex');
 }
 
+export const uuidText = (bytes: Uint8Array): string =>
+  Buffer.from(bytes)
+    .toString('hex')
+    .replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
+
 function textBytes(value: unknown, place: string): Uint8Array {
   // Half a character has no bytes in UTF-8: it would be written as another one.
   if (typeof value !== 'string' || !value.isWellFormed()) return refuse(place, 'not a text');

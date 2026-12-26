@@ -1,8 +1,19 @@
 import assert from 'node:assert/strict';
-import { createHmac, generateKeyPairSync, sign } from 'node:crypto';
+import { createHash, createHmac, generateKeyPairSync, sign } from 'node:crypto';
 import { test } from 'node:test';
 import { sealInput } from './batch.ts';
-import { headerOf, sealOf, signHeader, verifyHeader, type Batch } from './index.ts';
+import {
+  digestOf,
+  eventHash,
+  headerOf,
+  readHeader,
+  sealOf,
+  signHeader,
+  verifyHeader,
+  type AuditEvent,
+  type Batch,
+  type EventRecord,
+} from './index.ts';
 import { batchVectors, eventVectors, firstOf, hex } from './test-support/vectors.ts';
 
 const firm = '0193a000-0000-7000-8000-00000000000a';
@@ -34,10 +45,20 @@ test('seal: a batch is sealed over its scope, its numbers, its hashes and the se
       .update(Buffer.from(joined('01', scope, numbers, a, b, c), 'hex'))
       .digest('hex'),
   );
+  // The digest is over the same bytes, without the key.
+  const digest = (...parts: (string | undefined)[]): string =>
+    createHash('sha256')
+      .update(Buffer.from(joined(...parts), 'hex'))
+      .digest('hex');
+  const digested = digest('01', scope, numbers, a, b, c);
+  assert.equal(hex(digestOf(batch())), digested);
   assert.equal(
     hex(headerOf(batch(), 258, filled(0xd4))),
-    joined('01', scope, numbers, '00000102', c, d),
+    joined('01', scope, numbers, '00000102', c, digested, d),
   );
+  // A digest that the caller puts beside the batch is not taken.
+  const withDigest = { ...batch(), digest: filled(0xe5) };
+  assert.deepEqual(headerOf(withDigest, 1, seal), headerOf(batch(), 1, seal));
   // The platform has a scope of one byte. The first batch follows 32 bytes of nought.
   const first = batch({ scope: 'platform', previousSeal: null });
   assert.equal(hex(sealInput(first)), joined('01', '02', numbers, a, b, '00'.repeat(32)));
@@ -47,12 +68,29 @@ test('seal: a batch is sealed over its scope, its numbers, its hashes and the se
   );
   assert.equal(
     hex(headerOf(first, 1, filled(0xd4))),
-    joined('01', '02', numbers, '00000001', '00'.repeat(32), d),
+    joined(
+      '01',
+      '02',
+      numbers,
+      '00000001',
+      '00'.repeat(32),
+      digest('01', '02', numbers, a, b, '00'.repeat(32)),
+      d,
+    ),
   );
 
   // The vectors: each seal, and the second batch follows the first.
-  for (const { name, batch: given, keyVersion, bytes, seal: sealed, header } of batchVectors) {
+  for (const {
+    name,
+    batch: given,
+    keyVersion,
+    bytes,
+    digest: open,
+    seal: sealed,
+    header,
+  } of batchVectors) {
     assert.equal(hex(sealInput(given)), bytes, name);
+    assert.equal(hex(digestOf(given)), open, name);
     assert.equal(hex(sealOf(chainKey, given)), sealed, name);
     assert.equal(hex(headerOf(given, keyVersion, sealOf(chainKey, given))), header, name);
   }
@@ -89,6 +127,7 @@ test('seal: a batch whose numbers do not fit is refused [FR-P3-042]', () => {
     const wrong = batch(given);
     assert.throws(() => sealOf(chainKey, wrong), message);
     assert.throws(() => headerOf(wrong, 1, filled(0xd4)), message);
+    assert.throws(() => digestOf(wrong), message);
   };
   refused({ count: 0, hashes: [], first: 8n, last: 7n }, /count/);
   refused({ count: 0, hashes: [] }, /count/);
@@ -121,6 +160,109 @@ test('seal: a batch whose numbers do not fit is refused [FR-P3-042]', () => {
   for (const version of [-1, 1.5, 2_147_483_648, NaN]) {
     assert.throws(() => headerOf(batch(), version, filled(0xd4)), /key version/);
   }
+});
+
+test('seal: a header is read back as its fields, and one of a wrong form is refused [ADR-005]', () => {
+  for (const scope of [{ firm }, 'platform'] as const) {
+    const given = batch({ scope, first: 2n ** 40n, last: 2n ** 40n + 1n });
+    assert.deepEqual(readHeader(headerOf(given, 258, filled(0xd4))), {
+      scope,
+      first: 2n ** 40n,
+      last: 2n ** 40n + 1n,
+      count: 2,
+      keyVersion: 258,
+      previousSeal: filled(0xc3),
+      digest: Uint8Array.from(digestOf(given)),
+      seal: filled(0xd4),
+    });
+  }
+  // What is read is a copy: the header can change afterwards.
+  const header = headerOf(batch({ previousSeal: null }), 1, filled(0xd4));
+  const read = readHeader(header);
+  header.fill(0xee);
+  assert.deepEqual([read.previousSeal, read.seal], [filled(0), filled(0xd4)]);
+
+  const good = Uint8Array.from(headerOf(batch(), 1, filled(0xd4)));
+  assert.equal(good.length, 138);
+  for (const wrong of [
+    new Uint8Array(),
+    good.subarray(1),
+    good.subarray(0, 137),
+    Uint8Array.of(...good, 0),
+    good.with(0, 2), // another version
+    good.with(1, 2), // the platform, and the length of a firm
+    good.with(1, 3), // no such scope
+  ]) {
+    assert.throws(() => readHeader(wrong), /^TypeError: header: not a header of this version$/);
+  }
+  // Byte 25 is the last of the first number, 33 of the last number, 37 of the count, and
+  // 18 and 38 the highest of the first number and of the key version.
+  for (const wrong of [
+    good.with(25, 6),
+    good.with(33, 9),
+    good.with(37, 3),
+    good.with(25, 9).with(37, 0),
+    good.with(18, 0x80).with(26, 0x80),
+    good.with(38, 0x80),
+  ]) {
+    assert.throws(() => readHeader(wrong), /^TypeError: header: numbers that do not fit$/);
+  }
+});
+
+test('seal: a changed event is found with the public key alone [ADR-005]', () => {
+  // In the service: the chain key and the signing key, and what goes into the copy.
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  interface Copy {
+    scope: Batch['scope'];
+    first: bigint;
+    events: readonly { event: AuditEvent; records: readonly EventRecord[] }[];
+    previousSeal: Uint8Array | null;
+  }
+  const events = eventVectors.slice(0, 3).map(({ event, records }) => ({ event, records }));
+  const [one, two, three] = events;
+  assert.ok(one && two && three);
+  const copy: Copy = { scope: { firm }, first: 7n, events, previousSeal: filled(0xc3) };
+  const batchOf = ({ scope, first, events: held, previousSeal }: Copy): Batch => ({
+    scope,
+    first,
+    last: first + BigInt(held.length) - 1n,
+    count: held.length,
+    hashes: held.map(({ event, records }) => eventHash(event, records)),
+    previousSeal,
+  });
+  const sealed = batchOf(copy);
+  const header = headerOf(sealed, 1, sealOf(chainKey, sealed));
+  const signature = signHeader(privateKey, header);
+
+  // Outside: the public key, the header, its signature and the events. No chain key.
+  const holds = (given: Copy): boolean =>
+    verifyHeader(publicKey, header, signature) &&
+    hex(digestOf(batchOf(given))) === hex(readHeader(header).digest);
+  assert.equal(holds(copy), true);
+
+  const altered = { ...one, event: { ...one.event, outcome: 'refused' } };
+  const [record, ...others] = one.records;
+  assert.ok(record);
+  const alteredRecord = { ...one, records: [{ ...record, record_type: 'role' }, ...others] };
+  for (const [what, changed] of Object.entries<Partial<Copy>>({
+    'a field changed': { events: [altered, two, three] },
+    'a field of a record changed': { events: [alteredRecord, two, three] },
+    'two events in each other’s place': { events: [two, one, three] },
+    'the first left out': { events: [two, three] },
+    'the first left out, the numbers moved': { events: [two, three], first: 8n },
+    'the last left out': { events: [one, two] },
+    'one more': { events: [one, two, three, three] },
+    'another seal before': { previousSeal: filled(0xc4) },
+    'no seal before': { previousSeal: null },
+    'another firm': { scope: { firm: otherFirm } },
+    'the platform': { scope: 'platform' },
+    'other numbers': { first: 8n },
+  })) {
+    assert.equal(holds({ ...copy, ...changed }), false, what);
+  }
+  // Nor does a header made anew for the changed events help: its signature is missing.
+  const forged = batchOf({ ...copy, events: [altered, two, three] });
+  assert.equal(verifyHeader(publicKey, headerOf(forged, 1, filled(0xd4)), signature), false);
 });
 
 test('seal: a signed header is verified with the public key alone [ADR-005]', () => {

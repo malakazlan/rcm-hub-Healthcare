@@ -1,5 +1,5 @@
-import { createHmac, createPublicKey, sign, verify, type KeyObject } from 'node:crypto';
-import { fitsIn64Bits, int32, int64, integerBytes, refuse, uuidBytes } from './values.ts';
+import { createHash, createHmac, createPublicKey, sign, verify, type KeyObject } from 'node:crypto';
+import { fitsIn64Bits, int32, int64, integerBytes, refuse, uuidBytes, uuidText } from './values.ts';
 
 /** One chain: that of a firm, or that of the platform. */
 export type Scope = { readonly firm: string } | 'platform';
@@ -16,17 +16,30 @@ export interface Batch {
   previousSeal: Uint8Array | null;
 }
 
+/** What a header says. Every hash and seal is of 32 bytes. */
+export interface Header {
+  scope: Scope;
+  first: bigint;
+  last: bigint;
+  count: number;
+  keyVersion: number;
+  /** 32 bytes of nought for the first batch of a scope. */
+  previousSeal: Uint8Array;
+  digest: Uint8Array;
+  seal: Uint8Array;
+}
+
 /** Version 1 of the seal and of the header. Every change to what follows is another version. */
 const version = 1;
 const firmScope = 1;
 const platformScope = 2;
 /** The length of a header, by the byte of its scope. */
 const headerLengths = new Map([
-  [firmScope, 106],
-  [platformScope, 90],
+  [firmScope, 138],
+  [platformScope, 122],
 ]);
 
-/** The bytes that the seal of a batch covers. */
+/** The bytes that the seal and the digest of a batch cover. */
 export const sealInput = (batch: Batch): Uint8Array =>
   Buffer.concat([
     Uint8Array.of(version),
@@ -40,9 +53,15 @@ export const sealInput = (batch: Batch): Uint8Array =>
 export const sealOf = (chainKey: Uint8Array, batch: Batch): Uint8Array =>
   createHmac('sha256', of32Bytes(chainKey, 'chain key')).update(sealInput(batch)).digest();
 
-/** What is signed: all that names the batch, the version of the chain key, and the seal. */
+/**
+ * SHA-256 over what the seal covers. Whoever holds the events and the public key computes
+ * it and compares it with the digest in the signed header: it takes no chain key.
+ */
+export const digestOf = (batch: Batch): Uint8Array =>
+  createHash('sha256').update(sealInput(batch)).digest();
+
+/** What is signed. The digest comes from the batch itself, never from the caller. */
 export function headerOf(batch: Batch, keyVersion: number, seal: Uint8Array): Uint8Array {
-  for (const hash of batch.hashes) of32Bytes(hash, 'hash');
   if (keyVersion < 0) refuse('key version', 'below nought');
   return Buffer.concat([
     Uint8Array.of(version),
@@ -50,8 +69,33 @@ export function headerOf(batch: Batch, keyVersion: number, seal: Uint8Array): Ui
     numberBytes(batch),
     integerBytes(keyVersion, 'key version'),
     previousBytes(batch),
+    digestOf(batch),
     of32Bytes(seal, 'seal'),
   ]);
+}
+
+/** The fields of a header. It says nothing of who signed it: `verifyHeader` does. */
+export function readHeader(header: Uint8Array): Header {
+  if (!isHeader(header)) refuse('header', 'not a header of this version');
+  // A copy, so that what is read does not change with the header.
+  const bytes = Uint8Array.from(header);
+  const view = new DataView(bytes.buffer);
+  const isOfFirm = bytes[1] === firmScope;
+  const at = isOfFirm ? 18 : 2;
+  const fields = {
+    first: view.getBigInt64(at),
+    last: view.getBigInt64(at + 8),
+    count: view.getInt32(at + 16),
+    keyVersion: view.getInt32(at + 20),
+  };
+  if (!areOfOneBatch(fields.first, fields.last, fields.count) || fields.keyVersion < 0) {
+    refuse('header', 'numbers that do not fit');
+  }
+  const [previousSeal, digest, seal] = [24, 56, 88].map((from) =>
+    bytes.slice(at + from, at + from + 32),
+  ) as [Uint8Array, Uint8Array, Uint8Array];
+  const scope = isOfFirm ? { firm: uuidText(bytes.subarray(2, 18)) } : 'platform';
+  return { scope, ...fields, previousSeal, digest, seal };
 }
 
 /** The Ed25519 signature over a header. The signing key signs nothing else. */
@@ -97,18 +141,20 @@ function scopeBytes(scope: Scope): Uint8Array {
 
 /** The first and the last sequence number and the count, which have to say the same. */
 function numberBytes({ first, last, count, hashes }: Batch): Uint8Array {
-  if (count === 0 || count !== hashes.length) refuse('count', 'not the number of hashes, or none');
+  if (count !== hashes.length || count === 0) refuse('count', 'not the number of hashes, or none');
   if (
     typeof first !== 'bigint' ||
     typeof last !== 'bigint' ||
-    first < 0n ||
     !fitsIn64Bits(last) ||
-    last - first + 1n !== BigInt(count)
+    !areOfOneBatch(first, last, count)
   ) {
     refuse('sequence numbers', 'not those of this many events');
   }
   return Buffer.concat([int64(first), int64(last), int32(count)]);
 }
+
+const areOfOneBatch = (first: bigint, last: bigint, count: number): boolean =>
+  first >= 0n && count > 0 && last - first + 1n === BigInt(count);
 
 /** The seal before this one: 32 bytes of nought where there is none. */
 const previousBytes = ({ previousSeal }: Batch): Uint8Array =>
