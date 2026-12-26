@@ -5,7 +5,7 @@
  * work that has to leave an audit event, and sees to it that one is left. The pool, the
  * client and the driver stay in this file.
  */
-import { Pool, type PoolClient } from 'pg';
+import { Pool, type PoolClient, type QueryResult } from 'pg';
 import { DatabaseError, mapped, Refused } from './errors.ts';
 import {
   lockHelper,
@@ -119,6 +119,12 @@ export interface Database {
    * `outcome: 'unknown'`, and `onUnrecorded` is told.
    */
   act: <T>(token: string, act: Act, work: (tx: ActTransaction) => Promise<T>) => Promise<Opened<T>>;
+  /**
+   * Whether a connection can be had and the database answers on it within the limit, in
+   * milliseconds. It opens no scope and reads no table, and it never throws. A connection
+   * that did not answer in time is ended; one that comes free later is left to the pool.
+   */
+  reachable: (limit: number) => Promise<boolean>;
   /** Closes every connection. */
   end: () => Promise<void>;
 }
@@ -238,6 +244,16 @@ interface Statement {
   text: string;
   values: unknown[];
   queryMode: 'extended';
+}
+
+/** The one place that sends: every statement by the extended protocol, unnamed. */
+function sendOn(
+  client: PoolClient,
+  text: string,
+  values: readonly unknown[] = [],
+): Promise<QueryResult<Record<string, unknown>>> {
+  const statement: Statement = { text, values: [...values], queryMode: 'extended' };
+  return client.query<Record<string, unknown>>(statement);
 }
 
 /** What every event of one transaction has in common; not for the work to say. */
@@ -398,11 +414,9 @@ export function openDatabase({
     };
     client.on('error', onError);
 
-    /** The one place that sends: every statement by the extended protocol, unnamed. */
-    const send = async (text: string, values: readonly unknown[] = []) => {
-      const statement: Statement = { text, values: [...values], queryMode: 'extended' };
+    const send = async (text: string, values?: readonly unknown[]) => {
       try {
-        return await client.query<Record<string, unknown>>(statement);
+        return await sendOn(client, text, values);
       } catch (error) {
         // What the connection said when it ended tells more than "it is not there".
         throw state.lost ?? mapped(error);
@@ -504,8 +518,45 @@ export function openDatabase({
     }
   }
 
+  /** Whether the database answers on a connection of the pool before `late` comes. */
+  async function answers(late: Promise<false>, isLate: () => boolean): Promise<boolean> {
+    const client = await taken();
+    if (isLate()) {
+      // It came free after the limit, and nothing is wrong with it.
+      client.release();
+      return false;
+    }
+    // A connection that is lost says so, and without a listener that ends the process.
+    const onError = (): void => undefined;
+    client.on('error', onError);
+    let hasAnswered = false;
+    try {
+      hasAnswered = await Promise.race([sendOn(client, 'SELECT 1').then(() => true), late]);
+      return hasAnswered;
+    } finally {
+      client.removeListener('error', onError);
+      client.release(hasAnswered ? undefined : true);
+    }
+  }
+
   return {
     end: () => (ended ??= pool.end()),
+
+    async reachable(limit) {
+      const late = Promise.withResolvers<false>();
+      let isLate = false;
+      const timer = setTimeout(() => {
+        isLate = true;
+        late.resolve(false);
+      }, limit);
+      try {
+        return await Promise.race([answers(late.promise, () => isLate), late.promise]);
+      } catch {
+        return false;
+      } finally {
+        clearTimeout(timer);
+      }
+    },
 
     inScope: (token, work) => transaction(token, null, work),
 

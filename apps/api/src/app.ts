@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { Socket } from 'node:net';
 import type { Logger } from '@rcm/logger';
 import fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 
@@ -9,8 +10,15 @@ declare module 'fastify' {
   }
 }
 
-/** The interface server, not yet listening. It logs by `log` alone, never by Fastify's logger. */
-export function createApp(log: Logger, build: string): FastifyInstance {
+/**
+ * The interface server, not yet listening. It logs by `log` alone, never by Fastify's
+ * logger. `isReady` says whether its database answers; without one, it is never ready.
+ */
+export function createApp(
+  log: Logger,
+  build: string,
+  isReady: () => Promise<boolean> = () => Promise.resolve(false),
+): FastifyInstance {
   const app = fastify({
     logger: false,
     // An identifier that the caller sends could hold anything.
@@ -25,6 +33,25 @@ export function createApp(log: Logger, build: string): FastifyInstance {
     },
   });
 
+  // Closing waits for every connection that is not known to be idle. Two kinds would hold
+  // it for nothing: one that has asked for nothing yet, as a browser opens ahead of time,
+  // and one that is kept for a next request after the answer to a running one.
+  const unused = new Set<Socket>();
+  app.server.on('connection', (socket) => {
+    unused.add(socket);
+    socket.once('close', () => unused.delete(socket));
+  });
+  app.server.on('request', ({ socket }) => unused.delete(socket));
+  let isClosing = false;
+  app.addHook('preClose', (done) => {
+    isClosing = true;
+    for (const socket of unused) socket.destroy();
+    done();
+  });
+  app.addHook('onSend', (_request, reply, _payload, done) => {
+    if (isClosing) reply.header('connection', 'close');
+    done();
+  });
   app.addHook('onResponse', (request, reply, done) => {
     logRequest(request, reply);
     done();
@@ -38,6 +65,12 @@ export function createApp(log: Logger, build: string): FastifyInstance {
   });
 
   app.get('/healthz', { config: { op: 'health.read' } }, () => ({ status: 'ok', build }));
+  // One word and no reason: who asks here is not known.
+  app.get('/readyz', { config: { op: 'readiness.read' } }, async (_request, reply) => {
+    const ready = await isReady();
+    reply.code(ready ? 200 : 503).header('cache-control', 'no-store');
+    return { status: ready ? 'ready' : 'unavailable' };
+  });
   return app;
 
   function logRequest(request: FastifyRequest, reply: FastifyReply): void {
