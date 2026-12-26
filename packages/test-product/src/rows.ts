@@ -116,7 +116,9 @@ function ordered(all: Described[]): Described[] {
       table.references.every(({ parent }) => parent === table.name || !left.has(parent)),
     );
     if (ready.length === 0) {
-      throw new Error(`rows: the foreign keys make a circle: ${[...left.keys()].join(', ')}`);
+      // By name: the order in which the database lists the tables is not a fact to report.
+      const circle = [...left.keys()].sort((one, other) => one.localeCompare(other));
+      throw new Error(`rows: the foreign keys make a circle: ${circle.join(', ')}`);
     }
     for (const table of ready) {
       left.delete(table.name);
