@@ -69,6 +69,7 @@ test('api: a request that does not come to its end is ended [NFR-AVL]', async (t
     [call(), true, /^HTTP\/1\.1 401 .*\r\nconnection: close\r\n/s, limit / 2],
     [call(), false, /^HTTP\/1\.1 401 .*\r\nconnection: close\r\n/s, limit / 2],
     [`${head('/none', 'Content-Length: 1000')}\r\n\r\n`, true, /^HTTP\/1\.1 404 /, limit / 2],
+    [`${head('/%zz', 'Content-Length: 1000')}\r\n\r\n`, true, /^HTTP\/1\.1 404 /, limit / 2],
     // The body is waited for, and the headers for half as long.
     [call(signedIn), true, /^(?:HTTP\/1\.1 408 |$)/, limit + late],
     [call(signedIn), false, /^(?:HTTP\/1\.1 408 |$)/, limit + late],
