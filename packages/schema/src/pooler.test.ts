@@ -6,7 +6,7 @@ import { Client, type DatabaseError, type QueryConfig, type QueryResultRow } fro
 import { connectionCheck, renderBootstrap } from './bootstrap.ts';
 import { margin, renderPooler, renderPoolerUsers, type PoolerPlace } from './pooler.ts';
 import { logins, owners, type Login } from './roles.ts';
-import { sampleSql } from './test-support/samples.ts';
+import { firmsSql, sampleSql } from './test-support/samples.ts';
 import { migrationsSql, openerSql, opens } from './test-support/scope.ts';
 
 const place: PoolerPlace = {
@@ -512,6 +512,7 @@ test('scope: the next transaction on a pooled connection has no scope [ADR-002]'
   server.sql(scoped, migrationsSql);
   server.sql(scoped, openerSql);
   server.sql(scoped, sampleSql);
+  server.sql(scoped, firmsSql(firm));
   server.sql(
     scoped,
     `INSERT INTO sample.claim_event (firm_id, practice_id, note)

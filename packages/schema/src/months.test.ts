@@ -11,7 +11,7 @@ import { migrate } from './migrate.ts';
 import { floorOf, monthLockWait, monthOf, monthsFrom, startProfile } from './months.ts';
 import { logins } from './roles.ts';
 import { tables, type Table } from './tables.ts';
-import { samples, sampleSql } from './test-support/samples.ts';
+import { firmsSql, samples, sampleSql } from './test-support/samples.ts';
 import { openerSql, opens } from './test-support/scope.ts';
 
 const packageFolder = resolve(import.meta.dirname, '..');
@@ -38,7 +38,7 @@ const event: Table = {
 const all = [...tables, ...samples, event];
 const columns = `
   id uuid NOT NULL DEFAULT uuidv7(),
-  firm_id uuid NOT NULL,
+  firm_id uuid NOT NULL REFERENCES identity.firm (id),
   practice_id uuid,
   note text CHECK (note <> ''),
   note_length integer GENERATED ALWAYS AS (length(note)) STORED`;
@@ -59,6 +59,7 @@ async function database(): Promise<string> {
   server.sql(name, readFileSync(join(packageFolder, 'bootstrap.sql'), 'utf8'));
   await migrate({ url: server.url(name, 'rcm_migration'), folder, monthsAhead: null });
   server.sql(name, sampleSql);
+  server.sql(name, firmsSql(firm));
   asOwner(
     name,
     `CREATE TABLE sample.event (${columns}, PRIMARY KEY (id)) PARTITION BY RANGE (id);
@@ -487,7 +488,8 @@ test('months: a parent with keys to and from other tables gets them on every mon
       `SELECT count(*)::integer AS keys FROM pg_catalog.pg_constraint
         WHERE contype = 'f' AND 'sample.paid_2027_03'::regclass IN (conrelid, confrelid)`,
     );
-    assert.deepEqual(rows, [{ keys: 2 }]);
+    // To the payer, to the firm, and from the receipt.
+    assert.deepEqual(rows, [{ keys: 3 }]);
   } finally {
     await writer.end();
   }

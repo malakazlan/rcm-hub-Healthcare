@@ -10,7 +10,7 @@ import { functionId, functions, type DeclaredFunction } from './functions.ts';
 import { migrate } from './migrate.ts';
 import { logins, owners } from './roles.ts';
 import { tables } from './tables.ts';
-import { samples, sampleSql } from './test-support/samples.ts';
+import { firmsSql, samples, sampleSql } from './test-support/samples.ts';
 import {
   carried,
   headOf,
@@ -52,6 +52,7 @@ function database(): string {
   server.sql(name, migrationsSql);
   server.sql(name, openerSql);
   server.sql(name, sampleSql);
+  server.sql(name, firmsSql(firmA, firmB));
   server.sql(
     name,
     `INSERT INTO sample.claim_event (firm_id, practice_id, note) VALUES

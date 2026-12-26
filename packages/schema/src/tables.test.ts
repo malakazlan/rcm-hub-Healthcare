@@ -10,7 +10,7 @@ import { declarationProblems, draftMigration, generate, render } from './generat
 import { logins, owners } from './roles.ts';
 import { checkMigration } from './rules.ts';
 import { tables, type Table } from './tables.ts';
-import { sampleColumns, samples, sampleSql } from './test-support/samples.ts';
+import { firmsSql, sampleColumns, samples, sampleSql } from './test-support/samples.ts';
 import {
   migrationsSql,
   openerDeclared,
@@ -45,6 +45,7 @@ function database(): string {
   server.sql(name, migrationsSql);
   server.sql(name, openerSql);
   server.sql(name, sampleSql);
+  server.sql(name, firmsSql(firmA, firmB));
   return name;
 }
 
@@ -636,6 +637,7 @@ test('catalogue: a table that is not declared, or not forced, is reported [SR-P2
       'sample.claim_state: row security is not enabled and forced',
       'sample.nowhere: declared in tables.ts and not in the database',
       'sample.parted: not declared in tables.ts',
+      'sample.stray: firm_id is not part of a foreign key to a firm',
       'sample.stray: not declared in tables.ts',
     ]),
   );
@@ -809,6 +811,7 @@ test('catalogue: a key without the firm, or an id without its default, is report
   assert.deepEqual(
     await differences(name, [...all, line, bare]),
     sorted([
+      'sample.bare: firm_id is not part of a foreign key to a firm',
       'sample.bare: id does not default to uuidv7()',
       'sample.line: the foreign key line_cascade changes or removes rows by itself',
       'sample.line: the foreign key line_crossed does not pair firm_id with firm_id',
@@ -850,7 +853,9 @@ test('catalogue: a table below another is closed by its own name; plain inherita
       'sample.monthly_a: rcm_application SELECT is held on it',
       'sample.monthly_a: rcm_application UPDATE(note) is held on it',
       'sample.monthly_b: row security is not enabled and forced',
+      'sample.monthly_c: firm_id is not part of a foreign key to a firm',
       'sample.monthly_c: not declared in tables.ts',
+      'sample.parent_of: firm_id is not part of a foreign key to a firm',
       'sample.parent_of: not declared in tables.ts',
     ]),
   );
@@ -1005,6 +1010,7 @@ test('kinds: a text column that is classified nowhere fails; so does a column th
   assert.deepEqual(
     await differences(name, declared),
     sorted([
+      'platform.schema_migration: firm_id is not part of a foreign key to a firm',
       'platform.schema_migration: holds firm_id and is declared a platform table',
       'platform.schema_migration: the unique index schema_migration_pkey does not hold firm_id',
       'sample.claim_event: the column scan is not classified in tables.ts',
@@ -1025,4 +1031,92 @@ test('kinds: a text column that is classified nowhere fails; so does a column th
       'sample.thin: rcm_application UPDATE(note) is declared and not held',
     ]),
   );
+});
+
+test('catalogue: a firm_id that references no firm is reported [ADR-002]', async () => {
+  const name = database();
+  const toFirm = 'firm_id uuid NOT NULL REFERENCES identity.firm (id)';
+  const bare = 'id uuid PRIMARY KEY DEFAULT uuidv7(), firm_id uuid NOT NULL';
+  const middle = '80000000-0000-7000-8000-000000000000';
+  asOwner(
+    name,
+    `ALTER TABLE sample.work_item
+       ADD CONSTRAINT work_item_firm_id UNIQUE (firm_id, id),
+       ADD CONSTRAINT work_item_turned UNIQUE (id, firm_id),
+       ADD CONSTRAINT work_item_account UNIQUE (account_id);
+     CREATE TABLE sample.house (id uuid PRIMARY KEY DEFAULT uuidv7());
+     CREATE TABLE sample.shed (id uuid PRIMARY KEY DEFAULT uuidv7());
+     -- These refer to a firm: straight, through a parent, and to a firm that is declared.
+     CREATE TABLE sample.child (${bare}, item uuid,
+       FOREIGN KEY (firm_id, item) REFERENCES sample.work_item (firm_id, id));
+     ALTER TABLE sample.child ADD UNIQUE (firm_id, id);
+     CREATE TABLE sample.grandchild (${bare}, up uuid,
+       FOREIGN KEY (firm_id, up) REFERENCES sample.child (firm_id, id));
+     CREATE TABLE sample.second (${bare}, item uuid,
+       FOREIGN KEY (item, firm_id) REFERENCES sample.work_item (id, firm_id));
+     CREATE TABLE sample.room (id uuid PRIMARY KEY, firm_id uuid NOT NULL REFERENCES sample.house (id));
+     CREATE TABLE sample.split (id uuid NOT NULL, ${toFirm}) PARTITION BY RANGE (id);
+     CREATE TABLE sample.split_a PARTITION OF sample.split FOR VALUES FROM (MINVALUE) TO ('${middle}');
+     -- These do not.
+     CREATE TABLE sample.loose (${bare}, UNIQUE (firm_id, id));
+     CREATE TABLE sample.later (${bare});
+     ALTER TABLE sample.later ADD FOREIGN KEY (firm_id) REFERENCES identity.firm (id) NOT VALID;
+     CREATE TABLE sample.unheld (${bare}, FOREIGN KEY (firm_id) REFERENCES identity.firm (id) NOT ENFORCED);
+     CREATE TABLE sample.astray (${bare}, FOREIGN KEY (firm_id) REFERENCES sample.work_item (id));
+     CREATE TABLE sample.aside (${bare}, FOREIGN KEY (firm_id) REFERENCES sample.work_item (account_id));
+     CREATE TABLE sample.yard (${bare}, FOREIGN KEY (firm_id) REFERENCES sample.shed (id));
+     CREATE TABLE sample.turned (${bare}, item uuid,
+       FOREIGN KEY (firm_id, item) REFERENCES sample.work_item (id, firm_id));
+     CREATE TABLE sample.ring (${bare}, UNIQUE (firm_id, id), up uuid,
+       FOREIGN KEY (firm_id, up) REFERENCES sample.ring (firm_id, id));
+     CREATE TABLE sample.hung (${bare}, up uuid,
+       FOREIGN KEY (firm_id, up) REFERENCES sample.loose (firm_id, id));
+     CREATE TABLE sample.cut (id uuid NOT NULL, firm_id uuid NOT NULL) PARTITION BY RANGE (id);
+     CREATE TABLE sample.cut_a PARTITION OF sample.cut FOR VALUES FROM (MINVALUE) TO ('${middle}');
+     ALTER TABLE sample.signing_key DROP CONSTRAINT signing_key_firm_id_fkey;`,
+  );
+  // Only what is declared as the table of the firms counts as one.
+  const house: Table = { ...sample('claim_state'), name: 'sample.house', shape: { by: 'tenant' } };
+  const told = (await differences(name, [...all, house])).filter((line) =>
+    line.endsWith(': firm_id is not part of a foreign key to a firm'),
+  );
+  assert.deepEqual(
+    told.map((line) => line.split(':')[0]),
+    [
+      'sample.aside',
+      'sample.astray',
+      'sample.cut',
+      'sample.hung',
+      'sample.later',
+      'sample.loose',
+      'sample.ring',
+      'sample.signing_key',
+      'sample.turned',
+      'sample.unheld',
+      'sample.yard',
+    ],
+  );
+});
+
+test('catalogue: a unique index of the tenant table other than its key is reported [ADR-002]', async () => {
+  const name = database();
+  assert.deepEqual(await differences(name), []);
+  asOwner(
+    name,
+    `CREATE UNIQUE INDEX firm_state ON identity.firm (state, id);
+     ALTER TABLE identity.firm ADD CONSTRAINT firm_twice UNIQUE (id);
+     CREATE INDEX firm_made ON identity.firm (created_at);
+     CREATE TABLE sample.house (id uuid PRIMARY KEY DEFAULT uuidv7(), label text);
+     CREATE UNIQUE INDEX house_label ON sample.house (label);
+     CREATE TABLE sample.shed (id uuid PRIMARY KEY DEFAULT uuidv7(), label text UNIQUE);`,
+  );
+  const house: Table = { ...sample('claim_state'), name: 'sample.house', shape: { by: 'tenant' } };
+  const told = (await differences(name, [...all, house])).filter((line) =>
+    line.includes('the unique index'),
+  );
+  assert.deepEqual(told, [
+    'identity.firm: the unique index firm_state would tell one firm what another holds',
+    'identity.firm: the unique index firm_twice would tell one firm what another holds',
+    'sample.house: the unique index house_label would tell one firm what another holds',
+  ]);
 });

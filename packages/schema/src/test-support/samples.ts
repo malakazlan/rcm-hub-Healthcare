@@ -67,7 +67,7 @@ export const samples: Table[] = [
 
 export const sampleColumns = `
   id uuid PRIMARY KEY DEFAULT uuidv7(),
-  firm_id uuid NOT NULL,
+  firm_id uuid NOT NULL REFERENCES identity.firm (id),
   practice_id uuid,
   account_id uuid,
   note text,
@@ -85,3 +85,9 @@ GRANT USAGE ON SCHEMA sample TO rcm_application, rcm_emergency;
 ${samples.map((table) => `CREATE TABLE ${table.name} (${sampleColumns});\n${render(table)}`).join('\n')}
 RESET ROLE;
 `;
+
+/** The firms the sample rows of a test belong to: a row of a firm needs its firm. */
+export const firmsSql = (...firms: string[]): string =>
+  `INSERT INTO identity.firm (id, state, restricted_administration) VALUES ${firms
+    .map((firm) => `('${firm}', 'active', false)`)
+    .join(', ')};`;
