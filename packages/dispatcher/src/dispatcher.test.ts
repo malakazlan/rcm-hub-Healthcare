@@ -884,6 +884,7 @@ test('dispatch: what was done, refused or failed is in the audit trail [FR-P3-04
     (context: HandlerContext) => context.attempt((inner) => inner.audit()),
   ]) {
     const undeclared = sample(noteList, async (_, context) => {
+      await assert.rejects(async () => work(context), /declares no audit action/);
       await work(context);
       return { ids: [] };
     });
@@ -1157,6 +1158,7 @@ test('dispatch: a context that is kept is over with its transaction [ADR-006]', 
         .attempt(async (inner) => {
           kept.push(inner);
           assert.deepEqual(Object.keys(inner), Object.keys(context));
+          assert.ok(Object.isFrozen(inner));
           assert.equal(inner.principal, context.principal);
           await inner.audit();
           await inner.query('SELECT 1 / 0');
