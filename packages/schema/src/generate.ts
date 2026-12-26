@@ -58,9 +58,6 @@ export function generate(table: Table): Generated {
   const readers = [...(table.ownerReads ?? [])].sort((a, b) => a.owner.localeCompare(b.owner));
   const writers = [...(table.ownerWrites ?? [])].sort((a, b) => a.localeCompare(b));
   const isWrite = (right: Right): boolean => right === 'INSERT' || right === 'UPDATE';
-  const written = Array.isArray(table.writableColumns) ? table.writableColumns : null;
-  const columnsOf = (right: Right): string[] | null =>
-    right === 'UPDATE' ? (table.updatableColumns ?? written) : right === 'INSERT' ? written : null;
   const isForced = table.shape.by !== 'platform';
   return {
     isForced,
@@ -69,7 +66,8 @@ export function generate(table: Table): Generated {
         rights.map((right) => ({
           role,
           right,
-          columns: columnsOf(right),
+          columns:
+            isWrite(right) && Array.isArray(table.writableColumns) ? table.writableColumns : null,
         })),
       ),
       ...readers.map(({ owner, columns }) => ({
@@ -144,7 +142,7 @@ export function declarationProblems(tables: Table[], logins: Login[] = declaredL
   const placed = new Map<string, string>();
   return tables.flatMap((table) => {
     const said = (text: string): string => `${table.name}: ${text}`;
-    const { shape, kind, writableColumns, updatableColumns, monthly, lockPlace } = table;
+    const { shape, kind, writableColumns, monthly, lockPlace } = table;
     const isPlace =
       lockPlace !== undefined &&
       Number.isInteger(lockPlace.place) &&
@@ -163,7 +161,6 @@ export function declarationProblems(tables: Table[], logins: Login[] = declaredL
     const names = [
       ...table.name.split('.'),
       ...columns,
-      ...(updatableColumns ?? []).filter((column) => !columns.includes(column)),
       ...Object.keys(table.text),
       ...ownerReads.flatMap((one) => (Array.isArray(one.columns) ? one.columns : [])),
       ...(shape.by === 'account' ? [shape.column] : []),
@@ -257,18 +254,6 @@ export function declarationProblems(tables: Table[], logins: Login[] = declaredL
       ...(new Set(columns).size === columns.length
         ? []
         : [said('a column a role may write is listed twice')]),
-      ...(updatableColumns !== undefined && !rights.some(([, held]) => held.includes('UPDATE'))
-        ? [said('it lists the columns of an update and gives no role UPDATE')]
-        : []),
-      ...(updatableColumns?.length === 0
-        ? [said('the list of columns a role may update is empty')]
-        : []),
-      ...(new Set(updatableColumns).size === (updatableColumns ?? []).length
-        ? []
-        : [said('a column a role may update is listed twice')]),
-      ...(Array.isArray(writableColumns) ? (updatableColumns ?? []) : [])
-        .filter((column) => !columns.includes(column))
-        .map((column) => said(`${column} may be updated and is not a column a role may write`)),
       ...(monthly && (writableColumns === 'all' || columns.includes(monthly.key))
         ? [said(`its months are divided by ${monthly.key}, which only the database writes`)]
         : []),

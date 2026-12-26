@@ -28,5 +28,10 @@
     "file": "20261226050000_audit_append_names_in_order.sql",
     "rule": "function-replaced",
     "reason": "No release holds these two functions yet and no code calls them: they were made in the files just before this one, and their review changed them before first use. The names, arguments, owner and rights stay, so nothing that will call them has two forms to meet."
+  },
+  {
+    "file": "20261226072000_request_key_insert_only.sql",
+    "rule": "removal",
+    "reason": "The table was made in 20261226070000_request_key.sql and no release holds it; its review changed it before first use."
   }
 ]

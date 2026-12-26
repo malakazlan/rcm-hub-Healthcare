@@ -1072,21 +1072,36 @@ CREATE TABLE platform.request_key (
     key_hash bytea NOT NULL,
     operation text NOT NULL,
     input_hash bytea NOT NULL,
-    outcome text,
-    made jsonb,
     created_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
-    CONSTRAINT request_key_check CHECK (((outcome IS NULL) = (made IS NULL))),
     CONSTRAINT request_key_input_hash_check CHECK ((octet_length(input_hash) = 32)),
     CONSTRAINT request_key_key_hash_check CHECK ((octet_length(key_hash) = 32)),
-    CONSTRAINT request_key_made_check CHECK (((jsonb_typeof(made) = 'object'::text) AND (octet_length((made)::text) <= 4096))),
-    CONSTRAINT request_key_operation_check CHECK (((operation ~ '^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$'::text) AND (length(operation) <= 80))),
-    CONSTRAINT request_key_outcome_check CHECK ((outcome ~ '^[a-z_]{1,40}$'::text))
+    CONSTRAINT request_key_operation_check CHECK (((operation ~ '^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$'::text) AND (length(operation) <= 80)))
 );
 
 ALTER TABLE ONLY platform.request_key FORCE ROW LEVEL SECURITY;
 
 
 ALTER TABLE platform.request_key OWNER TO rcm_owner_tables;
+
+--
+-- Name: request_key_outcome; Type: TABLE; Schema: platform; Owner: rcm_owner_tables
+--
+
+CREATE TABLE platform.request_key_outcome (
+    firm_id uuid NOT NULL,
+    account_id uuid NOT NULL,
+    key_hash bytea NOT NULL,
+    outcome text NOT NULL,
+    made jsonb NOT NULL,
+    settled_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
+    CONSTRAINT request_key_outcome_made_check CHECK (((jsonb_typeof(made) = 'object'::text) AND (octet_length((made)::text) <= 4096))),
+    CONSTRAINT request_key_outcome_outcome_check CHECK ((outcome ~ '^[a-z_]{1,40}$'::text))
+);
+
+ALTER TABLE ONLY platform.request_key_outcome FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE platform.request_key_outcome OWNER TO rcm_owner_tables;
 
 --
 -- Name: schema_migration; Type: TABLE; Schema: platform; Owner: rcm_owner_tables
@@ -1353,6 +1368,14 @@ ALTER TABLE ONLY identity.session
 
 ALTER TABLE ONLY identity.session
     ADD CONSTRAINT session_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: request_key_outcome request_key_outcome_pkey; Type: CONSTRAINT; Schema: platform; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY platform.request_key_outcome
+    ADD CONSTRAINT request_key_outcome_pkey PRIMARY KEY (firm_id, account_id, key_hash);
 
 
 --
@@ -1645,6 +1668,14 @@ ALTER TABLE ONLY platform.request_key
 
 
 --
+-- Name: request_key_outcome request_key_outcome_firm_id_account_id_key_hash_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY platform.request_key_outcome
+    ADD CONSTRAINT request_key_outcome_firm_id_account_id_key_hash_fkey FOREIGN KEY (firm_id, account_id, key_hash) REFERENCES platform.request_key(firm_id, account_id, key_hash);
+
+
+--
 -- Name: event; Type: ROW SECURITY; Schema: audit; Owner: rcm_owner_tables
 --
 
@@ -1844,6 +1875,13 @@ CREATE POLICY rcm_application_insert ON platform.request_key FOR INSERT TO rcm_a
 
 
 --
+-- Name: request_key_outcome rcm_application_insert; Type: POLICY; Schema: platform; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_application_insert ON platform.request_key_outcome FOR INSERT TO rcm_application WITH CHECK (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND (account_id = ( SELECT platform.scope_account() AS scope_account))));
+
+
+--
 -- Name: request_key rcm_application_select; Type: POLICY; Schema: platform; Owner: rcm_owner_tables
 --
 
@@ -1851,10 +1889,10 @@ CREATE POLICY rcm_application_select ON platform.request_key FOR SELECT TO rcm_a
 
 
 --
--- Name: request_key rcm_application_update; Type: POLICY; Schema: platform; Owner: rcm_owner_tables
+-- Name: request_key_outcome rcm_application_select; Type: POLICY; Schema: platform; Owner: rcm_owner_tables
 --
 
-CREATE POLICY rcm_application_update ON platform.request_key FOR UPDATE TO rcm_application USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND (account_id = ( SELECT platform.scope_account() AS scope_account)))) WITH CHECK (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND (account_id = ( SELECT platform.scope_account() AS scope_account))));
+CREATE POLICY rcm_application_select ON platform.request_key_outcome FOR SELECT TO rcm_application USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND (account_id = ( SELECT platform.scope_account() AS scope_account))));
 
 
 --
@@ -1862,6 +1900,12 @@ CREATE POLICY rcm_application_update ON platform.request_key FOR UPDATE TO rcm_a
 --
 
 ALTER TABLE platform.request_key ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: request_key_outcome; Type: ROW SECURITY; Schema: platform; Owner: rcm_owner_tables
+--
+
+ALTER TABLE platform.request_key_outcome ENABLE ROW LEVEL SECURITY;
 
 --
 -- Name: SCHEMA audit; Type: ACL; Schema: -; Owner: rcm_owner_tables
@@ -2776,17 +2820,45 @@ GRANT INSERT(input_hash) ON TABLE platform.request_key TO rcm_application;
 
 
 --
--- Name: COLUMN request_key.outcome; Type: ACL; Schema: platform; Owner: rcm_owner_tables
+-- Name: TABLE request_key_outcome; Type: ACL; Schema: platform; Owner: rcm_owner_tables
 --
 
-GRANT INSERT(outcome),UPDATE(outcome) ON TABLE platform.request_key TO rcm_application;
+GRANT SELECT ON TABLE platform.request_key_outcome TO rcm_application;
 
 
 --
--- Name: COLUMN request_key.made; Type: ACL; Schema: platform; Owner: rcm_owner_tables
+-- Name: COLUMN request_key_outcome.firm_id; Type: ACL; Schema: platform; Owner: rcm_owner_tables
 --
 
-GRANT INSERT(made),UPDATE(made) ON TABLE platform.request_key TO rcm_application;
+GRANT INSERT(firm_id) ON TABLE platform.request_key_outcome TO rcm_application;
+
+
+--
+-- Name: COLUMN request_key_outcome.account_id; Type: ACL; Schema: platform; Owner: rcm_owner_tables
+--
+
+GRANT INSERT(account_id) ON TABLE platform.request_key_outcome TO rcm_application;
+
+
+--
+-- Name: COLUMN request_key_outcome.key_hash; Type: ACL; Schema: platform; Owner: rcm_owner_tables
+--
+
+GRANT INSERT(key_hash) ON TABLE platform.request_key_outcome TO rcm_application;
+
+
+--
+-- Name: COLUMN request_key_outcome.outcome; Type: ACL; Schema: platform; Owner: rcm_owner_tables
+--
+
+GRANT INSERT(outcome) ON TABLE platform.request_key_outcome TO rcm_application;
+
+
+--
+-- Name: COLUMN request_key_outcome.made; Type: ACL; Schema: platform; Owner: rcm_owner_tables
+--
+
+GRANT INSERT(made) ON TABLE platform.request_key_outcome TO rcm_application;
 
 
 --
