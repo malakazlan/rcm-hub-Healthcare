@@ -749,6 +749,12 @@ test('deployed: each stops when told, and what was there is there again [ADR-001
   const folder = `${inside.data}/18/unfinished`;
   assert.equal(prepare(`mkdir -p ${folder} && echo half > ${folder}/PG_VERSION`).status, 0);
   const fresh = start('fresh', databaseOptions(cutOff, makeVolume('fresh')), image, 'rcm-database');
+  // Told to stop in its first moments, it stops too, and the next start goes on from there.
+  await until('it has begun', 20, () => {
+    return attempted(['exec', fresh, 'test', '-e', `${inside.data}/lock`]).status === 0;
+  });
+  assert.equal(await stopped(fresh), 'exited 0');
+  run(['start', fresh]);
   await until('the new database is healthy', 60, () => isHealthy(fresh));
   assert.equal(await stopped(fresh), 'exited 0');
   assert.equal(prepare(`mv ${inside.data}/18/docker ${inside.data}/18/moved`).status, 0);
@@ -793,6 +799,15 @@ test("deployed: the certificates are made once, last 90 days, and the authority'
     assert.ok(certificate);
     // No alternative name: the pooler would take one for the name of a role.
     assert.deepEqual(about(certificate), [`CN=${role}`, false, ['1.3.6.1.5.5.7.3.2'], undefined]);
+  }
+  for (const file of files.slice(1)) {
+    const { stdout } = inKeeper(
+      ['openssl', 'x509', '-in', `/certificates/${file}`, '-noout', '-ext'].concat(
+        'basicConstraints,keyUsage',
+      ),
+    );
+    assert.match(stdout, /Constraints: critical\s+CA:FALSE/, file);
+    assert.match(stdout, /Key Usage: critical\s+Digital Signature\s*$/, file);
   }
   const { stdout: text } = inKeeper([
     'openssl',
@@ -881,6 +896,12 @@ test("deployed: the certificates are made once, last 90 days, and the authority'
     await until(`it is at ${program}`, 20, () => {
       return attempted(['exec', cut, 'test', '-e', '/tmp/there']).status === 0;
     });
+    // While it works the authority's key is in memory, and nowhere else.
+    const holders = `find / -xdev -name authority.key; find /dev/shm /certificates -name authority.key`;
+    assert.match(
+      run(['exec', cut, 'sh', '-c', holders]),
+      /^\/dev\/shm\/authority\.\w+\/authority\.key\n$/,
+    );
     run(['kill', `--signal=${signal}`, cut]);
     // The shell hears a signal when the program it waits for has ended.
     if (signal === 'TERM') run(['exec', cut, 'pkill', 'sleep']);
@@ -906,6 +927,9 @@ test("deployed: the certificates are made once, last 90 days, and the authority'
   assert.equal(fails.status, 3);
   assert.equal(inMemory(), '');
   assert.deepEqual(sums(), was);
+  const setsLeft = (): string =>
+    inKeeper(['sh', '-c', 'ls -A /certificates | grep -Ec "^(set|[.])"']).stdout;
+  assert.equal(setsLeft(), '1\n', 'what a cut or a failed run began is gone');
 
   // Two runs at a time would mix two sets.
   const busy = inKeeper([
@@ -926,11 +950,7 @@ test("deployed: the certificates are made once, last 90 days, and the authority'
     [],
     'a file of the old set is left',
   );
-  assert.equal(
-    inKeeper(['sh', '-c', 'ls -A /certificates | grep -c "^set"']).stdout,
-    '1\n',
-    'one set is left',
-  );
+  assert.equal(setsLeft(), '1\n', 'one set is left');
   const newAuthority = new X509Certificate(read('/certificates/authority.crt'));
   assert.ok(!halves().includes(half(newAuthority)));
 

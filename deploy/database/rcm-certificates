@@ -130,7 +130,7 @@ new=
 finish() {
   [ -z "$secret" ] || rm -rf "${secret:?}"
   if [ "$code" -ne 0 ]; then
-    [ -z "$new" ] || rm -rf "${folder:?}/${new:?}"
+    [ -z "$new" ] || rm -rf "${folder:?}/${new:?}" "${folder:?}/.next"
     say 'nothing was changed: the certificates could not be made or written'
   fi
   exit "$code"

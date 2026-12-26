@@ -19,7 +19,10 @@ refuse() {
 stop() {
   stopping=1
   # The fast shutdown: ends every connection, writes what is open, and is done.
-  [ -z "$child" ] || kill -INT "$child" 2>/dev/null || :
+  # Told twice, because PostgreSQL is deaf in the first moment of its start.
+  [ -n "$child" ] || return 0
+  kill -INT "$child" 2>/dev/null || :
+  (sleep 1 && kill -INT "$child" 2>/dev/null) &
 }
 trap stop INT TERM
 
