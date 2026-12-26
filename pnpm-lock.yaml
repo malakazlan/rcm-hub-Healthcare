@@ -111,6 +111,8 @@ importers:
 
   packages/logger: {}
 
+  packages/protected-field: {}
+
   packages/schema:
     dependencies:
       pg:
