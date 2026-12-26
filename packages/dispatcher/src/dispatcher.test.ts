@@ -1832,20 +1832,25 @@ test('dispatch: what a change made is declared once, flat, and by a change alone
     assert.deepEqual(await reads.dispatch(reading({ key })), firstNote);
   }
   assert.deepEqual([reads.ran(), keyRows(), reads.details()], [2, kept, [null, null]]);
-  for (const [base, sent] of [
-    [noteRead, reading()],
-    [noteList, listing()],
+  const declare = (context: HandlerContext): Promise<void> => {
+    context.made({ note: note1 });
+    return Promise.resolve();
+  };
+  for (const [base, sent, say] of [
+    [noteRead, reading(), declare],
+    [noteList, listing(), declare],
+    [noteRead, reading(), (context: HandlerContext) => context.attempt(declare)],
   ] as const) {
     let why = '';
     const declaring = sample(base, async (_, context) => {
       if ('action' in base.audit) await context.audit();
       try {
-        context.made({ note: note1 });
+        await say(context);
       } catch (error) {
         why = String(error);
         throw error;
       }
-      return firstNote;
+      return { id: note1, body: 'the first note', ids: [] };
     });
     assert.deepEqual(await declaring.dispatch(sent), { answer: 'failed' });
     assert.match(why, /has no key, so it declares nothing/);
