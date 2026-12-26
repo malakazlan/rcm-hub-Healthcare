@@ -296,7 +296,10 @@ const keys = `
 
 interface FirmHolder {
   name: string;
-  /** What `firm_id` is paired with in each foreign key that is enforced and validated. */
+  /**
+   * What `firm_id` is paired with in each foreign key that is enforced, validated and
+   * asked for every row.
+   */
   parents: { parent: string; column: string }[];
 }
 
@@ -312,7 +315,13 @@ const firmHolders = `
                  JOIN pg_catalog.pg_class pc ON pc.oid = k.confrelid
                  JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace
                 WHERE k.conrelid = c.oid AND k.contype = 'f' AND k.conenforced AND k.convalidated
-                  AND k.conkey[i] = f.attnum) AS parents
+                  AND k.conkey[i] = f.attnum
+                  -- With an empty column in it a key is not asked at all, unless it is
+                  -- matched in full: then firm_id beside it could hold anything.
+                  AND (k.confmatchtype = 'f'
+                       OR NOT EXISTS (SELECT FROM pg_catalog.pg_attribute o
+                                       WHERE o.attrelid = k.conrelid AND o.attnum = ANY (k.conkey)
+                                         AND o.attnum <> f.attnum AND NOT o.attnotnull))) AS parents
     FROM pg_catalog.pg_class c
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
     JOIN pg_catalog.pg_attribute f
@@ -347,7 +356,7 @@ function withoutAFirm(holders: FirmHolder[], tenants: string[]): string[] {
 
 /**
  * The table of the firms is read by every firm for its own row. A unique index on it
- * other than its key would tell one firm, by a refused row, what another firm holds.
+ * other than the key of its `id` would tell one firm, by a refused row, what another firm holds.
  */
 const tenantIndexes = `
   SELECT n.nspname || '.' || c.relname || ': the unique index ' || x.relname
@@ -356,7 +365,11 @@ const tenantIndexes = `
     JOIN pg_catalog.pg_class c ON c.oid = i.indrelid
     JOIN pg_catalog.pg_class x ON x.oid = i.indexrelid
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-   WHERE i.indisunique AND NOT i.indisprimary
+   WHERE i.indisunique
+     AND NOT (i.indisprimary AND i.indnkeyatts = 1
+              AND EXISTS (SELECT FROM pg_catalog.pg_attribute a
+                           WHERE a.attrelid = c.oid AND a.attnum = i.indkey[0]
+                             AND a.attname = 'id'))
      AND n.nspname || '.' || c.relname = ANY ($1::text[])`;
 
 /** From which instant the months ahead are counted, and how many are asked at least. */

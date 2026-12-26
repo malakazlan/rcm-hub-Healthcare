@@ -813,6 +813,7 @@ test('catalogue: a key without the firm, or an id without its default, is report
     sorted([
       'sample.bare: firm_id is not part of a foreign key to a firm',
       'sample.bare: id does not default to uuidv7()',
+      'sample.line: firm_id is not part of a foreign key to a firm',
       'sample.line: the foreign key line_cascade changes or removes rows by itself',
       'sample.line: the foreign key line_crossed does not pair firm_id with firm_id',
       'sample.line: the foreign key line_follow changes or removes rows by itself',
@@ -1047,29 +1048,34 @@ test('catalogue: a firm_id that references no firm is reported [ADR-002]', async
      CREATE TABLE sample.house (id uuid PRIMARY KEY DEFAULT uuidv7());
      CREATE TABLE sample.shed (id uuid PRIMARY KEY DEFAULT uuidv7());
      -- These refer to a firm: straight, through a parent, and to a firm that is declared.
-     CREATE TABLE sample.child (${bare}, item uuid,
+     CREATE TABLE sample.child (${bare}, item uuid NOT NULL,
        FOREIGN KEY (firm_id, item) REFERENCES sample.work_item (firm_id, id));
+     CREATE TABLE sample.whole (${bare}, item uuid,
+       FOREIGN KEY (firm_id, item) REFERENCES sample.work_item (firm_id, id) MATCH FULL);
      ALTER TABLE sample.child ADD UNIQUE (firm_id, id);
-     CREATE TABLE sample.grandchild (${bare}, up uuid,
+     CREATE TABLE sample.grandchild (${bare}, up uuid NOT NULL,
        FOREIGN KEY (firm_id, up) REFERENCES sample.child (firm_id, id));
-     CREATE TABLE sample.second (${bare}, item uuid,
+     CREATE TABLE sample.second (${bare}, item uuid NOT NULL,
        FOREIGN KEY (item, firm_id) REFERENCES sample.work_item (id, firm_id));
      CREATE TABLE sample.room (id uuid PRIMARY KEY, firm_id uuid NOT NULL REFERENCES sample.house (id));
      CREATE TABLE sample.split (id uuid NOT NULL, ${toFirm}) PARTITION BY RANGE (id);
      CREATE TABLE sample.split_a PARTITION OF sample.split FOR VALUES FROM (MINVALUE) TO ('${middle}');
      -- These do not.
      CREATE TABLE sample.loose (${bare}, UNIQUE (firm_id, id));
+     -- With an empty column beside it the whole key is not asked, whatever firm_id holds.
+     CREATE TABLE sample.maybe (${bare}, item uuid,
+       FOREIGN KEY (firm_id, item) REFERENCES sample.work_item (firm_id, id));
      CREATE TABLE sample.later (${bare});
      ALTER TABLE sample.later ADD FOREIGN KEY (firm_id) REFERENCES identity.firm (id) NOT VALID;
      CREATE TABLE sample.unheld (${bare}, FOREIGN KEY (firm_id) REFERENCES identity.firm (id) NOT ENFORCED);
      CREATE TABLE sample.astray (${bare}, FOREIGN KEY (firm_id) REFERENCES sample.work_item (id));
      CREATE TABLE sample.aside (${bare}, FOREIGN KEY (firm_id) REFERENCES sample.work_item (account_id));
      CREATE TABLE sample.yard (${bare}, FOREIGN KEY (firm_id) REFERENCES sample.shed (id));
-     CREATE TABLE sample.turned (${bare}, item uuid,
+     CREATE TABLE sample.turned (${bare}, item uuid NOT NULL,
        FOREIGN KEY (firm_id, item) REFERENCES sample.work_item (id, firm_id));
-     CREATE TABLE sample.ring (${bare}, UNIQUE (firm_id, id), up uuid,
+     CREATE TABLE sample.ring (${bare}, UNIQUE (firm_id, id), up uuid NOT NULL,
        FOREIGN KEY (firm_id, up) REFERENCES sample.ring (firm_id, id));
-     CREATE TABLE sample.hung (${bare}, up uuid,
+     CREATE TABLE sample.hung (${bare}, up uuid NOT NULL,
        FOREIGN KEY (firm_id, up) REFERENCES sample.loose (firm_id, id));
      CREATE TABLE sample.cut (id uuid NOT NULL, firm_id uuid NOT NULL) PARTITION BY RANGE (id);
      CREATE TABLE sample.cut_a PARTITION OF sample.cut FOR VALUES FROM (MINVALUE) TO ('${middle}');
@@ -1089,6 +1095,7 @@ test('catalogue: a firm_id that references no firm is reported [ADR-002]', async
       'sample.hung',
       'sample.later',
       'sample.loose',
+      'sample.maybe',
       'sample.ring',
       'sample.signing_key',
       'sample.turned',
@@ -1108,15 +1115,19 @@ test('catalogue: a unique index of the tenant table other than its key is report
      CREATE INDEX firm_made ON identity.firm (created_at);
      CREATE TABLE sample.house (id uuid PRIMARY KEY DEFAULT uuidv7(), label text);
      CREATE UNIQUE INDEX house_label ON sample.house (label);
+     CREATE TABLE sample.hut (id uuid NOT NULL DEFAULT uuidv7(), label text PRIMARY KEY);
      CREATE TABLE sample.shed (id uuid PRIMARY KEY DEFAULT uuidv7(), label text UNIQUE);`,
   );
   const house: Table = { ...sample('claim_state'), name: 'sample.house', shape: { by: 'tenant' } };
-  const told = (await differences(name, [...all, house])).filter((line) =>
+  // A key on anything but the id tells as much as any other unique index.
+  const hut: Table = { ...house, name: 'sample.hut' };
+  const told = (await differences(name, [...all, house, hut])).filter((line) =>
     line.includes('the unique index'),
   );
   assert.deepEqual(told, [
     'identity.firm: the unique index firm_state would tell one firm what another holds',
     'identity.firm: the unique index firm_twice would tell one firm what another holds',
     'sample.house: the unique index house_label would tell one firm what another holds',
+    'sample.hut: the unique index hut_pkey would tell one firm what another holds',
   ]);
 });
