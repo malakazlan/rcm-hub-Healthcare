@@ -55,7 +55,12 @@ function listOf<Item>(value: unknown, itemOf: (held: unknown) => Item): Item[] {
 
 /** What the entry said the call touches, each field read once. Throws for any other form. */
 export function targetFrom(value: unknown): Target {
-  const { firm, practices, records } = value as Record<string, unknown>;
+  const { firm, practices, records, then } = value as Record<string, unknown>;
+  if (typeof then === 'function') {
+    // Refused here, so nobody else waits for it: its failing would end the process.
+    Promise.resolve(value).catch(() => undefined);
+    throw new Error('a target is told at once, not promised');
+  }
   if (firm !== undefined) {
     if (firm !== true || practices !== undefined || records !== undefined) {
       throw new Error('a target is the whole firm, or names practices');

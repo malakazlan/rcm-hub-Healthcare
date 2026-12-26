@@ -69,8 +69,9 @@ export function dispatcher({ registry, database, logger }: DispatcherOptions): D
   function ended(error: unknown, op: string): Result {
     const { answer, code, reason } = endingOf(error);
     const fields = { op, answer };
-    if (reason === undefined) told(code, fields, { error });
-    else told(code, { ...fields, reason });
+    // A refusal is an answer, not an error of ours, whoever gave it.
+    if (code === 'operation.refused') told(code, { ...fields, ...(reason && { reason }) });
+    else told(code, fields, { error });
     return { answer };
   }
 
@@ -93,6 +94,9 @@ export function dispatcher({ registry, database, logger }: DispatcherOptions): D
       if (found.idempotency === 'client_key' && !isKey(key)) {
         told('operation.refused', { op: found.name, answer: 'key_missing' });
         return { answer: 'key_missing' };
+      }
+      if (found.idempotency !== 'client_key' && found.idempotency !== 'none') {
+        throw new Error('nothing checks a key of this kind yet, so what asks for one does not run');
       }
       /** The input as it was parsed, for each that takes it: none sees a change of another. */
       const given = (): unknown => structuredClone(parsed.value);

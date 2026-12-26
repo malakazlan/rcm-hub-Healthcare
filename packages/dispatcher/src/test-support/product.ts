@@ -22,6 +22,8 @@ export const people = {
   manager: { account: uuid('d2'), firm: firmA, session: uuid('e2'), practice: null, hasRole: true },
   /** Is assigned to `a1` and holds no role. */
   visitor: { account: uuid('d3'), firm: firmA, session: uuid('e3'), practice: a1, hasRole: false },
+  /** As the worker, until a test takes the practice away. */
+  leaver: { account: uuid('d5'), firm: firmA, session: uuid('e5'), practice: a1, hasRole: true },
   suspended: {
     account: uuid('d4'),
     firm: firmC,

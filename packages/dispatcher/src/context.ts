@@ -2,7 +2,7 @@ import type { ActTransaction, AuditEvent, Principal, Transaction } from '@rcm/da
 
 /** All that a handler is given beside its input. It ends with the transaction. */
 export interface HandlerContext {
-  /** Who calls, as the database said it. Frozen. */
+  /** Who calls, as the database said it. Frozen in depth. */
   principal: Principal;
   query: Transaction['query'];
   takeLocks: Transaction['takeLocks'];
@@ -18,22 +18,32 @@ const noAudit = (): never => {
 
 const isAct = (tx: Transaction | ActTransaction): tx is ActTransaction => 'audit' in tx;
 
-/** Holds the principal as the database gave it, for the check and the handler alike. */
-function frozen(principal: Principal): Principal {
-  principal.permissions.forEach((held) => Object.freeze(held));
+/** The principal as the database gave it, for the check and the handler alike, held in depth. */
+function held(principal: Principal): Principal {
+  const at = principal.lastAuthenticatedAt.getTime();
+  principal.permissions.forEach((permission) => Object.freeze(permission));
   for (const list of [principal.permissions, principal.practices, principal.abroadPractices]) {
     Object.freeze(list);
   }
-  return Object.freeze(principal);
+  return Object.freeze({
+    ...principal,
+    // A date cannot be frozen: each reader gets one of its own.
+    get lastAuthenticatedAt() {
+      return new Date(at);
+    },
+  });
 }
 
 /** What a handler sees of its transaction, and what it sees of an attempt inside it. */
-export function contextOf(tx: Transaction | ActTransaction): HandlerContext {
+export function contextOf(
+  tx: Transaction | ActTransaction,
+  principal = held(tx.principal),
+): HandlerContext {
   return Object.freeze({
-    principal: frozen(tx.principal),
+    principal,
     query: tx.query,
     takeLocks: tx.takeLocks,
-    attempt: (work) => tx.attempt((inner: Transaction) => work(contextOf(inner))),
+    attempt: (work) => tx.attempt((inner: Transaction) => work(contextOf(inner, principal))),
     audit: isAct(tx) ? tx.audit : noAudit,
   } satisfies HandlerContext);
 }

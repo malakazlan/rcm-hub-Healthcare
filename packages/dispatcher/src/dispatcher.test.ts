@@ -564,6 +564,123 @@ test('dispatch: a handler never runs for a caller that authorize refuses [FR-P2-
   }
 });
 
+test('dispatch: whom authorize lets through once is asked again before a second run [FR-P2-020]', async () => {
+  const of = sample(noteRead, () => {
+    server.sql(
+      name,
+      `DELETE FROM identity.practice_assignment WHERE account_id = '${people.leaver.account}'`,
+    );
+    return Promise.reject(new DatabaseError('deadlock'));
+  });
+  const result = await of.dispatch(reading({ token: tokenOf('leaver') }));
+  assert.deepEqual(result, { answer: 'not_found' });
+  assert.deepEqual([of.ran(), of.counts.act], [1, 2]);
+  assert.deepEqual(outcomes(of), ['failed', 'refused']);
+  assert.equal(of.said()[1]?.reason, 'scope');
+});
+
+test('dispatch: the principal cannot be changed by the handler [FR-P2-020]', async () => {
+  const seen: unknown[] = [];
+  const of = sample(noteRead, async (input: ReadInput, context) => {
+    const { principal } = context;
+    const { lastAuthenticatedAt } = principal;
+    const at = lastAuthenticatedAt.getTime();
+    lastAuthenticatedAt.setTime(0);
+    await context.attempt((inner) => {
+      seen.push(
+        inner.principal === principal,
+        inner.principal.lastAuthenticatedAt.getTime() === at,
+      );
+      return Promise.resolve();
+    });
+    seen.push(principal.lastAuthenticatedAt.getTime() === at, at > 0);
+    for (const change of [
+      () => principal.practices.push(a2),
+      () => principal.permissions.pop(),
+      () => Object.assign(principal.permissions[0] ?? {}, { mark: 'firm' }),
+      () => Object.assign(principal, { firmId: a2 }),
+      () => Object.assign(principal, { lastAuthenticatedAt: new Date(0) }),
+    ]) {
+      try {
+        change();
+        seen.push('changed');
+      } catch (error) {
+        seen.push(error instanceof TypeError);
+      }
+    }
+    await context.audit();
+    return readNote(input, context);
+  });
+  assert.deepEqual(await of.dispatch(reading()), firstNote);
+  assert.deepEqual(seen, Array(9).fill(true));
+});
+
+test('dispatch: a key that nobody checks yet stops the call before anything is opened [ADR-040]', async () => {
+  const [entry] = Object.values(registryOf(noteAdd).operations);
+  assert.ok(entry);
+  for (const [caller, idempotency] of [
+    ['job', 'step_key'],
+    ['agent', 'execution_key'],
+  ] as const) {
+    let ran = false;
+    // Made by hand: the catalogue lets no entry in yet that names the agent.
+    const operation: Operation = {
+      ...entry,
+      idempotency,
+      callers: [caller],
+      handler: () => {
+        ran = true;
+        return Promise.resolve({ id: note1 });
+      },
+    };
+    const operations = { [operation.name]: operation };
+    const registry: Registry = { ok: true, operations, find: (of) => operations[of] };
+    const { on, counts } = watched();
+    const { dispatch } = dispatcher({ registry, database: on, logger });
+    for (const key of [undefined, randomUUID()]) {
+      const from = lines.length;
+      const call = adding('by a caller of its own key', { caller, key });
+      noted(call);
+      assert.deepEqual(await dispatch(call), { answer: 'failed' });
+      assert.deepEqual(lines.slice(from).map(shortOf), [
+        {
+          level: 'error',
+          code: 'operation.failed',
+          op: 'sample.note_add',
+          answer: 'failed',
+          error: 'Error',
+        },
+      ]);
+    }
+    assert.deepEqual([ran, counts], [false, { act: 0, inScope: 0 }], idempotency);
+  }
+});
+
+test('dispatch: every name the catalogue takes is in the log as it is [ADR-006, ADR-044]', async () => {
+  const parts = ['a', 'b1', 'a_', 'note_add', `x${'y'.repeat(31)}`];
+  const twos = parts.flatMap((one) => parts.map((other) => `${one}.${other}`));
+  const names = [
+    ...twos,
+    ...twos.flatMap((two) => parts.map((part) => `${two}.${part}`)),
+    ...twos.slice(0, 10).flatMap((two) => parts.map((part) => `${two}.${part}.z9`)),
+  ].filter((of) => of.length <= 80);
+  names.push(`sample.${'n'.repeat(32)}`);
+  assert.ok(names.length > 190, String(names.length));
+  const written: string[] = [];
+  const { dispatch } = dispatcher({
+    registry: registryOf(...names.map((of) => ({ ...noteAdd, name: of }))),
+    database: db,
+    logger: createLogger({ service: 'test', build: 'dev' }, (line) => void written.push(line)),
+  });
+  // Without a key, so that each leaves its line and opens nothing.
+  for (const of of names) await dispatch(adding('', { name: of, key: undefined }));
+  assert.deepEqual(
+    written.map((line) => (JSON.parse(line) as { op: unknown }).op),
+    names,
+  );
+  assert.equal(written.join('').includes('dropped'), false);
+});
+
 test('dispatch: a token that opens nothing is signed out, and leaves nothing [ADR-006]', async () => {
   const before = allEvents();
   for (const [of, call] of [
@@ -686,6 +803,26 @@ test('dispatch: an error anywhere before the handler runs nothing [SR-P2-050]', 
   assert.deepEqual(await shifting.dispatch(reading()), { answer: 'not_found' });
   assert.deepEqual([shifting.ran(), asks], [0, 1]);
 
+  // A target that is only promised is none, and its failing later is nobody's surprise.
+  const unhandled: unknown[] = [];
+  const count = (reason: unknown): void => void unhandled.push(reason);
+  process.on('unhandledRejection', count);
+  const promises = [
+    () => Promise.reject(new Error(secret('the promised target failed'))),
+    async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      throw new Error(secret('the promised target failed later'));
+    },
+  ];
+  for (const target of promises) {
+    const of = read({ target });
+    assert.deepEqual(await of.dispatch(reading()), failed);
+    assert.deepEqual([of.ran(), of.counts], [0, { act: 0, inScope: 0 }]);
+  }
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  process.off('unhandledRejection', count);
+  assert.deepEqual(unhandled, []);
+
   // A check of the input that throws, and an error of the check itself.
   const checked = read({
     input: z.strictObject({ practice_id: z.uuid(), note_id: z.uuid() }).refine(trap),
@@ -737,7 +874,7 @@ test('dispatch: an error anywhere before the handler runs nothing [SR-P2-050]', 
 
 test('dispatch: an error of the handler is one word, and nothing it did is kept [SR-P2-050]', async () => {
   const rowsBefore = Number(server.sql(name, 'SELECT count(*) FROM sample.note'));
-  const refusedWith = (answer: string): RefusedWith => new RefusedWith(answer as RefusalAnswer);
+  const refusedWith = (answer: unknown): RefusedWith => new RefusedWith(answer as RefusalAnswer);
   const text = (what: string): string => secret(`an invented message of ${what}`);
   const kindOf = (kind: ConstructorParameters<typeof DatabaseError>[0]): DatabaseError =>
     new DatabaseError(kind);
@@ -760,6 +897,10 @@ test('dispatch: an error of the handler is one word, and nothing it did is kept 
     [refusedWith('ok'), 'failed', 'refused'],
     [refusedWith('no_such_answer'), 'failed', 'refused'],
     [refusedWith('toString'), 'failed', 'refused'],
+    // Nor to a value that only turns into one.
+    [refusedWith(['conflict']), 'failed', 'refused'],
+    [refusedWith({ toString: () => 'conflict' }), 'failed', 'refused'],
+    [refusedWith(undefined), 'failed', 'refused'],
     [kindOf('busy'), 'busy', 'failed'],
     [kindOf('timeout'), 'busy', 'failed'],
     [kindOf('serialization'), 'busy', 'failed'],
@@ -784,6 +925,11 @@ test('dispatch: an error of the handler is one word, and nothing it did is kept 
       const code = answer !== 'failed' && outcome === 'refused' ? 'refused' : 'failed';
       assert.deepEqual([line?.code, line?.answer, more], [`operation.${code}`, answer, []]);
       assert.equal(line?.op, 'sample.note_add');
+      // Who said no does not matter: a refusal is no error of ours, and has no frames.
+      assert.deepEqual(
+        [line.level, 'error' in line],
+        code === 'refused' ? ['warn', false] : ['error', true],
+      );
     }
   }
 
@@ -1063,8 +1209,6 @@ test(
     // A job of the system is no read either. No other error is a reason to run again.
     const system = sample(noteAdd, () => Promise.reject(new DatabaseError('deadlock')), {
       kind: 'system',
-      idempotency: 'step_key',
-      callers: ['session', 'job'],
     });
     assert.deepEqual(await system.dispatch(adding('by the system')), { answer: 'busy' });
     assert.equal(system.ran(), 1);

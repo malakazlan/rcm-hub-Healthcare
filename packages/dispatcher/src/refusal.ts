@@ -41,8 +41,8 @@ export interface Ending {
 const failed: Ending = { answer: 'failed', code: 'operation.failed' };
 
 /** Whether a value is an answer that can be given for an error. */
-const isRefusal = (answer: string): answer is RefusalAnswer =>
-  answer !== 'ok' && Object.hasOwn(answers, answer);
+const isRefusal = (answer: unknown): answer is RefusalAnswer =>
+  typeof answer === 'string' && answer !== 'ok' && Object.hasOwn(answers, answer);
 
 /** The ending of a call whose work threw. It throws for no value. */
 export function endingOf(error: unknown): Ending {

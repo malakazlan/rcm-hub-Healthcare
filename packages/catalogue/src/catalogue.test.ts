@@ -211,7 +211,8 @@ test('catalogue: an entry says in which states of the firm it runs [FR-P2-034]',
 test('catalogue: an entry says who may call it, from the list', () => {
   assert.equal([...callers].join(', '), callerList);
   for (const caller of callers.filter((one) => one !== 'agent')) {
-    assert.deepEqual(wrongWith({ callers: [caller] }), []);
+    const idempotency = caller === 'job' ? 'step_key' : 'client_key';
+    assert.deepEqual(wrongWith({ callers: [caller], idempotency }), []);
   }
   // @ts-expect-error A kind of caller that does not exist.
   const robot: Caller = 'robot';
@@ -250,32 +251,56 @@ test('catalogue: a change has a key, a read has none, and each key has its calle
       'a read has no key against a second run; write idempotency none',
     ]);
   }
-  assert.deepEqual(wrongWith({ idempotency: 'step_key' }), [
-    'step_key is the key of the caller job; name job among its callers, or write another key',
-  ]);
-  assert.deepEqual(wrongWith({ idempotency: 'step_key', callers: ['session', 'job'] }), []);
-  assert.deepEqual(wrongWith({ idempotency: 'execution_key' }), [
-    'execution_key is the key of the caller agent; name agent among its callers, or write another key',
-  ]);
-  assert.deepEqual(wrongWith({ idempotency: 'execution_key', callers: ['agent'] }), [
-    'the caller agent is enforced from milestone 4; until then leave it out of callers',
-  ]);
+});
+
+test('catalogue: a key is the one that every caller of the entry brings [ADR-040]', () => {
+  const later = 'the caller agent is enforced from milestone 4; until then leave it out of callers';
+  const step =
+    'step_key is the key of the caller job; name job alone as its caller, or write another key';
+  const execution =
+    'execution_key is the key of the caller agent; name agent alone as its caller, or write another key';
+  const client = (caller: string): string =>
+    `client_key is a key that the caller ${caller} never brings; take ${caller} out of callers, or write another key`;
+  const cases: [string, string[], string[]][] = [
+    ['step_key', ['job'], []],
+    ['step_key', ['session'], [step]],
+    ['step_key', ['session', 'job'], [step]],
+    ['step_key', ['job', 'machine'], [step]],
+    ['execution_key', ['agent'], [later]],
+    ['execution_key', ['session'], [execution]],
+    ['execution_key', ['agent', 'job'], [execution, later]],
+    ['client_key', ['session'], []],
+    ['client_key', ['session', 'portal', 'support', 'emergency', 'operator', 'machine'], []],
+    ['client_key', ['job'], [client('job')]],
+    ['client_key', ['session', 'job'], [client('job')]],
+    ['client_key', ['session', 'agent'], [client('agent'), later]],
+    ['client_key', ['agent', 'job'], [client('agent'), client('job'), later]],
+    // What is wrong with the callers themselves is told once.
+    ['step_key', [], [`its callers is empty; name at least one of ${callerList}`]],
+  ];
+  for (const [idempotency, named, problems] of cases) {
+    const said = `${idempotency} ${named.join(' ')}`;
+    assert.deepEqual(wrongWith({ idempotency, callers: named }), problems.toSorted(), said);
+  }
 });
 
 test('catalogue: a fresh sign-in is asked only of a caller who can give one [FR-P2-020]', () => {
   for (const freshness of ['recent', 'new']) {
     assert.deepEqual(wrongWith({ freshness, callers: ['session', 'operator'] }), []);
-    for (const caller of ['job', 'machine']) {
-      assert.deepEqual(wrongWith({ freshness, callers: ['session', caller] }), [
+    for (const [caller, change] of [
+      ['job', { callers: ['job'], idempotency: 'step_key' }],
+      ['machine', { callers: ['session', 'machine'] }],
+    ] as const) {
+      assert.deepEqual(wrongWith({ freshness, ...change }), [
         `the caller ${caller} never signs in; write freshness none, or take ${caller} out of callers`,
       ]);
     }
-    assert.deepEqual(wrongWith({ freshness, callers: ['agent'] }), [
+    assert.deepEqual(wrongWith({ freshness, callers: ['agent'], idempotency: 'execution_key' }), [
       'the caller agent is enforced from milestone 4; until then leave it out of callers',
       'the caller agent never signs in; write freshness none, or take agent out of callers',
     ]);
   }
-  assert.deepEqual(wrongWith({ callers: ['job', 'machine'] }), []);
+  assert.deepEqual(wrongWith({ callers: ['operator', 'machine'] }), []);
   assert.deepEqual(wrongWith({ freshness: 'old' }), [
     'its freshness is not on the list; write one of none, recent, new',
   ]);
