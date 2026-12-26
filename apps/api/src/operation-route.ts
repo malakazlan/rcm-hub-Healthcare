@@ -34,14 +34,24 @@ export const operationRoute =
   ({ dispatch, tokenOf }: Operations) =>
   (app: FastifyInstance, _options: unknown, done: () => void): void => {
     const parse = app.getDefaultJsonParser('error', 'error');
-    app.addContentTypeParser<string>(
+    app.addContentTypeParser<Buffer>(
       'application/json',
-      { parseAs: 'string' },
-      (request, text, parsed) => {
+      { parseAs: 'buffer' },
+      (request, bytes, parsed) => {
+        const malformed = new fastify.errorCodes.FST_ERR_CTP_INVALID_JSON_BODY();
+        let text: string;
+        try {
+          // Fastify would put another sign in the place of what is no UTF-8.
+          text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+        } catch {
+          parsed(malformed);
+          return;
+        }
         void parse(request, text, (error, body: unknown) => {
-          // The last one would count, unseen by whoever reads the first.
-          const isRefused = error === null && namesTwice(text);
-          parsed(isRefused ? new fastify.errorCodes.FST_ERR_CTP_INVALID_JSON_BODY() : error, body);
+          const found = error === null ? flawOf(text) : null;
+          if (found === 'name twice') parsed(malformed);
+          // The input is none, which no operation takes.
+          else parsed(error, found === null ? body : null);
         });
       },
     );
@@ -107,21 +117,27 @@ function told(reply: FastifyReply, result: Result): object {
     : { answer: 'ok', output: result.output };
 }
 
-/** Whether an object somewhere in this text, which is JSON, names a field twice. */
-function namesTwice(text: string): boolean {
-  const open: (Set<unknown> | null)[] = [];
+/**
+ * What JSON lets through and no input may hold: an object that names a field twice, of which
+ * the last would count, unseen by whoever reads the first; or a text that the database would
+ * refuse or not give back as it was, with U+0000 or half of a pair in it.
+ */
+function flawOf(json: string): 'name twice' | 'text' | null {
+  const open: (Set<string> | null)[] = [];
   let last = '';
-  for (const [token] of text.matchAll(/"(?:[^"\\]+|\\.)*"|[{}[\]:]/g)) {
+  for (const [token] of json.matchAll(/"(?:[^"\\]+|\\.)*"|[{}[\]:]/g)) {
     if (token === '{') open.push(new Set());
     else if (token === '[') open.push(null);
     else if (token === '}' || token === ']') open.pop();
     else if (token === ':') {
       // What stands before a colon is a name, which can be written in more than one way.
       const names = open.at(-1);
-      const name: unknown = JSON.parse(last);
-      if (names?.has(name)) return true;
-      names?.add(name);
-    } else last = token;
+      if (names?.has(last)) return 'name twice';
+      names?.add(last);
+    } else {
+      last = JSON.parse(token) as string;
+      if (!last.isWellFormed() || last.includes('\0')) return 'text';
+    }
   }
-  return false;
+  return null;
 }
