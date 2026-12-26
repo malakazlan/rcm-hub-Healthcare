@@ -83,7 +83,7 @@ test('logger: a seeded value in any position never reaches the output [ADR-044]'
     log.error('error.unhandled', { [seed]: seed, message: seed });
 
     const lines = text().trimEnd().split('\n');
-    assert.equal(lines.length, 9 * 3 + 9);
+    assert.equal(lines.length, 11 * 3 + 9);
     for (const line of lines) {
       assert.doesNotThrow(() => JSON.parse(line) as unknown);
       assert.equal(line.includes(seed), false, `the ${kind} is in the output`);

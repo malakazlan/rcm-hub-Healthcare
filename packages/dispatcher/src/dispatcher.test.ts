@@ -883,12 +883,18 @@ test('dispatch: what was done, refused or failed is in the audit trail [FR-P3-04
     (context: HandlerContext) => context.audit(),
     (context: HandlerContext) => context.attempt((inner) => inner.audit()),
   ]) {
+    let why = '';
     const undeclared = sample(noteList, async (_, context) => {
-      await assert.rejects(async () => work(context), /declares no audit action/);
-      await work(context);
+      try {
+        await work(context);
+      } catch (error) {
+        why = String(error);
+        throw error;
+      }
       return { ids: [] };
     });
     assert.deepEqual(await undeclared.dispatch(listing()), { answer: 'failed' });
+    assert.match(why, /declares no audit action/);
   }
   assert.equal(allEvents(), before);
 
@@ -1148,18 +1154,11 @@ test('dispatch: a context that is kept is over with its transaction [ADR-006]', 
   const of = sample(
     noteRead,
     async (input: ReadInput, context) => {
-      assert.ok(Object.isFrozen(context));
-      assert.deepEqual(Object.keys(context).sort(), [
-        ...['attempt', 'audit', 'principal', 'query', 'takeLocks'],
-      ]);
       kept.push(context);
       // An attempt has a context of its own, with the same in it, and is undone alone.
       await context
         .attempt(async (inner) => {
           kept.push(inner);
-          assert.deepEqual(Object.keys(inner), Object.keys(context));
-          assert.ok(Object.isFrozen(inner));
-          assert.equal(inner.principal, context.principal);
           await inner.audit();
           await inner.query('SELECT 1 / 0');
         })
@@ -1172,7 +1171,15 @@ test('dispatch: a context that is kept is over with its transaction [ADR-006]', 
   );
   assert.deepEqual(await of.dispatch(reading()), firstNote);
   assert.deepEqual(outcomes(of), ['done']);
+  // Looked at here: a failed assertion inside the attempt would be taken for its failure.
   assert.equal(kept.length, 2);
+  for (const context of kept) {
+    assert.ok(Object.isFrozen(context));
+    assert.deepEqual(Object.keys(context).sort(), [
+      ...['attempt', 'audit', 'principal', 'query', 'takeLocks'],
+    ]);
+    assert.equal(context.principal, kept[0]?.principal);
+  }
   for (const { query, audit, takeLocks, attempt } of kept) {
     for (const use of [
       () => query('SELECT 1'),
