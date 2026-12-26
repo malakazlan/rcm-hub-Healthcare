@@ -5,14 +5,14 @@ export interface Place {
   firm: string;
   table: string;
   column: string;
-  /** The uuid of the row, or the bytes of its key when that is not one uuid. */
+  /** The uuid of the row, or the 1 to 200 bytes of its key when that is not one uuid. */
   row: string | Uint8Array;
-  /** What a caller binds besides. It is left out for an ordinary field. */
+  /** What a caller binds besides, up to 200 bytes. It is left out for an ordinary field. */
   extra?: Uint8Array;
 }
 
 const parts: readonly (string | symbol)[] = ['firm', 'table', 'column', 'row', 'extra'];
-const longestName = 200;
+const longestPart = 200;
 
 function uuidBytes(value: unknown): Uint8Array | null {
   if (typeof value !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)) {
@@ -39,21 +39,21 @@ export function placeBytes(place: Place): Uint8Array {
     refuse('place', 'something that is no part of one');
   }
   const short = (part: string, bytes: Uint8Array | null, rule: string): Uint8Array =>
-    bytes === null || bytes.length === 0 || bytes.length > longestName
+    bytes === null || bytes.length === 0 || bytes.length > longestPart
       ? refuse(`place ${part}`, rule)
       : counted(bytes);
   const nameRule = 'not a name of 1 to 200 bytes';
   const row = given.get('row');
+  const extra = given.has('extra') ? copyOf(given.get('extra')) : new Uint8Array();
+  if (extra === null || extra.length > longestPart) {
+    return refuse('place extra', 'not 0 to 200 bytes');
+  }
 
   return joined(
     uuidBytes(given.get('firm')) ?? refuse('place firm', 'not a uuid'),
     short('table', nameBytes(given.get('table')), nameRule),
     short('column', nameBytes(given.get('column')), nameRule),
     short('row', uuidBytes(row) ?? copyOf(row), 'not a uuid, nor a key of 1 to 200 bytes'),
-    counted(
-      given.has('extra')
-        ? (copyOf(given.get('extra')) ?? refuse('place extra', 'not bytes'))
-        : new Uint8Array(),
-    ),
+    counted(extra),
   );
 }

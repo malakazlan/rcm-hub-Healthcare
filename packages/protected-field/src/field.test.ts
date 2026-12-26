@@ -5,7 +5,7 @@ import {
   createSecretKey,
   generateKeyPairSync,
   hkdfSync,
-  type KeyObject,
+  KeyObject,
 } from 'node:crypto';
 import { test } from 'node:test';
 import { inspect } from 'node:util';
@@ -19,6 +19,7 @@ import {
   type DataKeys,
   type Place,
 } from './index.ts';
+import { placeBytes } from './place.ts';
 import { place, refusedAs, refusedWith, thrownBy, uuid } from './test-support/samples.ts';
 import { firstKey, hex, keys, secondKey, unhex, vectors } from './test-support/vectors.ts';
 
@@ -55,6 +56,16 @@ test('protected field: a value is stored as its format says, and read back [ADR-
     '00000010' + '0193a000000070008000000000000031', // the row
     '00000000', // no extra
   ].join('');
+  assert.equal('0101' + hex(placeBytes(place)), additional);
+  const full: Place = {
+    ...place,
+    table: 't'.repeat(200),
+    column: 'c'.repeat(200),
+    row: new Uint8Array(200).fill(0xaa),
+    extra: new Uint8Array(200).fill(0xee),
+  };
+  const fullParts = ['74', '63', 'aa', 'ee'].map((byte) => '000000c8' + byte.repeat(200));
+  assert.equal(hex(placeBytes(full)), ['0193a00000007000800000000000000a', ...fullParts].join(''));
   const subKey = hkdfSync('sha256', firstKey, unhex(salt), 'rcm.protected-field.1', 32);
   const decipher = createDecipheriv('aes-256-gcm', new Uint8Array(subKey), unhex(nonce));
   decipher.setAAD(unhex(additional));
@@ -124,13 +135,36 @@ test('protected field: a value read as another field, row, table or firm is refu
       { ...place, extra: Uint8Array.of(1, 0) },
     ],
   ];
+  // A name is bound as it is given: no two that differ are taken for the same.
+  for (const [one, other] of [
+    ['\u00e9', 'e\u0301'],
+    ['Ab', 'ab'],
+    ['ab ', 'ab'],
+    [' ab', 'ab'],
+  ] as const) {
+    boundaries.push(
+      [
+        { ...place, table: one },
+        { ...place, table: other },
+      ],
+      [
+        { ...place, column: one },
+        { ...place, column: other },
+      ],
+    );
+  }
   for (const [one, other] of boundaries) {
     const written = protect(keys, 1, one, value);
     assert.deepEqual(reveal(keys, one, written), value);
     refusedAs('not_this_field', () => reveal(keys, other, written));
+    const there = protect(keys, 1, other, value);
+    refusedAs('not_this_field', () => reveal(keys, one, there));
   }
 
   // A uuid is its 16 bytes, however it is written, and an extra of no bytes is none.
+  assert.deepEqual(reveal(keys, { ...place, firm: uuid('0a').toUpperCase() }, stored), value);
+  const rowBytes = unhex('0193a000000070008000000000000031');
+  assert.deepEqual(reveal(keys, { ...place, row: rowBytes }, stored), value);
   assert.deepEqual(reveal(keys, { ...place, row: uuid('31').toUpperCase() }, stored), value);
   assert.deepEqual(reveal(keys, { ...place, extra: new Uint8Array() }, stored), value);
 });
@@ -288,7 +322,18 @@ test('protected field: a key has 32 bytes, or nothing is written or read [ADR-02
   }
 
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+  // The platform ends the whole process when it is given some of these for a secret key.
+  const ofSize = (key: KeyObject): KeyObject =>
+    Object.defineProperty(key, 'symmetricKeySize', { value: 32 });
+  const secretKey = createSecretKey(firstKey);
   const wrong: unknown[] = [
+    ofSize(createSecretKey(firstKey.subarray(0, 16))),
+    Object.create(KeyObject.prototype),
+    ofSize(Object.create(KeyObject.prototype) as KeyObject),
+    Object.create(Object.getPrototypeOf(secretKey) as object),
+    Object.create(secretKey),
+    new Proxy(secretKey, {}),
+    ofSize(generateKeyPairSync('ed25519').privateKey),
     firstKey.subarray(1),
     Uint8Array.of(...firstKey, 0),
     new Uint8Array(),
@@ -345,6 +390,8 @@ test('protected field: a text is read back as it was written, or refused [ADR-02
 
 test('protected field: a place of the wrong form is refused [ADR-021]', () => {
   const stored = protect(keys, 1, place, value);
+  // It is refused before a key is asked for: this one would end in another error.
+  const unasked: DataKeys = () => assert.fail('a key was asked for');
   const names = 'not a name of 1 to 200 bytes';
   const rows = 'not a uuid, nor a key of 1 to 200 bytes';
   const wrong: [string, unknown][] = [
@@ -366,9 +413,10 @@ test('protected field: a place of the wrong form is refused [ADR-021]', () => {
     [`place row: ${rows}`, { ...place, row: new Uint8Array(201) }],
     [`place row: ${rows}`, { ...place, row: Uint16Array.of(1) }],
     [`place row: ${rows}`, { ...place, row: 7 }],
-    ['place extra: not bytes', { ...place, extra: 'INVENTED' }],
+    ['place extra: not 0 to 200 bytes', { ...place, extra: 'INVENTED' }],
+    ['place extra: not 0 to 200 bytes', { ...place, extra: new Uint8Array(201) }],
     // A caller that means to bind more and has nothing to bind is not one that binds nothing.
-    ['place extra: not bytes', { ...place, extra: undefined }],
+    ['place extra: not 0 to 200 bytes', { ...place, extra: undefined }],
     ['place: something that is no part of one', { ...place, extras: Uint8Array.of(1) }],
     ['place: something that is no part of one', { ...place, [Symbol('extra')]: 1 }],
     ['place: not a plain object', null],
@@ -378,12 +426,12 @@ test('protected field: a place of the wrong form is refused [ADR-021]', () => {
     ['place: not a plain object', new Proxy(place, {})],
   ];
   for (const [message, given] of wrong) {
-    refusedWith(message, () => protect(keys, 1, given as Place, value));
-    refusedWith(message, () => reveal(keys, given as Place, stored));
+    refusedWith(message, () => protect(unasked, 1, given as Place, value));
+    refusedWith(message, () => reveal(unasked, given as Place, stored));
   }
   for (const right of [
     { ...place, table: 'é'.repeat(100), column: 'a'.repeat(200) },
-    { ...place, table: 'a', row: new Uint8Array(200) },
+    { ...place, table: 'a', row: new Uint8Array(200), extra: new Uint8Array(200) },
     { ...place, row: Uint8Array.of(0) },
     Object.setPrototypeOf({ ...place }, null) as Place,
   ]) {
@@ -582,6 +630,7 @@ test('protected field: each vector opens to its value [ADR-021]', () => {
       'row_of_bytes',
       'with_extra',
       'key_version_2',
+      'names_as_given',
     ],
   );
   for (const { name, keyVersion, place: there, text, salt, nonce, stored } of vectors) {

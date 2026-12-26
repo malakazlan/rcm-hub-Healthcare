@@ -1,4 +1,12 @@
-import { createCipheriv, createDecipheriv, hkdfSync, KeyObject, randomBytes } from 'node:crypto';
+import {
+  createCipheriv,
+  createDecipheriv,
+  createSecretKey,
+  hkdfSync,
+  randomBytes,
+  type KeyObject,
+} from 'node:crypto';
+import { types } from 'node:util';
 import { ProtectedFieldError } from './error.ts';
 import { placeBytes, type Place } from './place.ts';
 import { copyOf, joined, refuse } from './plain.ts';
@@ -17,6 +25,24 @@ const sealedFrom = 2 + saltLength + nonceLength;
 const added = sealedFrom + tagLength;
 const longestValue = 1_048_576;
 
+const secretKeys = Object.getPrototypeOf(createSecretKey(new Uint8Array(32))) as object;
+
+/**
+ * A secret key of 32 bytes in truth, whatever it says of itself. Nothing else may reach the
+ * platform as a key: it ends the whole process when it is given a private one, or a proxy.
+ */
+function isDataKey(key: unknown): key is KeyObject {
+  try {
+    return (
+      !types.isProxy(key) &&
+      Object.getPrototypeOf(key) === secretKeys &&
+      Reflect.get(secretKeys, 'symmetricKeySize', key) === 32
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** The key of this version. Never that of another. */
 function keyOf(keys: DataKeys, keyVersion: number): Uint8Array | KeyObject {
   let key: unknown;
@@ -27,7 +53,7 @@ function keyOf(keys: DataKeys, keyVersion: number): Uint8Array | KeyObject {
     throw new ProtectedFieldError('no_key');
   }
   if (key === undefined) throw new ProtectedFieldError('no_key');
-  if (key instanceof KeyObject && key.symmetricKeySize === 32) return key;
+  if (isDataKey(key)) return key;
   const bytes = copyOf(key);
   return bytes?.length === 32 ? bytes : refuse('data key', 'not a key of 32 bytes');
 }

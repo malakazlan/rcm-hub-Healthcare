@@ -34,7 +34,7 @@ const textHex = (text: string): string => Buffer.from(text, 'utf8').toString('he
 const counted = (part: string): string => (part.length / 2).toString(16).padStart(8, '0') + part;
 
 test('protected field: each vector opens with a second computation [ADR-021]', async () => {
-  assert.equal(vectors.length, 6);
+  assert.equal(vectors.length, 7);
   for (const { name, keyVersion, place, text, salt, info, nonce, ...vector } of vectors) {
     const version = keyVersion.toString(16).padStart(2, '0');
     const row = place.row.uuid === undefined ? place.row.bytes : uuidHex(place.row.uuid);
