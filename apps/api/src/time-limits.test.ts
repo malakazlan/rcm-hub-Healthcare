@@ -68,6 +68,12 @@ test('api: a request that does not come to its end is ended [NFR-AVL]', async (t
     // It is answered from its headers, and nobody waits for the rest.
     [call(), true, /^HTTP\/1\.1 401 .*\r\nconnection: close\r\n/s, limit / 2],
     [call(), false, /^HTTP\/1\.1 401 .*\r\nconnection: close\r\n/s, limit / 2],
+    [
+      `${head('/api/op/a.b', 'Transfer-Encoding: chunked')}\r\n\r\n1000\r\n`,
+      true,
+      /^HTTP\/1\.1 401 .*\r\nconnection: close\r\n/s,
+      limit / 2,
+    ],
     [`${head('/none', 'Content-Length: 1000')}\r\n\r\n`, true, /^HTTP\/1\.1 404 /, limit / 2],
     [`${head('/%zz', 'Content-Length: 1000')}\r\n\r\n`, true, /^HTTP\/1\.1 404 /, limit / 2],
     // The body is waited for, and the headers for half as long.
