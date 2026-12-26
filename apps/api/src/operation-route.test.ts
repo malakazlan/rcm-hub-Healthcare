@@ -213,7 +213,8 @@ test('route: an operation is reached by its name, and nothing else is [ADR-040]'
   const looked = await counted(async () => {
     for (const other of names) assert.deepEqual(await send(other, { body: read }), notFound, other);
   });
-  assert.deepEqual(looked, { calls: names.length, opened: 0 });
+  // Opened to see that there is a session, and for nothing else.
+  assert.deepEqual(looked, { calls: names.length, opened: names.length });
 });
 
 test('route: a method that is not POST is told so [ADR-040]', async () => {
@@ -246,9 +247,20 @@ test('route: who calls is said by the token alone [ADR-040]', async () => {
     }
   });
   assert.deepEqual(reached, { calls: 0, opened: 0 });
-  // One of the right form that the database does not know.
+  // One of the right form that the database does not know. It learns of no operation: a
+  // good call, a name of none, one for others, a wrong input and a change without its key.
   const token = tokenOf('nobody');
-  assert.deepEqual(await send('sample.note_read', { token, body: read }), signedOut);
+  for (const [operation, body] of [
+    ['sample.note_read', read],
+    ['nothing.like_it', read],
+    ['sample.note_portal', { practice_id: a1 }],
+    ['sample.note_read', { practice_id: 7 }],
+    ['sample.note_read', '[]'],
+    ['sample.note_add', `{"practice_id":"${a1}","body":"\\u0000"}`],
+    ['sample.note_add', { practice_id: a1, body: 'of nobody' }],
+  ] as const) {
+    assert.deepEqual(await send(operation, { token, body }), signedOut, operation);
+  }
 
   // An app that is given no `tokenOf`, or one that gives an empty text, asks nobody.
   for (const given of [undefined, () => undefined, () => '']) {
@@ -425,17 +437,16 @@ test('route: a request of another form is refused before anything is opened [ADR
       assert.deepEqual(await send('sample.note_read', { body }), malformed, body.slice(0, 80));
     }
     assert.deepEqual(await send('sample.note_read', { body: filled(limit + 1) }), tooLarge);
-
-    for (const body of ['[]', `[${text}]`, 'null', '1', 'true', '"text"']) {
-      assert.deepEqual(await send('sample.note_read', { body }), invalid(), body);
-    }
   });
   assert.deepEqual(reached, { calls: 0, opened: 0 });
 
-  // What the dispatcher refuses, still before anything is opened.
+  // What the dispatcher refuses, when it has seen that there is a session.
   const deep = (open: string, close: string): string =>
     `{"practice_id":"${a1}","note_id":${open.repeat(10_000)}1${close.repeat(10_000)}}`;
   const refused = await counted(async () => {
+    for (const body of ['[]', `[${text}]`, 'null', '1', 'true', '"text"']) {
+      assert.deepEqual(await send('sample.note_read', { body }), invalid(), body);
+    }
     for (const [body, fields] of [
       ['{}', '"note_id","practice_id"'],
       [`{"constructor":1,"prototype":{},${text.slice(1)}`, ''],
@@ -448,7 +459,7 @@ test('route: a request of another form is refused before anything is opened [ADR
       assert.match(answer.text, /^\{"answer":"invalid_input",/);
     }
   });
-  assert.deepEqual(refused, { calls: 4, opened: 0 });
+  assert.deepEqual(refused, { calls: 10, opened: 10 });
   assert.equal(({} as { polluted?: unknown }).polluted, undefined);
 
   // What is not refused: the types as they may be written, the limit itself, names that
@@ -555,7 +566,7 @@ test('route: a key that is not given once in its form is none [ADR-040]', async 
       assert.deepEqual(await send('sample.note_add', sent), keyMissing, String(given));
     }
   });
-  assert.equal(refused.opened, 0);
+  assert.deepEqual(refused, { calls: 11, opened: 11 });
   assert.equal(notesOf(body.body), '0');
   // Another header that holds the name of this one is not one more.
   const named = { key, note: 'idempotency-key', body: { ...body, body: 'a note with its key' } };

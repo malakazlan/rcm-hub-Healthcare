@@ -306,6 +306,8 @@ test('dispatch: a call passes each step in order, and the first refusal answers 
   const steps: [string, Result, number, number, () => void][] = [
     ['find', { answer: 'not_found' }, 0, 0, () => (call.name = 'sample.note_add')],
     ['caller', { answer: 'not_found' }, 0, 0, () => (call.caller = 'session')],
+    // Before what follows, which says something of the operation.
+    ['session', { answer: 'signed_out' }, 0, 0, () => (call.token = tokenOf('visitor'))],
     [
       'input',
       { answer: 'invalid_input', fields: ['body'] },
@@ -315,7 +317,6 @@ test('dispatch: a call passes each step in order, and the first refusal answers 
     ],
     ['key', { answer: 'key_missing' }, 0, 0, () => (call.key = randomUUID())],
     ['target', { answer: 'failed' }, 0, 0, () => wrong.delete('target')],
-    ['open', { answer: 'signed_out' }, 0, 1, () => (call.token = tokenOf('visitor'))],
     ['permission', { answer: 'refused' }, 0, 1, () => (call.token = tokenOf('worker'))],
     ['scope', { answer: 'not_found' }, 0, 1, () => (call.input = { ...input, practice_id: a1 })],
     ['handler', { answer: 'failed' }, 1, 1, () => wrong.delete('handler')],
@@ -333,7 +334,8 @@ test('dispatch: a call passes each step in order, and the first refusal answers 
   assert.equal(last.answer, 'ok');
   assert.equal(notes(input.body), 1);
   assert.deepEqual(outcomes(of), ['refused', 'refused', 'failed', 'failed', 'done']);
-  assert.equal(of.counts.inScope, 0);
+  // The session, the input and the key; none for the caller who is no session.
+  assert.equal(of.counts.inScope, 3);
 });
 
 test('dispatch: a good read and a good change answer with what they did [ADR-006]', async () => {
@@ -371,7 +373,7 @@ test('dispatch: a good read and a good change answer with what they did [ADR-006
   assert.equal(allEvents(), before);
 });
 
-test('dispatch: a name that is of no operation opens nothing [ADR-006]', async () => {
+test('dispatch: a name that is of no operation runs nothing [ADR-006]', async () => {
   const of = read();
   const names = [
     'sample.other',
@@ -395,7 +397,8 @@ test('dispatch: a name that is of no operation opens nothing [ADR-006]', async (
     assert.deepEqual(await of.dispatch(reading({ caller })), { answer: 'not_found' });
     assert.deepEqual(of.said(), []);
   }
-  assert.deepEqual([of.ran(), of.counts], [0, { act: 0, inScope: 0 }]);
+  // Opened once for each name, to see that there is a session, and never for another caller.
+  assert.deepEqual([of.ran(), of.counts], [0, { act: 0, inScope: names.length }]);
 });
 
 test('dispatch: what does not fit the input is refused, and the output holds only its fields [ADR-006]', async () => {
@@ -453,8 +456,8 @@ test('dispatch: what does not fit the input is refused, and the output holds onl
       `lines.${String(index)}.note`,
     ]),
   });
-  assert.deepEqual([of.ran(), of.counts], [0, { act: 0, inScope: 0 }]);
-  assert.deepEqual([lined.ran(), lined.counts], [0, { act: 0, inScope: 0 }]);
+  assert.deepEqual([of.ran(), of.counts], [0, { act: 0, inScope: wrong.length }]);
+  assert.deepEqual([lined.ran(), lined.counts], [0, { act: 0, inScope: 2 }]);
 
   // `firstNote` has no `practice_id`, which the handler returned. Nor is one inside let out.
   assert.deepEqual(await of.dispatch(reading()), firstNote);
@@ -481,7 +484,7 @@ test('dispatch: what does not fit the input is refused, and the output holds onl
   }
 });
 
-test('dispatch: a change without its key is refused before anything is opened [ADR-040]', async () => {
+test('dispatch: a change without its key is refused before its act is opened [ADR-040]', async () => {
   const of = add();
   const key = randomUUID();
   const wrong = [
@@ -506,7 +509,10 @@ test('dispatch: a change without its key is refused before anything is opened [A
   const without = adding('a change without a key');
   delete without.key;
   assert.deepEqual(await of.dispatch(without), { answer: 'key_missing' });
-  assert.deepEqual([of.ran(), of.counts, of.events()], [0, { act: 0, inScope: 0 }, []]);
+  assert.deepEqual(
+    [of.ran(), of.counts, of.events()],
+    [0, { act: 0, inScope: wrong.length + 1 }, []],
+  );
 
   // With one it runs.
   assert.equal((await of.dispatch(adding('a change with a key', { key }))).answer, 'ok');
@@ -561,7 +567,7 @@ test('dispatch: a handler never runs for a caller that authorize refuses [FR-P2-
   // A caller the entry does not name comes no further than the door.
   const forJobs = read({ callers: ['job', 'operator'] });
   assert.deepEqual(await forJobs.dispatch(reading()), { answer: 'not_found' });
-  assert.deepEqual([forJobs.ran(), forJobs.counts], [0, { act: 0, inScope: 0 }]);
+  assert.deepEqual([forJobs.ran(), forJobs.counts], [0, { act: 0, inScope: 1 }]);
 
   // Whom it lets through runs, and the handler sees the person that was checked.
   let seen: HandlerContext['principal'] | undefined;
@@ -716,6 +722,60 @@ test('dispatch: a token that opens nothing is signed out, and leaves nothing [AD
     assert.equal(of.ran(), 0);
   }
   assert.equal(allEvents(), before);
+});
+
+test('dispatch: who has no session learns nothing of the operations [SR-P2-030]', async () => {
+  const [of, others] = [add(), read({ callers: ['job'] })];
+  const keyless = adding('of nobody');
+  delete keyless.key;
+  const shapes: [string, Sample, Call, Result][] = [
+    [
+      'an unknown name',
+      of,
+      adding('of nobody', { name: 'sample.nothing' }),
+      { answer: 'not_found' },
+    ],
+    ['a name for others', others, reading(), { answer: 'not_found' }],
+    [
+      'a wrong input',
+      of,
+      adding('of nobody', { input: { practice_id: a1 } }),
+      { answer: 'invalid_input', fields: ['body'] },
+    ],
+    ['no key', of, keyless, { answer: 'key_missing' }],
+  ];
+  const before = allEvents();
+  for (const token of [tokenOf('nobody'), '', 'no token']) {
+    const good = adding('of nobody', { token });
+    assert.deepEqual(await of.dispatch(good), { answer: 'signed_out' });
+    for (const [what, on, call] of shapes) {
+      const { inScope } = on.counts;
+      assert.deepEqual(await on.dispatch({ ...call, token }), { answer: 'signed_out' }, what);
+      assert.deepEqual([on.counts.inScope - inScope, on.said()], [1, []], what);
+    }
+  }
+  // Who has one is told which it is, whatever it may do.
+  for (const who of ['worker', 'visitor'] as const) {
+    for (const [what, on, call, result] of shapes) {
+      assert.deepEqual(await on.dispatch({ ...call, token: tokenOf(who) }), result, what);
+    }
+  }
+  assert.deepEqual([allEvents(), notes('of nobody'), of.ran()], [before, 0, 0]);
+
+  // Nor is it told by a session that could not be looked for.
+  for (const [what, , call] of shapes) {
+    const broken = {
+      ...db,
+      inScope: () => Promise.reject(new DatabaseError('busy')),
+    } satisfies Database;
+    const registry = registryOf(noteAdd, { ...noteRead, callers: ['job'] });
+    const from = lines.length;
+    const { dispatch } = dispatcher({ registry, database: broken, logger });
+    assert.deepEqual(await dispatch(call), { answer: 'busy' }, what);
+    const [said, ...more] = lines.slice(from).map(shortOf);
+    assert.deepEqual([said?.code, said?.answer, more], ['operation.failed', 'busy', []], what);
+    assert.equal('dropped' in (said ?? {}), false);
+  }
 });
 
 test('dispatch: a record of another practice is answered as one that does not exist [SR-P2-030]', async () => {
