@@ -5,7 +5,7 @@ export interface ConnectionOptions {
   /** How long the server may take to let the client in. */
   connectWithinMs?: number;
   /** Cuts the connection when it is aborted, whatever the connection is doing. */
-  signal?: AbortSignal;
+  signal?: AbortSignal | undefined;
 }
 
 /** The server was not there, did not answer in time, or could not be understood. */
