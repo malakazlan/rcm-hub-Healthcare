@@ -421,6 +421,8 @@ test('keys: a change is settled once, after it was claimed [ADR-040]', async () 
     await refused(
       inside('first', async (tx) => {
         await claim(tx, open);
+        // With other content it is the key that was used before, settled or not.
+        assert.deepEqual(await claim(tx, { ...open, input: {} }), { is: 'reused' });
         await claim(tx, open);
       }),
     ),
@@ -607,6 +609,10 @@ test('keys: an input that has no one canonical text is refused by its place [ADR
     [{ a: extended }, 'input.a: a list with a field of its own'],
     [{ a: iterated }, 'input.a: a list with a field of its own'],
     [{ a: ofGetter }, 'input.a[0]: a field that is hidden, computed or a symbol'],
+    [
+      { a: Object.defineProperty([1], 0, { enumerable: false }) },
+      'input.a[0]: a field that is hidden, computed or a symbol',
+    ],
     [{ a: new Proxy([1], {}) }, 'input.a: an object of a class'],
     [nested(65), `input${'[0]'.repeat(64)}: nested deeper than 64`],
     [nested(100_000), `input${'[0]'.repeat(64)}: nested deeper than 64`],
