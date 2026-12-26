@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { connect, type AddressInfo } from 'node:net';
 import { test, type TestContext } from 'node:test';
+import { promisify } from 'node:util';
 import { createLogger } from '@rcm/logger';
 import type { FastifyInstance } from 'fastify';
 import { createApp, type AppOptions } from './app.ts';
@@ -143,15 +144,12 @@ test('api: a request that its caller cuts is no failure of ours [NFR-AVL]', asyn
     else socket.resetAndDestroy();
   }
   const deadline = Date.now() + 5000;
-  while (said('request.done').length < cuts) {
-    assert.ok(Date.now() < deadline, 'it is not told');
+  while ((await promisify(app.server.getConnections.bind(app.server))()) > 0) {
+    assert.ok(Date.now() < deadline, 'a connection is still there');
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
-  assert.deepEqual(
-    said('request.done').map(({ level, op, status }) => [level, op, status]),
-    Array.from({ length: cuts }, () => ['info', 'op.call', 400]),
-  );
-  assert.deepEqual(said('error.unhandled'), []);
+  // Fastify tells of an answer that was sent, and none could be.
+  assert.deepEqual(lines.slice(from), []);
 
   const answer = await fetch(`http://127.0.0.1:${String(port)}/ours`, { method: 'POST' });
   assert.equal(answer.status, 500);
