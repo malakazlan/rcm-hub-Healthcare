@@ -1,0 +1,12 @@
+{
+  "name": "@rcm/protected-field",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The one way the value of a protected field becomes the bytes that are stored, and back",
+  "license": "UNLICENSED",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "rcm": {
+    "kind": "core"
+  }
+}
