@@ -11,7 +11,7 @@
 # with this command: new certificates mean a new authority, and all of them again.
 #
 # Ends with 0; 1 refused, or a certificate ends within 30 days; 2 used wrongly, or one has
-# ended; 3 could not write.
+# ended; 3 something failed, and it says whether the old set or the new one stands.
 set -eu
 umask 077
 # In another locale a range of letters can hold capitals.
@@ -109,8 +109,15 @@ for owner in $owners; do
   matches "$owner" '[a-z0-9_]+=[1-9][0-9]{0,8}' || misused '--owner takes <role>=<number>'
   echo "$roles" | grep -Fqx "${owner%%=*}" || misused "${owner%%=*} is not a role of the pooler"
 done
+# A number is one process: with a second folder it could be a second role, or the pooler.
+taken=" $(id -u pgbouncer) "
 for role in $roles; do
-  matches "$(owner_of "$role")" '[0-9]+' || misused "give one --owner for $role"
+  owner=$(owner_of "$role")
+  matches "$owner" '[0-9]+' || misused "give one --owner for $role"
+  case $taken in
+    *" $owner "*) misused "the number of $role is that of the pooler or of another role" ;;
+  esac
+  taken="$taken$owner "
 done
 
 exec 9<"$folder"
@@ -118,6 +125,17 @@ if ! flock --nonblock 9; then
   say 'another run works on this folder'
   exit 1
 fi
+# The authority's key of a run that was cut off goes first, once no other run is there.
+if [ "$(stat --file-system --format=%T /dev/shm)" != tmpfs ]; then
+  say '/dev/shm is not in memory, where the key of the authority stays'
+  exit 3
+fi
+exec 8</dev/shm
+if ! flock --nonblock 8; then
+  say 'another run works in this container'
+  exit 1
+fi
+rm -rf /dev/shm/authority.*
 if [ -e "$folder/current" ] && [ -z "$replace" ]; then
   say "$folder already holds certificates: --replace makes all of them again"
   exit 1
@@ -128,8 +146,11 @@ code=3
 secret=
 new=
 finish() {
+  trap '' HUP INT TERM
   [ -z "$secret" ] || rm -rf "${secret:?}"
-  if [ "$code" -ne 0 ]; then
+  if [ -n "$new" ] && [ "$(readlink "$folder/current" || :)" = "$new" ]; then
+    [ "$code" -eq 0 ] || say 'the new certificates stand, but something after them failed'
+  elif [ "$code" -ne 0 ]; then
     [ -z "$new" ] || rm -rf "${folder:?}/${new:?}" "${folder:?}/.next"
     say 'nothing was changed: the certificates could not be made or written'
   fi
@@ -138,7 +159,6 @@ finish() {
 trap finish EXIT
 trap 'exit 3' HUP INT TERM
 
-[ "$(stat --file-system --format=%T /dev/shm)" = tmpfs ]
 secret=$(mktemp --directory /dev/shm/authority.XXXXXXXX)
 # What a run that was cut off left behind: every set but the one in use.
 in_use=$(readlink "$folder/current" || :)
@@ -201,12 +221,14 @@ for part in authority.crt pooler $roles; do
 done
 sync --file-system "$folder"
 # The one step that counts: before it the old set stands whole, after it the new one.
+# Told to stop from here on, it ends what it began.
+trap '' HUP INT TERM
 ln --symbolic --force --no-dereference "$new" "$folder/.next"
 mv --no-target-directory "$folder/.next" "$folder/current"
-code=0
 [ -z "$in_use" ] || rm -rf "${folder:?}/${in_use:?}"
 # A role that is no longer one has no folder.
 for link in "$folder"/*; do
   [ -e "$link" ] || rm -f "$link"
 done
 echo "made in $folder, for $days days: authority.crt pooler $(echo $roles)"
+code=0

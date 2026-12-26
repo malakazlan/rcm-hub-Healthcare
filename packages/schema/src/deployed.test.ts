@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, sign, X509Certificate } from 'node:crypto';
 import { cpSync, readFileSync, writeFileSync } from 'node:fs';
+import { connect } from 'node:net';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { setTimeout as pause } from 'node:timers/promises';
@@ -141,6 +142,26 @@ const entry = (config: ClientConfig): Promise<string> =>
     return String(row?.who);
   }).catch((error: unknown) => `refused: ${(error as Error).message}`);
 
+/**
+ * The database command comes on the socket, as the user the map names, with these addresses:
+ * the socket stands behind `host`, where the driver takes it over the name before it.
+ */
+const command = (user: string, word: string, variable: string, role: string): Ended =>
+  once(
+    [
+      `--user=${user}`,
+      '--network=none',
+      `--volume=${volumes.socket}:${inside.socket}`,
+      `--volume=${process.execPath}:/usr/local/bin/node:ro`,
+      `--volume=${root}:/work:ro`,
+      `--env=${variable}=postgres://${role}@localhost/rcm?host=${inside.socket}`,
+    ],
+    image,
+    ['node', '/work/packages/schema/src/command.ts', word],
+  );
+const superuser = ['RCM_DATABASE_SUPERUSER_URL', 'postgres'] as const;
+const migration = ['RCM_DATABASE_MIGRATION_URL', 'rcm_migration'] as const;
+
 const firm = '0193a000-0000-7000-8000-00000000000a';
 const account = '0193a000-0000-7000-8000-0000000000c1';
 const token = createHash('sha256').update('an invented session').digest('base64url');
@@ -238,23 +259,6 @@ before(async () => {
   second = start('second', poolerOptions(volumes.invented, volumes.socket), image, 'rcm-pooler');
   await until('the database is healthy', 60, () => isHealthy(database));
 
-  // The database command comes on the socket, as the user the map names, with these addresses:
-  // the socket stands behind `host`, where the driver takes it over the name before it.
-  const command = (user: string, word: string, variable: string, role: string): Ended =>
-    once(
-      [
-        `--user=${user}`,
-        '--network=none',
-        `--volume=${volumes.socket}:${inside.socket}`,
-        `--volume=${process.execPath}:/usr/local/bin/node:ro`,
-        `--volume=${root}:/work:ro`,
-        `--env=${variable}=postgres://${role}@localhost/rcm?host=${inside.socket}`,
-      ],
-      image,
-      ['node', '/work/packages/schema/src/command.ts', word],
-    );
-  const superuser = ['RCM_DATABASE_SUPERUSER_URL', 'postgres'] as const;
-  const migration = ['RCM_DATABASE_MIGRATION_URL', 'rcm_migration'] as const;
   assert.deepEqual(command('postgres', 'roles', ...superuser), {
     status: 0,
     stdout: 'roles: applied\n',
@@ -461,6 +465,67 @@ test('deployed: a certificate opens the role it names and no other [ADR-031]', a
   );
 });
 
+test('deployed: a crowd at the door shuts nobody out and is not remembered [ADR-031]', async () => {
+  const setup = at(pooler, 'rcm_application', application);
+  /** What the pooler's process holds in memory, in kB. */
+  const held = (): number =>
+    Number(
+      /^VmRSS:\s+(\d+) kB$/m.exec(
+        run(['exec', pooler, 'sh', '-c', 'cat /proc/$(pidof pgbouncer)/status']),
+      )?.[1],
+    );
+  /** Logins to databases that nobody has, some at a time, each under a name of its own. */
+  const madeUp = async (count: number, sign: string): Promise<void> => {
+    for (let done = 0; done < count; done += 50) {
+      const found = await Promise.all(
+        Array.from({ length: 50 }, (_, index) =>
+          entry({ ...setup, database: `${sign}_${String(done + index)}` }),
+        ),
+      );
+      for (const one of found) assert.match(one, /^refused: /);
+    }
+  };
+  // The first ones make the pooler take the memory it then uses again.
+  await madeUp(500, 'first');
+  const before = held();
+  await madeUp(2000, 'then');
+  const grown = held() - before;
+  assert.ok(grown < 2000, `it remembers the names: ${String(grown)} kB more`);
+  assert.equal(await entry(setup), 'rcm_application is in');
+
+  // Callers that connect and say nothing: room is kept beside them, and they are sent away.
+  const port = portOf(pooler);
+  for (const [count, within] of [
+    [300, 2000],
+    [600, 10_000],
+  ] as const) {
+    const silent = Array.from({ length: count }, () => connect(port, '127.0.0.1'));
+    try {
+      await Promise.all(
+        silent.map(
+          (socket) =>
+            new Promise<void>((resolved, failed) => {
+              socket.once('connect', resolved).once('error', failed);
+            }),
+        ),
+      );
+      for (const socket of silent) socket.on('error', () => undefined);
+      await pause(500);
+      const began = Date.now();
+      let answer = await entry(setup);
+      while (answer !== 'rcm_application is in' && Date.now() - began < within) {
+        await pause(300);
+        answer = await entry(setup);
+      }
+      assert.equal(answer, 'rcm_application is in', `behind ${String(count)}`);
+      assert.ok(Date.now() - began < within, `behind ${String(count)}`);
+    } finally {
+      for (const socket of silent) socket.destroy();
+    }
+  }
+  assert.match(logOf(pooler), /closing because: client_login_timeout/);
+});
+
 test('deployed: the database listens on no address, and its socket lets in only whom the map names [ADR-003]', () => {
   assert.equal(sql('SHOW listen_addresses'), '');
   const answers = (container: string, host: string, port = 5432): boolean =>
@@ -571,6 +636,23 @@ test('deployed: nothing has a password and none is asked for [ADR-003]', async (
   } finally {
     sql('ALTER ROLE rcm_application PASSWORD NULL');
   }
+  // A role may give itself one, and change its own limits: neither opens anything, and the
+  // check of the database command tells of both.
+  await connected(at(pooler, 'rcm_application', application), async (client) => {
+    await ask(client, `ALTER ROLE rcm_application PASSWORD '${password}'`);
+    await ask(client, 'ALTER ROLE rcm_application SET statement_timeout = 0');
+  });
+  assert.equal(sql('SELECT count(*) FROM pg_authid WHERE rolpassword IS NOT NULL'), '1');
+  assert.match(
+    await entry({ ...at(pooler, 'rcm_application', { ca: application.ca }), password }),
+    /^refused: /,
+  );
+  const told = command('postgres', 'check', ...superuser);
+  assert.equal(told.status, 1);
+  assert.match(told.stderr, /password/);
+  assert.match(told.stderr, /statement_timeout/);
+  assert.equal(command('postgres', 'roles', ...superuser).status, 0);
+  assert.equal(command('postgres', 'check', ...superuser).status, 0);
   // The files of the image hold names and no secret.
   assert.equal(
     run(['exec', pooler, 'cat', '/etc/rcm/pgbouncer_users.txt']),
@@ -648,6 +730,19 @@ test('deployed: the log names no statement and no value [NFR-SEC-03]', async () 
     );
     assert.ok(messages.some((message) => message.includes(marker)));
   });
+  // The pooler tells the option it refuses, with the value the caller gave it. That is all.
+  assert.match(
+    await entry({
+      ...at(pooler, 'rcm_application', application),
+      options: '-c work_mem=77MB',
+    }),
+    /^refused: unsupported startup parameter/,
+  );
+  const rejected = logOf(pooler)
+    .split('\n')
+    .filter((line) => line.includes('77MB'));
+  assert.equal(rejected.length, 1);
+  assert.match(rejected[0] ?? '', /unsupported startup parameter in options: work_mem=77MB$/);
   // The superuser's statements too, and one whose process dies: PostgreSQL tells of that.
   assert.throws(() => sql(`SELECT '${marker}'::integer`));
   assert.throws(() => sql(`DO $$ BEGIN RAISE WARNING '${marker}'; RAISE '${marker}'; END $$`));
@@ -873,6 +968,8 @@ test("deployed: the certificates are made once, last 90 days, and the authority'
     ])
       .stdout.trim()
       .split('\n');
+  const setsLeft = (): string =>
+    inKeeper(['sh', '-c', 'ls -A /certificates | grep -Ec "^(set|[.])"']).stdout;
   const was = sums();
   assert.equal(was.length, 10);
   assert.deepEqual(inKeeper(makes), {
@@ -917,6 +1014,58 @@ test("deployed: the certificates are made once, last 90 days, and the authority'
     assert.equal(exitOf(cut), `exited ${String(code)}`, logOf(cut));
     assert.deepEqual(sums(), was, `cut off at ${program}`);
   }
+  // Told to stop at the move itself, it ends what it does, and says so.
+  let last = was;
+  for (const signal of ['TERM', 'INT', 'HUP'] as const) {
+    const told = start(
+      'told',
+      mounts,
+      image,
+      'sh',
+      '-c',
+      waits('mv', '*').replace('sleep 60', 'sleep 1.5'),
+    );
+    await until('it is at the move', 20, () => {
+      return attempted(['exec', told, 'test', '-e', '/tmp/there']).status === 0;
+    });
+    run(['kill', `--signal=${signal}`, told]);
+    await until('it ended', 20, () => exitOf(told).startsWith('exited'));
+    assert.equal(exitOf(told), 'exited 0', logOf(told));
+    assert.match(logOf(told), /^made in \/certificates[^\n]+\n$/);
+    const now = sums();
+    assert.equal(now.length, was.length, `a whole set after ${signal}`);
+    assert.ok(!now.some((line) => last.includes(line)), signal);
+    assert.equal(setsLeft(), '1\n', signal);
+    last = now;
+  }
+  // What fails at the move or after it takes nothing away from under the link, and is told.
+  for (const [program, does] of [
+    ['rm', 'case "$*" in */set.*) exit 1;; esac; exec /usr/bin/rm "$@"'],
+    ['mv', '/usr/bin/mv "$@"; exit 1'],
+  ] as const) {
+    const badly = attempted([
+      'run',
+      '--rm',
+      ...mounts,
+      image,
+      'sh',
+      '-c',
+      `mkdir /tmp/bin && printf '#!/bin/sh\\n${does}\\n' > /tmp/bin/${program}` +
+        ` && chmod 0755 /tmp/bin/${program}` +
+        ` && PATH=/tmp/bin:$PATH && exec ${makes.join(' ')} --replace`,
+    ]);
+    assert.equal(badly.status, 3, program);
+    assert.match(badly.stderr, /the new certificates stand, but something after them failed\n$/);
+    const now = sums();
+    assert.equal(now.length, was.length, program);
+    assert.ok(!now.some((line) => last.includes(line)), program);
+    last = now;
+  }
+  // Without a place in memory for the authority's key none is made.
+  const onDisk = attempted(['run', '--rm', '--ipc=none', ...mounts, image, ...makes, '--replace']);
+  assert.deepEqual([onDisk.status, onDisk.stdout], [3, '']);
+  assert.match(onDisk.stderr, /not in memory/);
+  assert.deepEqual(sums(), last);
   // One that cannot write says so, and leaves neither a part nor the authority's key.
   const readOnly = once(
     ['--user=root', '--network=none', `--volume=${volumes.certificates}:/certificates:ro`],
@@ -934,12 +1083,20 @@ test("deployed: the certificates are made once, last 90 days, and the authority'
   ]);
   assert.equal(fails.status, 3);
   assert.equal(inMemory(), '');
-  assert.deepEqual(sums(), was);
-  const setsLeft = (): string =>
-    inKeeper(['sh', '-c', 'ls -A /certificates | grep -Ec "^(set|[.])"']).stdout;
+  assert.deepEqual(sums(), last);
   assert.equal(setsLeft(), '1\n', 'what a cut or a failed run began is gone');
 
-  // Two runs at a time would mix two sets.
+  // What a run that was killed left in memory goes with the next one, refused or not.
+  const leaves = (): void => {
+    inKeeper(['sh', '-c', 'mkdir /dev/shm/authority.old; echo key > /dev/shm/authority.old/x']);
+    assert.notEqual(inMemory(), '');
+  };
+  leaves();
+  assert.equal(inKeeper(makes).status, 1);
+  assert.equal(inMemory(), '');
+  leaves();
+
+  // Two runs at a time would mix two sets, and one would take the other's authority away.
   const busy = inKeeper([
     'sh',
     '-c',
@@ -947,18 +1104,27 @@ test("deployed: the certificates are made once, last 90 days, and the authority'
   ]);
   assert.deepEqual([busy.status, busy.stdout], [1, '']);
   assert.match(busy.stderr, /another run works on this folder/);
+  const elsewhere = inKeeper([
+    'sh',
+    '-c',
+    `mkdir -p /tmp/other; exec 8</dev/shm; flock 8; ${makes.join(' ').replace('/certificates', '/tmp/other')} 8<&-`,
+  ]);
+  assert.deepEqual([elsewhere.status, elsewhere.stdout], [1, '']);
+  assert.match(elsewhere.stderr, /another run works in this container/);
+  assert.notEqual(inMemory(), '', 'a run that is refused for another takes nothing of it');
 
   const replaced = inKeeper([...makes, '--replace']);
   assert.equal(replaced.status, 0, replaced.stderr);
   assert.ok(!(replaced.stdout + replaced.stderr).includes('-----BEGIN'));
   const now = sums();
-  assert.equal(now.length, was.length);
+  assert.equal(now.length, last.length);
   assert.deepEqual(
-    now.filter((line) => was.includes(line)),
+    now.filter((line) => last.includes(line)),
     [],
     'a file of the old set is left',
   );
   assert.equal(setsLeft(), '1\n', 'one set is left');
+  assert.equal(inMemory(), '');
   const newAuthority = new X509Certificate(read('/certificates/authority.crt'));
   assert.ok(!halves().includes(half(newAuthority)));
 
@@ -1002,7 +1168,8 @@ test("deployed: the certificates are made once, last 90 days, and the authority'
       ['--days', '9x'],
       ['--key', 'x'],
     ].map((more) => [...makes.slice(1), ...more]),
-    ...['0', 'root', ''].map((number) =>
+    // One folder a process: no number twice, and not the pooler's.
+    ...['0', 'root', '', '2002', '1101'].map((number) =>
       ['/certificates', ...named, '--owner', `rcm_application=${number}`].concat(owned.slice(2)),
     ),
   ];
