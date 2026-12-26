@@ -87,7 +87,7 @@ interface Sent {
   key?: string | string[];
   /** Another header, sent just before the key. */
   note?: string;
-  /** The body: a text as it is, or a value. */
+  /** The body: a text or bytes as they are, or a value. */
   body?: unknown;
 }
 interface Answered {
@@ -100,7 +100,8 @@ interface Answered {
 async function send(operation: string, sent: Sent = {}): Promise<Answered> {
   const { method = 'POST', path = `/api/op/${operation}`, type = 'application/json', key } = sent;
   const { who = 'worker', token = tokenOf(who), body = { practice_id: a1 } } = sent;
-  const text = typeof body === 'string' ? body : JSON.stringify(body);
+  const isAsItIs = typeof body === 'string' || body instanceof Uint8Array;
+  const text = isAsItIs ? body : JSON.stringify(body);
   const headers: Record<string, string | string[]> = {
     'content-length': String(Buffer.byteLength(text)),
     ...(type !== null && { 'content-type': type }),
@@ -109,7 +110,7 @@ async function send(operation: string, sent: Sent = {}): Promise<Answered> {
     ...(key !== undefined && { 'Idempotency-Key': key }),
   };
   for (const value of [token, ...[key ?? []].flat()]) if (value) brought.add(value);
-  noted(body);
+  if (!(body instanceof Uint8Array)) noted(body);
   const asked = request({ host: '127.0.0.1', port, method, path, headers });
   // The server may answer a body that is too large before it has read all of it.
   asked.on('error', () => undefined);
@@ -471,6 +472,66 @@ test('route: a request of another form is refused before anything is opened [ADR
   // A text that is all signs costs no more than another.
   const signs = JSON.stringify({ practice_id: a1, note_id: '\\"'.repeat(limit / 4 - 50) });
   assert.deepEqual(await send('sample.note_read', { body: signs }), invalid('"note_id"'));
+});
+
+test('route: a text that cannot be kept as it was sent is refused [ADR-040]', async () => {
+  const before = server.sql(name, 'SELECT count(*) FROM sample.note');
+  const change = (text: string): string => `{"practice_id":"${a1}","body":${text}}`;
+  const bytes = (...wrong: number[]): Buffer => {
+    const [start, end] = change('"cut |here"').split('|');
+    return Buffer.concat([Buffer.from(start ?? ''), Buffer.from(wrong), Buffer.from(end ?? '')]);
+  };
+  const reached = await counted(async () => {
+    // Bytes that are no UTF-8: some that never are, one written too long, one half of a
+    // character, half of a pair, and one past the last character.
+    for (const wrong of [
+      [0xff],
+      [0xc0, 0x80],
+      [0xe2, 0x82],
+      [0xed, 0xa0, 0x80],
+      [0xf4, 0x90, 0x80, 0x80],
+    ]) {
+      const body = bytes(...wrong);
+      assert.deepEqual(await send('sample.note_add', { key: randomUUID(), body }), malformed);
+    }
+  });
+  assert.deepEqual(reached, { calls: 0, opened: 0 });
+
+  // Halves of a pair and the sign that the database cannot hold, as a value or as a name,
+  // at the top and further down.
+  for (const wrong of ['\\ud800', 'a\\udc00b', '\\uDC00\\uD800', '\\u0000', 'a\\u0000']) {
+    for (const body of [
+      change(`"${wrong}"`),
+      change(`[[{"a":["${wrong}"]}]]`),
+      change(`{"${wrong}":1}`),
+      `{"${wrong}":1,${change('"a"').slice(1)}`,
+    ]) {
+      assert.deepEqual(await send('sample.note_add', { key: randomUUID(), body }), invalid(), body);
+    }
+  }
+  assert.equal(server.sql(name, 'SELECT count(*) FROM sample.note'), before);
+
+  // What only looks like one of them, and other signs than these, are kept as they are.
+  for (const [written, body] of [
+    ['"\\\\u0000 \\\\ud800"', '\\u0000 \\ud800'],
+    ['"\\ud83d\\ude00 \\u00e9"', '\u{1f600} \u00e9'],
+    ['"\u{1f600} \u00e9 \ufffd"', '\u{1f600} \u00e9 \ufffd'],
+    ['"\\u0001"', '\u0001'],
+  ] as const) {
+    const sent = { key: randomUUID(), body: change(written) };
+    assert.equal((await send('sample.note_add', sent)).status, 200, written);
+    assert.equal(
+      server.sql(name, `SELECT count(*) FROM sample.note WHERE body = '${body}'`),
+      '1',
+      written,
+    );
+  }
+  // The mark that some programs write first is no part of the text.
+  const marked = Buffer.concat([
+    Buffer.from([0xef, 0xbb, 0xbf]),
+    Buffer.from(JSON.stringify(read)),
+  ]);
+  assert.deepEqual(await send('sample.note_read', { body: marked }), goodRead);
 });
 
 test('route: a key that is not given once in its form is none [ADR-040]', async () => {
