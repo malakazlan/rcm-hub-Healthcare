@@ -1,59 +1,21 @@
 import { createHash } from 'node:crypto';
+import { pins, type PinnedPackage } from './pins.ts';
 
 /**
  * PgBouncer for a test. There is no official image of it, so the test server installs the
  * package of the PostgreSQL project into its own container: three files, fetched by the
  * test run and each pinned by its checksum, because an address can serve another file
  * and a checksum cannot. The second address of a file is the archive, which keeps it when
- * a newer one replaces it. Change the version together with the line in `versions.json`.
+ * a newer one replaces it. The pins are those of the deployed image: see `pins.ts`.
  */
-export const poolerVersion = '1.26.2';
-
-export interface PoolerPackage {
-  file: string;
-  addresses: string[];
-  checksum: { algorithm: 'sha256' | 'sha512'; value: string };
-}
-
-const debian = 'deb.debian.org/debian/pool/main';
-const debianArchive = 'snapshot.debian.org/archive/debian/20261218T000000Z/pool/main';
-
-export const poolerPackages: PoolerPackage[] = [
-  {
-    file: 'libcares2.deb',
-    addresses: [debian, debianArchive].map(
-      (base) => `http://${base}/c/c-ares/libcares2_1.34.9-1~deb13u1_amd64.deb`,
-    ),
-    checksum: {
-      algorithm: 'sha256',
-      value: 'acbe0ab2f6e5b41aabf9e03b6a65ca3fb0d48aeccc4550c418e3349b3008360a',
-    },
-  },
-  {
-    file: 'libevent.deb',
-    addresses: [debian, debianArchive].map(
-      (base) => `http://${base}/libe/libevent/libevent-2.1-7t64_2.1.13-stable-1~deb13u1_amd64.deb`,
-    ),
-    checksum: {
-      algorithm: 'sha256',
-      value: '9a2a9a6c4ceaafe280f8f39ffa217bb50719c5e79feb75f412755c4036a76ca0',
-    },
-  },
-  {
-    file: 'pgbouncer.deb',
-    addresses: ['http://apt.postgresql.org', 'https://apt-archive.postgresql.org'].map(
-      (base) => `${base}/pub/repos/apt/pool/main/p/pgbouncer/pgbouncer_1.26.2-1.pgdg13+1_amd64.deb`,
-    ),
-    checksum: {
-      algorithm: 'sha512',
-      value:
-        'eb757b8565ac05ea0bd9d52349d989cdde4c27af2e7438bfdf76e6673ee7ef07c2ee3969b7fa59a8fd7418519b7a5f4a1c5fa55a4d98848bd4d1b7b378c612ff',
-    },
-  },
-];
+export const poolerVersion = pins.pgbouncer.version;
+export const poolerPackages = pins.pgbouncer.packages;
+export type PoolerPackage = PinnedPackage;
 
 /** Where the pooler of a test server stands inside its container. */
 export const poolerPlace = {
+  // Tests make databases as they go, so any name is one.
+  database: '*',
   folder: '/tmp/pooler',
   listen: { address: '0.0.0.0', port: 6432 },
   server: { host: '127.0.0.1', port: 5432 },

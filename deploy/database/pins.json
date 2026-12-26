@@ -1,0 +1,44 @@
+{
+  "postgres": {
+    "version": "18.7",
+    "image": "postgres@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579"
+  },
+  "pgbouncer": {
+    "version": "1.26.2",
+    "packages": [
+      {
+        "file": "libcares2.deb",
+        "addresses": [
+          "http://deb.debian.org/debian/pool/main/c/c-ares/libcares2_1.34.9-1~deb13u1_amd64.deb",
+          "http://snapshot.debian.org/archive/debian/20261218T000000Z/pool/main/c/c-ares/libcares2_1.34.9-1~deb13u1_amd64.deb"
+        ],
+        "checksum": {
+          "algorithm": "sha256",
+          "value": "acbe0ab2f6e5b41aabf9e03b6a65ca3fb0d48aeccc4550c418e3349b3008360a"
+        }
+      },
+      {
+        "file": "libevent.deb",
+        "addresses": [
+          "http://deb.debian.org/debian/pool/main/libe/libevent/libevent-2.1-7t64_2.1.13-stable-1~deb13u1_amd64.deb",
+          "http://snapshot.debian.org/archive/debian/20261218T000000Z/pool/main/libe/libevent/libevent-2.1-7t64_2.1.13-stable-1~deb13u1_amd64.deb"
+        ],
+        "checksum": {
+          "algorithm": "sha256",
+          "value": "9a2a9a6c4ceaafe280f8f39ffa217bb50719c5e79feb75f412755c4036a76ca0"
+        }
+      },
+      {
+        "file": "pgbouncer.deb",
+        "addresses": [
+          "http://apt.postgresql.org/pub/repos/apt/pool/main/p/pgbouncer/pgbouncer_1.26.2-1.pgdg13+1_amd64.deb",
+          "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/pgbouncer/pgbouncer_1.26.2-1.pgdg13+1_amd64.deb"
+        ],
+        "checksum": {
+          "algorithm": "sha512",
+          "value": "eb757b8565ac05ea0bd9d52349d989cdde4c27af2e7438bfdf76e6673ee7ef07c2ee3969b7fa59a8fd7418519b7a5f4a1c5fa55a4d98848bd4d1b7b378c612ff"
+        }
+      }
+    ]
+  }
+}

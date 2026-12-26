@@ -1,0 +1,19 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+export interface PinnedPackage {
+  file: string;
+  addresses: string[];
+  checksum: { algorithm: 'sha256' | 'sha512'; value: string };
+}
+
+/**
+ * The parts of the deployed database image, so that a test runs on what is deployed. The
+ * file is the only place that names them; a change goes together with `versions.json`.
+ */
+export const pins = JSON.parse(
+  readFileSync(join(import.meta.dirname, '../../../deploy/database/pins.json'), 'utf8'),
+) as {
+  postgres: { version: string; image: string };
+  pgbouncer: { version: string; packages: PinnedPackage[] };
+};

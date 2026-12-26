@@ -2,8 +2,17 @@ import type { Login } from './roles.ts';
 
 /** Where a pooler stands: what differs between a test and a deployment. */
 export interface PoolerPlace {
-  /** The folder of its log and of the file that holds its process number. */
-  folder: string;
+  /**
+   * The folder of its log and of the file that holds its process number. `null` is a pooler
+   * alone in its container: it logs to its standard error, needs no such file, and opens no
+   * socket of its own, where its own user would be let in as the administrator.
+   */
+  folder: string | null;
+  /**
+   * The one database it serves, or `*` for any name, which only a test may say: the pooler
+   * remembers every name it is asked for then, whether there is such a database or not.
+   */
+  database: string;
   listen: { address: string; port: number };
   /** PostgreSQL, as the pooler reaches it. */
   server: { host: string; port: number };
@@ -56,7 +65,7 @@ function refuseUnsound(roles: Pooled[], place: PoolerPlace): void {
     }
   }
   const values = {
-    folder: place.folder,
+    ...(place.folder === null ? {} : { folder: place.folder }),
     'listen address': place.listen.address,
     'server host': place.server.host,
   };
@@ -73,6 +82,11 @@ function refuseUnsound(roles: Pooled[], place: PoolerPlace): void {
     if (!plainName.test(setting) || !plainValue.test(value)) {
       throw new Error(`the login setting ${setting} is not a plain name with a plain value`);
     }
+  }
+  // The pooler keeps the last name for its own console.
+  const { database } = place;
+  if (database !== '*' && (!plainName.test(database) || database === 'pgbouncer')) {
+    throw new Error(`"${database}" is not the name of a database`);
   }
   // "any" lets in every name a caller states, listed or not.
   if (place.login.auth_type === 'any') throw new Error('auth_type "any" lets every role in');
@@ -106,19 +120,20 @@ export function renderPooler(logins: Login[], place: PoolerPlace): string {
       ...above(limits.transaction, 'transaction_timeout'),
     ].join(' ');
   };
-  const sum = (count: (role: Pooled) => number): string =>
-    String(roles.reduce((total, role) => total + count(role), 0));
+  const sum = (count: (role: Pooled) => number, above = 0): string =>
+    String(roles.reduce((total, role) => total + count(role), above));
   return [
     ';; Made from roles.ts by renderPooler: change the role there, never this text.',
     '[databases]',
-    `* = host=${place.server.host} port=${String(place.server.port)}`,
+    `${place.database} = host=${place.server.host} port=${String(place.server.port)}`,
     '',
     '[pgbouncer]',
     `listen_addr = ${place.listen.address}`,
     `listen_port = ${String(place.listen.port)}`,
     ...Object.entries(place.login).map(([setting, value]) => `${setting} = ${value}`),
-    `logfile = ${place.folder}/log`,
-    `pidfile = ${place.folder}/pid`,
+    ...(place.folder === null
+      ? ['unix_socket_dir =']
+      : [`logfile = ${place.folder}/log`, `pidfile = ${place.folder}/pid`]),
     'pool_mode = transaction',
     'server_reset_query = DISCARD ALL',
     'server_reset_query_always = 1',
@@ -128,7 +143,10 @@ export function renderPooler(logins: Login[], place: PoolerPlace): string {
     // refuses a new one meanwhile. The default would then answer "failing" for 15 seconds.
     'server_login_retry = 1',
     `max_db_connections = ${sum(({ connections }) => connections)}`,
-    `max_client_conn = ${sum(({ pool }) => pool.clients)}`,
+    // Whoever says nothing is sent away, and beside all callers of the roles there is room for
+    // those who are still logging in.
+    'client_login_timeout = 5',
+    `max_client_conn = ${sum(({ pool }) => pool.clients, 200)}`,
     '',
     '[users]',
     ...roles.map(user),
