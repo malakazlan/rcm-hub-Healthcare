@@ -55,7 +55,8 @@ export const operationRoute =
     );
 
     app.decorateRequest('sessionToken', '');
-    // Every method, so that those it does not take are told so. What the hook refuses is
+    // Every method that Fastify knows, so that those it does not take are told so (405); any
+    // other, as PROPFIND, finds no route (404). What the hook refuses is
     // refused before its body is read: nobody makes the server parse one without a session.
     app.all<{ Params: { name: string } }>(
       '/api/op/:name(^.+$)',
