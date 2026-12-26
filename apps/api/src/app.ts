@@ -16,6 +16,8 @@ export interface AppOptions {
   isReady?: () => Promise<boolean>;
   /** What runs an operation. Without it there is no route to one. */
   operations?: Operations;
+  /** How long a request has to arrive, in milliseconds; its headers have half of it. */
+  timeLimit?: number | undefined;
 }
 
 /**
@@ -25,10 +27,18 @@ export interface AppOptions {
 export function createApp(
   log: Logger,
   build: string,
-  { isReady = () => Promise.resolve(false), operations }: AppOptions = {},
+  { isReady = () => Promise.resolve(false), operations, timeLimit = 10_000 }: AppOptions = {},
 ): FastifyInstance {
   const app = fastify({
     logger: false,
+    requestTimeout: timeLimit,
+    // As long as a connection is kept for a next request.
+    keepAliveTimeout: timeLimit,
+    http: {
+      headersTimeout: timeLimit / 2,
+      // Node looks for what is over its time this often, and else every 30 seconds.
+      connectionsCheckingInterval: timeLimit / 10,
+    },
     // An identifier that the caller sends could hold anything.
     requestIdHeader: false,
     genReqId: () => randomUUID(),
@@ -56,8 +66,9 @@ export function createApp(
     for (const socket of unused) socket.destroy();
     done();
   });
-  app.addHook('onSend', (_request, reply, _payload, done) => {
-    if (isClosing) reply.header('connection', 'close');
+  app.addHook('onSend', (request, reply, _payload, done) => {
+    // Nor is one kept whose request was answered before all of its body was there.
+    if (isClosing || isUnread(request)) reply.header('connection', 'close');
     done();
   });
   app.addHook('onResponse', (request, reply, done) => {
@@ -93,6 +104,11 @@ export function createApp(
 }
 
 const notFound = { error: 'not_found' };
+
+/** Whether a part of its body was not read yet. */
+const isUnread = ({ raw, headers }: FastifyRequest): boolean =>
+  !raw.complete &&
+  (headers['transfer-encoding'] !== undefined || Number(headers['content-length'] ?? 0) > 0);
 
 const nameOf = (request: FastifyRequest): string =>
   request.routeOptions.config.op ?? 'request.unmatched';
