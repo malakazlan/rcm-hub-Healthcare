@@ -16,4 +16,7 @@ export const pins = JSON.parse(
 ) as {
   postgres: { version: string; image: string };
   pgbouncer: { version: string; packages: PinnedPackage[] };
+  /** The numbers of the operating-system users that knock at the socket, and of its group. */
+  users: { postgres: number; pgbouncer: number; rcm_release: number };
+  groups: { rcm_socket: number };
 };

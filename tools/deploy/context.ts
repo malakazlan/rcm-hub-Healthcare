@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { cpSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { writeApplication } from './application.ts';
 
 const root = resolve(import.meta.dirname, '../..');
 
@@ -11,14 +12,14 @@ export interface PinnedPackage {
 }
 
 /** The images that have a folder under `deploy/`. */
-export const deployables = ['database'];
+export const deployables = ['database', 'application'];
 
 export const pinnedPackages = (name: string): PinnedPackage[] =>
   (
     JSON.parse(readFileSync(join(root, 'deploy', name, 'pins.json'), 'utf8')) as {
-      pgbouncer: { packages: PinnedPackage[] };
+      pgbouncer?: { packages: PinnedPackage[] };
     }
-  ).pgbouncer.packages;
+  ).pgbouncer?.packages ?? [];
 
 /** One package from the first of its addresses that serves the pinned file. */
 export async function fetchPinned(wanted: PinnedPackage, patience = 30_000): Promise<Buffer> {
@@ -39,8 +40,9 @@ export async function fetchPinned(wanted: PinnedPackage, patience = 30_000): Pro
 }
 
 /**
- * Writes what an image is built from: its folder of the repository and the packages it
- * pins. The folder must be empty or not there, so that nothing old gets into an image.
+ * Writes what an image is built from: its folder of the repository, the packages it pins
+ * and, for the application, the code and what it depends on. The folder must be empty or
+ * not there, so that nothing old gets into an image.
  */
 export async function writeContext(
   name: string,
@@ -53,7 +55,10 @@ export async function writeContext(
   mkdirSync(folder, { recursive: true });
   if (readdirSync(folder).length > 0) throw new Error(`${folder} is not empty: remove it first`);
   const fetched = await Promise.all(packages.map((wanted) => fetchPinned(wanted)));
+  // The Dockerfile comes last: without what it copies, there is nothing to build.
+  if (name === 'application') writeApplication(root, join(folder, name));
   cpSync(join(root, 'deploy', name), folder, { recursive: true });
+  if (packages.length === 0) return;
   mkdirSync(join(folder, 'packages'));
   packages.forEach(({ file }, index) => {
     writeFileSync(join(folder, 'packages', file), fetched[index] ?? '');

@@ -1,12 +1,25 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
+import { layers, supportIsForTests } from '../lint/layers.ts';
+import { throwawayRepo } from '../check/test-support/throwaway-repo.ts';
+import { filesOf, neededPackages, settle } from './application.ts';
 import { fetchPinned, writeContext, type PinnedPackage } from './context.ts';
 
 const genuine = Buffer.from('the package as it was pinned');
@@ -83,10 +96,155 @@ test('context: the command says how it is used and ends with a code [ADR-001]', 
   for (const args of [[], ['nothing', place], ['database', place, 'more']]) {
     const { status, stderr } = run(...args);
     assert.equal(status, 2);
-    assert.match(stderr, /^deploy:context: name one image \(database\), then its folder\n$/);
+    assert.match(
+      stderr,
+      /^deploy:context: name one image \(database, application\), then its folder\n$/,
+    );
   }
   assert.ok(!existsSync(place));
   const full = join(folder, 'full');
   writeFileSync(full, '');
   assert.equal(run('database', full).status, 1, 'a file where the folder should be');
+});
+
+const manifest = (name: string, kind: string, ...dependencies: string[]): string =>
+  JSON.stringify({
+    name: `@rcm/${name}`,
+    rcm: { kind },
+    dependencies: Object.fromEntries(dependencies.map((one) => [one, 'workspace:*'])),
+    devDependencies: { '@rcm/helper': 'workspace:*' },
+  });
+
+test('context: the application takes what its manifests ask for, and no test of it [ADR-001]', async (t) => {
+  const repo = throwawayRepo(t, {
+    'deploy/application/pins.json': '{}',
+    'pnpm-lock.yaml': '',
+    'pnpm-workspace.yaml': '',
+    'apps/api/package.json': manifest('api', 'server', '@rcm/one', 'fastify'),
+    'apps/api/src/main.ts': '',
+    'apps/api/src/main.test.ts': '',
+    'apps/api/src/page.test.tsx': '',
+    'apps/api/src/latest.ts': '',
+    'apps/api/src/test-support/run.ts': '',
+    'apps/api/src/fixtures/sample.json': '',
+    'apps/web/package.json': manifest('web', 'web', '@rcm/four'),
+    'packages/one/package.json': manifest('one', 'context', '@rcm/two'),
+    'packages/one/src/index.ts': '',
+    'packages/one/src/deep/part.ts': '',
+    'packages/one/vectors.json': '',
+    'packages/one/README.txt': '',
+    'packages/two/package.json': manifest('two', 'core', '@rcm/one'),
+    'packages/two/src/index.ts': '',
+    'packages/four/package.json': manifest('four', 'ui'),
+    'packages/helper/package.json': manifest('helper', 'support'),
+    'packages/schema/package.json': manifest('schema', 'data'),
+    'packages/schema/bootstrap.sql': '',
+    'packages/schema/function-bodies.json': '',
+    'packages/schema/schema.sql': '',
+    'packages/schema/migrations/1_first.sql': '',
+    'packages/schema/migrations/exceptions.json': '',
+    'packages/schema/src/command.ts': '',
+  });
+  // What was never committed is not of the product, whatever its name.
+  repo.write('apps/api/src/notes.ts', '');
+  repo.write('packages/one/src/.env', '');
+
+  assert.deepEqual(neededPackages(repo.dir), [
+    'apps/api',
+    'packages/one',
+    'packages/schema',
+    'packages/two',
+  ]);
+  assert.deepEqual(filesOf(repo.dir), [
+    'apps/api/package.json',
+    'apps/api/src/latest.ts',
+    'apps/api/src/main.ts',
+    'package.json',
+    'packages/one/package.json',
+    'packages/one/src/deep/part.ts',
+    'packages/one/src/index.ts',
+    'packages/schema/bootstrap.sql',
+    'packages/schema/function-bodies.json',
+    'packages/schema/migrations/1_first.sql',
+    'packages/schema/migrations/exceptions.json',
+    'packages/schema/package.json',
+    'packages/schema/src/command.ts',
+    'packages/two/package.json',
+    'packages/two/src/index.ts',
+    'pnpm-lock.yaml',
+    'pnpm-workspace.yaml',
+  ]);
+
+  // The command refuses what may not be in it, however far it lies, and writes nothing.
+  const made = join(folder, 'refused application');
+  for (const [name, kind, reason] of [
+    ['helper', 'support', supportIsForTests],
+    ['four', 'ui', layers.server.message],
+    ['web', 'web', layers.server.message],
+  ] as const) {
+    repo.write('packages/two/package.json', manifest('two', 'core', `@rcm/${name}`));
+    const { code, output } = await repo.node('tools/deploy/main.ts', 'application', made);
+    assert.equal(code, 1, kind);
+    assert.equal(
+      output,
+      `deploy:context: packages/two depends on @rcm/${name}, which is not for the image: ${reason}\n`,
+    );
+    assert.deepEqual(readdirSync(made), []);
+  }
+  // Nor does a folder stay that the packages could not be installed in.
+  repo.write('packages/two/package.json', manifest('two', 'core'));
+  const { code, output } = await repo.node('tools/deploy/main.ts', 'application', made);
+  assert.equal(code, 1);
+  assert.match(output, /^deploy:context: the packages were not installed: [^]*lockfile/);
+  assert.deepEqual(readdirSync(made), []);
+
+  for (const [name, text] of [
+    ['helper', JSON.stringify({ name: '@rcm/helper' })],
+    ['gone', '{}'],
+  ] as const) {
+    repo.write(`packages/${name}/package.json`, text);
+    repo.write('packages/two/package.json', manifest('two', 'core', `@rcm/${name}`));
+    assert.throws(() => neededPackages(repo.dir), /which is not for the image/, name);
+  }
+});
+
+test('context: what is installed runs elsewhere, and holds no test of others [ADR-001]', () => {
+  const top = join(folder, 'installed');
+  const modules = join(top, 'node_modules/.pnpm/one/node_modules/one');
+  for (const path of [
+    'test',
+    'lib/tests',
+    '__tests__',
+    'fixtures',
+    '.github',
+    'node_modules/.bin',
+  ]) {
+    mkdirSync(join(modules, path), { recursive: true });
+    writeFileSync(join(modules, path, 'x'), '');
+  }
+  const rest = ['lib/latest.js', 'index.js', 'contest.js', 'lib/a.test.js', 'lib/a.test.d.ts'];
+  for (const path of rest) writeFileSync(join(modules, path), '', { mode: 0o600 });
+  writeFileSync(join(top, 'node_modules/.modules.yaml'), '');
+  writeFileSync(join(top, 'node_modules/.pnpm-workspace-state-v1.json'), '');
+  writeFileSync(join(top, 'node_modules/.pnpm/lock.yaml'), '');
+  symlinkSync('.pnpm/one/node_modules/one', join(top, 'node_modules/one'));
+
+  settle(top, top);
+  const files = (path: string): string[] =>
+    readdirSync(path, { withFileTypes: true }).flatMap((entry) =>
+      entry.isDirectory() ? files(join(path, entry.name)) : [entry.name],
+    );
+  assert.deepEqual(files(top).sort(), ['contest.js', 'index.js', 'latest.js', 'one']);
+  assert.equal(statSync(join(modules, 'index.js')).mode & 0o777, 0o644);
+  assert.equal(statSync(join(modules, 'lib')).mode & 0o777, 0o755);
+
+  // A link that leads out would lead nowhere, or to something else, in the image.
+  for (const target of [modules, '../..', '../../installed-too', 'nowhere']) {
+    const link = join(top, 'node_modules/two');
+    symlinkSync(target, link);
+    assert.throws(() => {
+      settle(top, top);
+    }, /^Error: node_modules\/two is a link that leads out of the folder$/);
+    rmSync(link);
+  }
 });

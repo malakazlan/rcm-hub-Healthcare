@@ -3,6 +3,16 @@ import { randomBytes } from 'node:crypto';
 import { image } from './image.ts';
 import { fetchPackage, poolerPackages, poolerPlace, poolerVersion } from './pooler.ts';
 
+export {
+  containers,
+  databaseOptions,
+  inside,
+  poolerOptions,
+  until,
+  type Containers,
+  type Ended,
+} from './deployed.ts';
+export { pins } from './pins.ts';
 export { poolerPlace } from './pooler.ts';
 
 /** A pooler in front of a test server. */

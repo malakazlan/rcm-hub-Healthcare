@@ -40,5 +40,7 @@
         }
       }
     ]
-  }
+  },
+  "users": { "postgres": 999, "pgbouncer": 1101, "rcm_release": 1102 },
+  "groups": { "rcm_socket": 1100 }
 }

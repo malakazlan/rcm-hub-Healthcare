@@ -2,28 +2,37 @@ import assert from 'node:assert/strict';
 import { createHash, randomBytes, sign, X509Certificate } from 'node:crypto';
 import { cpSync, readFileSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { setTimeout as pause } from 'node:timers/promises';
+import {
+  containers,
+  databaseOptions as optionsOfDatabase,
+  inside,
+  poolerOptions as optionsOfPooler,
+  until,
+  type Ended,
+} from '@rcm/test-db';
 import { Client, Pool, type ClientConfig, type DatabaseError, type QueryConfig } from 'pg';
 import { logins, owners } from './roles.ts';
-import {
+
+const {
   attempted,
   buildContext,
   buildImage,
-  inside,
+  exitOf,
+  isHealthy,
   logOf,
   makeFolder,
   makeNetwork,
   makeVolume,
   once,
   removeAll,
-  root,
   run,
   start,
-  until,
-  type Ended,
-} from './test-support/deployed.ts';
+  ...published
+} = containers('rcm-dep');
+const root = resolve(import.meta.dirname, '../../..');
 
 /** A certificate and its key, and the authority the holder believes. */
 interface Pair {
@@ -73,27 +82,11 @@ const sql = (text: string): string =>
     text,
   ).trim();
 
-const poolerOptions = (certificates: string, socket: string): string[] => [
-  '--user=pgbouncer',
-  '--memory=128m',
-  `--network=${network}`,
-  '--publish=127.0.0.1::6432',
-  `--volume=${socket}:${inside.socket}`,
-  `--mount=type=volume,src=${certificates},dst=${inside.certificates}/pooler,volume-subpath=pooler,readonly`,
-];
-const databaseOptions = (data: string, socket: string): string[] => [
-  '--memory=1200m',
-  `--network=${network}`,
-  `--volume=${data}:${inside.data}`,
-  `--volume=${socket}:${inside.socket}`,
-];
-
-const portOf = (container: string): number =>
-  Number(/:(\d+)\s*$/m.exec(run(['port', container, '6432']))?.[1]);
-const isHealthy = (container: string): boolean =>
-  run(['inspect', '--format={{.State.Health.Status}}', container]).trim() === 'healthy';
-const exitOf = (container: string): string =>
-  run(['inspect', '--format={{.State.Status}} {{.State.ExitCode}}', container]).trim();
+const poolerOptions = (certificates: string, socket: string): string[] =>
+  optionsOfPooler(network, certificates, socket);
+const databaseOptions = (data: string, socket: string): string[] =>
+  optionsOfDatabase(network, data, socket);
+const portOf = (container: string): number => published.portOf(container, 6432);
 
 /** The settings of a client at a door: which role, with which certificate, on which database. */
 const at = (door: string, user: string, ssl: ClientConfig['ssl'], name = 'rcm'): ClientConfig => ({
@@ -203,8 +196,8 @@ chown -R pgbouncer pooler
 `;
 
 before(async () => {
-  context = buildContext();
-  image = buildImage(context);
+  context = buildContext('database');
+  image = buildImage('database', context);
   network = makeNetwork();
   volumes = {
     data: makeVolume('data'),
@@ -1215,7 +1208,7 @@ test('deployed: the image is built from the pinned parts and nothing fetched whi
     cpSync(context, changed, { recursive: true });
     const path = join(changed, 'packages', file);
     writeFileSync(path, Buffer.concat([readFileSync(path), Buffer.from('x')]));
-    assert.throws(() => buildImage(changed), new RegExp(`${file}: FAILED`), file);
+    assert.throws(() => buildImage('database', changed), new RegExp(`${file}: FAILED`), file);
   }
 });
 

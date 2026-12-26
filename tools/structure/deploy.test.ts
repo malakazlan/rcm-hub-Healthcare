@@ -13,7 +13,7 @@ const scripts = files.filter((path) => readText(path).startsWith('#!/bin/sh'));
 const fetches = /\b(curl|wget|apt|apt-get|apk|git|npm|pnpm|pip)\b|https?:/;
 
 test('deployed: a Dockerfile takes its parts by their pins and reaches no network [ADR-001]', () => {
-  assert.deepEqual(dockerfiles, ['deploy/database/Dockerfile']);
+  assert.deepEqual(dockerfiles, ['deploy/application/Dockerfile', 'deploy/database/Dockerfile']);
   for (const path of scripts) {
     assert.doesNotMatch(readText(path).replaceAll(/^#.*$/gm, ''), fetches, path);
   }
@@ -107,6 +107,37 @@ test('deployed: a Dockerfile takes its parts by their pins and reaches no networ
     `dpkg --install ${packages.map(({ file }) => file).join(' ')};`,
   ]);
   assert.match(text, /^USER postgres$/m);
+});
+
+test('deployed: the application stands on the pinned Node and on nothing else [ADR-001]', () => {
+  const text = readText('deploy/application/Dockerfile');
+  const { node } = JSON.parse(readText('deploy/application/pins.json')) as {
+    node: { image: string };
+  };
+  assert.match(node.image, /^node@sha256:[0-9a-f]{64}$/);
+  assert.deepEqual(pinnedPackages('application'), []);
+  assert.deepEqual(faultsOf(text, { image: node.image, packages: [] }), []);
+  // The image that is run is the one this file ends as: its last user is not root.
+  assert.deepEqual(text.match(/^USER .*$/gm), ['USER node']);
+});
+
+test('deployed: the numbers of the users are written once [ADR-003]', () => {
+  const text = readText('deploy/database/Dockerfile');
+  const { users, groups } = JSON.parse(readText('deploy/database/pins.json')) as {
+    users: Record<string, number>;
+    groups: Record<string, number>;
+  };
+  // That of `postgres` is the base's own.
+  const { postgres, ...added } = users;
+  assert.equal(postgres, 999);
+  const numbersOf = (program: string, option: string): Record<string, number> =>
+    Object.fromEntries(
+      [...text.matchAll(new RegExp(`${program} --${option} (\\d+) .*?(\\w+);`, 'g'))].map(
+        ([, number, name]) => [name ?? '', Number(number)],
+      ),
+    );
+  assert.deepEqual(numbersOf('useradd', 'uid'), added);
+  assert.deepEqual(numbersOf('groupadd', 'gid'), groups);
 });
 
 test('deployed: every script of an image is a plain shell script that stops at a failure', () => {

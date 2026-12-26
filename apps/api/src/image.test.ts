@@ -1,0 +1,549 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readdirSync, readFileSync, readlinkSync, statSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { after, before, test } from 'node:test';
+import {
+  containers,
+  databaseOptions,
+  inside,
+  pins,
+  poolerOptions,
+  until,
+  type Ended,
+} from '@rcm/test-db';
+
+const {
+  attempted,
+  buildContext,
+  buildImage,
+  exitOf,
+  isHealthy,
+  logOf,
+  makeNetwork,
+  makeVolume,
+  once,
+  portOf,
+  removeAll,
+  run,
+  start,
+} = containers('rcm-app');
+const root = resolve(import.meta.dirname, '../../..');
+const readText = (path: string): string => readFileSync(join(root, path), 'utf8');
+
+const build = 'a1b2c3d4e5f6';
+const databaseName = 'rcm-database';
+const poolerName = 'rcm-pooler';
+/** The image's own user, and a number that holds the certificate of the emergency role. */
+const numbers = { rcm_application: 1000, rcm_emergency: 2002 };
+const health = ['node', '/usr/local/lib/rcm-health.mjs'];
+
+let context: string;
+/** Built without a word about its commit, and with one. */
+let unnamed: string;
+let image: string;
+let databaseImage: string;
+let network: string;
+let volumes: { data: string; socket: string; certificates: string };
+let database: string;
+let pooler: string;
+
+const sql = (text: string): string =>
+  run(
+    ['exec', '--interactive', database, 'psql', `--host=${inside.socket}`, '--dbname=rcm'].concat([
+      '--no-psqlrc',
+      '--quiet',
+      '--tuples-only',
+      '--no-align',
+      '--set=ON_ERROR_STOP=1',
+    ]),
+    text,
+  ).trim();
+
+/** As the product runs its containers: no right to spare, and no place to write but `/tmp`. */
+const confined = [
+  '--read-only',
+  '--tmpfs=/tmp:size=16m',
+  '--memory=256m',
+  '--cap-drop=ALL',
+  '--security-opt=no-new-privileges',
+  // Without it a container has a place in memory where anybody writes: `/dev/shm`.
+  '--ipc=none',
+];
+const published = '--publish=127.0.0.1::4100';
+/** The address of the pooler with the files of one role, which stand in the container. */
+const address =
+  `postgres://rcm_application@${poolerName}:6432/rcm?sslmode=verify-full` +
+  Object.entries({ sslrootcert: 'authority.crt', sslcert: 'client.crt', sslkey: 'client.key' })
+    .map(([name, file]) => `&${name}=${inside.certificates}/${file}`)
+    .join('');
+const connectedAs = (role: keyof typeof numbers): string[] => [
+  ...confined,
+  `--network=${network}`,
+  `--mount=type=volume,src=${volumes.certificates},dst=${inside.certificates},volume-subpath=${role},readonly`,
+  `--env=RCM_DATABASE_URL=${address}`,
+];
+
+const ask = async (
+  server: string,
+  path: string,
+): Promise<{ status: number; body: unknown } | null> => {
+  try {
+    const response = await fetch(`http://127.0.0.1:${String(portOf(server, 4100))}${path}`);
+    return { status: response.status, body: await response.json() };
+  } catch {
+    return null;
+  }
+};
+const isReady = async (server: string): Promise<number | null> =>
+  (await ask(server, '/readyz'))?.status ?? null;
+const answers = (server: string): Promise<void> =>
+  until('the server answers', 30, async () => (await ask(server, '/healthz')) !== null);
+
+/** A word of the database command, from the image of the application, over the socket. */
+const command = (user: number, word: string, variable: string, role: string): Ended =>
+  once(
+    [
+      ...confined,
+      `--user=${String(user)}:${String(pins.groups.rcm_socket)}`,
+      '--network=none',
+      `--volume=${volumes.socket}:${inside.socket}`,
+      `--env=${variable}=postgres://${role}@localhost/rcm?host=${inside.socket}`,
+    ],
+    image,
+    ['node', 'packages/schema/src/command.ts', word],
+  );
+const { postgres, rcm_release: release } = pins.users;
+const superuser = ['RCM_DATABASE_SUPERUSER_URL', 'postgres'] as const;
+const migration = ['RCM_DATABASE_MIGRATION_URL', 'rcm_migration'] as const;
+
+/** Two invented firms, of which the session is of the first. */
+const [firm, other] = ['a', 'b'].map((end) => `0193a000-0000-7000-8000-00000000000${end}`);
+const token = createHash('sha256').update('an invented session of a server').digest('base64url');
+const fixture = `
+INSERT INTO identity.firm (id, state, restricted_administration)
+  VALUES ('${String(firm)}', 'active', false), ('${String(other)}', 'active', false);
+INSERT INTO identity.account (id, firm_id, kind, state)
+  VALUES ('0193a000-0000-7000-8000-0000000000c1', '${String(firm)}', 'firm_user', 'active');
+INSERT INTO identity.session
+  (firm_id, account_id, identifier_hash, started_at, last_activity_at, last_authenticated_at, state)
+  VALUES ('${String(firm)}', '0193a000-0000-7000-8000-0000000000c1',
+    decode('${createHash('sha256').update(token).digest('hex')}', 'hex'),
+    clock_timestamp(), clock_timestamp(), clock_timestamp(), 'active');`;
+
+before(async () => {
+  databaseImage = buildImage('database', buildContext('database'));
+  context = buildContext('application');
+  unnamed = buildImage('unnamed', context);
+  image = buildImage('application', context, `--build-arg=BUILD=${build}`);
+  network = makeNetwork();
+  volumes = {
+    data: makeVolume('data'),
+    socket: makeVolume('socket'),
+    certificates: makeVolume('certificates'),
+  };
+  const certificates = once(
+    ['--user=root', '--network=none', `--volume=${volumes.certificates}:/certificates`],
+    databaseImage,
+    ['rcm-certificates', '/certificates', '--pooler-names', poolerName].concat(
+      Object.entries(numbers).flatMap(([role, number]) => ['--owner', `${role}=${String(number)}`]),
+    ),
+  );
+  assert.equal(certificates.status, 0, certificates.stderr);
+  database = start(
+    'database',
+    [...databaseOptions(network, volumes.data, volumes.socket), `--network-alias=${databaseName}`],
+    databaseImage,
+    'rcm-database',
+  );
+  pooler = start(
+    'pooler',
+    [
+      ...poolerOptions(network, volumes.certificates, volumes.socket),
+      `--network-alias=${poolerName}`,
+    ],
+    databaseImage,
+    'rcm-pooler',
+  );
+  await until('the database is healthy', 60, () => isHealthy(database));
+  // An empty database: this is a first deployment.
+  assert.deepEqual(command(postgres, 'roles', ...superuser), {
+    status: 0,
+    stdout: 'roles: applied\n',
+    stderr: '',
+  });
+  const migrated = command(release, 'migrate', ...migration);
+  assert.deepEqual([migrated.status, migrated.stderr], [0, '']);
+  sql(fixture);
+  await until('the pooler is healthy', 60, () => isHealthy(pooler));
+});
+after(removeAll);
+
+test('image: it starts and loads every package [ADR-001]', async () => {
+  const server = start('alone', [...confined, published], unnamed);
+  await answers(server);
+  assert.deepEqual(await ask(server, '/healthz'), {
+    status: 200,
+    body: { status: 'ok', build: 'dev' },
+  });
+  // It has no database, and says so: it is alive and not ready.
+  assert.equal(await isReady(server), 503);
+  await until('the container is healthy', 30, () => isHealthy(server));
+  await stopped(server);
+  const named = start('named', [...confined, published], image);
+  await answers(named);
+  assert.deepEqual((await ask(named, '/healthz'))?.body, { status: 'ok', build });
+
+  // Every package by its name's entry file, from where it stands.
+  const loads = `
+    const { readdirSync, readFileSync } = await import('node:fs');
+    const names = [];
+    for (const name of readdirSync('packages')) {
+      const { exports } = JSON.parse(readFileSync('packages/' + name + '/package.json', 'utf8'));
+      const loaded = await import('/app/packages/' + name + '/' + exports);
+      if (Object.keys(loaded).length > 0) names.push(name);
+    }
+    console.log(names.join(' '));`;
+  const loaded = once(confined, image, ['node', '--input-type=module', '--eval', loads]);
+  assert.deepEqual([loaded.status, loaded.stderr], [0, '']);
+  const packages = [...needed().folders].filter((folder) => folder !== 'apps/api');
+  assert.ok(packages.includes('packages/data'));
+  assert.deepEqual(
+    loaded.stdout.trim().split(' '),
+    packages.map((folder) => folder.replace('packages/', '')),
+  );
+
+  // Its health is a 200 of the server, and nothing else is.
+  assert.notEqual(once(confined, image, health).status, 0, 'nobody listens');
+  const strange = start(
+    'strange',
+    [...confined, '--no-healthcheck'],
+    image,
+    'node',
+    '--eval',
+    `let asked = 0;
+     require('node:http').createServer((request, response) => {
+       asked += 1;
+       if (asked === 1) response.end('up');
+       if (asked === 2) response.writeHead(503).end();
+       if (asked === 3) response.writeHead(204).end();
+     }).listen(4100, () => console.log('listening'));`,
+  );
+  await until('it listens', 10, () => logOf(strange).includes('listening'));
+  for (const [what, status] of [
+    ['200', 0],
+    ['503', 1],
+    ['204', 1],
+    ['silence', 1],
+  ] as const) {
+    assert.equal(attempted(['exec', strange, ...health]).status, status, what);
+  }
+});
+
+test('image: the base and Node are the pinned ones, and nothing is fetched while building [ADR-001]', () => {
+  // It was built without a network, by `buildImage`.
+  const { node } = JSON.parse(readText('deploy/application/pins.json')) as {
+    node: { version: string };
+  };
+  assert.equal(once([], image, ['node', '--version']).stdout, `v${node.version}\n`);
+
+  const configured = (of: string): Record<string, unknown> =>
+    JSON.parse(run(['inspect', '--format={{json .Config}}', of])) as Record<string, unknown>;
+  const { User, Cmd, Entrypoint, StopSignal, WorkingDir, Labels, Env, ExposedPorts } =
+    configured(image);
+  assert.deepEqual([User, WorkingDir, StopSignal], ['node', '/app', 'SIGTERM']);
+  assert.deepEqual(Cmd, ['node', 'apps/api/src/main.ts']);
+  assert.deepEqual(Entrypoint ?? [], []);
+  assert.equal(ExposedPorts, undefined);
+  assert.deepEqual(Labels, { 'org.opencontainers.image.revision': build });
+  // Nothing of the machine that built it, and no secret: every variable is here.
+  assert.deepEqual(
+    (Env as string[]).filter((one) => !/^(PATH|NODE_VERSION|YARN_VERSION)=/.test(one)).sort(),
+    [`BUILD=${build}`, 'LISTEN_HOST=0.0.0.0', 'NODE_ENV=production', 'PORT=4100'],
+  );
+  assert.deepEqual(configured(unnamed).Labels, { 'org.opencontainers.image.revision': 'dev' });
+
+  // Written twice from the same commit, the folder is the same.
+  const sizes = (folder: string, inFolder = ''): string[] =>
+    readdirSync(join(folder, inFolder), { withFileTypes: true }).flatMap((entry) => {
+      const path = join(inFolder, entry.name);
+      if (entry.isDirectory()) return [path, ...sizes(folder, path)];
+      return entry.isSymbolicLink()
+        ? `${path} -> ${readlinkSync(join(folder, path))}`
+        : `${path} ${String(statSync(join(folder, path)).size)}`;
+    });
+  const first = sizes(context);
+  assert.ok(first.length > 1000);
+  assert.deepEqual(sizes(buildContext('application')), first);
+});
+
+test('image: it runs as nobody special and writes nowhere [NFR-SEC]', () => {
+  const server = start('confined', confined, image);
+  assert.match(run(['exec', server, 'cat', '/proc/1/status']), /^Uid:\t1000\t1000\t1000\t1000$/m);
+  assert.equal(run(['exec', server, 'id']), 'uid=1000(node) gid=1000(node) groups=1000(node)\n');
+  assert.notEqual(attempted(['exec', server, 'touch', '/app/x']).status, 0);
+  assert.equal(attempted(['exec', server, 'touch', '/tmp/x']).status, 0);
+
+  const folders = "find / -type d -writable -not -path '/proc/*' 2>/dev/null || :";
+  // The other takes message queues of the kernel, and no file.
+  assert.equal(run(['exec', server, 'sh', '-c', folders]), '/dev/mqueue\n/tmp\n');
+
+  // Nor is there more to write where the file system is not read-only.
+  const place = "find / -xdev -not -type l -writable -not -path '/proc/*'";
+  const { stdout } = once([], image, ['sh', '-c', place]);
+  assert.deepEqual(stdout.trim().split('\n').sort(), ['/run/lock', '/tmp', '/var/tmp']);
+  for (const path of ['/app/x', '/app/apps/api/src/main.ts', '/app/node_modules/x']) {
+    const { stderr } = once([], image, ['sh', '-c', `echo x >> ${path}`]);
+    assert.match(stderr, /Permission denied/, path);
+  }
+  const notRoots = once([], image, ['find', '/app', '-not', '-user', 'root']);
+  assert.deepEqual(notRoots, { status: 0, stdout: '', stderr: '' });
+});
+
+test('image: it holds what runs and nothing else [NFR-SEC-03]', () => {
+  const listed = run([
+    'run',
+    '--rm',
+    image,
+    'find',
+    '/app',
+    '-mindepth',
+    '1',
+    '-printf',
+    '%y %P\\n',
+  ])
+    .trim()
+    .split('\n');
+  const files = listed.map((line) => line.slice(2));
+  const under = (folder: string): string[] =>
+    files
+      .filter((path) => path.startsWith(folder) && !path.slice(folder.length).includes('/'))
+      .map((path) => path.slice(folder.length))
+      .sort();
+  assert.deepEqual(under(''), [
+    'apps',
+    'node_modules',
+    'package.json',
+    'packages',
+    'pnpm-lock.yaml',
+    'pnpm-workspace.yaml',
+  ]);
+  const links = ['find', '/app', '-type', 'l', '(', '-lname', '/*', '-o', '-xtype', 'l', ')'];
+  assert.deepEqual(once([], image, links), { status: 0, stdout: '', stderr: '' });
+  const { folders, packages } = needed();
+  assert.deepEqual(
+    [...under('apps/').map((name) => `apps/${name}`)].concat(
+      under('packages/').map((name) => `packages/${name}`),
+    ),
+    folders,
+  );
+  // Tests and what helps them, settings and secrets, the tools of the package manager.
+  const refused =
+    /\.test\.|(^|\/)(tests?|__tests__|test-support|fixtures|tools|\.git|\.github|\.bin)(\/|$)|(^|\/)\.env|\.(pem|key|crt|p12|pfx)$|(^|\/)(vectors\.json|\.modules\.yaml|\.pnpm-workspace-state[^/]*|lock\.yaml)$/;
+  assert.deepEqual(
+    files.filter((path) => refused.test(path)),
+    [],
+  );
+  for (const folder of folders) {
+    const { name, rcm } = JSON.parse(
+      run(['run', '--rm', image, 'cat', `${folder}/package.json`]),
+    ) as { name: string; rcm: { kind: string } };
+    assert.notEqual(rcm.kind, 'support', name);
+  }
+  // What the database command reads is there, whole.
+  assert.deepEqual(under('packages/schema/'), [
+    'bootstrap.sql',
+    'function-bodies.json',
+    'migrations',
+    'node_modules',
+    'package.json',
+    'src',
+  ]);
+  assert.deepEqual(
+    under('packages/schema/migrations/'),
+    readdirSync(join(root, 'packages/schema/migrations')).sort(),
+  );
+
+  // Every package of others is one that the lock file gives to production, and all are.
+  const installed = `
+    const { readdirSync, readFileSync } = require('node:fs');
+    const folders = (path) => readdirSync(path, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory()).map((entry) => path + '/' + entry.name);
+    for (const store of folders('node_modules/.pnpm')) {
+      if (store.endsWith('/node_modules')) continue;
+      for (const at of folders(store + '/node_modules')) {
+        for (const place of at.includes('/node_modules/@') ? folders(at) : [at]) {
+          const { name, version } = JSON.parse(readFileSync(place + '/package.json', 'utf8'));
+          console.log(name + '@' + version);
+        }
+      }
+    }`;
+  const found = once([], image, ['node', '--eval', installed]);
+  assert.deepEqual([found.status, found.stderr], [0, '']);
+  assert.ok(packages.some((name) => name.startsWith('fastify@')));
+  assert.deepEqual(found.stdout.trim().split('\n').sort(), packages);
+
+  // Nothing that fetches or installs, by its name on the path or anywhere else.
+  const programs = 'pnpm npm npx corepack yarn yarnpkg git curl wget apt apt-get dpkg gcc cc make';
+  const onPath = `for one in ${programs}; do command -v "$one" || :; done`;
+  assert.deepEqual(once([], image, ['sh', '-c', onPath]), { status: 0, stdout: '', stderr: '' });
+  const anywhere =
+    "find / -xdev -regextype posix-extended -regex '.*/(pnpm|npm|npx|corepack|yarn(-v.*)?|yarnpkg|apt-get|apt-helper|node_modules)'";
+  const kept = once(['--user=root'], image, ['sh', '-c', anywhere]).stdout.trim().split('\n');
+  assert.deepEqual(
+    kept.filter((path) => !path.startsWith('/app/')),
+    [],
+  );
+  // No word of the machine that built it.
+  const traces = once(['--user=root'], image, ['grep', '-rlF', context, '/app', '/usr/local/lib']);
+  assert.deepEqual(traces, { status: 1, stdout: '', stderr: '' });
+});
+
+test("image: the server is ready through the pooler's door, and a scoped read works there [ADR-031]", async () => {
+  const server = start('server', [...connectedAs('rcm_application'), published], image);
+  await until('the server is ready', 30, async () => (await isReady(server)) === 200);
+
+  const script = '/app/apps/api/src/test-support/scoped-read.ts';
+  const read = once(
+    [
+      ...connectedAs('rcm_application'),
+      `--env=TEST_TOKEN=${token}`,
+      `--volume=${join(import.meta.dirname, 'test-support/scoped-read.ts')}:${script}:ro`,
+    ],
+    image,
+    ['node', script],
+  );
+  assert.deepEqual([read.status, read.stderr], [0, '']);
+  assert.deepEqual(JSON.parse(read.stdout), {
+    firms: { opened: true, value: [{ id: firm }] },
+    written: 'denied',
+    nobody: { opened: false },
+  });
+
+  // The certificate of another role: as the user of the image, who cannot even read it, and
+  // as the one who can, whom the pooler turns away.
+  for (const user of ['node', String(numbers.rcm_emergency)]) {
+    const wrong = start(
+      'wrong',
+      [...connectedAs('rcm_emergency'), `--user=${user}`, published],
+      image,
+    );
+    await answers(wrong);
+    const earlier = logOf(pooler).length;
+    assert.equal(await isReady(wrong), 503, user);
+    if (user !== 'node') {
+      assert.match(logOf(pooler).slice(earlier), /certificate name mismatch/);
+    }
+    assert.equal((await ask(wrong, '/healthz'))?.status, 200, user);
+    await stopped(wrong);
+  }
+
+  run(['stop', pooler]);
+  await until('the server is not ready', 30, async () => (await isReady(server)) === 503);
+  assert.equal((await ask(server, '/healthz'))?.status, 200);
+  run(['start', pooler]);
+  await until('the server is ready again', 60, async () => (await isReady(server)) === 200);
+  await stopped(server);
+});
+
+test('image: roles, migrate and check run from it over the socket [LD-171]', () => {
+  // The first run was that of `before`.
+  assert.deepEqual(command(postgres, 'roles', ...superuser), {
+    status: 0,
+    stdout: 'roles: applied\n',
+    stderr: '',
+  });
+  assert.deepEqual(command(release, 'migrate', ...migration), {
+    status: 0,
+    stdout: 'migrate: nothing to apply\n',
+    stderr: '',
+  });
+  const clean = { status: 0, stdout: 'check: no difference\n', stderr: '' };
+  assert.deepEqual(command(postgres, 'check', ...superuser), clean);
+
+  // The number of the superuser is not the migration's: the database does not let it be that
+  // role, and the command does not migrate as the role it is.
+  assert.equal(command(postgres, 'migrate', ...migration).status, 3);
+  assert.deepEqual(command(postgres, 'migrate', migration[0], 'postgres'), {
+    status: 2,
+    stdout: '',
+    stderr: 'migrate: RCM_DATABASE_MIGRATION_URL must name the role rcm_migration\n',
+  });
+  assert.equal(command(release, 'check', ...superuser).status, 3);
+  assert.equal(command(numbers.rcm_application, 'check', ...superuser).status, 3);
+
+  sql('CREATE TABLE identity.by_hand (id integer)');
+  const changed = command(postgres, 'check', ...superuser);
+  assert.deepEqual([changed.status, changed.stdout], [1, '']);
+  assert.match(changed.stderr, /identity\.by_hand/);
+  sql('DROP TABLE identity.by_hand');
+  assert.deepEqual(command(postgres, 'check', ...superuser), clean);
+});
+
+/** Told to stop, it ends by itself and well, and what it logged names no address. */
+async function stopped(server: string): Promise<void> {
+  assert.equal(
+    run(['inspect', '--format={{.HostConfig.Memory}} {{.HostConfig.ReadonlyRootfs}}', server]),
+    `${String(256 * 1024 ** 2)} true\n`,
+  );
+  run(['kill', '--signal=TERM', server]);
+  // The longest a stop of the server lasts: see `defaultStopLimit`.
+  await until('the server ends', 23, () => exitOf(server).startsWith('exited'));
+  assert.equal(exitOf(server), 'exited 0');
+  const log = logOf(server);
+  assert.match(log, /service\.start[^]*service\.stop/);
+  assert.doesNotMatch(log, /postgres:|rcm-pooler|6432|certificates|client\.(crt|key)/);
+}
+
+/** What the lock file gives to production, by its own words: our folders, others' packages. */
+interface Needed {
+  folders: string[];
+  packages: string[];
+}
+type Tree = Map<string, Tree | string>;
+
+/** The lock file as nested names: enough of YAML for how pnpm writes it. */
+function treeOf(text: string): Tree {
+  const top: Tree = new Map();
+  const path: Tree[] = [top];
+  for (const line of text.split('\n')) {
+    const [, space = '', name = '', value = ''] = /^( *)(.+?):(?: (.*))?$/.exec(line) ?? [];
+    if (name === '') continue;
+    const depth = space.length / 2;
+    const inner: Tree = new Map();
+    path[depth]?.set(name.replaceAll("'", ''), value === '' ? inner : value);
+    path[depth + 1] = inner;
+  }
+  return top;
+}
+
+function needed(): Needed {
+  const whole = treeOf(readText('pnpm-lock.yaml'));
+  const branch = (tree: Tree, name: string): Tree => {
+    const found = tree.get(name);
+    return found instanceof Map ? found : new Map<string, Tree | string>();
+  };
+  const text = (value: Tree | string | undefined): string =>
+    typeof value === 'string' ? value : '';
+  const [importers, snapshots] = [branch(whole, 'importers'), branch(whole, 'snapshots')];
+  const folders = new Set(['apps/api', 'packages/schema']);
+  const keys = new Set<string>();
+  // A set gives what is added to it while it is walked.
+  for (const folder of folders) {
+    for (const [name, entry] of branch(branch(importers, folder), 'dependencies')) {
+      const version = entry instanceof Map ? text(entry.get('version')) : '';
+      if (version.startsWith('link:')) folders.add(join(folder, version.slice('link:'.length)));
+      else keys.add(`${name}@${version}`);
+    }
+  }
+  for (const key of keys) {
+    assert.ok(snapshots.has(key), key);
+    for (const kind of ['dependencies', 'optionalDependencies']) {
+      for (const [name, version] of branch(branch(snapshots, key), kind)) {
+        keys.add(`${name}@${text(version)}`);
+      }
+    }
+  }
+  const packages = new Set([...keys].map((key) => key.replace(/\(.*$/, '')));
+  return { folders: [...folders].sort(), packages: [...packages].sort() };
+}
