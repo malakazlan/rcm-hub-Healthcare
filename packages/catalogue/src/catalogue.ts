@@ -37,9 +37,9 @@ function freezeEntry(entry: object): void {
 }
 
 /** Declares one operation. A field that is left out does not compile. */
-export function defineOperation<Input, Output>(
-  entry: Operation<Input, Output>,
-): Operation<Input, Output> {
+export function defineOperation<Input, Output, Context = unknown>(
+  entry: Operation<Input, Output, Context>,
+): Operation<Input, Output, Context> {
   freezeEntry(entry);
   return entry;
 }

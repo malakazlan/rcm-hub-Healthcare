@@ -141,6 +141,11 @@ function auditProblems(held: unknown, entry: Entry): string[] {
   return [auditForm];
 }
 
+/** The callers that bring a key of their own. A client key is that of every other caller. */
+const keyOf = { agent: 'execution_key', job: 'step_key' } satisfies Partial<
+  Record<Caller, Operation['idempotency']>
+>;
+
 function idempotencyProblems(held: unknown, entry: Entry): string[] {
   const unlisted = onList('idempotency', held, keys);
   if (unlisted.length > 0) return unlisted;
@@ -156,12 +161,21 @@ function idempotencyProblems(held: unknown, entry: Entry): string[] {
         ]
       : [];
   }
-  const owner = held === 'step_key' ? 'job' : held === 'execution_key' ? 'agent' : null;
-  return owner !== null && itemsOf(entry.callers) !== null && !names(entry.callers, owner)
-    ? [
-        `${String(held)} is the key of the caller ${owner}; name ${owner} among its callers, or write another key`,
-      ]
-    : [];
+  const named = itemsOf(entry.callers) ?? [];
+  const [owner] = Object.entries(keyOf).find(([, key]) => key === held) ?? [];
+  if (owner === undefined) {
+    return Object.keys(keyOf)
+      .filter((caller) => named.includes(caller))
+      .map(
+        (caller) =>
+          `${String(held)} is a key that the caller ${caller} never brings; take ${caller} out of callers, or write another key`,
+      );
+  }
+  return named.every((caller) => caller === owner)
+    ? []
+    : [
+        `${String(held)} is the key of the caller ${owner}; name ${owner} alone as its caller, or write another key`,
+      ];
 }
 
 type Check = (held: unknown, entry: Entry, field: string, visited: Set<$ZodTypes>) => string[];

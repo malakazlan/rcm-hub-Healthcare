@@ -15,6 +15,9 @@ export interface Fields {
   bytes?: number;
   length?: number;
   status?: number;
+  /** What a call was answered, and why: each one word of our own lists. */
+  answer?: string;
+  reason?: string;
 }
 
 export interface Logger {
@@ -37,6 +40,8 @@ const hasForm =
 const isId = hasForm(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
 /** A name from our own lists, such as an operation or an error code: `claim.not_found`. */
 const isDottedName = hasForm(/^[a-z][a-z0-9_]{0,31}(?:\.[a-z][a-z0-9_]{0,31}){1,3}$/);
+/** One word of our own lists, such as an answer or the reason for one: `not_found`. */
+const isWord = hasForm(/^[a-z][a-z_]{0,31}$/);
 const isService = hasForm(/^[a-z][a-z0-9-]{1,31}$/);
 /** `dev`, or the commit the program was built from. */
 const isBuild = hasForm(/^(?:dev|[0-9a-f]{7,40})$/);
@@ -55,6 +60,8 @@ const accepts: Record<keyof Fields, (value: unknown) => boolean> = {
   bytes: Number.isFinite,
   length: Number.isFinite,
   status: Number.isFinite,
+  answer: isWord,
+  reason: isWord,
 };
 
 /**

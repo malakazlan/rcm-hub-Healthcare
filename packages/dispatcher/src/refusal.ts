@@ -1,0 +1,77 @@
+import type { Reason, Verdict } from '@rcm/authorize';
+import { answers, answerOf, type Answer } from '@rcm/contract-answers';
+import { DatabaseError, Refused } from '@rcm/data';
+import type { Code } from '@rcm/logger';
+
+/** Every answer but the good one. */
+export type RefusalAnswer = Exclude<Answer, 'ok'>;
+
+/**
+ * Thrown by a handler to say no with an answer of the list. A row that it does not find is
+ * `not_found`, whether there is none or row security shows none: it cannot tell, and
+ * neither can its caller.
+ */
+export class RefusedWith extends Refused {
+  readonly answer: RefusalAnswer;
+
+  constructor(answer: RefusalAnswer) {
+    super(`refused: ${answer}`);
+    this.answer = answer;
+  }
+}
+
+/** Thrown before the handler for a caller whom `authorize` refused. Not for a handler. */
+export class NotAuthorized extends RefusedWith {
+  readonly reason: Reason;
+
+  constructor({ answer, reason }: Extract<Verdict, { allowed: false }>) {
+    super(answer as RefusalAnswer);
+    this.reason = reason;
+  }
+}
+
+/** What an error comes to: the one word for the caller, and what the log says of it. */
+export interface Ending {
+  answer: RefusalAnswer;
+  code: Code;
+  reason?: Reason;
+}
+
+/** Any other error is ours, whatever it says of itself. */
+const failed: Ending = { answer: 'failed', code: 'operation.failed' };
+
+/** Whether a value is an answer that can be given for an error. */
+const isRefusal = (answer: unknown): answer is RefusalAnswer =>
+  typeof answer === 'string' && answer !== 'ok' && Object.hasOwn(answers, answer);
+
+/** The ending of a call whose work threw. It throws for no value. */
+export function endingOf(error: unknown): Ending {
+  try {
+    // First: what is not known to be undone is neither a refusal nor a deadlock.
+    if ((Object(error) as { outcome?: unknown }).outcome === 'unknown') {
+      return { answer: 'failed', code: 'operation.unrecorded' };
+    }
+    if (error instanceof Refused) {
+      // A refusal of no stated kind says that it is not allowed, and no more.
+      const answer = error instanceof RefusedWith ? error.answer : 'refused';
+      if (!isRefusal(answer)) return failed;
+      return {
+        answer,
+        code: 'operation.refused',
+        ...(error instanceof NotAuthorized && { reason: error.reason }),
+      };
+    }
+    if (error instanceof DatabaseError) {
+      const answer = answerOf(error.kind);
+      if (!isRefusal(answer)) return failed;
+      return {
+        answer,
+        code: error.kind === 'deadlock' ? 'operation.deadlock' : 'operation.failed',
+      };
+    }
+    return failed;
+  } catch {
+    // A value whose reading fails.
+    return failed;
+  }
+}
