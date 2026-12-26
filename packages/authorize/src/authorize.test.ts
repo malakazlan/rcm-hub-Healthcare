@@ -556,7 +556,7 @@ test('authorize: a field that is only inherited is no field [SR-P2-050]', () => 
   // A hole in a list is no item.
   const holed: string[] = [];
   holed.length = 1;
-  assert.equal(polluted(0, 'practice-3', { ...good, target: { practices: holed } }).allowed, false);
+  assert.equal(polluted(0, 'practice-1', { ...good, target: { practices: holed } }).allowed, false);
   // And the good call is still good under each of these.
   assert.deepEqual(polluted('firm', true, good), { allowed: true });
   assert.deepEqual(polluted('none', 'x', good), { allowed: true });
