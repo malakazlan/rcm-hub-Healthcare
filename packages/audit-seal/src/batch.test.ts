@@ -318,6 +318,20 @@ test('seal: a signed header is verified with the public key alone [ADR-005]', ()
     assert.throws(() => signHeader(privateKey, wrong), /not a header/);
     assert.equal(verifyHeader(raw, wrong, sign(null, wrong, privateKey)), false);
   }
+  // Bytes, and not something else that holds the same numbers.
+  const alike: unknown[] = [
+    Uint16Array.from(header),
+    Array.from(header),
+    new DataView(new ArrayBuffer(138)),
+  ];
+  for (const wrong of alike as Uint8Array[]) {
+    assert.throws(() => signHeader(privateKey, wrong), /not a header/);
+    assert.throws(() => readHeader(wrong), /not a header/);
+    assert.equal(verifyHeader(raw, wrong, signature), false);
+  }
+  const wide = Uint16Array.from(header);
+  assert.equal(untyped(raw, wide, sign(null, wide, privateKey)), false);
+  assert.equal(verifyHeader(raw, Buffer.from(header), signature), true);
   const other = generateKeyPairSync('rsa', { modulusLength: 2048 });
   assert.throws(() => signHeader(other.privateKey, header), /not a private key of Ed25519/);
   assert.throws(() => signHeader(publicKey, header), /not a private key of Ed25519/);

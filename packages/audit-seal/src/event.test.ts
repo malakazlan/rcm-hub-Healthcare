@@ -49,6 +49,9 @@ function encoded(column: string, value: unknown): string {
   assert.equal(filled.slice(filled.length - rest), empty.slice(start + 2));
   return filled.slice(start, filled.length - rest);
 }
+/** The object with a field that a loop over it does not meet. */
+const hidden = (object: object, name: string, value: unknown): object =>
+  Object.defineProperty({ ...object }, name, { value, enumerable: false });
 const refused = (given: Record<string, unknown>, message: RegExp): void => {
   assert.throws(() => eventBytes(event(given), []), message, String(Object.keys(given)));
 };
@@ -353,6 +356,10 @@ test('seal: an instant is its microseconds, and one without a zone is refused [A
     { microseconds: 2n ** 63n },
     { microseconds: -(2n ** 63n) - 1n },
     { microseconds: 1 },
+    { microseconds: 1n, nanoseconds: 1n },
+    { microseconds: 1n, [Symbol('zone')]: 1 },
+    Object.create({ microseconds: 1n }),
+    hidden({}, 'microseconds', 1n),
     {},
     1,
     new Date(0),
@@ -469,6 +476,9 @@ test('seal: the further values stand in the order of the bytes of their names [A
   for (const wrong of [undefined, 1n, { b: 1 }, new Date(0), [[]], [['a']], [{}], [undefined]]) {
     refused({ detail: { a: wrong } }, /detail: not a further value/);
   }
+  const named = /detail: a name that is hidden or no text/;
+  refused({ detail: { a: 1, [Symbol('b')]: 2 } }, named);
+  refused({ detail: hidden({ a: 1 }, 'b', 2) }, named);
   for (const wrong of ['a', 7, [], [1], new Map([['a', 1]]), new Date(0)]) {
     refused({ detail: wrong }, /detail: not an object of further values/);
   }
@@ -496,6 +506,21 @@ test('seal: a column that is missing, unknown or empty against the table is refu
   refused({ new_column: null }, /a field that is no column/);
   const extra = record(1, { event_id: uuid('01') });
   assert.throws(() => eventBytes(one, [extra]), /a field that is no column/);
+  for (const change of [
+    (row: object) => ({ ...row, [Symbol('tool')]: 1 }),
+    (row: object) => hidden(row, 'new_column', 1),
+    (row: object) => hidden(row, 'practice_id', null),
+  ]) {
+    const odd = change(event()) as AuditEvent;
+    assert.throws(() => eventBytes(odd, []), /a field that is no column/);
+    const oddRecord = change(record(1)) as EventRecord;
+    assert.throws(() => eventBytes(one, [oddRecord]), /a field that is no column/);
+  }
+  // The records are a list, also when there are none.
+  const noLists = ['', new Uint8Array(), new Set(), { length: 0 }] as unknown[];
+  for (const wrong of noLists as EventRecord[][]) {
+    assert.throws(() => eventBytes(event(), wrong), /^TypeError: records: not a list$/);
+  }
 });
 
 test('seal: an event of 10,000 records is encoded in under a second [ADR-005]', () => {

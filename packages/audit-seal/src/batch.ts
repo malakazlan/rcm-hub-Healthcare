@@ -125,8 +125,10 @@ export function verifyHeader(
 const isEd25519 = (key: KeyObject, type: 'public' | 'private'): boolean =>
   key.type === type && key.asymmetricKeyType === 'ed25519';
 
-const isHeader = (header: Uint8Array): boolean =>
-  header[0] === version && header.length === headerLengths.get(header[1] ?? 0);
+const isHeader = (header: unknown): header is Uint8Array =>
+  header instanceof Uint8Array &&
+  header[0] === version &&
+  header.length === headerLengths.get(header[1] ?? 0);
 
 const publicKeyOf = (bytes: Uint8Array): KeyObject =>
   createPublicKey({

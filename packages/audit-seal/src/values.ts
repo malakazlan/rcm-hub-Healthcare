@@ -24,6 +24,12 @@ export function refuse(place: string, problem: string): never {
   throw new TypeError(`${place}: ${problem}`);
 }
 
+/** The names of an object's own fields, or `null` when one is hidden or is no text. */
+export function ownNames(object: object): string[] | null {
+  const names = Object.keys(object);
+  return Reflect.ownKeys(object).length === names.length ? names : null;
+}
+
 /** A number of 4 bytes, big-endian. The caller has made sure that it fits. */
 export function int32(value: number): Uint8Array {
   const bytes = new Uint8Array(4);
@@ -90,6 +96,7 @@ function instantBytes(value: unknown, place: string): Uint8Array {
 
 function microsecondsIn(value: unknown): bigint | null {
   if (typeof value !== 'object' || value === null || !('microseconds' in value)) return null;
+  if (ownNames(value)?.join() !== 'microseconds') return null;
   return typeof value.microseconds === 'bigint' ? value.microseconds : null;
 }
 
@@ -152,6 +159,7 @@ const kinds = { nothing: 0, no: 1, yes: 2, number: 3, text: 4, list: 5 };
 
 function detailBytes(value: unknown, place: string): Uint8Array {
   if (!isPlainObject(value)) return refuse(place, 'not an object of further values');
+  if (ownNames(value) === null) return refuse(place, 'a name that is hidden or no text');
   const named = Object.entries(value)
     .map(([name, content]) => ({ name: textBytes(name, place), content }))
     .sort((a, b) => Buffer.compare(a.name, b.name));

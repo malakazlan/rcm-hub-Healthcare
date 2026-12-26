@@ -1,6 +1,14 @@
 import { createHash } from 'node:crypto';
 import { eventColumns, recordColumns, type Column } from './columns.ts';
-import { encoders, int32, refuse, uuidBytes, withLength, type ValueOf } from './values.ts';
+import {
+  encoders,
+  int32,
+  ownNames,
+  refuse,
+  uuidBytes,
+  withLength,
+  type ValueOf,
+} from './values.ts';
 
 /** A value for every column of the list, under its name: `null` where it is empty. */
 type RowOf<Columns extends readonly Column[]> = {
@@ -21,6 +29,9 @@ const version = 1;
  * every record in the order of its position. No two events share them.
  */
 export function eventBytes(event: AuditEvent, records: readonly EventRecord[]): Uint8Array {
+  // Asked of another name: the question would make every record `any`.
+  const list: unknown = records;
+  if (!Array.isArray(list)) refuse('records', 'not a list');
   if (event.part_count !== records.length) refuse('part_count', 'not the number of records');
   const firm = uuidBytes(event.firm_id, 'firm_id');
   return Buffer.concat([
@@ -48,7 +59,8 @@ function rowBytes(
   row: Readonly<Record<string, unknown>>,
   place = '',
 ): Uint8Array[] {
-  if (Object.keys(row).some((key) => !columns.some(({ name }) => name === key))) {
+  const isColumn = (field: string): boolean => columns.some(({ name }) => name === field);
+  if (!ownNames(row)?.every(isColumn)) {
     refuse(`${place}row`, 'a field that is no column');
   }
   return columns.flatMap(({ name, type, required }) => {
