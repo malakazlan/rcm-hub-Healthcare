@@ -1,6 +1,9 @@
 /** The name of an operation, and the form of every permission: `area.verb`. */
 export const codePattern = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
 const longest = 80;
+/** The form in which a log line takes a name: one that is longer would be dropped from it. */
+const mostParts = 4;
+const longestPart = 32;
 
 /** What is wrong with the name of an operation. */
 export function nameProblems(name: unknown): string[] {
@@ -9,9 +12,16 @@ export function nameProblems(name: unknown): string[] {
       'its name is not of the form area.verb; write small letters, digits and underscores, with a dot between the parts',
     ];
   }
+  const parts = name.split('.');
   return [
     ...(name.length > longest
       ? [`its name is longer than ${String(longest)} characters; shorten it`]
+      : []),
+    ...(parts.length > mostParts
+      ? ['its name has more than four parts; write area.verb, with two parts more at most']
+      : []),
+    ...(parts.some((part) => part.length > longestPart)
+      ? [`a part of its name is longer than ${String(longestPart)} characters; shorten the part`]
       : []),
     ...(name.includes('__')
       ? ['its name holds two underscores in a row; write one: two stand for a dot in a tool name']

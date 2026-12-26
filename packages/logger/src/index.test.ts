@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
+import { codes } from './codes.ts';
 import { createLogger, type Fields, type Logger } from './index.ts';
 
 type Line = Record<string, unknown> & { error?: Record<string, unknown>; dropped?: number };
@@ -55,6 +56,8 @@ test('logger: a seeded value in any position never reaches the output [ADR-044]'
       'bytes',
       'length',
       'status',
+      'answer',
+      'reason',
     ]) {
       for (const value of [seed, [seed], { seed }]) {
         log.info('service.start', untyped({ [key]: value }));
@@ -80,7 +83,7 @@ test('logger: a seeded value in any position never reaches the output [ADR-044]'
     log.error('error.unhandled', { [seed]: seed, message: seed });
 
     const lines = text().trimEnd().split('\n');
-    assert.equal(lines.length, 9 * 3 + 9);
+    assert.equal(lines.length, 11 * 3 + 9);
     for (const line of lines) {
       assert.doesNotThrow(() => JSON.parse(line) as unknown);
       assert.equal(line.includes(seed), false, `the ${kind} is in the output`);
@@ -179,6 +182,30 @@ test('logger: a field that is not on the list is a type error and is dropped at 
   for (const wrong of ['claim', 'Claim.list', 'claim.', 'claim list', '1.2']) {
     assert.equal(opOf(wrong), '[dropped]');
   }
+  for (const field of ['answer', 'reason'] as const) {
+    const wordOf = (word: string): Line =>
+      lineOf((log) => {
+        log.info('service.start', { [field]: word });
+      });
+    for (const word of ['a', 'refused', 'not_found', 'a'.repeat(32)]) {
+      assert.equal(wordOf(word)[field], word);
+    }
+    const wrong = [
+      '',
+      '_a',
+      'Refused',
+      'not found',
+      'not.found',
+      'a1',
+      'a-b',
+      'a\n',
+      'a'.repeat(33),
+    ];
+    for (const word of wrong) {
+      const line = wordOf(word);
+      assert.deepEqual([line[field], line.dropped], ['[dropped]', 1], JSON.stringify(word));
+    }
+  }
   const startOf = (service: string, build: string): unknown[] => {
     const { log, text } = captured(service, build);
     log.info('service.start');
@@ -189,9 +216,25 @@ test('logger: a field that is not on the list is a type error and is dropped at 
   assert.deepEqual(startOf('Job Runner', 'v1'), ['[dropped]', '[dropped]']);
 });
 
+test('logger: the codes are these, and no others [ADR-044]', () => {
+  assert.deepEqual(codes, [
+    'service.start',
+    'service.stop',
+    'request.done',
+    'seed.done',
+    'error.unhandled',
+    'operation.refused',
+    'operation.failed',
+    'operation.deadlock',
+    'operation.unrecorded',
+  ]);
+});
+
 test('logger: a line is JSON with its keys in a fixed order and the time in UTC', () => {
   const line = lineOf((log) => {
     log.warn('service.stop', {
+      reason: 'firm_state',
+      answer: 'refused',
       status: 1,
       length: 2,
       bytes: 3,
@@ -210,7 +253,7 @@ test('logger: a line is JSON with its keys in a fixed order and the time in UTC'
     JSON.stringify(rest),
     '{"level":"warn","service":"server","build":"dev","code":"service.stop","op":"a.b",' +
       `"firm":"${ids.firm}","request":"${ids.request}","actor":"${ids.actor}",` +
-      '"count":5,"ms":4.5,"bytes":3,"length":2,"status":1}',
+      '"count":5,"ms":4.5,"bytes":3,"length":2,"status":1,"answer":"refused","reason":"firm_state"}',
   );
 });
 

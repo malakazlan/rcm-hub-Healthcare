@@ -1,0 +1,24 @@
+{
+  "name": "@rcm/dispatcher",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The one path by which a function of the product is run, for every caller",
+  "license": "UNLICENSED",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "rcm": {
+    "kind": "context"
+  },
+  "dependencies": {
+    "@rcm/authorize": "workspace:*",
+    "@rcm/catalogue": "workspace:*",
+    "@rcm/contract-answers": "workspace:*",
+    "@rcm/data": "workspace:*",
+    "@rcm/logger": "workspace:*",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@rcm/test-db": "workspace:*",
+    "@rcm/test-product": "workspace:*"
+  }
+}

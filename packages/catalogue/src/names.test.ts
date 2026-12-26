@@ -8,6 +8,8 @@ const pattern =
 const doubled =
   'its name holds two underscores in a row; write one: two stand for a dot in a tool name';
 const long = 'its name is longer than 80 characters; shorten it';
+const longPart = 'a part of its name is longer than 32 characters; shorten the part';
+const manyParts = 'its name has more than four parts; write area.verb, with two parts more at most';
 
 test('catalogue: a name is stable, unique and maps to a tool name and back [ADR-006]', () => {
   for (const name of [
@@ -35,12 +37,23 @@ test('catalogue: a name is stable, unique and maps to a tool name and back [ADR-
     assert.deepEqual(problemsOf(noteRead, { ...noteAdd, name }), [`entry 2: ${pattern}`]);
   }
 
-  const of80 = `sample.${'a'.repeat(73)}`;
+  const of80 = `${'a'.repeat(32)}.${'b'.repeat(32)}.${'c'.repeat(14)}`;
   assert.equal(of80.length, 80);
   assert.deepEqual(problemsOf({ ...noteAdd, name: of80 }), []);
   assert.deepEqual(problemsOf({ ...noteAdd, name: `${of80}a` }), [
     `entry 1 ("${of80.slice(0, 79)}…"): ${long}`,
   ]);
+  const of32 = 'a'.repeat(32);
+  for (const name of [`sample.${of32}`, `${of32}.add`, 'a.b.c.d']) {
+    assert.deepEqual(problemsOf({ ...noteAdd, name }), [], name);
+  }
+  for (const [name, problem] of [
+    [`sample.${of32}a`, longPart],
+    [`${of32}a.add`, longPart],
+    ['a.b.c.d.e', manyParts],
+  ] as const) {
+    assert.deepEqual(problemsOf({ ...noteAdd, name }), [`entry 1 ("${name}"): ${problem}`]);
+  }
   assert.deepEqual(problemsOf({ ...noteAdd, name: 'sample.note__add' }), [
     `entry 1 ("sample.note__add"): ${doubled}`,
   ]);
@@ -90,11 +103,12 @@ test('names: a text that is no name has no tool name, and the reverse', () => {
     'sample____note',
     'sample__1note',
     'sample__note add',
-    `sample__${'a'.repeat(74)}`,
+    `sample__${'a'.repeat(33)}`,
+    'a__b__c__d__e',
   ]) {
     assert.throws(() => operationName(text), /^Error: This is not the tool name/, text);
   }
-  assert.equal(operationName(`sample__${'a'.repeat(73)}`).length, 80);
+  assert.equal(operationName(`sample__${'a'.repeat(32)}`).length, 39);
   for (const text of ['', 'sample', 'sample.note__add', 'Sample.note_add', 'sample__note_add']) {
     assert.throws(() => toolName(text), /^Error: This is not the name of an operation/, text);
   }
