@@ -1,0 +1,340 @@
+{
+  "about": [
+    "Vectors of the wrapped keys, format 1. Invented data only. What once stands here is never taken out or edited.",
+    "Bytes are in hexadecimal. Every key is of 32 bytes that count up by one from the number given here. They are no keys of the product.",
+    "The sub-key is made of the wrapping key, the salt and the info. The salts and nonces are fixed here alone: a wrapped key of the product has fresh ones.",
+    "The associated data is the info text, the five bytes of the header, the firm, the practice and the reference, each with its length before it.",
+    "Stored is the format byte, the kind, the level, the version, the salt, the nonce, the wrapped key and the tag.",
+    "A rewrap takes the first form and gives the second, with the salt and the nonce of the second."
+  ],
+  "wrappingKeys": [
+    {
+      "level": "root",
+      "version": 1,
+      "countsFrom": 1
+    },
+    {
+      "level": "platform",
+      "version": 1,
+      "countsFrom": 33
+    },
+    {
+      "level": "firm",
+      "version": 1,
+      "countsFrom": 65
+    },
+    {
+      "level": "practice",
+      "version": 1,
+      "countsFrom": 97
+    },
+    {
+      "level": "firm",
+      "version": 258,
+      "countsFrom": 129
+    },
+    {
+      "level": "root",
+      "version": 65535,
+      "countsFrom": 161
+    }
+  ],
+  "vectors": [
+    {
+      "name": "platform_by_root",
+      "wrapping": {
+        "level": "root",
+        "version": 1
+      },
+      "about": {
+        "kind": "platform",
+        "reference": "696e76656e7465642f706c6174666f726d5f62795f726f6f74"
+      },
+      "keyCountsFrom": 192,
+      "salt": "000102030405060708090a0b0c0d0e0f",
+      "info": "rcm key wrap 1",
+      "nonce": "808182838485868788898a8b",
+      "associatedData": "0000000e72636d206b657920777261702031000000050101010001000000000000000000000019696e76656e7465642f706c6174666f726d5f62795f726f6f74",
+      "stored": "0101010001000102030405060708090a0b0c0d0e0f808182838485868788898a8b62380bfe66b8c89cafdce7f8b4c24b1e550c8f9e43a6c91d59a7814476596d531c39c07cea762a1a0660ce86ad242ced"
+    },
+    {
+      "name": "firm_by_root",
+      "wrapping": {
+        "level": "root",
+        "version": 1
+      },
+      "about": {
+        "kind": "firm",
+        "firm": "0193a000-0000-7000-8000-00000000000a",
+        "reference": "696e76656e7465642f6669726d5f62795f726f6f74"
+      },
+      "keyCountsFrom": 193,
+      "salt": "030405060708090a0b0c0d0e0f101112",
+      "info": "rcm key wrap 1",
+      "nonce": "838485868788898a8b8c8d8e",
+      "associatedData": "0000000e72636d206b657920777261702031000000050102010001000000100193a00000007000800000000000000a0000000000000015696e76656e7465642f6669726d5f62795f726f6f74",
+      "stored": "0102010001030405060708090a0b0c0d0e0f101112838485868788898a8b8c8d8e3f39a6f76c07f813192df97e7b7141fedd4b1c28062eed29f831f5d459149193c95360c6b3e6d00d175fe8762a1494c0"
+    },
+    {
+      "name": "practice_by_firm",
+      "wrapping": {
+        "level": "firm",
+        "version": 1
+      },
+      "about": {
+        "kind": "practice",
+        "firm": "0193a000-0000-7000-8000-00000000000a",
+        "practice": "0193a000-0000-7000-8000-00000000000b",
+        "reference": "696e76656e7465642f70726163746963655f62795f6669726d"
+      },
+      "keyCountsFrom": 194,
+      "salt": "060708090a0b0c0d0e0f101112131415",
+      "info": "rcm key wrap 1",
+      "nonce": "868788898a8b8c8d8e8f9091",
+      "associatedData": "0000000e72636d206b657920777261702031000000050103030001000000100193a00000007000800000000000000a000000100193a00000007000800000000000000b00000019696e76656e7465642f70726163746963655f62795f6669726d",
+      "stored": "0103030001060708090a0b0c0d0e0f101112131415868788898a8b8c8d8e8f9091661051c3e9917f6f58909a99e25c12c07122837fe41abbe0fc574c69eeea16bb1d7f81bf132acc579772c4db2de27a18"
+    },
+    {
+      "name": "data_by_firm",
+      "wrapping": {
+        "level": "firm",
+        "version": 1
+      },
+      "about": {
+        "kind": "data",
+        "firm": "0193a000-0000-7000-8000-00000000000a",
+        "reference": "696e76656e7465642f646174615f62795f6669726d"
+      },
+      "keyCountsFrom": 195,
+      "salt": "090a0b0c0d0e0f101112131415161718",
+      "info": "rcm key wrap 1",
+      "nonce": "898a8b8c8d8e8f9091929394",
+      "associatedData": "0000000e72636d206b657920777261702031000000050104030001000000100193a00000007000800000000000000a0000000000000015696e76656e7465642f646174615f62795f6669726d",
+      "stored": "0104030001090a0b0c0d0e0f101112131415161718898a8b8c8d8e8f9091929394fcc9d62121e3a69f344931d4cac3f79054f2b708f7b5b987cfa11c1ab85413bf69006c67d8592934f3c5c0aadb7e3e69"
+    },
+    {
+      "name": "hash_by_firm",
+      "wrapping": {
+        "level": "firm",
+        "version": 1
+      },
+      "about": {
+        "kind": "hash",
+        "firm": "0193a000-0000-7000-8000-00000000000a",
+        "reference": "696e76656e7465642f686173685f62795f6669726d"
+      },
+      "keyCountsFrom": 196,
+      "salt": "0c0d0e0f101112131415161718191a1b",
+      "info": "rcm key wrap 1",
+      "nonce": "8c8d8e8f9091929394959697",
+      "associatedData": "0000000e72636d206b657920777261702031000000050105030001000000100193a00000007000800000000000000a0000000000000015696e76656e7465642f686173685f62795f6669726d",
+      "stored": "01050300010c0d0e0f101112131415161718191a1b8c8d8e8f909192939495969722e175b1cfc9343442102b720ee63076dfed3fd855779a645ac2a8099c48ae4816c1ca3fb2f5092017226a6dcfa0693e"
+    },
+    {
+      "name": "platform_hash_by_platform",
+      "wrapping": {
+        "level": "platform",
+        "version": 1
+      },
+      "about": {
+        "kind": "platform_hash",
+        "reference": "696e76656e7465642f706c6174666f726d5f686173685f62795f706c6174666f726d"
+      },
+      "keyCountsFrom": 197,
+      "salt": "0f101112131415161718191a1b1c1d1e",
+      "info": "rcm key wrap 1",
+      "nonce": "8f909192939495969798999a",
+      "associatedData": "0000000e72636d206b657920777261702031000000050106020001000000000000000000000022696e76656e7465642f706c6174666f726d5f686173685f62795f706c6174666f726d",
+      "stored": "01060200010f101112131415161718191a1b1c1d1e8f909192939495969798999a86fcd5779b28dfe803c7daa67f376667eee680fe48f9d414da66f5a27b6d60fa8846044dbe81099c8ce76b8ac7136ac5"
+    },
+    {
+      "name": "object_by_practice",
+      "wrapping": {
+        "level": "practice",
+        "version": 1
+      },
+      "about": {
+        "kind": "object",
+        "firm": "0193a000-0000-7000-8000-00000000000a",
+        "practice": "0193a000-0000-7000-8000-00000000000b",
+        "reference": "696e76656e7465642f6f626a6563745f62795f7072616374696365"
+      },
+      "keyCountsFrom": 198,
+      "salt": "12131415161718191a1b1c1d1e1f2021",
+      "info": "rcm key wrap 1",
+      "nonce": "92939495969798999a9b9c9d",
+      "associatedData": "0000000e72636d206b657920777261702031000000050107040001000000100193a00000007000800000000000000a000000100193a00000007000800000000000000b0000001b696e76656e7465642f6f626a6563745f62795f7072616374696365",
+      "stored": "010704000112131415161718191a1b1c1d1e1f202192939495969798999a9b9c9da671bc2fa586c41e7b659b09a4cb8d44f0b6e9eb2b201c5ed2ff13b53837d7e3d5002fdfc06ffb0cf83a4e225ffd7674"
+    },
+    {
+      "name": "object_by_firm",
+      "wrapping": {
+        "level": "firm",
+        "version": 1
+      },
+      "about": {
+        "kind": "object",
+        "firm": "0193a000-0000-7000-8000-00000000000a",
+        "reference": "696e76656e7465642f6f626a6563745f62795f6669726d"
+      },
+      "keyCountsFrom": 199,
+      "salt": "15161718191a1b1c1d1e1f2021222324",
+      "info": "rcm key wrap 1",
+      "nonce": "95969798999a9b9c9d9e9fa0",
+      "associatedData": "0000000e72636d206b657920777261702031000000050107030001000000100193a00000007000800000000000000a0000000000000017696e76656e7465642f6f626a6563745f62795f6669726d",
+      "stored": "010703000115161718191a1b1c1d1e1f202122232495969798999a9b9c9d9e9fa0126cdcc642e69408529722e2407d6e4a6439a014d1ee633e02d012bd7a6035f57843f8bc971287d83378d1969a45d33b"
+    },
+    {
+      "name": "object_by_platform",
+      "wrapping": {
+        "level": "platform",
+        "version": 1
+      },
+      "about": {
+        "kind": "object",
+        "reference": "696e76656e7465642f6f626a6563745f62795f706c6174666f726d"
+      },
+      "keyCountsFrom": 200,
+      "salt": "18191a1b1c1d1e1f2021222324252627",
+      "info": "rcm key wrap 1",
+      "nonce": "98999a9b9c9d9e9fa0a1a2a3",
+      "associatedData": "0000000e72636d206b65792077726170203100000005010702000100000000000000000000001b696e76656e7465642f6f626a6563745f62795f706c6174666f726d",
+      "stored": "010702000118191a1b1c1d1e1f202122232425262798999a9b9c9d9e9fa0a1a2a3e43163e531428ebcfab22bdc5f9ebdfce9285e6dacadc5ff36401a3d56aaf1283b336d2b113f0bc9730e3878bc597c9a"
+    },
+    {
+      "name": "secret_by_firm",
+      "wrapping": {
+        "level": "firm",
+        "version": 1
+      },
+      "about": {
+        "kind": "secret",
+        "firm": "0193a000-0000-7000-8000-00000000000a",
+        "reference": "696e76656e7465642f7365637265745f62795f6669726d"
+      },
+      "keyCountsFrom": 201,
+      "salt": "1b1c1d1e1f202122232425262728292a",
+      "info": "rcm key wrap 1",
+      "nonce": "9b9c9d9e9fa0a1a2a3a4a5a6",
+      "associatedData": "0000000e72636d206b657920777261702031000000050108030001000000100193a00000007000800000000000000a0000000000000017696e76656e7465642f7365637265745f62795f6669726d",
+      "stored": "01080300011b1c1d1e1f202122232425262728292a9b9c9d9e9fa0a1a2a3a4a5a6618331c7df3e54beca19d871e9d9513003f5bb22daca51ae507e6e74e69a959032aabe7c538216898c331b43d9bd9095"
+    },
+    {
+      "name": "secret_by_platform",
+      "wrapping": {
+        "level": "platform",
+        "version": 1
+      },
+      "about": {
+        "kind": "secret",
+        "reference": "696e76656e7465642f7365637265745f62795f706c6174666f726d"
+      },
+      "keyCountsFrom": 202,
+      "salt": "1e1f202122232425262728292a2b2c2d",
+      "info": "rcm key wrap 1",
+      "nonce": "9e9fa0a1a2a3a4a5a6a7a8a9",
+      "associatedData": "0000000e72636d206b65792077726170203100000005010802000100000000000000000000001b696e76656e7465642f7365637265745f62795f706c6174666f726d",
+      "stored": "01080200011e1f202122232425262728292a2b2c2d9e9fa0a1a2a3a4a5a6a7a8a9228461cc45ac14b66bf0da9ca91caebb4a184c49d5824b13ec53e48d13eece7c5fe372a2e0479a53e10d10a2f9feb5ae"
+    },
+    {
+      "name": "audit_master_by_platform",
+      "wrapping": {
+        "level": "platform",
+        "version": 1
+      },
+      "about": {
+        "kind": "audit_master",
+        "reference": "696e76656e7465642f61756469745f6d61737465725f62795f706c6174666f726d"
+      },
+      "keyCountsFrom": 203,
+      "salt": "2122232425262728292a2b2c2d2e2f30",
+      "info": "rcm key wrap 1",
+      "nonce": "a1a2a3a4a5a6a7a8a9aaabac",
+      "associatedData": "0000000e72636d206b657920777261702031000000050109020001000000000000000000000021696e76656e7465642f61756469745f6d61737465725f62795f706c6174666f726d",
+      "stored": "01090200012122232425262728292a2b2c2d2e2f30a1a2a3a4a5a6a7a8a9aaabaced13c1dc31903b3aeefe8dc0983f650cac6c9b1bcce07d212a149881742ff5a75ee196e000b0bd86c36437feed391a69"
+    },
+    {
+      "name": "last_version_and_shortest_reference",
+      "wrapping": {
+        "level": "root",
+        "version": 65535
+      },
+      "about": {
+        "kind": "firm",
+        "firm": "0193a000-0000-7000-8000-00000000000a",
+        "reference": "00"
+      },
+      "keyCountsFrom": 204,
+      "salt": "2425262728292a2b2c2d2e2f30313233",
+      "info": "rcm key wrap 1",
+      "nonce": "a4a5a6a7a8a9aaabacadaeaf",
+      "associatedData": "0000000e72636d206b65792077726170203100000005010201ffff000000100193a00000007000800000000000000a000000000000000100",
+      "stored": "010201ffff2425262728292a2b2c2d2e2f30313233a4a5a6a7a8a9aaabacadaeaf4e85b373743cd722c936f0c638b9934b334dd338a0945c3dce0d904d4b2447d8ed42d0559525a9aa667674a257c0aec7"
+    },
+    {
+      "name": "longest_reference",
+      "wrapping": {
+        "level": "firm",
+        "version": 1
+      },
+      "about": {
+        "kind": "data",
+        "firm": "0193a000-0000-7000-8000-00000000000a",
+        "reference": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "keyCountsFrom": 205,
+      "salt": "2728292a2b2c2d2e2f30313233343536",
+      "info": "rcm key wrap 1",
+      "nonce": "a7a8a9aaabacadaeafb0b1b2",
+      "associatedData": "0000000e72636d206b657920777261702031000000050104030001000000100193a00000007000800000000000000a00000000000000c8aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "stored": "01040300012728292a2b2c2d2e2f30313233343536a7a8a9aaabacadaeafb0b1b2ddd10e55e3f3082bbbeb142db3949f40d5235dd231dabe673536a2f2b4a5b2cab6dcfe5bda705638009a43a5bdcd04e0"
+    },
+    {
+      "name": "data_by_newer_firm_version",
+      "wrapping": {
+        "level": "firm",
+        "version": 258
+      },
+      "about": {
+        "kind": "data",
+        "firm": "0193a000-0000-7000-8000-00000000000a",
+        "reference": "696e76656e7465642f646174615f62795f6669726d"
+      },
+      "keyCountsFrom": 195,
+      "salt": "2a2b2c2d2e2f30313233343536373839",
+      "info": "rcm key wrap 1",
+      "nonce": "aaabacadaeafb0b1b2b3b4b5",
+      "associatedData": "0000000e72636d206b657920777261702031000000050104030102000000100193a00000007000800000000000000a0000000000000015696e76656e7465642f646174615f62795f6669726d",
+      "stored": "01040301022a2b2c2d2e2f30313233343536373839aaabacadaeafb0b1b2b3b4b5ca8eda5fb94c251c11a4b9768a7296c7f2065a81344029f0bf36e13f5f2c441942e833bb635e22240bddc4546826dccb"
+    },
+    {
+      "name": "object_released_to_practice",
+      "wrapping": {
+        "level": "practice",
+        "version": 1
+      },
+      "about": {
+        "kind": "object",
+        "firm": "0193a000-0000-7000-8000-00000000000a",
+        "practice": "0193a000-0000-7000-8000-00000000000b",
+        "reference": "696e76656e7465642f6f626a6563745f62795f6669726d"
+      },
+      "keyCountsFrom": 199,
+      "salt": "2d2e2f303132333435363738393a3b3c",
+      "info": "rcm key wrap 1",
+      "nonce": "adaeafb0b1b2b3b4b5b6b7b8",
+      "associatedData": "0000000e72636d206b657920777261702031000000050107040001000000100193a00000007000800000000000000a000000100193a00000007000800000000000000b00000017696e76656e7465642f6f626a6563745f62795f6669726d",
+      "stored": "01070400012d2e2f303132333435363738393a3b3cadaeafb0b1b2b3b4b5b6b7b8f5d422c9396a3e5c263616a9e485462a82f704e3cae7f753fc1374fd06a1b95b370fb505ab81436f60111dd68b44196f"
+    }
+  ],
+  "rewraps": [
+    {
+      "from": "data_by_firm",
+      "to": "data_by_newer_firm_version"
+    },
+    {
+      "from": "object_by_firm",
+      "to": "object_released_to_practice"
+    }
+  ]
+}

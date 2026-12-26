@@ -138,6 +138,8 @@ importers:
         specifier: workspace:*
         version: link:../test-product
 
+  packages/key-wrap: {}
+
   packages/keyed-hash: {}
 
   packages/logger: {}

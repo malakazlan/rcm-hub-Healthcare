@@ -1,0 +1,12 @@
+{
+  "name": "@rcm/key-wrap",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The one form in which a key of the product is stored: locked under another key",
+  "license": "UNLICENSED",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "rcm": {
+    "kind": "core"
+  }
+}
