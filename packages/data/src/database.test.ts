@@ -492,10 +492,17 @@ test('inScope: the handle sends statements that read or write rows, and no other
       `SELECT pg_catalog.SET_CONFIG('search_path', 'public', false)`,
       `SELECT pg_advisory_lock(1)`,
       `WITH held AS (SELECT pg_try_advisory_xact_lock(1)) SELECT * FROM held`,
+      `SELECT platform.audit_append('note.add', 'done')`,
+      `SELECT * FROM "platform" . "audit_append"('note.add', 'done')`,
+      `WITH said AS (SELECT Audit_Append('note.add', 'done')) SELECT * FROM said`,
     ]) {
       const error = await refused(tx.query(statement));
       assert.ok(error instanceof Error && !(error instanceof DatabaseError), statement);
-      assert.match(error.message, /may not hold (?:set_config|pg_(?:try_)?advisory)$/, statement);
+      assert.match(
+        error.message,
+        /may not hold (?:set_config|pg_(?:try_)?advisory|(?:platform\.)?audit_append)$/,
+        statement,
+      );
     }
     // Nothing of it was sent: the transaction goes on, and its scope stands.
     assert.equal(await firmOf(tx), firmA);
