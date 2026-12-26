@@ -459,6 +459,7 @@ test('keys: only a key that this transaction claimed is asked for its outcome [A
 interface Step {
   'Node Type': string;
   'Index Name'?: string;
+  'Index Cond'?: string;
   'Actual Rows': number;
   'Actual Loops': number;
   'Rows Removed by Filter'?: number;
@@ -504,13 +505,15 @@ test('keys: whether a key is settled is asked without reading the history of the
   assert.ok(plan);
   const steps = stepsOf(plan.Plan);
   t.diagnostic(steps.map((step) => `${step['Node Type']} ${step['Index Name'] ?? ''}`).join(', '));
-  assert.ok(
-    steps.some((step) => step['Index Name'] === 'request_key_by_time'),
-    told,
-  );
+  const byTime = steps.find((step) => step['Index Name'] === 'request_key_by_time');
+  // Found by all three, the scope's own among them, and not by reading along the index.
+  const condition = byTime?.['Index Cond'] ?? told;
+  t.diagnostic(condition);
+  assert.match(condition, /^\(\(firm_id = .+ AND \(account_id = .+ AND \(created_at >= .+\)\)$/);
   const read = steps.map(
     (step) => (step['Actual Rows'] + (step['Rows Removed by Filter'] ?? 0)) * step['Actual Loops'],
   );
+  t.diagnostic(`rows of each step: ${read.join(' ')}`);
   assert.equal(plan.Plan['Actual Rows'], 1, told);
   assert.ok(Math.max(...read) <= 3, told);
 });
