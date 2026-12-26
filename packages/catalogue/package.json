@@ -1,0 +1,15 @@
+{
+  "name": "@rcm/catalogue",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Every function of the product, declared once with the rules it is held to",
+  "license": "UNLICENSED",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "rcm": {
+    "kind": "core"
+  },
+  "dependencies": {
+    "zod": "4.6.7"
+  }
+}
