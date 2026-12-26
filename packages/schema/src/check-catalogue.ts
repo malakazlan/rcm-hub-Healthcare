@@ -69,6 +69,7 @@ export async function catalogueDifferences(
   if (months !== null) countOfMonths(months.atLeast);
 
   const client = new Client({ connectionString: url });
+  client.on('error', () => undefined);
   await client.connect();
   try {
     const { rows: live } = await client.query<LiveTable>(tablesQuery);
