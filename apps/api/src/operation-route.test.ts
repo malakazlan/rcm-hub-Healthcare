@@ -85,6 +85,8 @@ interface Sent {
   token?: string | null;
   type?: string | null;
   key?: string | string[];
+  /** Another header, sent just before the key. */
+  note?: string;
   /** The body: a text as it is, or a value. */
   body?: unknown;
 }
@@ -103,6 +105,7 @@ async function send(operation: string, sent: Sent = {}): Promise<Answered> {
     'content-length': String(Buffer.byteLength(text)),
     ...(type !== null && { 'content-type': type }),
     ...(token !== null && { 'x-sample-token': token }),
+    ...(sent.note !== undefined && { 'x-note': sent.note }),
     ...(key !== undefined && { 'Idempotency-Key': key }),
   };
   for (const value of [token, ...[key ?? []].flat()]) if (value) brought.add(value);
@@ -493,6 +496,9 @@ test('route: a key that is not given once in its form is none [ADR-040]', async 
   });
   assert.equal(refused.opened, 0);
   assert.equal(notesOf(body.body), '0');
+  // Another header that holds the name of this one is not one more.
+  const named = { key, note: 'idempotency-key', body: { ...body, body: 'a note with its key' } };
+  assert.equal((await send('sample.note_add', named)).status, 200);
   // A read has no key, so what comes as one is not looked at.
   assert.deepEqual(await send('sample.note_read', { key: [key, key], body: read }), goodRead);
 });
