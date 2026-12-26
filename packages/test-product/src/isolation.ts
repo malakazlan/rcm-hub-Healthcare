@@ -185,6 +185,11 @@ export async function isolation(setting: Setting): Promise<string[]> {
   const rightsOf = (table: Table, login: string): string[] => table.rights[login] ?? [];
   const writable = (table: Table, column: string): boolean =>
     table.writableColumns === 'all' || (table.writableColumns ?? []).includes(column);
+  /** Whether an update may state it: a table may list fewer columns for that. */
+  const updatable = (table: Table, column: string): boolean =>
+    table.updatableColumns === undefined
+      ? writable(table, column)
+      : table.updatableColumns.includes(column);
   const standOf = (shape: Shape, values: Record<string, Value>): Stand => ({
     firm:
       shape.by === 'platform' || shape.by === 'none' ? null : (values[firmColumn(shape)] ?? null),
@@ -220,7 +225,7 @@ export async function isolation(setting: Setting): Promise<string[]> {
       ({ name, fixed }) =>
         !fixed &&
         !held.includes(name) &&
-        writable(table, name) &&
+        updatable(table, name) &&
         (values?.[name] ?? null) !== null,
     );
     return column === undefined
@@ -357,7 +362,7 @@ export async function isolation(setting: Setting): Promise<string[]> {
         // P2 and P3: a row beyond each boundary is not changed and not removed; one inside is.
         const still = described.columns.find(
           (column) =>
-            !column.fixed && !described.key.includes(column.name) && writable(table, column.name),
+            !column.fixed && !described.key.includes(column.name) && updatable(table, column.name),
         );
         for (const [probe, right, statement] of [
           ['P2', 'UPDATE', still && `UPDATE ${table.name} SET ${still.name} = ${still.name}`],
@@ -473,7 +478,7 @@ export async function isolation(setting: Setting): Promise<string[]> {
 
         // P5: a row of the caller's is not moved to where it would not be the caller's.
         const [mine] = own;
-        const moves = scopeColumns(shape).filter((column) => writable(table, column));
+        const moves = scopeColumns(shape).filter((column) => updatable(table, column));
         if (!rights.includes('UPDATE') || mine === undefined || moves.length === 0) {
           notApplicable(table.name, 'P5');
         } else {
@@ -627,7 +632,8 @@ export async function isolation(setting: Setting): Promise<string[]> {
         const expected = new Set(
           rowsOf(table.name)
             .filter((row) => isOwn(table.shape, row, who))
-            .map(joined),
+            // As a copy writes it: a backslash, which begins the text of bytes, is doubled.
+            .map((row) => joined(row).replaceAll('\\', '\\\\')),
         );
         const others = [...read].filter((key) => !expected.has(key)).length;
         const lacking = [...expected].filter((key) => !read.has(key)).length;

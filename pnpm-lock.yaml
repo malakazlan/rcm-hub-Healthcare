@@ -94,6 +94,19 @@ importers:
 
   packages/logger: {}
 
+  packages/request-keys:
+    dependencies:
+      '@rcm/data':
+        specifier: workspace:*
+        version: link:../data
+    devDependencies:
+      '@rcm/test-db':
+        specifier: workspace:*
+        version: link:../test-db
+      '@rcm/test-product':
+        specifier: workspace:*
+        version: link:../test-product
+
   packages/schema:
     dependencies:
       pg:
