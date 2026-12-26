@@ -104,8 +104,6 @@ export async function serve(
   for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => void stop());
 
   addRoutes(app, database);
-  // A signal has come already: there is nothing to start.
-  if (state.isStopping) return;
   state.listening = listen(app, settings.port, settings.host);
   await state.listening;
   log.info('service.start');
