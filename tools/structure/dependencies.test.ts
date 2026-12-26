@@ -19,6 +19,7 @@ const allowed: Record<string, string> = {
   typescript: 'type check',
   'typescript-eslint': 'lint',
   vite: 'development server and build of the web application',
+  zod: 'the schemas of inputs and outputs',
 };
 
 type Manifest = Record<string, Record<string, string> | undefined>;

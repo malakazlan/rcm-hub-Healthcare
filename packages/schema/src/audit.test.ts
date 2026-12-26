@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
+import { eventColumns as sealedColumns, recordColumns } from '@rcm/audit-seal';
 import { startServer } from '@rcm/test-db';
 import type { Client } from 'pg';
 import { migrate } from './migrate.ts';
@@ -349,6 +350,24 @@ test('audit: an event holds its fixed fields, each present or empty [FR-P3-003]'
   }
 });
 
+test('seal: the encoding covers every column of the two tables, in their order [ADR-005]', async () => {
+  const columnsOf = (table: string): Promise<Row[]> =>
+    read(
+      `SELECT a.attname AS name, pg_catalog.format_type(a.atttypid, NULL) AS type,
+              a.attnotnull AS required
+         FROM pg_catalog.pg_attribute a
+        WHERE a.attrelid = $1::regclass AND a.attnum > 0 AND NOT a.attisdropped
+        ORDER BY a.attnum`,
+      [table],
+    );
+  // Red here: a column was added or changed. It needs a new version of the encoding.
+  assert.deepEqual(await columnsOf('audit.event'), sealedColumns);
+  // The key of the event stands in the event itself.
+  const [key, ...others] = await columnsOf('audit.event_record');
+  assert.equal(key?.name, 'event_id');
+  assert.deepEqual(others, recordColumns);
+});
+
 test('audit: an event holds no field that takes words [FR-P3-037]', async () => {
   // Every column is of a type that holds no words, or a code that a list or a pattern holds.
   const typed = await read(
@@ -517,11 +536,43 @@ test('audit: an event holds no field that takes words [FR-P3-037]', async () => 
   ]) {
     assert.equal(await refusal(everywhere, { ...listed, detail: wrong }), notAValue, wrong);
   }
-  // Nor is a value a place for bulk: a number of any length is still one value.
+  // Nor are they a place for bulk: three lists of 100 texts, each of them allowed alone.
+  const bulk = Array.from({ length: 100 }, () => 'x'.repeat(64));
   assert.equal(
-    await refusal(everywhere, { ...listed, detail: `{"count": ${'7'.repeat(20_000)}}` }),
+    await refusal(everywhere, { ...listed, detail: JSON.stringify({ kinds: bulk }) }),
+    'written',
+  );
+  assert.equal(
+    await refusal(everywhere, {
+      ...listed,
+      detail: JSON.stringify({ kinds: bulk, filter: bulk, since: bulk }),
+    }),
     notAllowed,
   );
+  // A number is a whole one that every language writes in the same bytes, alone or in a list.
+  for (const number of [
+    '1.5',
+    '-0.5',
+    '9007199254740992',
+    '-9007199254740992',
+    '9007199254740991.5',
+    '1e400',
+    '-1e400',
+    '1e-400',
+  ]) {
+    for (const wrong of [
+      `{"count": ${number}}`,
+      `{"kinds": [${number}]}`,
+      `{"count": 1, "kinds": ["claim", null, 7, ${number}, true]}`,
+    ]) {
+      assert.equal(await refusal(everywhere, { ...listed, detail: wrong }), notAllowed, wrong);
+    }
+  }
+  for (const number of ['9007199254740991', '-9007199254740991', '0', '12', '12.0']) {
+    for (const right of [`{"count": ${number}}`, `{"kinds": [${number}, "claim"]}`]) {
+      assert.equal(await refusal(everywhere, { ...listed, detail: right }), 'written', right);
+    }
+  }
   // The list of another action does not open a key.
   assert.equal(await refusal(everywhere, { ...base, detail: '{"filter": "x"}' }), notAValue);
 });

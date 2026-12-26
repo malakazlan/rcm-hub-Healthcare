@@ -68,6 +68,29 @@ importers:
         specifier: 8.4.4
         version: 8.4.4(@types/node@22.20.8)
 
+  packages/audit-seal: {}
+
+  packages/authorize:
+    dependencies:
+      '@rcm/catalogue':
+        specifier: workspace:*
+        version: link:../catalogue
+      '@rcm/contract-answers':
+        specifier: workspace:*
+        version: link:../contract-answers
+    devDependencies:
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+
+  packages/catalogue:
+    dependencies:
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+
+  packages/contract-answers: {}
+
   packages/data:
     dependencies:
       pg:
@@ -92,6 +115,9 @@ importers:
         specifier: 8.23.1
         version: 8.23.1
     devDependencies:
+      '@rcm/audit-seal':
+        specifier: workspace:*
+        version: link:../audit-seal
       '@rcm/test-db':
         specifier: workspace:*
         version: link:../test-db
@@ -1068,6 +1094,9 @@ packages:
     resolution: {integrity: sha512-rVksvsnNCdJ/ohGc6xgPwyN8eheCxsiLM8mxuE/t/mOVqJewPuO1miLpTHQiRgTKCLexL4MeAFVagts7HmNZ2Q==}
     engines: {node: '>=10'}
 
+  zod@4.6.7:
+    resolution: {integrity: sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg==}
+
 snapshots:
 
   '@cacheable/memory@2.2.0':
@@ -1914,3 +1943,5 @@ snapshots:
   xtend@4.0.2: {}
 
   yocto-queue@0.1.0: {}
+
+  zod@4.6.7: {}
