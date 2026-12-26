@@ -16,6 +16,7 @@ import {
   type LaunchedServer,
   type RunningServer,
 } from './test-support/run-server.ts';
+import { a1, fixture, noteOfA1, tokenOf } from './test-support/samples.ts';
 
 /** A server that does not stop fails its test, which then ends it. */
 const patience = { timeout: 60_000 };
@@ -93,7 +94,8 @@ before(async () => {
        (firm_id, account_id, identifier_hash, started_at, last_activity_at, last_authenticated_at, state)
      VALUES ('${firm}', '${account}',
        decode('${createHash('sha256').update(token).digest('hex')}', 'hex'),
-       clock_timestamp(), clock_timestamp(), clock_timestamp(), 'active');`,
+       clock_timestamp(), clock_timestamp(), clock_timestamp(), 'active');
+     ${fixture}`,
   );
   pooler = await productPooler(server);
 });
@@ -398,6 +400,102 @@ test('server: an act whose event is missing is told to the log by its action alo
   );
   assert.equal(output.includes('of the act'), false);
 });
+
+/** Calls an operation as the worker of the samples, whose token the product does not read. */
+const call = (
+  address: string,
+  operation: string,
+  input: unknown,
+): Promise<Response & { said: string }> =>
+  ask(`${address}/api/op/${operation}`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-sample-token': tokenOf('worker'),
+      authorization: `Bearer ${tokenOf('worker')}`,
+      cookie: `session=${tokenOf('worker')}`,
+    },
+    body: JSON.stringify(input),
+  });
+
+test('route: the server as deployed signs nobody in, and has no operation without a database [ADR-040]', async (t) => {
+  const signedOut = '{"answer":"signed_out","words":"You are not signed in."}';
+  const one = await running(t, { RCM_DATABASE_URL: withPassword() });
+  for (const operation of ['sample.note_read', 'nothing.like_it']) {
+    const answer = await call(one.address, operation, { practice_id: a1, note_id: noteOfA1 });
+    assert.deepEqual([answer.status, answer.said], [401, signedOut], operation);
+  }
+  assert.equal((await one.stop()).status, 0);
+
+  const without = await running(t, { TEST_OPERATIONS: 'samples' });
+  const answer = await call(without.address, 'sample.note_read', { practice_id: a1 });
+  assert.deepEqual([answer.status, answer.said], [404, '{"error":"not_found"}']);
+  assert.equal((await without.stop()).status, 0);
+});
+
+test('route: the server runs the operations it is given on its database [ADR-040]', async (t) => {
+  const one = await running(t, { RCM_DATABASE_URL: withPassword(), TEST_OPERATIONS: 'samples' });
+  const input = { practice_id: a1, note_id: noteOfA1 };
+  const answer = await call(one.address, 'sample.note_read', input);
+  assert.deepEqual(
+    [answer.status, answer.said],
+    [200, `{"answer":"ok","output":{"id":"${noteOfA1}","body":"the first note"}}`],
+  );
+  // The dispatcher writes to the log of the server.
+  assert.equal((await call(one.address, 'sample.note_fail', { ...input })).status, 400);
+  const failing = { practice_id: a1, body: 'told by nobody' };
+  assert.equal((await call(one.address, 'sample.note_fail', failing)).status, 500);
+  const { status, output } = await one.stop();
+  assert.equal(status, 0, output);
+  assert.deepEqual(
+    linesOf(output)
+      .filter(({ code }) => code === 'operation.failed' || code === 'request.done')
+      .map(({ op }) => op),
+    ['op.call', 'op.call', 'sample.note_fail', 'op.call', 'service.stop'],
+  );
+  assert.equal(output.includes('told by nobody'), false);
+});
+
+test(
+  'route: operations that are not declared right stop the start, and are not quoted [ADR-040]',
+  patience,
+  async (t) => {
+    for (const env of [{}, { RCM_DATABASE_URL: withPassword() }]) {
+      const one = await launched(t, { ...env, TEST_OPERATIONS: 'wrong' });
+      assert.equal(await one.ended, 1);
+      // One line: nothing listens and nothing is stopped.
+      const [line, ...more] = linesOf(one.output());
+      assert.deepEqual(more, []);
+      assert.deepEqual(
+        [line?.level, line?.code, line?.error?.code],
+        ['error', 'catalogue.refused', 'catalogue.refused'],
+      );
+      assert.ok(Number(line?.count) >= 2);
+      assert.doesNotMatch(one.output(), /Not A Name|dropped/);
+    }
+  },
+);
+
+test(
+  'route: a stop lets a call that runs end, and takes no other [NFR-AVL, ADR-040]',
+  patience,
+  async (t) => {
+    const one = await running(t, { RCM_DATABASE_URL: withPassword(), TEST_OPERATIONS: 'samples' });
+    const waiting = call(one.address, 'sample.note_wait', { practice_id: a1 });
+    await begun(one.address);
+    const started = performance.now();
+    const stopping = one.stop();
+    const answer = await waiting;
+    assert.deepEqual([answer.status, answer.said], [200, '{"answer":"ok","output":{"notes":1}}']);
+    assert.equal(answer.headers.get('connection'), 'close');
+    await assert.rejects(call(one.address, 'sample.note_wait', { practice_id: a1 }));
+    const { status, output } = await stopping;
+    assert.equal(status, 0, output);
+    assert.ok(performance.now() - started < 5000, 'it waited for what had ended');
+    const [last, end] = linesOf(output).slice(-2);
+    assert.deepEqual([last?.op, last?.status, end?.code], ['op.call', 200, 'service.stop']);
+  },
+);
 
 // The last test of the file: it reads what every one above it wrote.
 test("server: the database's address is never written [NFR-SEC-03]", async (t) => {

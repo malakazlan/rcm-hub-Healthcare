@@ -6,6 +6,8 @@
   "license": "UNLICENSED",
   "type": "module",
   "dependencies": {
+    "@rcm/catalogue": "workspace:*",
+    "@rcm/contract-answers": "workspace:*",
     "@rcm/data": "workspace:*",
     "@rcm/dispatcher": "workspace:*",
     "@rcm/logger": "workspace:*",
@@ -15,7 +17,8 @@
   "devDependencies": {
     "@rcm/synthetic": "workspace:*",
     "@rcm/test-db": "workspace:*",
-    "@rcm/test-product": "workspace:*"
+    "@rcm/test-product": "workspace:*",
+    "zod": "4.6.7"
   },
   "rcm": {
     "kind": "server"

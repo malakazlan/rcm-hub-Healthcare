@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Socket } from 'node:net';
 import type { Logger } from '@rcm/logger';
 import fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
+import { operationRoute, type Operations } from './operation-route.ts';
 
 declare module 'fastify' {
   interface FastifyContextConfig {
@@ -10,14 +11,21 @@ declare module 'fastify' {
   }
 }
 
+export interface AppOptions {
+  /** Whether its database answers; without one, it is never ready. */
+  isReady?: () => Promise<boolean>;
+  /** What runs an operation. Without it there is no route to one. */
+  operations?: Operations;
+}
+
 /**
  * The interface server, not yet listening. It logs by `log` alone, never by Fastify's
- * logger. `isReady` says whether its database answers; without one, it is never ready.
+ * logger.
  */
 export function createApp(
   log: Logger,
   build: string,
-  isReady: () => Promise<boolean> = () => Promise.resolve(false),
+  { isReady = () => Promise.resolve(false), operations }: AppOptions = {},
 ): FastifyInstance {
   const app = fastify({
     logger: false,
@@ -71,6 +79,7 @@ export function createApp(
     reply.code(ready ? 200 : 503).header('cache-control', 'no-store');
     return { status: ready ? 'ready' : 'unavailable' };
   });
+  if (operations !== undefined) void app.register(operationRoute(operations));
   return app;
 
   function logRequest(request: FastifyRequest, reply: FastifyReply): void {

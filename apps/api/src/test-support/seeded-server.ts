@@ -1,13 +1,27 @@
 import { setTimeout as pause } from 'node:timers/promises';
-import { serve } from '../serve.ts';
+import { serve, type ServeOptions } from '../serve.ts';
+import { sampleOperations, sampleTokenOf, waits } from './samples.ts';
 
-const { TEST_STOP_LIMIT: limit, TEST_SIGNAL_AT: signalAt, TEST_CLOSE: closing } = process.env;
+const {
+  TEST_STOP_LIMIT: limit,
+  TEST_SIGNAL_AT: signalAt,
+  TEST_CLOSE: closing,
+  TEST_OPERATIONS: operations = 'none',
+} = process.env;
 // Windows cannot send a stop signal to another process without ending it at once.
 const signal = (name: 'SIGINT' | 'SIGTERM' = 'SIGTERM'): boolean => process.emit(name);
 let begun = 0;
+/** By default the server has the operations of the product, and nobody is signed in. */
+const operationsOf: Record<string, ServeOptions> = {
+  none: {},
+  samples: { operations: sampleOperations, tokenOf: sampleTokenOf },
+  // Two entries that are no operations, one with a text that is not to be written.
+  wrong: { operations: [...sampleOperations, { name: 'Not A Name' }, null] },
+};
 
 // The real server with a few more routes, for what no route of its own does yet.
 await serve(process.env, {
+  ...operationsOf[operations],
   ...(limit === undefined ? {} : { stopLimit: Number(limit) }),
   addRoutes: (app, database) => {
     // Fails with what it was sent, as a careless handler would.
@@ -22,7 +36,7 @@ await serve(process.env, {
       return {};
     });
 
-    app.get('/begun', () => ({ begun }));
+    app.get('/begun', () => ({ begun: begun + waits.begun }));
     // Works for a while, and then still needs the database.
     app.get('/work', { config: { op: 'sample.work' } }, async () => {
       begun += 1;

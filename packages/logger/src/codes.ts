@@ -9,6 +9,7 @@ export const codes = [
   'operation.failed',
   'operation.deadlock',
   'operation.unrecorded',
+  'catalogue.refused',
 ] as const;
 
 export type Code = (typeof codes)[number];

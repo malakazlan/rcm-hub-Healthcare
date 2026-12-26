@@ -32,6 +32,12 @@ importers:
 
   apps/api:
     dependencies:
+      '@rcm/catalogue':
+        specifier: workspace:*
+        version: link:../../packages/catalogue
+      '@rcm/contract-answers':
+        specifier: workspace:*
+        version: link:../../packages/contract-answers
       '@rcm/data':
         specifier: workspace:*
         version: link:../../packages/data
@@ -57,6 +63,9 @@ importers:
       '@rcm/test-product':
         specifier: workspace:*
         version: link:../../packages/test-product
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
 
   apps/web:
     dependencies:
