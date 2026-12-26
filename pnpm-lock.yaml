@@ -68,11 +68,26 @@ importers:
         specifier: 8.4.4
         version: 8.4.4(@types/node@22.20.8)
 
+  packages/authorize:
+    dependencies:
+      '@rcm/catalogue':
+        specifier: workspace:*
+        version: link:../catalogue
+      '@rcm/contract-answers':
+        specifier: workspace:*
+        version: link:../contract-answers
+    devDependencies:
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+
   packages/catalogue:
     dependencies:
       zod:
         specifier: 4.6.7
         version: 4.6.7
+
+  packages/contract-answers: {}
 
   packages/data:
     dependencies:
