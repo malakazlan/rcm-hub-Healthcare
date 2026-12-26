@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHmac, createSecretKey, generateKeyPairSync, KeyObject } from 'node:crypto';
 import { test } from 'node:test';
 import { inspect } from 'node:util';
@@ -615,6 +616,44 @@ test('keyed hash: a key has 32 bytes, or nothing is hashed [ADR-053]', () => {
   ]) {
     assert.equal(messageFrom(act), 'sample key version 1: the key could not be had');
   }
+});
+
+test('keyed hash: a key that calls itself a secret one is refused, and ends no process [ADR-053]', () => {
+  // In a program of its own: the platform ends the whole process when it is given one.
+  const program = `
+    import { createSecretKey, generateKeyPairSync } from 'node:crypto';
+    import { hashOf, isHashOf, sample, version } from './test-support/samples.ts';
+    const text = sample(version({ value: 'text' }));
+    const values = { value: 'INVENTED-0001' };
+    const stored = hashOf(text, () => new Uint8Array(32).fill(7), values);
+    const secretKeys = Object.getPrototypeOf(createSecretKey(new Uint8Array(32)));
+    const curve = generateKeyPairSync('ed25519');
+    const rsa = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    for (const other of [curve.privateKey, curve.publicKey, rsa.privateKey]) {
+      const key = Object.setPrototypeOf(other, secretKeys);
+      for (const act of [
+        () => hashOf(text, () => key, values),
+        () => isHashOf(stored, text, () => key, values),
+      ]) {
+        try {
+          act();
+          console.log('taken');
+        } catch (error) {
+          console.log(String(error));
+        }
+      }
+    }
+  `;
+  const { status, stdout } = spawnSync(
+    process.execPath,
+    ['--input-type=module', '--eval', program],
+    { cwd: import.meta.dirname, encoding: 'utf8' },
+  );
+  assert.equal(status, 0);
+  assert.deepEqual(
+    stdout.trim().split('\n'),
+    new Array<string>(6).fill('TypeError: sample key version 1: not a key of 32 bytes'),
+  );
 });
 
 test('keyed hash: each result is a new one [ADR-053]', () => {

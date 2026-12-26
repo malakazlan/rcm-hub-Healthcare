@@ -1,0 +1,43 @@
+#!/bin/sh
+# The pooler: waits for the database, then runs PgBouncer until it is told to stop.
+set -eu
+
+certificates=/run/rcm/certificates/pooler
+patience=60
+child=
+
+refuse() {
+  echo "rcm-pooler: $1" >&2
+  exit 1
+}
+
+stop() {
+  [ -n "$child" ] || exit 0
+  # Takes no new caller and ends when no transaction runs. A caller that never ends its
+  # own does not hold it up: after 5 seconds it ends at once.
+  kill -INT "$child" 2>/dev/null || :
+  (sleep 5 && kill -QUIT "$child" 2>/dev/null) &
+}
+trap stop INT TERM
+
+[ "$(id -un)" = pgbouncer ] || refuse 'runs as the user pgbouncer'
+for file in server.key server.crt authority.crt; do
+  [ -r "$certificates/$file" ] || refuse "$certificates/$file is not there, or not readable"
+done
+
+began=$(date +%s)
+until pg_isready --quiet --timeout=3 --host=/run/rcm/socket --dbname=rcm --username=pgbouncer; do
+  [ $(($(date +%s) - began)) -lt "$patience" ] ||
+    refuse "the database did not answer on its socket within $patience seconds"
+  sleep 1
+done
+
+pgbouncer /etc/rcm/pgbouncer.ini &
+child=$!
+# A signal ends the wait and not PgBouncer: its own end is what counts.
+code=0
+while kill -0 "$child" 2>/dev/null; do
+  code=0
+  wait "$child" || code=$?
+done
+exit "$code"
