@@ -1,0 +1,379 @@
+{
+  "about": [
+    "Vectors of the keyed hashes, construction rcm.keyed-hash.1. Invented data only.",
+    "The purposes here are samples. A purpose of the product stands here too, as it is in the list, with a vector for each version.",
+    "Bytes are in hexadecimal. A whole number is a number, or a text of decimal digits when it is too large for one.",
+    "Version 1 of the hash key is of 32 bytes: the numbers 1 to 32, in order. Version 2 is the numbers 33 to 64. They are no keys of the product.",
+    "The info makes the sub-key of a purpose; the message is what is hashed with it; stored is the hash of 33 bytes; short is the form of 8 bytes."
+  ],
+  "purposes": [
+    {
+      "name": "sample_text",
+      "key": "firm",
+      "versions": [
+        {
+          "keyVersion": 1,
+          "fields": [
+            {
+              "name": "value",
+              "form": "text"
+            }
+          ],
+          "live": true
+        }
+      ]
+    },
+    {
+      "name": "sample_uuid",
+      "key": "firm",
+      "versions": [
+        {
+          "keyVersion": 1,
+          "fields": [
+            {
+              "name": "value",
+              "form": "uuid"
+            }
+          ],
+          "live": true
+        }
+      ]
+    },
+    {
+      "name": "sample_bytes",
+      "key": "firm",
+      "versions": [
+        {
+          "keyVersion": 1,
+          "fields": [
+            {
+              "name": "value",
+              "form": "bytes"
+            }
+          ],
+          "live": true
+        }
+      ]
+    },
+    {
+      "name": "sample_whole_number",
+      "key": "firm",
+      "versions": [
+        {
+          "keyVersion": 1,
+          "fields": [
+            {
+              "name": "value",
+              "form": "whole_number"
+            }
+          ],
+          "live": true
+        }
+      ]
+    },
+    {
+      "name": "sample_several",
+      "key": "platform",
+      "versions": [
+        {
+          "keyVersion": 1,
+          "fields": [
+            {
+              "name": "payer",
+              "form": "uuid"
+            },
+            {
+              "name": "reference",
+              "form": "text"
+            },
+            {
+              "name": "amount",
+              "form": "whole_number"
+            },
+            {
+              "name": "content",
+              "form": "bytes"
+            }
+          ],
+          "live": true
+        }
+      ]
+    },
+    {
+      "name": "sample_after_leak",
+      "key": "firm",
+      "versions": [
+        {
+          "keyVersion": 1,
+          "fields": [
+            {
+              "name": "reference",
+              "form": "text"
+            }
+          ],
+          "live": true
+        },
+        {
+          "keyVersion": 2,
+          "fields": [
+            {
+              "name": "reference",
+              "form": "text"
+            }
+          ],
+          "live": true
+        }
+      ]
+    },
+    {
+      "name": "sample_retired",
+      "key": "firm",
+      "versions": [
+        {
+          "keyVersion": 1,
+          "fields": [
+            {
+              "name": "reference",
+              "form": "text"
+            }
+          ],
+          "live": true
+        },
+        {
+          "keyVersion": 1,
+          "fields": [
+            {
+              "name": "reference",
+              "form": "text"
+            },
+            {
+              "name": "line",
+              "form": "whole_number"
+            }
+          ],
+          "live": false
+        },
+        {
+          "keyVersion": 2,
+          "fields": [
+            {
+              "name": "reference",
+              "form": "text"
+            }
+          ],
+          "live": true
+        }
+      ]
+    }
+  ],
+  "vectors": [
+    {
+      "name": "one text",
+      "purpose": "sample_text",
+      "version": 1,
+      "values": {
+        "value": "INVENTED-0001"
+      },
+      "info": "72636d2e6b657965642d686173682e310073616d706c655f746578740001",
+      "message": "010000000d494e56454e5445442d30303031",
+      "stored": "0117414b620965ee507f869b705258f3ed0d0322bd06b4ec9176728e2aefe36ae5",
+      "short": "0117414b620965ee"
+    },
+    {
+      "name": "an empty text",
+      "purpose": "sample_text",
+      "version": 1,
+      "values": {
+        "value": ""
+      },
+      "info": "72636d2e6b657965642d686173682e310073616d706c655f746578740001",
+      "message": "0100000000",
+      "stored": "01a31d28f3bc544a2551c6b805d0d192f8157eab9894c1554066b522ca8ec0c6f3",
+      "short": "01a31d28f3bc544a"
+    },
+    {
+      "name": "a text in another alphabet, and a character of two halves",
+      "purpose": "sample_text",
+      "version": 1,
+      "values": {
+        "value": "Проба 試験 🧪"
+      },
+      "info": "72636d2e6b657965642d686173682e310073616d706c655f746578740001",
+      "message": "0100000016d09fd180d0bed0b1d0b020e8a9a6e9a89320f09fa7aa",
+      "stored": "01b06e189bb473a41a7dfef8f99aef602a15f2decfbf4d1c74e8fb4a44e615c0bd",
+      "short": "01b06e189bb473a4"
+    },
+    {
+      "name": "a uuid",
+      "purpose": "sample_uuid",
+      "version": 1,
+      "values": {
+        "value": "0193a000-0000-7000-8000-0000000000af"
+      },
+      "info": "72636d2e6b657965642d686173682e310073616d706c655f757569640001",
+      "message": "01000000100193a0000000700080000000000000af",
+      "stored": "01ad37baa0231f153aa819b7fbcc809cb63a10dd11fad37036ebe96b1cf4a54226",
+      "short": "01ad37baa0231f15"
+    },
+    {
+      "name": "a uuid in capitals: the same hash",
+      "purpose": "sample_uuid",
+      "version": 1,
+      "values": {
+        "value": "0193A000-0000-7000-8000-0000000000AF"
+      },
+      "info": "72636d2e6b657965642d686173682e310073616d706c655f757569640001",
+      "message": "01000000100193a0000000700080000000000000af",
+      "stored": "01ad37baa0231f153aa819b7fbcc809cb63a10dd11fad37036ebe96b1cf4a54226",
+      "short": "01ad37baa0231f15"
+    },
+    {
+      "name": "bytes",
+      "purpose": "sample_bytes",
+      "version": 1,
+      "values": {
+        "value": "00ff10a5"
+      },
+      "info": "72636d2e6b657965642d686173682e310073616d706c655f62797465730001",
+      "message": "010000000400ff10a5",
+      "stored": "01cfb7e194e02275d1f5ccc61033191821c7f739946393373902aaac710fa6b7bc",
+      "short": "01cfb7e194e02275"
+    },
+    {
+      "name": "no bytes",
+      "purpose": "sample_bytes",
+      "version": 1,
+      "values": {
+        "value": ""
+      },
+      "info": "72636d2e6b657965642d686173682e310073616d706c655f62797465730001",
+      "message": "0100000000",
+      "stored": "01bfd4a84d86f539ee0101bbaa76c9f0209f9aace90f49961743265e8baed92678",
+      "short": "01bfd4a84d86f539"
+    },
+    {
+      "name": "a whole number",
+      "purpose": "sample_whole_number",
+      "version": 1,
+      "values": {
+        "value": 12345
+      },
+      "info": "72636d2e6b657965642d686173682e310073616d706c655f77686f6c655f6e756d6265720001",
+      "message": "01000000080000000000003039",
+      "stored": "012bfa1d2dad0624fe82593e3ab85c894567a9fcf2f7321086b62df62fe03426e0",
+      "short": "012bfa1d2dad0624"
+    },
+    {
+      "name": "a whole number below nought",
+      "purpose": "sample_whole_number",
+      "version": 1,
+      "values": {
+        "value": -1
+      },
+      "info": "72636d2e6b657965642d686173682e310073616d706c655f77686f6c655f6e756d6265720001",
+      "message": "0100000008ffffffffffffffff",
+      "stored": "01d44547858c8b59df0b6c60b9b5b4cf31e510961f014a8856556e4595c8d350b8",
+      "short": "01d44547858c8b59"
+    },
+    {
+      "name": "the largest whole number of 64 bits",
+      "purpose": "sample_whole_number",
+      "version": 1,
+      "values": {
+        "value": "9223372036854775807"
+      },
+      "info": "72636d2e6b657965642d686173682e310073616d706c655f77686f6c655f6e756d6265720001",
+      "message": "01000000087fffffffffffffff",
+      "stored": "0103955f67b3c32acf4447f5c0b73522c8294898caeb7f5331b2289c45fd25344d",
+      "short": "0103955f67b3c32a"
+    },
+    {
+      "name": "the smallest whole number of 64 bits",
+      "purpose": "sample_whole_number",
+      "version": 1,
+      "values": {
+        "value": "-9223372036854775808"
+      },
+      "info": "72636d2e6b657965642d686173682e310073616d706c655f77686f6c655f6e756d6265720001",
+      "message": "01000000088000000000000000",
+      "stored": "01a953d5175d160f050162652df6a44a76869f25f4f46f2f09abc966c06ae0d367",
+      "short": "01a953d5175d160f"
+    },
+    {
+      "name": "several fields",
+      "purpose": "sample_several",
+      "version": 1,
+      "values": {
+        "payer": "0193a000-0000-7000-8000-0000000000af",
+        "reference": "INVENTED-0002",
+        "amount": -2050,
+        "content": "0102"
+      },
+      "info": "72636d2e6b657965642d686173682e310073616d706c655f7365766572616c0001",
+      "message": "04000000100193a0000000700080000000000000af0000000d494e56454e5445442d3030303200000008fffffffffffff7fe000000020102",
+      "stored": "01c081d5a940dd965d2caa7bf6f703e969ede96b519143249c169fa47d572a6271",
+      "short": "01c081d5a940dd96"
+    },
+    {
+      "name": "two versions with two keys: the first",
+      "purpose": "sample_after_leak",
+      "version": 1,
+      "values": {
+        "reference": "INVENTED-0003"
+      },
+      "info": "72636d2e6b657965642d686173682e310073616d706c655f61667465725f6c65616b0001",
+      "message": "010000000d494e56454e5445442d30303033",
+      "stored": "01aa48502daf44f47330cfee3e197841da5c8579d632028ac7d42415b250d7bd3d",
+      "short": "01aa48502daf44f4"
+    },
+    {
+      "name": "two versions with two keys: the second",
+      "purpose": "sample_after_leak",
+      "version": 2,
+      "values": {
+        "reference": "INVENTED-0003"
+      },
+      "info": "72636d2e6b657965642d686173682e310073616d706c655f61667465725f6c65616b0002",
+      "message": "010000000d494e56454e5445442d30303033",
+      "stored": "02a98fb22da618eae058c498924f8c5a339e23c170413d1b840dec79a5e2fa2556",
+      "short": "02a98fb22da618ea"
+    },
+    {
+      "name": "three versions: the first",
+      "purpose": "sample_retired",
+      "version": 1,
+      "values": {
+        "reference": "INVENTED-0004"
+      },
+      "info": "72636d2e6b657965642d686173682e310073616d706c655f726574697265640001",
+      "message": "010000000d494e56454e5445442d30303034",
+      "stored": "0117afa2a34a44ce05c4dd79c43ae07db861baa00cc6dc67c74c7654dfa8d279ba",
+      "short": "0117afa2a34a44ce"
+    },
+    {
+      "name": "three versions: the second, which is not live",
+      "purpose": "sample_retired",
+      "version": 2,
+      "values": {
+        "reference": "INVENTED-0004",
+        "line": 7
+      },
+      "info": "72636d2e6b657965642d686173682e310073616d706c655f726574697265640002",
+      "message": "020000000d494e56454e5445442d30303034000000080000000000000007",
+      "stored": "02bdd25c8badc8be5c4d32eedf1b2a35d8c0168e35050ca1ce8f450fbbbe45aaaa",
+      "short": "02bdd25c8badc8be"
+    },
+    {
+      "name": "three versions: the third",
+      "purpose": "sample_retired",
+      "version": 3,
+      "values": {
+        "reference": "INVENTED-0004"
+      },
+      "info": "72636d2e6b657965642d686173682e310073616d706c655f726574697265640003",
+      "message": "010000000d494e56454e5445442d30303034",
+      "stored": "03a3ec9e1ad40ec30a1bae58443b8d38f0627227a289d62d533b6f4752d92bf9b8",
+      "short": "03a3ec9e1ad40ec3"
+    }
+  ]
+}
