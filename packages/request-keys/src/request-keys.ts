@@ -127,11 +127,15 @@ export async function settle(
   }
 }
 
-/** How many keys of the scope have no outcome: none, when a transaction may commit. */
+/**
+ * How many keys that this transaction claimed have no outcome: none, when it may commit. A
+ * key has the time of its row, which is never before the start of its transaction.
+ */
 export async function unsettled(tx: Transaction): Promise<number> {
   const rows = await tx.query(
     `SELECT 1 FROM platform.request_key k
-      WHERE NOT EXISTS (SELECT FROM platform.request_key_outcome o
+      WHERE k.created_at >= pg_catalog.transaction_timestamp()
+        AND NOT EXISTS (SELECT FROM platform.request_key_outcome o
                          WHERE o.firm_id = k.firm_id AND o.account_id = k.account_id
                            AND o.key_hash = k.key_hash)`,
   );

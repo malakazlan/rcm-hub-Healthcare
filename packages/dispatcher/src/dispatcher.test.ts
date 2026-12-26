@@ -1556,19 +1556,42 @@ test('dispatch: a change with the key of an earlier one is not done again [ADR-0
 
   // A key that a handler claimed by hand and left without its outcome is not kept.
   const kept = keyRows();
+  const claimByHand = ({ principal, query }: HandlerContext): Promise<unknown> =>
+    query(
+      `INSERT INTO platform.request_key (firm_id, account_id, key_hash, operation, input_hash)
+       VALUES ($1, $2, $3, 'sample.note_add', $3)`,
+      [principal.firmId, principal.accountId, Buffer.alloc(32, 7)],
+    );
   const byHand = sample(
     noteAdd,
-    addAfter((_, { principal, query }) =>
-      query(
-        `INSERT INTO platform.request_key (firm_id, account_id, key_hash, operation, input_hash)
-         VALUES ($1, $2, $3, 'sample.note_add', $3)`,
-        [principal.firmId, principal.accountId, Buffer.alloc(32, 7)],
-      ),
-    ),
+    addAfter((_, context) => claimByHand(context)),
   );
   assert.deepEqual(await byHand.dispatch(adding('beside a loose key')), { answer: 'failed' });
   assert.deepEqual([byHand.ran(), notes('beside a loose key')], [1, 0]);
   assert.deepEqual([outcomes(byHand), keyRows()], [['failed'], kept]);
+  // Not by a read either, with an event or without one.
+  const viewed = sample(noteRead, async (_, context) => {
+    await claimByHand(context);
+    await context.audit();
+    return { id: note1, body: 'the first note' };
+  });
+  assert.deepEqual(await viewed.dispatch(reading()), { answer: 'failed' });
+  assert.deepEqual([viewed.ran(), outcomes(viewed)], [1, ['failed']]);
+  const listed = sample(noteList, async (_, context) => {
+    await claimByHand(context);
+    return { ids: [] };
+  });
+  assert.deepEqual(await listed.dispatch(listing()), { answer: 'failed' });
+  assert.deepEqual([listed.ran(), keyRows()], [1, kept]);
+  // One that is there all the same, from an earlier time, stops no other change.
+  const { account, firm } = people.manager;
+  server.sql(
+    name,
+    `INSERT INTO platform.request_key (firm_id, account_id, key_hash, operation, input_hash)
+     VALUES ('${firm}', '${account}', sha256('loose'), 'sample.note_add', sha256('loose'))`,
+  );
+  const later = adding('after a loose key', { token: tokenOf('manager') });
+  assert.equal((await of.dispatch(later)).answer, 'ok');
 
   // Nor is an outcome that this path never wrote taken for a good one.
   const odd = adding('of another outcome');

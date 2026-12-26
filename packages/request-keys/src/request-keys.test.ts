@@ -21,6 +21,8 @@ const firmB = uuid('0b');
 const people = {
   first: { account: uuid('c1'), firm: firmA },
   second: { account: uuid('c2'), firm: firmA },
+  /** Has sent changes for years. */
+  steady: { account: uuid('c3'), firm: firmA },
   elsewhere: { account: uuid('d1'), firm: firmB },
 } as const;
 type Person = keyof typeof people;
@@ -435,6 +437,84 @@ test('keys: a change is settled once, after it was claimed [ADR-040]', async () 
   );
 });
 
+test('keys: only a key that this transaction claimed is asked for its outcome [ADR-040]', async () => {
+  // One that an earlier transaction left loose, which no act of the product does.
+  const loose = asking();
+  await inside('steady', (tx) => claim(tx, loose));
+  assert.equal(rowsOf(loose.key), '1\n0');
+  const own = asking();
+  await inside('steady', async (tx) => {
+    assert.equal(await unsettled(tx), 0);
+    await claim(tx, own);
+    assert.equal(await unsettled(tx), 1);
+    await settle(tx, own, { outcome: 'added', made });
+    assert.equal(await unsettled(tx), 0);
+  });
+  // Whoever sends the loose one again is told of the defect, and nobody else.
+  assert.equal(await refused(inside('steady', (tx) => claim(tx, loose))), 'defect null');
+  assert.deepEqual(await send(asking(), 'steady'), { is: 'new' });
+});
+
+/** A step of a plan that was run, as the server tells it. */
+interface Step {
+  'Node Type': string;
+  'Index Name'?: string;
+  'Actual Rows': number;
+  'Actual Loops': number;
+  'Rows Removed by Filter'?: number;
+  Plans?: Step[];
+}
+const stepsOf = (step: Step): Step[] => [step, ...(step.Plans ?? []).flatMap(stepsOf)];
+
+test('keys: whether a key is settled is asked without reading the history of the account [ADR-040]', async (t) => {
+  const { account, firm } = people.steady;
+  const settled = (columns: string, values: string): string =>
+    `(firm_id, account_id, key_hash, ${columns})
+     SELECT '${firm}', '${account}', sha256(n::text::bytea), ${values} FROM generate_series(1, 5000) n`;
+  server.sql(
+    name,
+    `INSERT INTO platform.request_key ${settled('operation, input_hash', "'note.add', sha256(n::text::bytea)")};
+     INSERT INTO platform.request_key_outcome ${settled('outcome, made', "'added', '{}'")};
+     ANALYZE platform.request_key; ANALYZE platform.request_key_outcome;`,
+  );
+  // The statement itself, as the application role runs it under its scope, beside one claim.
+  let text = '';
+  await inside('steady', (tx) =>
+    unsettled({
+      ...tx,
+      query: (asked, values) => {
+        text = asked;
+        return tx.query(asked, values);
+      },
+    }),
+  );
+  const told = server.script(
+    name,
+    'rcm_application',
+    `BEGIN;
+     \\o /dev/null
+     SELECT * FROM platform.scope_begin('${tokenOf('steady')}');
+     \\o
+     INSERT INTO platform.request_key (firm_id, account_id, key_hash, operation, input_hash)
+     VALUES ('${firm}', '${account}', sha256('one'), 'note.add', sha256('one'));
+     EXPLAIN (ANALYZE, FORMAT JSON) ${text};
+     ROLLBACK;`,
+  );
+  const [plan] = JSON.parse(told) as { Plan: Step }[];
+  assert.ok(plan);
+  const steps = stepsOf(plan.Plan);
+  t.diagnostic(steps.map((step) => `${step['Node Type']} ${step['Index Name'] ?? ''}`).join(', '));
+  assert.ok(
+    steps.some((step) => step['Index Name'] === 'request_key_by_time'),
+    told,
+  );
+  const read = steps.map(
+    (step) => (step['Actual Rows'] + (step['Rows Removed by Filter'] ?? 0)) * step['Actual Loops'],
+  );
+  assert.equal(plan.Plan['Actual Rows'], 1, told);
+  assert.ok(Math.max(...read) <= 3, told);
+});
+
 test('keys: what an act made is a flat list of texts and numbers, of 4,096 bytes at most [ADR-040]', async () => {
   // As the database writes it, `{"a": "…"}` holds nine characters beside the text.
   const of = (size: number): { a: string } => ({ a: 'x'.repeat(size - 9) });
@@ -832,7 +912,7 @@ test('keys: the tables refuse a row that is not one of a request [ADR-040]', asy
   }
 });
 
-test('keys: a thousand claims of one account go by the one index of the table [ADR-040]', async (t) => {
+test('keys: a thousand claims of one account go by the key of the table [ADR-040]', async (t) => {
   const asked = Array.from({ length: 1000 }, () => asking());
   const start = performance.now();
   // Ten requests side by side, as the connections of this file allow.
@@ -852,11 +932,11 @@ test('keys: a thousand claims of one account go by the one index of the table [A
   assert.equal(
     server.sql(
       name,
-      `SELECT string_agg(indexrelid::regclass::text, ' ' ORDER BY indrelid::regclass::text)
+      `SELECT string_agg(indexrelid::regclass::text, ' ' ORDER BY indexrelid::regclass::text)
          FROM pg_index WHERE indrelid IN ('platform.request_key'::regclass,
                                           'platform.request_key_outcome'::regclass)`,
     ),
-    'platform.request_key_pkey platform.request_key_outcome_pkey',
+    'platform.request_key_by_time platform.request_key_outcome_pkey platform.request_key_pkey',
   );
   const [one] = asked;
   assert.ok(one);

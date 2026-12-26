@@ -132,7 +132,8 @@ export function dispatcher({ registry, database, logger }: DispatcherOptions): D
           await settle(tx, asked, { outcome: 'ok', made });
         }
         const output = parse(found.output, value);
-        if (asked !== null && (await unsettled(tx)) !== 0) {
+        // Of a read too, which has no key to claim.
+        if ((await unsettled(tx)) !== 0) {
           throw new Error('a key would be kept without its outcome');
         }
         return { answer: 'ok', output };

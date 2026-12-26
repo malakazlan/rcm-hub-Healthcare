@@ -1452,6 +1452,13 @@ CREATE INDEX session_active ON identity.session USING btree (firm_id, account_id
 
 
 --
+-- Name: request_key_by_time; Type: INDEX; Schema: platform; Owner: rcm_owner_tables
+--
+
+CREATE INDEX request_key_by_time ON platform.request_key USING btree (firm_id, account_id, created_at);
+
+
+--
 -- Name: event event_action_fkey; Type: FK CONSTRAINT; Schema: audit; Owner: rcm_owner_tables
 --
 
