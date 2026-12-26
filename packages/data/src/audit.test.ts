@@ -23,7 +23,13 @@ let db: Database;
 const unrecorded: { action: string; reason: unknown }[] = [];
 /** Every database this file opened, to close them at the end. */
 const opened: Database[] = [];
+/**
+ * A test that hangs is ended by its own time-out, which does not keep the process alive:
+ * without this the process would end first, and every later test with it.
+ */
+const awake = setInterval(() => undefined, 1000);
 after(async () => {
+  clearInterval(awake);
   await Promise.all(opened.map((database) => database.end()));
   server.stop();
 });
@@ -102,12 +108,14 @@ function database(
   connections: number,
   onUnrecorded?: DatabaseOptions['onUnrecorded'],
   connectionString = pooler.url(name, 'rcm_application'),
+  workLimit?: number,
 ): Database {
   const made = openDatabase({
     connectionString,
     tables: declared,
     connections,
     ...(onUnrecorded === undefined ? {} : { onUnrecorded }),
+    ...(workLimit === undefined ? {} : { workLimit }),
   });
   opened.push(made);
   return made;
@@ -1169,3 +1177,102 @@ test('audit: an act that never began leaves no event [FR-P3-040]', async () => {
   assert.deepEqual(told, []);
   assert.deepEqual(events(action), []);
 });
+
+test(
+  'audit: an act that never settles is undone at its limit and leaves one event that it failed [FR-P3-040] [NFR-RES-01]',
+  { timeout: 20_000 },
+  async (t) => {
+    const untaken: unknown[] = [];
+    const take = (reason: unknown): void => void untaken.push(reason);
+    process.on('unhandledRejection', take);
+    t.after(() => process.off('unhandledRejection', take));
+    const told: unknown[] = [];
+    const limit = 300;
+    // One connection: the event needs a second one, in the place of the first.
+    const one = database(1, (what) => void told.push(what), undefined, limit);
+    for (const late of ['resolves', 'rejects'] as const) {
+      const action = actionOf();
+      const body = `an act that hangs, ${late}`;
+      const record = { type: 'note', id: randomUUID() };
+      const gate = Promise.withResolvers<undefined>();
+      t.after(() => {
+        gate.resolve(undefined);
+      });
+      const ended = Promise.withResolvers<undefined>();
+      const afterwards: unknown[] = [];
+      let pid = 0;
+      const started = performance.now();
+      const error = await refused(
+        one.act(tokenOf('adminA'), { action, origin, subject: { record } }, async (tx) => {
+          pid = (await tx.query<{ pid: number }>('SELECT pg_backend_pid() AS pid'))[0]?.pid ?? 0;
+          await add(tx, body);
+          // Its own event names the same record, which is held until the transaction ends.
+          await tx.audit({ record });
+          await gate.promise;
+          afterwards.push(await refused(tx.audit()), await refused(add(tx, body)));
+          ended.resolve(undefined);
+          if (late === 'rejects') throw new Error('too late');
+          return 'too late';
+        }),
+      );
+      const took = performance.now() - started;
+      assert.ok(error instanceof DatabaseError, late);
+      assert.equal(error.kind, 'timeout', late);
+      assert.ok(took >= limit - 10 && took < 5000, `${late}: it took ${String(took)} ms`);
+      // Nothing is in doubt: no commit was sent.
+      assert.equal('outcome' in error, false, late);
+      assert.equal('unrecorded' in error, false, late);
+      assert.deepEqual(outcomes(action), ['failed'], late);
+
+      gate.resolve(undefined);
+      await ended.promise;
+      for (const refusal of afterwards) {
+        assert.match(String(refusal), /the transaction of this handle is over/, late);
+      }
+      const until = Date.now() + 5000;
+      const isThere = (): boolean =>
+        server.sql(name, `SELECT 1 FROM pg_stat_activity WHERE pid = ${String(pid)}`) !== '';
+      while (isThere()) {
+        assert.ok(Date.now() < until, 'the server still holds the connection');
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      assert.equal(notes(body), 0, late);
+      assert.deepEqual(outcomes(action), ['failed'], late);
+    }
+    // The pool serves on.
+    const next = actionOf();
+    await one.act(tokenOf('adminA'), { action: next }, (tx) => tx.audit());
+    assert.deepEqual(outcomes(next), ['done']);
+    assert.deepEqual([told, untaken], [[], []]);
+  },
+);
+
+test(
+  'audit: an act that hangs while its database is ended says that its event is missing [FR-P3-040]',
+  { timeout: 20_000 },
+  async (t) => {
+    const told: { action: string; reason: unknown }[] = [];
+    const one = database(1, (what) => void told.push(what), undefined, 300);
+    const action = actionOf();
+    const begun = Promise.withResolvers<undefined>();
+    const gate = Promise.withResolvers<undefined>();
+    t.after(() => {
+      gate.resolve(undefined);
+    });
+    const hung = refused(
+      one.act(tokenOf('adminA'), { action }, () => {
+        begun.resolve(undefined);
+        return gate.promise;
+      }),
+    );
+    await begun.promise;
+    await one.end();
+    const error = await hung;
+    assert.ok(error instanceof DatabaseError);
+    assert.equal(error.kind, 'timeout');
+    const { unrecorded: reason } = error as { unrecorded?: unknown };
+    assert.match(String(reason), /this database was ended/);
+    assert.deepEqual(told, [{ action, reason }]);
+    assert.deepEqual(outcomes(action), []);
+  },
+);
