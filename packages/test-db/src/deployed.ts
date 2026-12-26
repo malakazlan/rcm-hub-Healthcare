@@ -87,7 +87,7 @@ export interface Containers {
 
 export function containers(prefix: string): Containers {
   /** What this process made: only this is ever removed. */
-  const made: { kind: 'container' | 'volume' | 'network'; name: string }[] = [];
+  const made: { kind: 'container' | 'volume' | 'network' | 'image'; name: string }[] = [];
   const folders: string[] = [];
   const madeName = (kind: (typeof made)[number]['kind'], what: string): string => {
     const name = `${prefix}-${what}-${randomBytes(6).toString('hex')}`;
@@ -95,9 +95,9 @@ export function containers(prefix: string): Containers {
     return name;
   };
 
-  /** Containers first: a volume and a network that are in use cannot be removed. */
+  /** Containers first: what is in use cannot be removed. */
   function removeAll(): void {
-    for (const kind of ['container', 'volume', 'network'] as const) {
+    for (const kind of ['container', 'volume', 'network', 'image'] as const) {
       const names = made.filter((one) => one.kind === kind).map(({ name }) => name);
       if (names.length === 0) continue;
       const force = kind === 'network' ? [] : ['--force'];
@@ -139,14 +139,17 @@ export function containers(prefix: string): Containers {
     return context;
   }
 
-  /** Builds the image, without a network, and returns its identifier. */
+  /**
+   * Builds the image, without a network, and returns its identifier. Its name is of this
+   * suite alone: a second build under the same name would take the first away while it runs.
+   */
   function buildImage(name: string, context: string, ...options: string[]): string {
     const written = join(makeFolder(), 'image');
     run([
       'build',
       '--progress=plain',
       '--network=none',
-      `--tag=${prefix}-${name}:test`,
+      `--tag=${madeName('image', name)}`,
       `--iidfile=${written}`,
       ...options,
       context,
