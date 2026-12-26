@@ -83,6 +83,9 @@ export function problemsOf(...entries: unknown[]): string[] {
   if (result.ok) return [];
   assert.deepEqual(Object.keys(result), ['ok', 'problems']);
   assert.ok(result.problems.length > 0);
+  for (const problem of result.problems) {
+    assert.match(problem, /^.{1,300}$/, 'a problem is one line of at most 300 characters');
+  }
   return result.problems;
 }
 

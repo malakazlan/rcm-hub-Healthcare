@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as z from 'zod';
-import { wrongWith } from './test-support/samples.ts';
+import { catalogue } from './index.ts';
+import { noteAdd, wrongWith } from './test-support/samples.ts';
 
 const text = z.string();
 const strict = z.strictObject;
@@ -45,8 +46,8 @@ test('catalogue: an input that names the caller is refused [SR-P8-003]', () => {
   const refused = [
     ...['firm', 'firm_id', 'firmId', 'user', 'user_id', 'userId', 'account', 'account_id'],
     ...['accountId', 'role', 'roles', 'permission', 'permissions', 'practice_firm'],
-    ...['FirmId', 'firm-id', 'FIRM_ID', 'accountID', 'Firm', '_firm', 'firmid', 'PracticeFirm'],
-    ...['practice-firm', 'User-Id', 'ROLES'],
+    ...['FirmId', 'Firm_ID', 'FIRM_ID', 'accountID', 'Firm', '_firm', 'firmid', 'PracticeFirm'],
+    ...['practiceFirm', 'User_Id', 'ROLES'],
   ];
   for (const key of refused) {
     assert.deepEqual(inputProblems(strict({ [key]: text })), [names(key)]);
@@ -80,6 +81,32 @@ test('catalogue: an input that names the caller is refused [SR-P8-003]', () => {
   for (const [holder, hold] of holders) {
     assert.deepEqual(inputProblems(strict({ x: hold(strict({ practice_id: text })) })), [], holder);
   }
+});
+
+test('catalogue: a field of an input has a plain name [SR-P8-003]', () => {
+  const plainly = (at: string): string =>
+    `its input has the field "${at}"; write the field name in plain letters, digits and underscores`;
+  for (const [key, seen] of [
+    ['firm id', 'firm id'],
+    ['firm.id', 'firm.id'],
+    ['firm/id', 'firm/id'],
+    ['firm-id', 'firm-id'],
+    ['f\u0131rm', 'f\\u0131rm'], // A dotless i.
+    ['fi\u200brm', 'fi\\u200brm'], // A character without width.
+    ['f\u0456rm', 'f\\u0456rm'], // A Cyrillic letter.
+    ['\ufb01rm', '\\ufb01rm'], // One letter for f and i.
+    ['firm\n', 'firm\\n'],
+    ['__proto__', '__proto__'],
+    ['_note', '_note'],
+    ['1st', '1st'],
+    ['', ''],
+  ] as const) {
+    assert.deepEqual(inputProblems(strict({ [key]: text })), [plainly(seen)], seen);
+    assert.deepEqual(inputProblems(strict({ x: z.array(strict({ [key]: text })) })), [
+      plainly(`x[].${seen}`),
+    ]);
+  }
+  assert.deepEqual(inputProblems(strict({ practiceId2: text, a: text, B_: text })), []);
 });
 
 test('catalogue: an input that lets unknown fields through is refused [ADR-006]', () => {
@@ -143,6 +170,8 @@ test('catalogue: a schema that hides what it lets through is refused in an input
     z.coerce.boolean(),
     z.coerce.bigint(),
     z.coerce.date(),
+    new z.ZodString({ type: 'string', coerce: 1 as unknown as true }),
+    new z.ZodNumber({ type: 'number', coerce: 'yes' as unknown as true }),
   ]) {
     assert.deepEqual(inputProblems(strict({ x: z.array(schema) })), [converts('x[]')]);
   }
@@ -226,9 +255,102 @@ test('catalogue: an input that is not an object, or cannot be read, is refused a
   assert.deepEqual(inputProblems(strict({ x: broken })), [unreadable]);
   const endless = (): z.ZodType => strict({ deeper: z.lazy(endless) });
   assert.deepEqual(inputProblems(strict({ x: z.lazy(endless) })), [unreadable]);
+
+  // The walk and Zod use one answer of a function that could give two.
+  let asked = 0;
+  const flipping = strict({
+    x: z.lazy((): z.ZodType => ((asked += 1) === 1 ? strict({ a: text }) : z.any())),
+  });
+  assert.deepEqual(inputProblems(flipping), []);
+  assert.ok(z.safeParse(flipping, { x: { a: 'a' } }).success);
+  assert.ok(!z.safeParse(flipping, { x: { a: 'a', firm_id: 'f' } }).success);
+
   assert.deepEqual(inputProblems(strict({ x: { _zod: {} } as unknown as z.ZodType })), [
     kind('something that is not a schema', 'x'),
   ]);
+});
+
+test('catalogue: the input of a registered entry stays as it was checked [SR-P8-003]', () => {
+  const deep = strict({ a: text });
+  const input = strict({
+    practice_id: text,
+    object: deep,
+    list: z.array(deep),
+    either: z.xor([deep, z.int()]),
+    whole: z.int().optional(),
+    pair: z.tuple([deep, text]),
+    later: z.lazy(() => deep),
+    maybe: deep.optional(),
+    preset: text.default('p'),
+  });
+  // Nothing was parsed before: Zod would read a change made after the check.
+  const registry = catalogue([{ ...noteAdd, input }]);
+  assert.ok(registry.ok);
+  const held = registry.find('sample.note_add')?.input;
+  assert.equal(held, input);
+
+  const { shape } = input;
+  const changes: [string, object, string, unknown][] = [
+    ['a field of the caller', shape, 'firm_id', text],
+    ['another field', shape, 'practice_id', z.any()],
+    ['a deeper field', deep.shape, 'firm_id', text],
+    ['the shape', input._zod.def, 'shape', { firm_id: text }],
+    ['the catch-all', input._zod.def, 'catchall', z.any()],
+    ['the deeper catch-all', deep._zod.def, 'catchall', z.any()],
+    ['the item of a list', shape.list._zod.def, 'element', z.any()],
+    ['an option', shape.either._zod.def.options, '0', z.any()],
+    ['the options', shape.either._zod.def, 'options', [z.any()]],
+    ['an item of a pair', shape.pair._zod.def.items, '0', z.any()],
+    ['the rest of a pair', shape.pair._zod.def, 'rest', z.any()],
+    ['what a lazy holds', shape.later._zod, 'innerType', z.any()],
+    ['the function of a lazy', shape.later._zod.def, 'getter', () => z.any()],
+    ['what an optional holds', shape.maybe._zod.def, 'innerType', z.any()],
+    ['what a text converts', shape.practice_id._zod.def, 'coerce', true],
+  ];
+  for (const [what, target, key, value] of changes) {
+    assert.throws(() => Object.assign(target, { [key]: value }), TypeError, what);
+    assert.throws(() => Object.defineProperty(target, key, { value }), TypeError, what);
+  }
+
+  const a = { a: 'a' };
+  const good = { practice_id: 'p', object: a, list: [a], either: 1, pair: [a, 't'], later: a };
+  assert.deepEqual(z.parse(input, good), { ...good, preset: 'p' });
+  const extra = { a: 'a', firm_id: 'f' };
+  for (const wrong of [
+    { firm_id: 'f' },
+    { practice_id: 1 },
+    { object: extra },
+    { list: [extra] },
+    { either: extra },
+    { pair: [extra, 't'] },
+    { later: extra },
+    { maybe: extra },
+  ]) {
+    assert.ok(!z.safeParse(input, { ...good, ...wrong }).success, JSON.stringify(wrong));
+  }
+
+  const described = z.toJSONSchema(input);
+  assert.equal(described.additionalProperties, false);
+  assert.deepEqual(described.required, [
+    ...['practice_id', 'object', 'list', 'either', 'pair', 'later', 'preset'],
+  ]);
+  const extended = input.extend({ more: text });
+  assert.ok(z.safeParse(extended, { ...good, more: 'm' }).success);
+  assert.ok(!z.safeParse(extended, { ...good, more: 'm', firm_id: 'f' }).success);
+  // What an input is made of is shared, and goes on being used elsewhere.
+  assert.equal(z.parse(shape.either.describe('One or the other.'), 1), 1);
+  assert.equal(z.parse(shape.whole.unwrap().min(1), 1), 1);
+  assert.ok(
+    catalogue([
+      { ...noteAdd, input },
+      { ...noteAdd, name: 'a.b', input: extended },
+    ]).ok,
+  );
+
+  // An entry that is refused leaves its schemas as they were.
+  const free = strict({ firm_id: text });
+  assert.equal(inputProblems(free).length, 1);
+  assert.ok(!Object.isFrozen(free.shape));
 });
 
 test('catalogue: an output is an object, strict or not', () => {

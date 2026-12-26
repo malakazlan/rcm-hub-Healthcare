@@ -16,6 +16,8 @@ import {
 import { noteAdd, noteRead, noteSweep, problemsOf, wrongWith } from './test-support/samples.ts';
 
 const code = 'write it as area.verb, in small letters, digits and underscores';
+const nameForm =
+  'its name is not of the form area.verb; write small letters, digits and underscores, with a dot between the parts';
 const callerList = 'session, portal, support, emergency, job, agent, operator, machine';
 const stateList = 'setup, active, suspended_contract, suspended_security, leaving';
 
@@ -147,11 +149,17 @@ test('catalogue: an entry with a field left out is refused, by type and by check
   }
 
   // What an entry only inherits is not written in it, and would not be held with it.
-  assert.equal(problemsOf(Object.create(noteAdd)).length, fields.length);
+  assert.deepEqual(
+    problemsOf(Object.create(noteAdd)),
+    [
+      ...fields.map((field) => `entry 1: ${field} is left out; write it, also when it is none`),
+      'entry 1: it is not a plain object; write it as { ... }, without a class',
+    ].sort(),
+  );
 
   for (const field of ['permision', 'approval', 'secondperson', 'toString']) {
     assert.deepEqual(wrongWith({ [field]: 'none' }), [
-      `${field} is not a field of an entry; take it out, or correct its name`,
+      `"${field}" is not a field of an entry; take it out, or correct its name`,
     ]);
   }
 
@@ -177,7 +185,7 @@ test('catalogue: an entry says in which states of the firm it runs [FR-P2-034]',
   // @ts-expect-error Nothing runs for a closed firm.
   const closed: FirmState = 'closed';
   assert.deepEqual(wrongWith({ runsIn: ['active', closed] }), [
-    `its runsIn names "closed", which is not on the list; write only ${stateList}`,
+    `its runsIn names "closed", not on the list; write only ${stateList}`,
   ]);
   assert.deepEqual(wrongWith({ runsIn: [] }), [
     `its runsIn is empty; name at least one of ${stateList}`,
@@ -207,8 +215,8 @@ test('catalogue: an entry says who may call it, from the list', () => {
   // @ts-expect-error A kind of caller that does not exist.
   const robot: Caller = 'robot';
   assert.deepEqual(wrongWith({ callers: [robot, 1] }), [
-    `its callers names "robot", which is not on the list; write only ${callerList}`,
-    `its callers names a value of the type number, which is not on the list; write only ${callerList}`,
+    `its callers names "robot", not on the list; write only ${callerList}`,
+    `its callers names a value of the type number, not on the list; write only ${callerList}`,
   ]);
   assert.deepEqual(wrongWith({ callers: [] }), [
     `its callers is empty; name at least one of ${callerList}`,
@@ -331,7 +339,7 @@ test('catalogue: every problem of every entry is told, sorted, and a wrong one g
       'entry 4: it is not an entry; declare it with defineOperation',
       'entry 5: it is not an entry; declare it with defineOperation',
       'entry 6: it is not an entry; declare it with defineOperation',
-      'sample.note_add: extra is not a field of an entry; take it out, or correct its name',
+      'sample.note_add: "extra" is not a field of an entry; take it out, or correct its name',
       `sample.note_add: its permission "x" is not a code; ${code}`,
       'sample.note_add: only a read leaves no audit event; write audit: { action: ... }',
       'sample.note_sweep: it changes something and has no key against a second run; write client_key, execution_key or step_key',
@@ -415,6 +423,159 @@ test('catalogue: an entry does not change after it was declared, nor after it wa
     practice_id: 'p',
     text: 't',
   });
+});
+
+test('catalogue: it throws for nothing it is given, and tells the entry by its place', () => {
+  const no = 'it is not an entry; declare it with defineOperation';
+  const unreadable = 'it cannot be read; declare it as a plain object with defineOperation';
+  const holes: unknown[] = [noteAdd];
+  holes.length = 3;
+  assert.deepEqual(problemsOf(...holes), [`entry 2: ${no}`, `entry 3: ${no}`]);
+  const withHoles = catalogue(holes);
+  assert.ok(!withHoles.ok);
+  assert.deepEqual(withHoles.problems, [`entry 2: ${no}`, `entry 3: ${no}`]);
+
+  const revoked = (): object => {
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    return proxy;
+  };
+  assert.deepEqual(problemsOf(noteRead, revoked()), [`entry 2: ${unreadable}`]);
+  // A proxy can answer the check with one thing and the caller with another.
+  assert.deepEqual(problemsOf(new Proxy({ ...noteAdd }, {})), [`entry 1: ${unreadable}`]);
+  for (const change of [
+    { callers: new Proxy(['session'], {}) },
+    { callers: revoked() },
+    { permission: new Proxy({ none: 'own_session' }, {}) },
+    { audit: revoked() },
+    { locks: new Proxy([], {}) },
+  ]) {
+    assert.deepEqual(problemsOf(noteRead, { ...noteAdd, ...change }), [`entry 2: ${unreadable}`]);
+  }
+
+  for (const entries of [null, undefined, 'text', {}, new Set([noteAdd]), revoked()]) {
+    assert.deepEqual(catalogue(entries as unknown[]), {
+      ok: false,
+      problems: ['catalogue: it was given no list; give it a list of entries'],
+    });
+  }
+});
+
+test('catalogue: an entry is a plain object of its own written fields [ADR-006]', () => {
+  class Sample {
+    declare readonly name: string;
+  }
+  const plain = { ...noteAdd };
+  let asked = 0;
+  const computed = Object.defineProperty({ ...plain }, 'name', {
+    enumerable: true,
+    get: () => ((asked += 1) < 3 ? 'sample.note_add' : '__proto__'),
+  });
+  assert.deepEqual(problemsOf(computed), [
+    'entry 1: it computes its field "name"; write the value itself',
+  ]);
+  assert.equal(asked, 0);
+  const failing = (key: string): PropertyDescriptor & ThisType<unknown> => ({
+    enumerable: true,
+    get: () => assert.fail(`The catalogue asked for ${key}.`),
+  });
+  const isComputed = Object.defineProperty({ ...plain }, 'permission', failing('permission'));
+  const field = 'its field "permission"';
+  assert.deepEqual(problemsOf(isComputed), [
+    `sample.note_add: it computes ${field}; write the value itself`,
+  ]);
+  assert.equal(defineOperation(isComputed), isComputed);
+  const isHidden = Object.defineProperty({ ...plain }, 'permission', { enumerable: false });
+  assert.deepEqual(problemsOf(isHidden), [
+    `sample.note_add: it hides ${field}; write it as an ordinary field`,
+  ]);
+  const unknownAndHidden = Object.defineProperty({ ...plain }, 'approval', { value: 'none' });
+  assert.deepEqual(problemsOf(unknownAndHidden), [
+    'sample.note_add: it hides its field "approval"; write it as an ordinary field',
+  ]);
+  assert.deepEqual(wrongWith({ [Symbol('approval')]: 'none' }), [
+    'it has the symbol "approval" for a key; take it out',
+  ]);
+  const ofAClass = Object.assign(new Sample(), plain);
+  assert.deepEqual(problemsOf(ofAClass), [
+    'sample.note_add: it is not a plain object; write it as { ... }, without a class',
+  ]);
+  assert.deepEqual(problemsOf(Object.assign(Object.create(null), plain)), []);
+
+  const own = { none: 'own_session' };
+  assert.deepEqual(
+    wrongWith({
+      permission: Object.defineProperty({ anyOf: ['a.b', 'a.c'] }, 'none', { value: own.none }),
+      audit: Object.defineProperty({}, 'action', failing('action')),
+    }),
+    [
+      'its audit computes its field "action"; write the value itself',
+      'its permission hides its field "none"; write it as an ordinary field',
+    ],
+  );
+  const inherits = 'is not a plain object; write it as { ... }, without a class';
+  const inherited = Object.assign(Object.create(own) as object, { anyOf: ['a.b', 'a.c'] });
+  assert.deepEqual(wrongWith({ permission: inherited }), [`its permission ${inherits}`]);
+  assert.deepEqual(
+    wrongWith({ audit: Object.assign(Object.create({}) as object, noteAdd.audit) }),
+    [`its audit ${inherits}`],
+  );
+  assert.deepEqual(wrongWith({ permission: Object.assign([], own) }), [
+    'its permission is not of a known form; write a code, { anyOf: [code, code] } or { none: reason }',
+  ]);
+
+  class List extends Array<string> {
+    override includes(): boolean {
+      return true;
+    }
+  }
+  const hole = ['session'];
+  hole.length = 2;
+  const lists: [string, unknown[]][] = [
+    ['a hole', hole],
+    ['a very long hole', new Array(4_000_000_000)],
+    ['a hole with another key in its count', Object.assign(hole.slice(), { a: 1 })],
+    ['a computed item', Object.defineProperty(['session'], 0, failing('0'))],
+    ['a hidden item', Object.defineProperty(['session'], 0, { enumerable: false })],
+    ['a method of its own', Object.assign(['session'], { includes: () => true })],
+    ['a class of its own', List.from(['session'])],
+  ];
+  const notPlain = 'is not a plain list; write [a, b], with no hole, getter or other key in it';
+  for (const [what, list] of lists) {
+    assert.deepEqual(wrongWith({ callers: list }), [`its callers ${notPlain}`], what);
+    assert.deepEqual(wrongWith({ runsIn: list }), [`its runsIn ${notPlain}`], what);
+    assert.deepEqual(
+      wrongWith({ permission: { anyOf: list } }),
+      [`its permission anyOf ${notPlain}`],
+      what,
+    );
+    assert.equal(wrongWith({ locks: list }).length, 1, what);
+  }
+  assert.equal(wrongWith({ locks: Object.assign([], { a: 1 }) }).length, 1);
+});
+
+test('catalogue: a problem is one short line, whatever the entry holds', () => {
+  const long = 'a'.repeat(3000);
+  const cut = `"${'a'.repeat(79)}…"`;
+  assert.deepEqual(wrongWith({ permission: long }), [
+    `its permission ${cut} is not a code; ${code}`,
+  ]);
+  assert.deepEqual(problemsOf({ ...noteAdd, name: 'sample.note\nsample.other: all is well' }), [
+    `entry 1 ("sample.note\\nsample.other: all is well"): ${nameForm}`,
+  ]);
+  // `problemsOf` holds each problem to one line of 300 characters. The longest there are:
+  const longest = problemsOf({
+    ...noteAdd,
+    name: long,
+    permission: '\u2028'.repeat(3000),
+    callers: [long],
+    runsIn: [long],
+    input: z.strictObject({ [long]: z.strictObject({ [`${long} `]: z.any() }) }),
+    [long]: 1,
+    [`${long}b`]: 1,
+  });
+  assert.equal(longest.length, 8);
+  assert.ok(longest.every((problem) => problem.startsWith(`entry 1 (${cut}): `)));
 });
 
 test('structure: the package exports the catalogue, the names and the closed lists [ADR-006]', () => {

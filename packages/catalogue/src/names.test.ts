@@ -28,7 +28,7 @@ test('catalogue: a name is stable, unique and maps to a tool name and back [ADR-
     'sample.notiz_für',
     '',
   ]) {
-    const label = name === '' ? 'entry 2' : name;
+    const label = `entry 2 (${JSON.stringify(name).replace('а', '\\u0430').replace('ü', '\\u00fc')})`;
     assert.deepEqual(problemsOf(noteRead, { ...noteAdd, name }), [`${label}: ${pattern}`], name);
   }
   for (const name of [1, null, ['sample.note_add'], {}]) {
@@ -38,9 +38,11 @@ test('catalogue: a name is stable, unique and maps to a tool name and back [ADR-
   const of80 = `sample.${'a'.repeat(73)}`;
   assert.equal(of80.length, 80);
   assert.deepEqual(problemsOf({ ...noteAdd, name: of80 }), []);
-  assert.deepEqual(problemsOf({ ...noteAdd, name: `${of80}a` }), [`${of80}a: ${long}`]);
+  assert.deepEqual(problemsOf({ ...noteAdd, name: `${of80}a` }), [
+    `entry 1 ("${of80.slice(0, 79)}…"): ${long}`,
+  ]);
   assert.deepEqual(problemsOf({ ...noteAdd, name: 'sample.note__add' }), [
-    `sample.note__add: ${doubled}`,
+    `entry 1 ("sample.note__add"): ${doubled}`,
   ]);
 
   const twice = 'it is declared more than once; give each operation a name of its own';
