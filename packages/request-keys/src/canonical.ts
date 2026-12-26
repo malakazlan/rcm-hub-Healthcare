@@ -17,13 +17,12 @@ function itemsOf(list: unknown[], place: string): unknown[] {
   if (types.isProxy(list) || Object.getPrototypeOf(list) !== Array.prototype) {
     return refuse(place, 'an object of a class');
   }
-  // The items and the length, and nothing beside them. Asked first: a hole costs nothing.
-  const count = Reflect.ownKeys(list).length - 1;
-  if (count < list.length) return refuse(place, 'a list with a hole');
-  if (count > list.length) return refuse(place, 'a list with a field of its own');
+  // The items and the length, and nothing beside them.
+  if (Reflect.ownKeys(list).length > list.length + 1) {
+    return refuse(place, 'a list with a field of its own');
+  }
   return Array.from({ length: list.length }, (_, index) => {
     const item = Object.getOwnPropertyDescriptor(list, index);
-    // A hole, where a field of the list's own made up the count.
     if (item === undefined) return refuse(place, 'a list with a hole');
     if (item.enumerable !== true || !('value' in item)) {
       return refuse(`${place}[${String(index)}]`, notPlain);

@@ -415,14 +415,19 @@ test('keys: a change is settled once, after it was claimed [ADR-040]', async () 
   assert.deepEqual(await send(two), { is: 'done', outcome: 'second', made: {} });
   assert.deepEqual(await send(one), { is: 'done', outcome: 'first', made: {} });
 
+  // With other content it is the key that was used before, settled or not.
+  const early = asking();
+  await inside('first', async (tx) => {
+    await claim(tx, early);
+    assert.deepEqual(await claim(tx, { ...early, input: {} }), { is: 'reused' });
+    await settle(tx, early, result);
+  });
   // Claimed again before it is settled: no answer exists, and none is made up.
   const open = asking();
   assert.equal(
     await refused(
       inside('first', async (tx) => {
         await claim(tx, open);
-        // With other content it is the key that was used before, settled or not.
-        assert.deepEqual(await claim(tx, { ...open, input: {} }), { is: 'reused' });
         await claim(tx, open);
       }),
     ),
