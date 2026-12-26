@@ -196,7 +196,7 @@ const noteFail = defineOperation({
 
 /** How often `note_wait` began. */
 export const waits = { begun: 0 };
-/** Runs for a while, and then still needs the database. */
+/** Runs for longer than a stop waits for the database, and then still needs it. */
 const noteWait = defineOperation({
   ...shared(),
   name: 'sample.note_wait',
@@ -205,7 +205,7 @@ const noteWait = defineOperation({
   output: z.object({ notes: z.number() }),
   handler: async (_input, { query }: HandlerContext) => {
     waits.begun += 1;
-    await pause(800);
+    await pause(2500);
     return { notes: (await query('SELECT id FROM sample.note')).length };
   },
 });
