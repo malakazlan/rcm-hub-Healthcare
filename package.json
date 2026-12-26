@@ -16,7 +16,8 @@
     "screens": "node tools/screens/main.ts",
     "prepare": "git config core.hooksPath tools/hooks",
     "migration": "node packages/schema/src/new-migration.ts",
-    "schema": "node packages/schema/src/schema.test.ts --write"
+    "schema": "node packages/schema/src/schema.test.ts --write",
+    "db": "node packages/schema/src/command.ts"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

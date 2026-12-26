@@ -1,5 +1,6 @@
 import { setTimeout as pause } from 'node:timers/promises';
-import { Client, type DatabaseError } from 'pg';
+import type { Client, DatabaseError } from 'pg';
+import { openClient } from './connection.ts';
 import { readExceptions, readMigrations, type Migration } from './files.ts';
 import { declarationProblems } from './generate.ts';
 import { countOfMonths, makeMonths, startProfile } from './months.ts';
@@ -26,6 +27,8 @@ export interface MigrateOptions {
   now?: Date;
   /** False for a folder that does not hold the migration of the scope: no key is made. */
   scopeKey?: boolean;
+  /** Ends the run where it stands: what it had not committed is gone. */
+  signal?: AbortSignal;
 }
 
 /** Another run held the database for longer than this run was told to wait. */
@@ -45,7 +48,7 @@ export class MigrationsRefused extends Error {
   }
 }
 
-const describe = ({ file, line, rule, reason }: Finding): string =>
+export const describe = ({ file, line, rule, reason }: Finding): string =>
   `${file}:${String(line)} ${rule}: ${reason}`;
 
 /** One number for all runs on a database, so that a second run waits for the first. */
@@ -57,6 +60,7 @@ const reasons = {
   missing: 'this file was applied and is gone: restore it',
   'out-of-order':
     'a later file was applied before this one: give it a name after the newest applied file',
+  'not-recorded': 'this file is not recorded as applied: run `migrate`',
 };
 
 /**
@@ -77,6 +81,7 @@ export async function migrate({
   monthsAhead = startProfile.made,
   now = new Date(),
   scopeKey = true,
+  signal,
 }: MigrateOptions): Promise<string[]> {
   const files = readMigrations(folder);
   // The names of a declaration stand in statements, so only a sound one is used.
@@ -85,19 +90,11 @@ export async function migrate({
   if (monthsAhead !== null) countOfMonths(monthsAhead);
   refuseIfAny(withoutExcepted(files.flatMap(checkMigration), readExceptions(folder)));
 
-  const client = new Client({ connectionString: url });
-  // A connection that breaks says so on the next statement; without a listener it would
-  // end the process beside that error.
-  client.on('error', () => undefined);
-  await client.connect();
+  const client = await openClient(url, { signal });
   try {
     await waitForOtherRun(client, waitForRunMs);
-    const { rows } = await client.query<{ name: string; sha256: string }>(
-      'SELECT name, sha256 FROM platform.schema_migration ORDER BY name',
-    );
-    const recorded = new Map(rows.map(({ name, sha256 }) => [name, sha256]));
-    const pending = files.filter(({ name }) => !recorded.has(name));
-    refuseIfAny(differences(files, recorded, pending));
+    const { pending, refused } = againstRecord(files, await readRecord(client));
+    refuseIfAny(refused);
 
     /** Tries again what could not get a lock in time: the next try waits longer. */
     const patiently = async (name: string, work: () => Promise<unknown>): Promise<void> => {
@@ -153,25 +150,56 @@ function refuseIfAny(findings: Finding[]): void {
   if (findings.length > 0) throw new MigrationsRefused(findings);
 }
 
-function differences(
+/** The files the database has recorded, in the order of their names, each with its hash. */
+async function readRecord(client: Client): Promise<Map<string, string>> {
+  const { rows } = await client.query<{ name: string; sha256: string }>(
+    'SELECT name, sha256 FROM platform.schema_migration ORDER BY name',
+  );
+  return new Map(rows.map(({ name, sha256 }) => [name, sha256]));
+}
+
+/** What a run would apply, and what it would refuse to go on with. */
+function againstRecord(
   files: Migration[],
   recorded: Map<string, string>,
-  pending: Migration[],
-): Finding[] {
+): { pending: Migration[]; refused: Finding[] } {
+  const pending = files.filter(({ name }) => !recorded.has(name));
   const hashes = new Map(files.map(({ name, sha256 }) => [name, sha256]));
   const newest = [...recorded.keys()].at(-1) ?? '';
-  const found = (file: string, rule: keyof typeof reasons): Finding => ({
-    file,
-    line: 1,
-    rule,
-    reason: reasons[rule],
-  });
-  return [
+  const refused = [
     ...[...recorded].flatMap(([name, sha256]) => {
       if (!hashes.has(name)) return [found(name, 'missing')];
       return hashes.get(name) === sha256 ? [] : [found(name, 'changed')];
     }),
     ...pending.filter(({ name }) => name < newest).map(({ name }) => found(name, 'out-of-order')),
+  ];
+  return { pending, refused };
+}
+
+const found = (file: string, rule: keyof typeof reasons): Finding => ({
+  file,
+  line: 1,
+  rule,
+  reason: reasons[rule],
+});
+
+/**
+ * Names every file of a folder that the database has not recorded as it stands, and every
+ * record without its file. After a run there is none. It only reads, so it needs no lock.
+ */
+export async function recordDifferences(client: Client, folder: string): Promise<Finding[]> {
+  // Before the bootstrap file there is no record: then nothing was applied.
+  const { rows } = await client.query<{ is_there: boolean }>(
+    "SELECT pg_catalog.to_regclass('platform.schema_migration') IS NOT NULL AS is_there",
+  );
+  const recorded = rows[0]?.is_there ? await readRecord(client) : new Map<string, string>();
+  const { pending, refused } = againstRecord(readMigrations(folder), recorded);
+  const named = new Set(refused.map(({ file }) => file));
+  return [
+    ...refused,
+    ...pending
+      .filter(({ name }) => !named.has(name))
+      .map(({ name }) => found(name, 'not-recorded')),
   ];
 }
 
