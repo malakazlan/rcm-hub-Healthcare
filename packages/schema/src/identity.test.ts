@@ -721,6 +721,7 @@ test('tables: the scope owner reads the opener’s columns and no other [ADR-002
       ),
     [
       'identity.firm rcm_owner_scope id,state,restricted_administration',
+      'identity.practice rcm_owner_audit id,firm_id',
       'identity.account rcm_owner_scope id,firm_id,kind,state',
       'identity.session rcm_owner_scope id,firm_id,account_id,identifier_hash,started_at,last_activity_at,last_authenticated_at,state',
       ...lists.map((list) => `identity.${list} rcm_owner_scope all`),

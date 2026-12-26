@@ -17,6 +17,15 @@ SET client_min_messages = warning;
 SET row_security = off;
 
 --
+-- Name: audit; Type: SCHEMA; Schema: -; Owner: rcm_owner_tables
+--
+
+CREATE SCHEMA audit;
+
+
+ALTER SCHEMA audit OWNER TO rcm_owner_tables;
+
+--
 -- Name: identity; Type: SCHEMA; Schema: -; Owner: rcm_owner_tables
 --
 
@@ -40,6 +49,174 @@ ALTER SCHEMA platform OWNER TO rcm_owner_tables;
 
 COMMENT ON SCHEMA platform IS 'Tables of the platform itself, such as the record of applied migrations';
 
+
+--
+-- Name: audit_append(text, text, uuid, text, uuid, uuid, integer, jsonb, integer, integer, bytea, uuid, text, integer, jsonb, uuid, inet, text); Type: FUNCTION; Schema: platform; Owner: rcm_owner_audit
+--
+
+CREATE FUNCTION platform.audit_append(action text, outcome text, practice uuid DEFAULT NULL::uuid, record_type text DEFAULT NULL::text, record uuid DEFAULT NULL::uuid, patient uuid DEFAULT NULL::uuid, page_number integer DEFAULT NULL::integer, records jsonb DEFAULT NULL::jsonb, version_before integer DEFAULT NULL::integer, version_after integer DEFAULT NULL::integer, content_hash bytea DEFAULT NULL::bytea, second_person uuid DEFAULT NULL::uuid, reason_code text DEFAULT NULL::text, record_count integer DEFAULT NULL::integer, detail jsonb DEFAULT NULL::jsonb, session uuid DEFAULT NULL::uuid, source_address inet DEFAULT NULL::inet, country text DEFAULT NULL::text) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $_$
+-- The names of the arguments are names of columns too. A name without its owner is the
+-- column's, so every argument is written with the name of the function.
+#variable_conflict use_column
+<<append>>
+DECLARE
+  firm constant uuid := platform.scope_firm();
+  event constant uuid := uuidv7();
+  moment constant timestamp with time zone := clock_timestamp();
+  uuid_text constant text := '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
+  listed record;
+  part record;
+  part_practice uuid;
+  parts integer := 0;
+BEGIN
+  IF append.firm IS NULL THEN
+    RAISE EXCEPTION 'an audit event is written under a scope'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  SELECT a.class, a.detail_keys INTO listed FROM audit.action AS a WHERE a.code = audit_append.action;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'the action is not on the list' USING ERRCODE = 'foreign_key_violation';
+  END IF;
+  -- A practice: one of the scope's firm, which the scope holds.
+  IF audit_append.practice IS NOT NULL AND NOT (
+       EXISTS (SELECT FROM identity.practice AS p
+                WHERE p.firm_id = append.firm AND p.id = audit_append.practice)
+       AND (platform.scope_all() OR audit_append.practice = ANY (platform.scope_practices()))) THEN
+    RAISE EXCEPTION 'the practice is not one of the scope' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF (audit_append.record IS NULL) <> (audit_append.record_type IS NULL)
+     OR (audit_append.patient IS NOT NULL
+         AND (audit_append.record IS NULL OR audit_append.practice IS NULL))
+     OR (audit_append.practice IS NULL
+         AND EXISTS (SELECT FROM audit.record_type AS t
+                      WHERE t.code = audit_append.record_type AND t.of_practice)) THEN
+    RAISE EXCEPTION 'a record has its type, a patient its record, and both their practice'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- The further values: under the names the action lists. What a value may be is the
+  -- check of the column.
+  IF audit_append.detail IS NOT NULL AND (
+       jsonb_typeof(audit_append.detail) IS DISTINCT FROM 'object'
+       OR EXISTS (SELECT FROM jsonb_object_keys(audit_append.detail) AS given (key)
+                   WHERE given.key <> ALL (append.listed.detail_keys))) THEN
+    RAISE EXCEPTION 'the further values are not those of the action'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  -- The further records: a list, each with its type and key and nothing unnamed.
+  IF audit_append.records IS NOT NULL AND (
+       jsonb_typeof(audit_append.records) IS DISTINCT FROM 'array'
+       OR jsonb_array_length(audit_append.records)
+            > CASE WHEN append.listed.class = 'export' THEN 10000 ELSE 100 END
+       OR EXISTS (
+            SELECT FROM jsonb_array_elements(audit_append.records) AS given (one)
+             WHERE jsonb_typeof(given.one) IS DISTINCT FROM 'object'
+                OR NOT given.one ?& ARRAY['type', 'id']
+                OR EXISTS (SELECT FROM jsonb_each(given.one) AS field
+                            WHERE field.key <> ALL (ARRAY['type', 'id', 'patient', 'practice'])
+                               OR jsonb_typeof(field.value) <> 'string'
+                               OR (field.key <> 'type'
+                                   AND (field.value #>> '{}') !~ append.uuid_text)))) THEN
+    RAISE EXCEPTION 'the further records are not a list of records'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+
+  FOR part IN
+    SELECT given.position::integer AS position, given.one ->> 'type' AS kind,
+           (given.one ->> 'id')::uuid AS subject, (given.one ->> 'patient')::uuid AS patient,
+           (given.one ->> 'practice')::uuid AS practice
+      FROM jsonb_array_elements(coalesce(audit_append.records, '[]')) WITH ORDINALITY
+           AS given (one, position)
+     ORDER BY given.position
+  LOOP
+    IF part.practice IS NOT NULL AND NOT (
+         EXISTS (SELECT FROM identity.practice AS p
+                  WHERE p.firm_id = append.firm AND p.id = part.practice)
+         AND (platform.scope_all() OR part.practice = ANY (platform.scope_practices()))) THEN
+      RAISE EXCEPTION 'the practice of a record is not one of the scope'
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    -- A record of a practice that names none is of the practice of the event.
+    part_practice := part.practice;
+    IF part_practice IS NULL
+       AND (part.patient IS NOT NULL
+            OR EXISTS (SELECT FROM audit.record_type AS t
+                        WHERE t.code = part.kind AND t.of_practice)) THEN
+      part_practice := audit_append.practice;
+      IF part_practice IS NULL THEN
+        RAISE EXCEPTION 'a record of a practice names its practice'
+          USING ERRCODE = 'check_violation';
+      END IF;
+    END IF;
+    INSERT INTO audit.event_record
+           (event_id, position, firm_id, practice_id, record_type, record_identifier,
+            patient_identifier)
+    VALUES (append.event, part.position, append.firm, part_practice, part.kind,
+            platform.audit_identifier(append.firm, part_practice, part.kind, part.subject),
+            platform.audit_identifier(append.firm, part_practice, 'patient', part.patient));
+    parts := parts + 1;
+  END LOOP;
+
+  INSERT INTO audit.event
+         (id, firm_id, practice_id, practice_identifier, occurred_at, actor_identifier,
+          on_behalf, action, record_type, record_identifier, patient_identifier, page_number,
+          outcome, session_id, source_address, country, reason_code, record_version_before,
+          record_version_after, content_hash, second_person_identifier, record_count,
+          part_count, detail)
+  VALUES (append.event, append.firm, audit_append.practice,
+          platform.audit_identifier(append.firm, audit_append.practice, 'practice',
+                                    audit_append.practice),
+          append.moment,
+          platform.audit_identifier(append.firm, NULL, 'account', platform.scope_account()),
+          CASE WHEN platform.scope_origin() = 'agent' THEN 'agent' ELSE 'none' END,
+          audit_append.action, audit_append.record_type,
+          platform.audit_identifier(append.firm, audit_append.practice,
+                                    audit_append.record_type, audit_append.record),
+          platform.audit_identifier(append.firm, audit_append.practice, 'patient',
+                                    audit_append.patient),
+          audit_append.page_number, audit_append.outcome, audit_append.session,
+          audit_append.source_address, audit_append.country, audit_append.reason_code,
+          audit_append.version_before, audit_append.version_after, audit_append.content_hash,
+          platform.audit_identifier(append.firm, NULL, 'account', audit_append.second_person),
+          audit_append.record_count, append.parts, audit_append.detail);
+  INSERT INTO audit.event_unsealed (event_id, firm_id, occurred_at)
+  VALUES (append.event, append.firm, append.moment);
+  RETURN append.event;
+END
+$_$;
+
+
+ALTER FUNCTION platform.audit_append(action text, outcome text, practice uuid, record_type text, record uuid, patient uuid, page_number integer, records jsonb, version_before integer, version_after integer, content_hash bytea, second_person uuid, reason_code text, record_count integer, detail jsonb, session uuid, source_address inet, country text) OWNER TO rcm_owner_audit;
+
+--
+-- Name: audit_identifier(uuid, uuid, text, uuid); Type: FUNCTION; Schema: platform; Owner: rcm_owner_audit
+--
+
+CREATE FUNCTION platform.audit_identifier(firm uuid, practice uuid, kind text, subject uuid) RETURNS uuid
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  found uuid;
+BEGIN
+  IF subject IS NULL THEN
+    RETURN NULL;
+  END IF;
+  INSERT INTO audit.identity_record AS r
+         (firm_id, practice_id, internal_identifier, subject_type, subject_id, state)
+  VALUES (firm, practice, gen_random_uuid(), kind, subject, 'current')
+  ON CONFLICT (firm_id, subject_type, subject_id) DO NOTHING;
+  SELECT r.internal_identifier INTO STRICT found
+    FROM audit.identity_record AS r
+   WHERE r.firm_id = firm AND r.subject_type = kind AND r.subject_id = subject;
+  RETURN found;
+END
+$$;
+
+
+ALTER FUNCTION platform.audit_identifier(firm uuid, practice uuid, kind text, subject uuid) OWNER TO rcm_owner_audit;
 
 --
 -- Name: scope_checked(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
@@ -430,6 +607,167 @@ SET default_tablespace = '';
 SET default_table_access_method = heap;
 
 --
+-- Name: action; Type: TABLE; Schema: audit; Owner: rcm_owner_tables
+--
+
+CREATE TABLE audit.action (
+    code text NOT NULL,
+    class text NOT NULL,
+    detail_keys text[] DEFAULT '{}'::text[] NOT NULL,
+    CONSTRAINT action_class_check CHECK ((class = ANY (ARRAY['change'::text, 'view'::text, 'list'::text, 'export'::text, 'other'::text]))),
+    CONSTRAINT action_code_check CHECK ((code ~ '^[a-z][a-z0-9_.]{0,62}$'::text)),
+    CONSTRAINT action_detail_keys_check CHECK (((array_position(detail_keys, NULL::text) IS NULL) AND ((cardinality(detail_keys) = 0) OR (array_to_string(detail_keys, ','::text) ~ '^[a-z][a-z0-9_]{0,62}(,[a-z][a-z0-9_]{0,62})*$'::text))))
+);
+
+
+ALTER TABLE audit.action OWNER TO rcm_owner_tables;
+
+--
+-- Name: event; Type: TABLE; Schema: audit; Owner: rcm_owner_tables
+--
+
+CREATE TABLE audit.event (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    firm_id uuid NOT NULL,
+    practice_id uuid,
+    practice_identifier uuid,
+    occurred_at timestamp with time zone NOT NULL,
+    actor_identifier uuid,
+    actor_roles text[],
+    job_id uuid,
+    on_behalf text NOT NULL,
+    agent_task_id uuid,
+    agent_turn_id uuid,
+    instruction_entry_id uuid,
+    instruction_entry_hash bytea,
+    support_grant_id uuid,
+    tool text,
+    action text NOT NULL,
+    record_type text,
+    record_identifier uuid,
+    patient_identifier uuid,
+    page_number integer,
+    outcome text NOT NULL,
+    session_id uuid,
+    source_address inet,
+    country text,
+    reason_code text,
+    restricted_entry_id uuid,
+    restricted_entry_hash bytea,
+    record_version_before integer,
+    record_version_after integer,
+    content_hash bytea,
+    second_person_identifier uuid,
+    record_count integer,
+    record_list uuid,
+    part_count integer NOT NULL,
+    detail jsonb,
+    CONSTRAINT event_actor_roles_check CHECK (((array_position(actor_roles, NULL::text) IS NULL) AND (array_to_string(actor_roles, ','::text) ~ '^[a-z_]{1,40}(,[a-z_]{1,40})*$'::text))),
+    CONSTRAINT event_content_hash_check CHECK ((octet_length(content_hash) = 32)),
+    CONSTRAINT event_country_check CHECK ((country ~ '^[A-Z]{2}$'::text)),
+    CONSTRAINT event_detail_check CHECK (((jsonb_typeof(detail) = 'object'::text) AND (NOT jsonb_path_exists(detail, '$.*[*].type()?(@ == "object" || @ == "array")'::jsonpath)) AND (NOT jsonb_path_exists(detail, '$.*.size()?(@ > 100)'::jsonpath)) AND (NOT jsonb_path_exists(detail, '$.**?(@.type() == "string" && !(@ like_regex "^[A-Za-z0-9_.:+-]{1,64}$"))'::jsonpath)))),
+    CONSTRAINT event_instruction_entry_hash_check CHECK ((octet_length(instruction_entry_hash) = 32)),
+    CONSTRAINT event_on_behalf_check CHECK ((on_behalf = ANY (ARRAY['none'::text, 'agent'::text, 'support'::text]))),
+    CONSTRAINT event_outcome_check CHECK ((outcome = ANY (ARRAY['done'::text, 'refused'::text, 'failed'::text]))),
+    CONSTRAINT event_page_number_check CHECK ((page_number > 0)),
+    CONSTRAINT event_part_count_check CHECK ((part_count >= 0)),
+    CONSTRAINT event_record_count_check CHECK ((record_count >= 0)),
+    CONSTRAINT event_record_version_after_check CHECK ((record_version_after >= 0)),
+    CONSTRAINT event_record_version_before_check CHECK ((record_version_before >= 0)),
+    CONSTRAINT event_restricted_entry_hash_check CHECK ((octet_length(restricted_entry_hash) = 32)),
+    CONSTRAINT event_tool_check CHECK ((tool ~ '^[a-z][a-z0-9_.]{0,62}$'::text))
+)
+PARTITION BY RANGE (id);
+
+ALTER TABLE ONLY audit.event FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE audit.event OWNER TO rcm_owner_tables;
+
+--
+-- Name: event_record; Type: TABLE; Schema: audit; Owner: rcm_owner_tables
+--
+
+CREATE TABLE audit.event_record (
+    event_id uuid NOT NULL,
+    "position" integer NOT NULL,
+    firm_id uuid NOT NULL,
+    practice_id uuid,
+    record_type text NOT NULL,
+    record_identifier uuid NOT NULL,
+    patient_identifier uuid,
+    CONSTRAINT event_record_position_check CHECK (("position" > 0))
+)
+PARTITION BY RANGE (event_id);
+
+ALTER TABLE ONLY audit.event_record FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE audit.event_record OWNER TO rcm_owner_tables;
+
+--
+-- Name: event_unsealed; Type: TABLE; Schema: audit; Owner: rcm_owner_tables
+--
+
+CREATE TABLE audit.event_unsealed (
+    event_id uuid NOT NULL,
+    firm_id uuid NOT NULL,
+    occurred_at timestamp with time zone NOT NULL
+);
+
+ALTER TABLE ONLY audit.event_unsealed FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE audit.event_unsealed OWNER TO rcm_owner_tables;
+
+--
+-- Name: identity_record; Type: TABLE; Schema: audit; Owner: rcm_owner_tables
+--
+
+CREATE TABLE audit.identity_record (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    firm_id uuid NOT NULL,
+    practice_id uuid,
+    internal_identifier uuid NOT NULL,
+    subject_type text NOT NULL,
+    subject_id uuid,
+    state text NOT NULL,
+    erased_at timestamp with time zone,
+    CONSTRAINT identity_record_check CHECK (((subject_id IS NULL) = (erased_at IS NOT NULL))),
+    CONSTRAINT identity_record_state_check CHECK ((state = ANY (ARRAY['current'::text, 'retained'::text])))
+);
+
+ALTER TABLE ONLY audit.identity_record FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE audit.identity_record OWNER TO rcm_owner_tables;
+
+--
+-- Name: reason_code; Type: TABLE; Schema: audit; Owner: rcm_owner_tables
+--
+
+CREATE TABLE audit.reason_code (
+    code text NOT NULL,
+    CONSTRAINT reason_code_code_check CHECK ((code ~ '^[a-z][a-z0-9_.]{0,62}$'::text))
+);
+
+
+ALTER TABLE audit.reason_code OWNER TO rcm_owner_tables;
+
+--
+-- Name: record_type; Type: TABLE; Schema: audit; Owner: rcm_owner_tables
+--
+
+CREATE TABLE audit.record_type (
+    code text NOT NULL,
+    of_practice boolean NOT NULL,
+    CONSTRAINT record_type_code_check CHECK ((code ~ '^[a-z][a-z0-9_.]{0,62}$'::text))
+);
+
+
+ALTER TABLE audit.record_type OWNER TO rcm_owner_tables;
+
+--
 -- Name: account; Type: TABLE; Schema: identity; Owner: rcm_owner_tables
 --
 
@@ -719,6 +1057,78 @@ COMMENT ON TABLE platform.scope_key IS 'The key that signs a scope, as the two p
 
 
 --
+-- Name: action action_pkey; Type: CONSTRAINT; Schema: audit; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY audit.action
+    ADD CONSTRAINT action_pkey PRIMARY KEY (code);
+
+
+--
+-- Name: event event_pkey; Type: CONSTRAINT; Schema: audit; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY audit.event
+    ADD CONSTRAINT event_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: event_record event_record_pkey; Type: CONSTRAINT; Schema: audit; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY audit.event_record
+    ADD CONSTRAINT event_record_pkey PRIMARY KEY (firm_id, event_id, "position");
+
+
+--
+-- Name: event_unsealed event_unsealed_pkey; Type: CONSTRAINT; Schema: audit; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY audit.event_unsealed
+    ADD CONSTRAINT event_unsealed_pkey PRIMARY KEY (firm_id, event_id);
+
+
+--
+-- Name: identity_record identity_record_firm_id_internal_identifier_key; Type: CONSTRAINT; Schema: audit; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY audit.identity_record
+    ADD CONSTRAINT identity_record_firm_id_internal_identifier_key UNIQUE (firm_id, internal_identifier);
+
+
+--
+-- Name: identity_record identity_record_firm_id_subject_type_subject_id_key; Type: CONSTRAINT; Schema: audit; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY audit.identity_record
+    ADD CONSTRAINT identity_record_firm_id_subject_type_subject_id_key UNIQUE (firm_id, subject_type, subject_id);
+
+
+--
+-- Name: identity_record identity_record_pkey; Type: CONSTRAINT; Schema: audit; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY audit.identity_record
+    ADD CONSTRAINT identity_record_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: reason_code reason_code_pkey; Type: CONSTRAINT; Schema: audit; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY audit.reason_code
+    ADD CONSTRAINT reason_code_pkey PRIMARY KEY (code);
+
+
+--
+-- Name: record_type record_type_pkey; Type: CONSTRAINT; Schema: audit; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY audit.record_type
+    ADD CONSTRAINT record_type_pkey PRIMARY KEY (code);
+
+
+--
 -- Name: account account_firm_id_id_key; Type: CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
 --
 
@@ -944,6 +1354,78 @@ CREATE INDEX session_active ON identity.session USING btree (firm_id, account_id
 
 
 --
+-- Name: event event_action_fkey; Type: FK CONSTRAINT; Schema: audit; Owner: rcm_owner_tables
+--
+
+ALTER TABLE audit.event
+    ADD CONSTRAINT event_action_fkey FOREIGN KEY (action) REFERENCES audit.action(code);
+
+
+--
+-- Name: event event_firm_id_fkey; Type: FK CONSTRAINT; Schema: audit; Owner: rcm_owner_tables
+--
+
+ALTER TABLE audit.event
+    ADD CONSTRAINT event_firm_id_fkey FOREIGN KEY (firm_id) REFERENCES identity.firm(id);
+
+
+--
+-- Name: event event_reason_code_fkey; Type: FK CONSTRAINT; Schema: audit; Owner: rcm_owner_tables
+--
+
+ALTER TABLE audit.event
+    ADD CONSTRAINT event_reason_code_fkey FOREIGN KEY (reason_code) REFERENCES audit.reason_code(code);
+
+
+--
+-- Name: event_record event_record_firm_id_fkey; Type: FK CONSTRAINT; Schema: audit; Owner: rcm_owner_tables
+--
+
+ALTER TABLE audit.event_record
+    ADD CONSTRAINT event_record_firm_id_fkey FOREIGN KEY (firm_id) REFERENCES identity.firm(id);
+
+
+--
+-- Name: event_record event_record_record_type_fkey; Type: FK CONSTRAINT; Schema: audit; Owner: rcm_owner_tables
+--
+
+ALTER TABLE audit.event_record
+    ADD CONSTRAINT event_record_record_type_fkey FOREIGN KEY (record_type) REFERENCES audit.record_type(code);
+
+
+--
+-- Name: event event_record_type_fkey; Type: FK CONSTRAINT; Schema: audit; Owner: rcm_owner_tables
+--
+
+ALTER TABLE audit.event
+    ADD CONSTRAINT event_record_type_fkey FOREIGN KEY (record_type) REFERENCES audit.record_type(code);
+
+
+--
+-- Name: event_unsealed event_unsealed_firm_id_fkey; Type: FK CONSTRAINT; Schema: audit; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY audit.event_unsealed
+    ADD CONSTRAINT event_unsealed_firm_id_fkey FOREIGN KEY (firm_id) REFERENCES identity.firm(id);
+
+
+--
+-- Name: identity_record identity_record_firm_id_fkey; Type: FK CONSTRAINT; Schema: audit; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY audit.identity_record
+    ADD CONSTRAINT identity_record_firm_id_fkey FOREIGN KEY (firm_id) REFERENCES identity.firm(id);
+
+
+--
+-- Name: identity_record identity_record_subject_type_fkey; Type: FK CONSTRAINT; Schema: audit; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY audit.identity_record
+    ADD CONSTRAINT identity_record_subject_type_fkey FOREIGN KEY (subject_type) REFERENCES audit.record_type(code);
+
+
+--
 -- Name: account account_firm_id_fkey; Type: FK CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
 --
 
@@ -1072,6 +1554,65 @@ ALTER TABLE ONLY identity.session
 
 
 --
+-- Name: event; Type: ROW SECURITY; Schema: audit; Owner: rcm_owner_tables
+--
+
+ALTER TABLE audit.event ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: event_record; Type: ROW SECURITY; Schema: audit; Owner: rcm_owner_tables
+--
+
+ALTER TABLE audit.event_record ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: event_unsealed; Type: ROW SECURITY; Schema: audit; Owner: rcm_owner_tables
+--
+
+ALTER TABLE audit.event_unsealed ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: identity_record; Type: ROW SECURITY; Schema: audit; Owner: rcm_owner_tables
+--
+
+ALTER TABLE audit.identity_record ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: event rcm_owner_audit_insert; Type: POLICY; Schema: audit; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_audit_insert ON audit.event FOR INSERT TO rcm_owner_audit WITH CHECK ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
+
+
+--
+-- Name: event_record rcm_owner_audit_insert; Type: POLICY; Schema: audit; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_audit_insert ON audit.event_record FOR INSERT TO rcm_owner_audit WITH CHECK ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
+
+
+--
+-- Name: event_unsealed rcm_owner_audit_insert; Type: POLICY; Schema: audit; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_audit_insert ON audit.event_unsealed FOR INSERT TO rcm_owner_audit WITH CHECK ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
+
+
+--
+-- Name: identity_record rcm_owner_audit_insert; Type: POLICY; Schema: audit; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_audit_insert ON audit.identity_record FOR INSERT TO rcm_owner_audit WITH CHECK ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
+
+
+--
+-- Name: identity_record rcm_owner_audit_select; Type: POLICY; Schema: audit; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_audit_select ON audit.identity_record FOR SELECT TO rcm_owner_audit USING (true);
+
+
+--
 -- Name: account; Type: ROW SECURITY; Schema: identity; Owner: rcm_owner_tables
 --
 
@@ -1144,6 +1685,13 @@ CREATE POLICY rcm_application_select ON identity.role_grant FOR SELECT TO rcm_ap
 
 
 --
+-- Name: practice rcm_owner_audit_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_audit_select ON identity.practice FOR SELECT TO rcm_owner_audit USING (true);
+
+
+--
 -- Name: account rcm_owner_scope_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
 --
 
@@ -1198,11 +1746,20 @@ ALTER TABLE identity.role_grant ENABLE ROW LEVEL SECURITY;
 ALTER TABLE identity.session ENABLE ROW LEVEL SECURITY;
 
 --
+-- Name: SCHEMA audit; Type: ACL; Schema: -; Owner: rcm_owner_tables
+--
+
+GRANT USAGE ON SCHEMA audit TO rcm_application;
+GRANT USAGE ON SCHEMA audit TO rcm_owner_audit;
+
+
+--
 -- Name: SCHEMA identity; Type: ACL; Schema: -; Owner: rcm_owner_tables
 --
 
 GRANT USAGE ON SCHEMA identity TO rcm_application;
 GRANT USAGE ON SCHEMA identity TO rcm_owner_scope;
+GRANT USAGE ON SCHEMA identity TO rcm_owner_audit;
 
 
 --
@@ -1210,6 +1767,7 @@ GRANT USAGE ON SCHEMA identity TO rcm_owner_scope;
 --
 
 GRANT ALL ON SCHEMA platform TO rcm_owner_scope;
+GRANT ALL ON SCHEMA platform TO rcm_owner_audit;
 GRANT USAGE ON SCHEMA platform TO rcm_migration;
 GRANT USAGE ON SCHEMA platform TO rcm_application;
 GRANT USAGE ON SCHEMA platform TO rcm_emergency;
@@ -1229,6 +1787,7 @@ REVOKE USAGE ON SCHEMA public FROM PUBLIC;
 REVOKE ALL ON LANGUAGE plpgsql FROM PUBLIC;
 GRANT ALL ON LANGUAGE plpgsql TO rcm_owner_tables;
 GRANT ALL ON LANGUAGE plpgsql TO rcm_owner_scope;
+GRANT ALL ON LANGUAGE plpgsql TO rcm_owner_audit;
 
 
 --
@@ -1521,6 +2080,21 @@ REVOKE ALL ON FUNCTION pg_catalog.pg_try_advisory_xact_lock_shared(integer, inte
 
 
 --
+-- Name: FUNCTION audit_append(action text, outcome text, practice uuid, record_type text, record uuid, patient uuid, page_number integer, records jsonb, version_before integer, version_after integer, content_hash bytea, second_person uuid, reason_code text, record_count integer, detail jsonb, session uuid, source_address inet, country text); Type: ACL; Schema: platform; Owner: rcm_owner_audit
+--
+
+REVOKE ALL ON FUNCTION platform.audit_append(action text, outcome text, practice uuid, record_type text, record uuid, patient uuid, page_number integer, records jsonb, version_before integer, version_after integer, content_hash bytea, second_person uuid, reason_code text, record_count integer, detail jsonb, session uuid, source_address inet, country text) FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.audit_append(action text, outcome text, practice uuid, record_type text, record uuid, patient uuid, page_number integer, records jsonb, version_before integer, version_after integer, content_hash bytea, second_person uuid, reason_code text, record_count integer, detail jsonb, session uuid, source_address inet, country text) TO rcm_application;
+
+
+--
+-- Name: FUNCTION audit_identifier(firm uuid, practice uuid, kind text, subject uuid); Type: ACL; Schema: platform; Owner: rcm_owner_audit
+--
+
+REVOKE ALL ON FUNCTION platform.audit_identifier(firm uuid, practice uuid, kind text, subject uuid) FROM PUBLIC;
+
+
+--
 -- Name: FUNCTION scope_checked(); Type: ACL; Schema: platform; Owner: rcm_owner_scope
 --
 
@@ -1534,6 +2108,7 @@ REVOKE ALL ON FUNCTION platform.scope_checked() FROM PUBLIC;
 REVOKE ALL ON FUNCTION platform.scope_account() FROM PUBLIC;
 GRANT ALL ON FUNCTION platform.scope_account() TO rcm_application;
 GRANT ALL ON FUNCTION platform.scope_account() TO rcm_emergency;
+GRANT ALL ON FUNCTION platform.scope_account() TO rcm_owner_audit;
 
 
 --
@@ -1543,6 +2118,7 @@ GRANT ALL ON FUNCTION platform.scope_account() TO rcm_emergency;
 REVOKE ALL ON FUNCTION platform.scope_all() FROM PUBLIC;
 GRANT ALL ON FUNCTION platform.scope_all() TO rcm_application;
 GRANT ALL ON FUNCTION platform.scope_all() TO rcm_emergency;
+GRANT ALL ON FUNCTION platform.scope_all() TO rcm_owner_audit;
 
 
 --
@@ -1560,6 +2136,7 @@ GRANT ALL ON FUNCTION platform.scope_begin(token text, OUT session_id uuid, OUT 
 REVOKE ALL ON FUNCTION platform.scope_firm() FROM PUBLIC;
 GRANT ALL ON FUNCTION platform.scope_firm() TO rcm_application;
 GRANT ALL ON FUNCTION platform.scope_firm() TO rcm_emergency;
+GRANT ALL ON FUNCTION platform.scope_firm() TO rcm_owner_audit;
 
 
 --
@@ -1602,6 +2179,7 @@ REVOKE ALL ON FUNCTION platform.scope_list(listed text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION platform.scope_origin() FROM PUBLIC;
 GRANT ALL ON FUNCTION platform.scope_origin() TO rcm_application;
 GRANT ALL ON FUNCTION platform.scope_origin() TO rcm_emergency;
+GRANT ALL ON FUNCTION platform.scope_origin() TO rcm_owner_audit;
 
 
 --
@@ -1611,6 +2189,7 @@ GRANT ALL ON FUNCTION platform.scope_origin() TO rcm_emergency;
 REVOKE ALL ON FUNCTION platform.scope_practices() FROM PUBLIC;
 GRANT ALL ON FUNCTION platform.scope_practices() TO rcm_application;
 GRANT ALL ON FUNCTION platform.scope_practices() TO rcm_emergency;
+GRANT ALL ON FUNCTION platform.scope_practices() TO rcm_owner_audit;
 
 
 --
@@ -1634,6 +2213,86 @@ REVOKE ALL ON FUNCTION platform.scope_write(firm uuid, account uuid, kind text, 
 --
 
 REVOKE ALL ON FUNCTION platform.uuid7_floor(instant timestamp with time zone) FROM PUBLIC;
+
+
+--
+-- Name: TABLE action; Type: ACL; Schema: audit; Owner: rcm_owner_tables
+--
+
+GRANT SELECT ON TABLE audit.action TO rcm_application;
+GRANT SELECT ON TABLE audit.action TO rcm_owner_audit;
+
+
+--
+-- Name: TABLE event; Type: ACL; Schema: audit; Owner: rcm_owner_tables
+--
+
+GRANT INSERT ON TABLE audit.event TO rcm_owner_audit;
+
+
+--
+-- Name: TABLE event_record; Type: ACL; Schema: audit; Owner: rcm_owner_tables
+--
+
+GRANT INSERT ON TABLE audit.event_record TO rcm_owner_audit;
+
+
+--
+-- Name: TABLE event_unsealed; Type: ACL; Schema: audit; Owner: rcm_owner_tables
+--
+
+GRANT INSERT ON TABLE audit.event_unsealed TO rcm_owner_audit;
+
+
+--
+-- Name: TABLE identity_record; Type: ACL; Schema: audit; Owner: rcm_owner_tables
+--
+
+GRANT INSERT ON TABLE audit.identity_record TO rcm_owner_audit;
+
+
+--
+-- Name: COLUMN identity_record.firm_id; Type: ACL; Schema: audit; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(firm_id) ON TABLE audit.identity_record TO rcm_owner_audit;
+
+
+--
+-- Name: COLUMN identity_record.internal_identifier; Type: ACL; Schema: audit; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(internal_identifier) ON TABLE audit.identity_record TO rcm_owner_audit;
+
+
+--
+-- Name: COLUMN identity_record.subject_type; Type: ACL; Schema: audit; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(subject_type) ON TABLE audit.identity_record TO rcm_owner_audit;
+
+
+--
+-- Name: COLUMN identity_record.subject_id; Type: ACL; Schema: audit; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(subject_id) ON TABLE audit.identity_record TO rcm_owner_audit;
+
+
+--
+-- Name: TABLE reason_code; Type: ACL; Schema: audit; Owner: rcm_owner_tables
+--
+
+GRANT SELECT ON TABLE audit.reason_code TO rcm_application;
+GRANT SELECT ON TABLE audit.reason_code TO rcm_owner_audit;
+
+
+--
+-- Name: TABLE record_type; Type: ACL; Schema: audit; Owner: rcm_owner_tables
+--
+
+GRANT SELECT ON TABLE audit.record_type TO rcm_application;
+GRANT SELECT ON TABLE audit.record_type TO rcm_owner_audit;
 
 
 --
@@ -1769,6 +2428,20 @@ GRANT SELECT ON TABLE identity.permission_key TO rcm_owner_scope;
 --
 
 GRANT SELECT ON TABLE identity.practice TO rcm_application;
+
+
+--
+-- Name: COLUMN practice.id; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(id) ON TABLE identity.practice TO rcm_owner_audit;
+
+
+--
+-- Name: COLUMN practice.firm_id; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(firm_id) ON TABLE identity.practice TO rcm_owner_audit;
 
 
 --
@@ -1947,6 +2620,13 @@ GRANT SELECT(state) ON TABLE identity.session TO rcm_owner_scope;
 --
 
 GRANT SELECT,INSERT ON TABLE platform.schema_migration TO rcm_migration;
+
+
+--
+-- Name: DEFAULT PRIVILEGES FOR FUNCTIONS; Type: DEFAULT ACL; Schema: -; Owner: rcm_owner_audit
+--
+
+ALTER DEFAULT PRIVILEGES FOR ROLE rcm_owner_audit REVOKE ALL ON FUNCTIONS FROM PUBLIC;
 
 
 --

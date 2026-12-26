@@ -67,7 +67,9 @@ async function as<T>(role: string, name: string, work: (client: Client) => Promi
 async function differences(name: string, declared = all): Promise<string[]> {
   const opener = openerDeclared('');
   const bodies = await functionBodies(server.url(name));
-  return catalogueDifferences(server.url(name), declared, undefined, [
+  // The months of the monthly tables are not asked here: this database is made from the
+  // text of the migrations, without the run that makes them (months.test.ts asks).
+  return catalogueDifferences(server.url(name), declared, null, [
     ...functions,
     { ...opener, body: bodies[functionId(opener)] ?? '' },
   ]);
@@ -431,6 +433,120 @@ test('catalogue: a change to what an owner reads is reported [ADR-002]', async (
       'identity.session: rcm_owner_scope SELECT(ended_at) is held and not declared',
     ]),
   );
+});
+
+test('policies: an owner that writes gets the right to insert and a wall at the firm of the scope [ADR-005]', () => {
+  const trail = (more: Partial<Table>): Table => ({
+    ...sample('claim_state'),
+    name: 'sample.trail',
+    shape: { by: 'none' },
+    rights: {},
+    ownerWrites: ['rcm_owner_audit'],
+    ...more,
+  });
+  const firm = 'firm_id = (select platform.scope_firm())';
+  // Whatever the function of the owner says, the row it adds is of the scope's firm.
+  assert.equal(
+    render(trail({})),
+    [
+      'ALTER TABLE sample.trail ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;',
+      `CREATE POLICY rcm_owner_audit_insert ON sample.trail FOR INSERT TO rcm_owner_audit WITH CHECK (${firm});`,
+      'GRANT INSERT ON sample.trail TO rcm_owner_audit;',
+    ].join('\n'),
+  );
+  // Beside what it reads, and after what the logins get.
+  assert.deepEqual(
+    render(
+      trail({
+        shape: { by: 'firm', permission: 'audit.view' },
+        rights: { rcm_application: ['SELECT'] },
+        ownerReads: [{ owner: 'rcm_owner_audit', columns: ['id'] }],
+      }),
+    )
+      .split('\n')
+      .slice(1),
+    [
+      `CREATE POLICY rcm_application_select ON sample.trail FOR SELECT TO rcm_application USING (${firm} and (select platform.scope_has('audit.view')));`,
+      'CREATE POLICY rcm_owner_audit_select ON sample.trail FOR SELECT TO rcm_owner_audit USING (true);',
+      `CREATE POLICY rcm_owner_audit_insert ON sample.trail FOR INSERT TO rcm_owner_audit WITH CHECK (${firm});`,
+      'GRANT SELECT ON sample.trail TO rcm_application;',
+      'GRANT SELECT (id) ON sample.trail TO rcm_owner_audit;',
+      'GRANT INSERT ON sample.trail TO rcm_owner_audit;',
+    ],
+  );
+
+  const problems = (more: Partial<Table>): string[] => declarationProblems([trail(more)]);
+  assert.deepEqual(problems({}), []);
+  assert.deepEqual(problems({ ownerWrites: ['rcm_application'] }), [
+    'sample.trail: rcm_application writes as an owner and is not an owner of roles.ts',
+  ]);
+  assert.deepEqual(problems({ ownerWrites: ['rcm_owner_audit', 'rcm_owner_audit'] }), [
+    'sample.trail: rcm_owner_audit writes as an owner twice',
+  ]);
+  assert.deepEqual(problems({ ownerWrites: ['rcm_owner_tables'] }), [
+    'sample.trail: rcm_owner_tables owns the table and needs no writing of its own',
+  ]);
+  // The wall is the firm of the row: a table that holds none has no such writer.
+  assert.deepEqual(
+    problems({
+      shape: { by: 'platform', reason: 'a list' },
+      dataClass: 'C2',
+      erase: { kept: 'it holds nothing of a customer' },
+      export: { not: 'nothing of a firm is in it' },
+    }),
+    ['sample.trail: an owner writes only a table that holds firm_id'],
+  );
+  assert.deepEqual(problems({ shape: { by: 'tenant' } }), [
+    'sample.trail: an owner writes only a table that holds firm_id',
+  ]);
+  assert.deepEqual(problems({ owner: 'rcm_owner_scope' }), [
+    'sample.trail: a table with an owner of its own is read by no other owner',
+  ]);
+});
+
+test('catalogue: a change to what an owner writes is reported [ADR-005]', async () => {
+  const name = database();
+  assert.deepEqual(await differences(name), []);
+  asOwner(
+    name,
+    `GRANT UPDATE ON audit.event TO rcm_owner_audit;
+     GRANT SELECT ON audit.event_unsealed TO rcm_owner_audit;
+     REVOKE INSERT ON audit.event_record FROM rcm_owner_audit;
+     DROP POLICY rcm_owner_audit_insert ON audit.event_unsealed;
+     DROP POLICY rcm_owner_audit_insert ON audit.identity_record;
+     CREATE POLICY rcm_owner_audit_insert ON audit.identity_record FOR INSERT TO rcm_owner_audit WITH CHECK (true);
+     ALTER POLICY rcm_owner_audit_insert ON audit.event_record TO rcm_owner_audit, rcm_application;
+     CREATE POLICY rcm_owner_audit_update ON audit.event FOR UPDATE TO rcm_owner_audit USING (true);`,
+  );
+  assert.deepEqual(
+    await differences(name),
+    sorted([
+      'audit.event: rcm_owner_audit UPDATE is held and not declared',
+      'audit.event: the policy rcm_owner_audit_update is not a generated one',
+      'audit.event_record: rcm_owner_audit INSERT is declared and not held',
+      'audit.event_record: the policy rcm_owner_audit_insert differs from the generated one',
+      'audit.event_unsealed: rcm_owner_audit SELECT is held and not declared',
+      'audit.event_unsealed: the policy rcm_owner_audit_insert is missing',
+      'audit.identity_record: the policy rcm_owner_audit_insert differs from the generated one',
+    ]),
+  );
+  // The wall compares the firm of the row: a table without the column cannot have it.
+  const other = database();
+  asOwner(
+    other,
+    `CREATE TABLE sample.loose (id uuid PRIMARY KEY DEFAULT uuidv7(), note text);
+     ALTER TABLE sample.loose ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+     GRANT INSERT ON sample.loose TO rcm_owner_audit;`,
+  );
+  const loose: Table = {
+    ...sample('signing_key'),
+    name: 'sample.loose',
+    ownerWrites: ['rcm_owner_audit'],
+    text: { note: 'code' },
+  };
+  assert.deepEqual(await differences(other, [...all, loose]), [
+    'sample.loose: its shape needs the column firm_id, which is not there',
+  ]);
 });
 
 test('kinds: a drafted migration holds the generated statements and passes the rules of a migration', () => {

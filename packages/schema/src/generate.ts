@@ -56,6 +56,7 @@ export function generate(table: Table): Generated {
   const rows = condition(table.shape);
   const entries = Object.entries(table.rights).sort(([a], [b]) => a.localeCompare(b));
   const readers = [...(table.ownerReads ?? [])].sort((a, b) => a.owner.localeCompare(b.owner));
+  const writers = [...(table.ownerWrites ?? [])].sort((a, b) => a.localeCompare(b));
   const isWrite = (right: Right): boolean => right === 'INSERT' || right === 'UPDATE';
   const isForced = table.shape.by !== 'platform';
   return {
@@ -74,6 +75,7 @@ export function generate(table: Table): Generated {
         right: 'SELECT' as const,
         columns: columns === 'all' ? null : columns,
       })),
+      ...writers.map((owner) => ({ role: owner, right: 'INSERT' as const, columns: null })),
     ],
     policies: [
       ...(rows === null
@@ -97,6 +99,14 @@ export function generate(table: Table): Generated {
             check: null,
           }))
         : []),
+      // The firm of the scope and no other: the wall of a function that adds rows.
+      ...writers.map((owner) => ({
+        name: `${owner}_insert`,
+        command: 'INSERT' as const,
+        role: owner,
+        using: null,
+        check: `firm_id = (select ${scope}.scope_firm())`,
+      })),
     ],
   };
 }
@@ -147,6 +157,7 @@ export function declarationProblems(tables: Table[], logins: Login[] = declaredL
     seen.add(table.name);
     const columns = Array.isArray(writableColumns) ? writableColumns : [];
     const ownerReads = table.ownerReads ?? [];
+    const ownerWrites = table.ownerWrites ?? [];
     const names = [
       ...table.name.split('.'),
       ...columns,
@@ -192,8 +203,21 @@ export function declarationProblems(tables: Table[], logins: Login[] = declaredL
           ? [said(`${one.owner} reads a column twice`)]
           : []),
       ]),
+      ...ownerWrites.flatMap((one, index) => [
+        ...(owners.some(({ name }) => name === one)
+          ? []
+          : [said(`${one} writes as an owner and is not an owner of roles.ts`)]),
+        ...(ownerWrites.indexOf(one) === index ? [] : [said(`${one} writes as an owner twice`)]),
+        ...(one === (table.owner ?? owners[0]?.name)
+          ? [said(`${one} owns the table and needs no writing of its own`)]
+          : []),
+      ]),
+      // Its policy holds a row to the firm of the scope: the table has to hold the firm.
+      ...(ownerWrites.length > 0 && (shape.by === 'platform' || shape.by === 'tenant')
+        ? [said('an owner writes only a table that holds firm_id')]
+        : []),
       // A table that was given an owner of its own is kept from every other owner.
-      ...(table.owner !== undefined && ownerReads.length > 0
+      ...(table.owner !== undefined && ownerReads.length + ownerWrites.length > 0
         ? [said(`a table with an owner of its own is read by no other owner`)]
         : []),
       // The firm is tested by every such policy already; as the column it would test nothing.

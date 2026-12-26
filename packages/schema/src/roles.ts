@@ -51,7 +51,12 @@ const screen: Limits = {
  * that reason nothing runs as the first owner but a migration, and the catalogue check
  * reports a function with its owner's rights that belongs to it.
  */
-export const owners: Owner[] = [{ name: 'rcm_owner_tables' }, { name: 'rcm_owner_scope' }];
+export const owners: Owner[] = [
+  { name: 'rcm_owner_tables' },
+  { name: 'rcm_owner_scope' },
+  // The function that writes audit events, the only writer of their tables (record 005).
+  { name: 'rcm_owner_audit' },
+];
 
 export const logins: Login[] = [
   {

@@ -151,6 +151,12 @@ const letters = (n: number): string =>
 
 /** The instant every generated time counts from, so that a run can be repeated. */
 const epoch = Date.UTC(2026, 0, 1);
+
+/**
+ * The day the rows of monthly tables are of. A table that grows by month takes a row only
+ * into a month that was made, so the database is made as of this day (`productDatabase`).
+ */
+export const dayOfRows = new Date(Date.UTC(2027, 0, 15));
 /** What a text of these kinds is about: a person. */
 const aboutAPerson = ['person', 'patient', 'patient-maskable'];
 
@@ -234,7 +240,13 @@ export function seedRows(
     };
     const ofType = ({ name, type }: Column): Value => {
       counter += 1;
-      if (type === 'uuid') return id(`${table.name}.${name} ${String(n)}`);
+      if (type === 'uuid') {
+        const made = id(`${table.name}.${name} ${String(n)}`);
+        if (declaration.monthly?.key !== name) return made;
+        // The key of a monthly table says its month: the first 48 bits are its millisecond.
+        const time = dayOfRows.getTime().toString(16).padStart(12, '0');
+        return `${time.slice(0, 8)}-${time.slice(8)}${made.slice(13)}`;
+      }
       if (type === 'text' || type.startsWith('character')) {
         if (!aboutAPerson.includes(declaration.text[name] ?? '')) return `${name}_${letters(n)}`;
         const person = names[n % names.length];
@@ -289,8 +301,22 @@ export function seedRows(
       Object.keys(declared.get(table.name)?.rights ?? {}).length > 0 ||
       catalogue.some((other) => other.references.some(({ parent }) => parent === table.name));
     if (!isPlaced(table) && !isRead) continue;
-    // Rows that came with the migrations are the rows of such a table: nothing is added.
+    // Rows that came with the migrations are the rows of such a table: nothing is added,
+    // and a table that refers to it takes the first of them.
     if (!isPlaced(table) && server.sql(database, `SELECT count(*) FROM ${table.name}`) !== '0') {
+      const shippedRow = JSON.parse(
+        server.sql(
+          database,
+          `SELECT to_jsonb(t) FROM ${table.name} AS t ORDER BY ${table.key.join(', ')} LIMIT 1`,
+        ),
+      ) as Record<string, unknown>;
+      const values = Object.fromEntries(
+        Object.entries(shippedRow).map(([column, value]): [string, Value] => [
+          column,
+          value === null ? null : typeof value === 'string' ? value : JSON.stringify(value),
+        ]),
+      );
+      at.set(table.name, new Map([[null, { table: table.name, place: null, values }]]));
       continue;
     }
 

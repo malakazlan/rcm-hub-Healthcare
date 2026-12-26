@@ -61,6 +61,12 @@ export interface Table {
    * function is then the wall, so each entry is one line of record 002 point 9.
    */
   ownerReads?: { owner: string; columns: string[] | 'all' }[];
+  /**
+   * The owners whose functions add rows to the table. Each gets the right to insert and a
+   * policy that holds the new row to the firm of the scope: whatever the function's body
+   * says, it writes for no other firm. Only for a table that holds `firm_id`.
+   */
+  ownerWrites?: string[];
   /** The data class of `04`: C4 is health data. */
   dataClass: 'C1' | 'C2' | 'C3' | 'C4';
   /** With what its rows are erased, or why they are kept. */
@@ -107,6 +113,30 @@ const shipped = {
   dataClass: 'C2',
   erase: { kept: 'it is shipped with the release and holds nothing of a customer' },
   export: { not: 'nothing of a firm is in it' },
+} satisfies Partial<Table>;
+
+/** The owner of the function that writes audit events (record 005). */
+const auditOwner = 'rcm_owner_audit';
+
+/** A list of what an audit event may say, shipped with a release. */
+const auditList = {
+  ...shipped,
+  ownerReads: [{ owner: auditOwner, columns: 'all' }],
+  text: { code: 'code' },
+} satisfies Partial<Table>;
+
+/**
+ * A table of the audit trail. No role that logs in holds a right on it: one function
+ * writes it, and its readers come with the viewer and the sealer. Its identifiers can
+ * point to a patient, so it is of the class of what they name.
+ */
+const ofTheTrail = {
+  shape: { by: 'none' },
+  rights: {},
+  ownerWrites: [auditOwner],
+  dataClass: 'C4',
+  erase: { kept: 'the trail outlives what it names and goes with its retention (FR-P3-052)' },
+  export: { not: 'the trail leaves through the audit export, not with the data of the firm' },
 } satisfies Partial<Table>;
 
 export const tables: Table[] = [
@@ -156,6 +186,8 @@ export const tables: Table[] = [
     kind: 'editable',
     shape: { by: 'practice', column: 'id' },
     rights: { rcm_application: ['SELECT'] },
+    // The function of audit events asks whether a practice is of the scope's firm.
+    ownerReads: [{ owner: auditOwner, columns: ['id', 'firm_id'] }],
     text: { state: 'code' },
     // 0/1 is the place of the firm's own roles.
     lockPlace: { place: 0, within: 2 },
@@ -276,4 +308,54 @@ export const tables: Table[] = [
     ],
     text: { level: 'code', matter: 'code', state: 'code' },
   },
+  // Data file 02, the audit trail (record 005). The operator's twins come with its roles.
+  {
+    ...auditList,
+    name: 'audit.action',
+    kind: 'key',
+    text: { code: 'code', class: 'code', detail_keys: 'code' },
+  },
+  { ...auditList, name: 'audit.record_type', kind: 'key' },
+  { ...auditList, name: 'audit.reason_code', kind: 'key' },
+  {
+    ...ofTheTrail,
+    name: 'audit.identity_record',
+    kind: 'versioned',
+    ownerReads: [
+      {
+        owner: auditOwner,
+        columns: ['firm_id', 'subject_type', 'subject_id', 'internal_identifier'],
+      },
+    ],
+    text: { subject_type: 'code', state: 'code' },
+  },
+  {
+    ...ofTheTrail,
+    name: 'audit.event',
+    kind: 'fact',
+    text: {
+      actor_roles: 'code',
+      on_behalf: 'code',
+      tool: 'code',
+      action: 'code',
+      record_type: 'code',
+      outcome: 'code',
+      source_address: 'person',
+      country: 'code',
+      reason_code: 'code',
+      instruction_entry_hash: 'code',
+      restricted_entry_hash: 'code',
+      content_hash: 'code',
+      detail: 'code',
+    },
+    monthly: { key: 'id' },
+  },
+  {
+    ...ofTheTrail,
+    name: 'audit.event_record',
+    kind: 'fact',
+    text: { record_type: 'code' },
+    monthly: { key: 'event_id' },
+  },
+  { ...ofTheTrail, name: 'audit.event_unsealed', kind: 'key', text: {} },
 ];

@@ -33,14 +33,19 @@ export const bodiesFile = resolve(import.meta.dirname, '../function-bodies.json'
 
 const scope = 'rcm_owner_scope';
 const runtime = ['rcm_application', 'rcm_emergency'];
+const audit = 'rcm_owner_audit';
 const opening = ['uuid', 'uuid', 'text', 'text', 'boolean', 'uuid[]', 'text[]', 'text'];
 
-const reader = (name: string, ...types: string[]): Omit<DeclaredFunction, 'body'> => ({
+const reader = (
+  name: string,
+  types: string[] = [],
+  more: string[] = [],
+): Omit<DeclaredFunction, 'body'> => ({
   name: `platform.${name}`,
   arguments: types,
   owner: scope,
   definer: true,
-  execute: runtime,
+  execute: [...runtime, ...more],
   reader: true,
 });
 /** Called by the functions of its owner only. */
@@ -60,13 +65,14 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     definer: false,
     execute: [],
   },
-  reader('scope_firm'),
-  reader('scope_account'),
+  // The function of audit events reads who acts and where from these (LD 159).
+  reader('scope_firm', [], [audit]),
+  reader('scope_account', [], [audit]),
   reader('scope_kind'),
-  reader('scope_origin'),
-  reader('scope_all'),
-  reader('scope_practices'),
-  reader('scope_has', 'text'),
+  reader('scope_origin', [], [audit]),
+  reader('scope_all', [], [audit]),
+  reader('scope_practices', [], [audit]),
+  reader('scope_has', ['text']),
   reader('scope_purpose'),
   inner('scope_checked'),
   inner('scope_list', 'text'),
@@ -76,6 +82,40 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     name: 'platform.scope_begin',
     arguments: ['text'],
     owner: scope,
+    definer: true,
+    execute: ['rcm_application'],
+  },
+  // The one writer of audit events, and the helper that names a subject for it.
+  {
+    name: 'platform.audit_identifier',
+    arguments: ['uuid', 'uuid', 'text', 'uuid'],
+    owner: audit,
+    definer: false,
+    execute: [],
+  },
+  {
+    name: 'platform.audit_append',
+    arguments: [
+      'text',
+      'text',
+      'uuid',
+      'text',
+      'uuid',
+      'uuid',
+      'integer',
+      'jsonb',
+      'integer',
+      'integer',
+      'bytea',
+      'uuid',
+      'text',
+      'integer',
+      'jsonb',
+      'uuid',
+      'inet',
+      'text',
+    ],
+    owner: audit,
     definer: true,
     execute: ['rcm_application'],
   },
