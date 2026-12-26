@@ -495,12 +495,24 @@ test('inScope: the handle sends statements that read or write rows, and no other
       `SELECT platform.audit_append('note.add', 'done')`,
       `SELECT * FROM "platform" . "audit_append"('note.add', 'done')`,
       `WITH said AS (SELECT Audit_Append('note.add', 'done')) SELECT * FROM said`,
+      // A name in escapes, and a text that is run as a statement.
+      String.raw`SELECT platform.U&"audit\005fappend"('note.add', 'done')`,
+      String.raw`SELECT u&"\0073et_config"('rcm.scope_head', 'ff', true)`,
+      String.raw`SELECT U&'\005f' AS said`,
+      String.raw`SELECT query_to_xml(U&'SELECT set\005fconfig(1)', true, true, '')`,
+      `SELECT query_to_xml('SELECT platform.audit_' || 'append(''note.add'', ''done'')', true, true, '')`,
+      `SELECT pg_catalog.Query_To_Xml_And_XmlSchema('SELECT 1', true, true, '')`,
+      `SELECT query_to_xmlschema('SELECT 1', true, true, '')`,
+      `SELECT CURSOR_TO_XML('one', 1, true, true, '')`,
+      `SELECT table_to_xml('identity.firm', true, true, '')`,
+      `SELECT schema_to_xml('identity', true, true, '')`,
+      `SELECT database_to_xml(true, true, '')`,
     ]) {
       const error = await refused(tx.query(statement));
       assert.ok(error instanceof Error && !(error instanceof DatabaseError), statement);
       assert.match(
         error.message,
-        /may not hold (?:set_config|pg_(?:try_)?advisory|(?:platform\.)?audit_append)$/,
+        /may not hold (?:set_config|pg_(?:try_)?advisory|(?:platform\.)?audit_append|_to_xml|u&["'])$/,
         statement,
       );
     }
@@ -512,6 +524,13 @@ test('inScope: the handle sends statements that read or write rows, and no other
         `/* COMMIT */ -- SET\n WITH begin AS (SELECT 'COMMIT; SET x' AS said) SELECT said FROM begin`,
       ),
       [{ said: 'COMMIT; SET x' }],
+    );
+    assert.deepEqual(
+      await tx.query(
+        `SELECT note_xml, 'U&' AS mark, 6 AS menu, menu&3 AS bits, menu&"three" AS more
+           FROM (VALUES ('<a/>', 6, 3)) AS sample (note_xml, menu, "three")`,
+      ),
+      [{ note_xml: '<a/>', mark: 'U&', menu: 6, bits: 2, more: 2 }],
     );
     // Each word that is sent, in the forms a statement comes in.
     for (const statement of [

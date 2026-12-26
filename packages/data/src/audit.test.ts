@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
+import { createServer, connect } from 'node:net';
 import { after, before, test } from 'node:test';
 import { startServer, type Pooler } from '@rcm/test-db';
 import { productDatabase, productPooler, tables } from '@rcm/test-product';
@@ -97,9 +98,13 @@ before(async () => {
   pooler = await productPooler(server);
   db = database(2, (told) => void unrecorded.push(told));
 });
-function database(connections: number, onUnrecorded?: DatabaseOptions['onUnrecorded']): Database {
+function database(
+  connections: number,
+  onUnrecorded?: DatabaseOptions['onUnrecorded'],
+  connectionString = pooler.url(name, 'rcm_application'),
+): Database {
   const made = openDatabase({
-    connectionString: pooler.url(name, 'rcm_application'),
+    connectionString,
     tables: declared,
     connections,
     ...(onUnrecorded === undefined ? {} : { onUnrecorded }),
@@ -667,6 +672,40 @@ test('audit: an event with a value that is refused fails its act [FR-P3-004]', a
   }
 });
 
+test('audit: a value that would be written as another is refused before it is sent [FR-P3-004]', async () => {
+  const id = uuid('18');
+  const wrong: Record<string, object> = {
+    'not a number': { detail: { count: Number.NaN } },
+    'no end': { detail: { count: -Infinity } },
+    'no value': { detail: { count: undefined } },
+    'no value in a list': { detail: { count: [1, undefined] } },
+    'a hole in a list': { detail: { count: new Array(1) } },
+    'no number in a list': { detail: { count: [1, Number.NaN] } },
+    'a day': { detail: { count: new Date(0) } },
+    'a record without its key': { records: [{ type: 'note', id: undefined }] },
+    'a record without its type': { records: [{ type: undefined, id }] },
+  };
+  for (const [said, event] of Object.entries(wrong)) {
+    const action = actionOf();
+    server.sql(name, `UPDATE audit.action SET detail_keys = '{count}' WHERE code = '${action}'`);
+    let ofEvent: unknown;
+    const error = await refused(
+      db.act(tokenOf('adminA'), { action }, async (tx) => {
+        await add(tx, said);
+        await tx.audit();
+        ofEvent = await refused(tx.audit(event));
+        // Nothing was sent: the transaction still answers.
+        await tx.query('SELECT 1');
+        throw ofEvent;
+      }),
+    );
+    assert.equal(error, ofEvent, said);
+    assert.match(String(error), /^Error: a (?:further value|record) of an event /, said);
+    assert.equal(notes(said), 0, said);
+    assert.deepEqual(outcomes(action), ['failed'], said);
+  }
+});
+
 test('audit: a handle writes one event at a time, and none when it is over [FR-P3-004]', async () => {
   const beside = actionOf();
   await db.act(tokenOf('adminA'), { action: beside }, async (tx) => {
@@ -923,30 +962,178 @@ test('audit: a refusal about something outside the scope is recorded without it 
 
 test('audit: the work cannot change whose event it is, nor of what [ADR-002]', async () => {
   const [action, other] = [actionOf(), actionOf()];
-  const act = { action };
+  const made = () => ({
+    action,
+    origin: { ...origin },
+    subject: { practice: a1, record: { type: 'note', id: uuid('16') } },
+  });
+  /** The work holds what the caller gave, and what the transaction shows of its opener. */
+  const change = (tx: ActTransaction, act: ReturnType<typeof made>): void => {
+    tx.principal.sessionId = people.adminB.session;
+    act.action = other;
+    act.origin.sourceAddress = '198.51.100.9';
+    act.origin.country = 'CA';
+    act.subject.practice = b1;
+    act.subject.record.id = uuid('17');
+  };
+  const failing = made();
   await refused(
-    db.act(tokenOf('leaverB'), act, async (tx) => {
-      tx.principal.sessionId = people.adminB.session;
-      act.action = other;
-      await tx.audit();
-      assert.equal(await tx.query('SELECT 1').then((rows) => rows.length), 1);
+    db.act(tokenOf('leaverB'), failing, (tx) => {
+      change(tx, failing);
       throw new Error('the work failed');
     }),
   );
-  act.action = action;
-  await db.act(tokenOf('leaverB'), act, async (tx) => {
-    tx.principal.sessionId = people.adminB.session;
-    act.action = other;
+  // That firm does not hold the practice given, so its event names none.
+  const ofOther = { firm: firmB, session: people.leaverB.session, practice: null };
+  const said = { action, address: '203.0.113.7', country: 'US', parts: 0 };
+  assert.deepEqual(events(action), [{ ...said, ...ofOther, outcome: 'failed' }]);
+
+  const again = made();
+  await refused(
+    db.act(tokenOf('adminA'), again, async (tx) => {
+      change(tx, again);
+      await tx.audit();
+      throw new Error('the work failed');
+    }),
+  );
+  const ofAdmin = { firm: firmA, session: people.adminA.session, practice: a1 };
+  assert.deepEqual(events(action).slice(1), [{ ...said, ...ofAdmin, outcome: 'failed' }]);
+  assert.equal(
+    server.sql(
+      name,
+      `SELECT r.subject_id FROM audit.event e JOIN audit.identity_record r
+          ON r.firm_id = e.firm_id AND r.internal_identifier = e.record_identifier
+        WHERE e.action = '${action}'`,
+    ),
+    uuid('16'),
+  );
+
+  // Nor in the event of an act that is kept.
+  const kept = made();
+  await db.act(tokenOf('adminA'), kept, async (tx) => {
+    change(tx, kept);
     await tx.attempt((inner) => inner.audit());
   });
-  assert.deepEqual(
-    events(action).map(({ outcome, session }) => [outcome, session]),
-    [
-      ['failed', people.leaverB.session],
-      ['done', people.leaverB.session],
-    ],
-  );
+  assert.deepEqual(events(action).slice(2), [
+    { ...said, ...ofAdmin, practice: null, outcome: 'done' },
+  ]);
   assert.deepEqual(events(other), []);
+});
+
+/**
+ * Stands between the pool and the pooler, and ends the connection at the next COMMIT:
+ * before it is passed on, or when its answer came, which is then not passed on.
+ */
+async function lossy(): Promise<{ url: string; lose: (at: 'before' | 'after') => void }> {
+  const url = new URL(pooler.url(name, 'rcm_application'));
+  const [host, port] = [url.hostname, Number(url.port)];
+  let losing: 'before' | 'after' | null = null;
+  const between = createServer((near) => {
+    const far = connect(port, host);
+    let isAwaited = false;
+    const cut = (): void => {
+      losing = null;
+      near.destroy();
+      far.destroy();
+    };
+    near.on('data', (sent) => {
+      const isCommit = sent.includes('COMMIT');
+      if (isCommit && losing === 'before') {
+        cut();
+        return;
+      }
+      isAwaited ||= isCommit && losing === 'after';
+      far.write(sent);
+    });
+    far.on('data', (answer) => {
+      if (!isAwaited) near.write(answer);
+      else if (answer.includes('COMMIT')) cut();
+    });
+    for (const [one, other] of [
+      [near, far],
+      [far, near],
+    ] as const) {
+      one.on('error', () => other.destroy());
+      one.on('close', () => other.destroy());
+    }
+  });
+  await new Promise<void>((resolve) => between.listen(0, '127.0.0.1', resolve));
+  between.unref();
+  const address = between.address();
+  assert.ok(address !== null && typeof address === 'object');
+  url.port = String(address.port);
+  return { url: url.href, lose: (at) => (losing = at) };
+}
+
+test('audit: a commit that was not answered is unknown, not failed [FR-P3-040]', async () => {
+  const told: { action: string; reason: unknown }[] = [];
+  const between = await lossy();
+  const on = database(1, (what) => void told.push(what), between.url);
+  for (const [at, kept] of [
+    // The server kept the act; the word of it was lost.
+    ['after', { rows: 1, outcomes: ['done'] }],
+    // The server never heard of the commit. From here both look the same.
+    ['before', { rows: 0, outcomes: [] }],
+  ] as const) {
+    const action = actionOf();
+    const body = `lost ${at}`;
+    const error = await refused(
+      on.act(tokenOf('adminA'), { action }, async (tx) => {
+        await add(tx, body);
+        await tx.audit();
+        between.lose(at);
+        return 'done';
+      }),
+    );
+    assert.ok(error instanceof DatabaseError, at);
+    assert.equal(error.kind, 'gone', at);
+    assert.deepEqual(
+      Object.entries(error).filter(([key]) => key === 'outcome' || key === 'unrecorded'),
+      [['outcome', 'unknown']],
+      at,
+    );
+    assert.equal(notes(body), kept.rows, at);
+    assert.deepEqual(outcomes(action), kept.outcomes, at);
+    assert.deepEqual(told.splice(0), [{ action, reason: error }], at);
+    // The pool serves on.
+    const next = actionOf();
+    await on.act(tokenOf('adminA'), { action: next }, (tx) => tx.audit());
+    assert.deepEqual(outcomes(next), ['done'], at);
+  }
+
+  // Outside an act there is no event to be in doubt about.
+  const plain = await refused(
+    on.inScope(tokenOf('adminA'), () => {
+      between.lose('after');
+      return Promise.resolve();
+    }),
+  );
+  assert.ok(plain instanceof DatabaseError);
+  assert.equal('outcome' in plain, false);
+
+  // Known to be lost before the commit was sent: the act did not happen.
+  const earlier = actionOf();
+  const known = await refused(
+    db.act(tokenOf('adminA'), { action: earlier }, async (tx) => {
+      const [backend] = await tx.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      await tx.audit();
+      server.sql(name, `SELECT pg_terminate_backend(${String(backend?.pid)})`);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }),
+  );
+  assert.ok(known instanceof DatabaseError);
+  assert.equal('outcome' in known, false);
+  assert.deepEqual(outcomes(earlier), ['failed']);
+
+  // The word is that of this act's commit alone: an error that says it is still a failure.
+  const claimed = actionOf();
+  await refused(
+    db.act(tokenOf('adminA'), { action: claimed }, () =>
+      Promise.reject(Object.assign(new DatabaseError('gone'), { outcome: 'unknown' })),
+    ),
+  );
+  assert.deepEqual(outcomes(claimed), ['failed']);
+  assert.deepEqual(told, []);
 });
 
 test('audit: an act that never began leaves no event [FR-P3-040]', async () => {

@@ -110,6 +110,10 @@ export interface Database {
    * cannot be committed or that leaves no event is undone; its refusal (`Refused`) or
    * failure is recorded in a transaction of its own, and the error is thrown on. When
    * even that cannot be recorded, the error carries the reason as `unrecorded`.
+   *
+   * When the connection was lost before the commit was answered, nobody here knows
+   * whether the act was kept. No event says that it failed: the error is thrown with
+   * `outcome: 'unknown'`, and `onUnrecorded` is told.
    */
   act: <T>(token: string, act: Act, work: (tx: ActTransaction) => Promise<T>) => Promise<Opened<T>>;
   /** Closes every connection. */
@@ -126,7 +130,8 @@ export interface DatabaseOptions {
   /** Throw when a transaction breaks the lock order. Default: true. */
   checkLockOrder?: boolean;
   /**
-   * Told of a refused or failed act whose event could not be written. What it throws is
+   * Told of a refused or failed act whose event could not be written, with the reason,
+   * and of an act whose commit was not answered, with its error. What it throws is
    * dropped. Default: nothing is done.
    */
   onUnrecorded?: (told: { action: string; reason: unknown }) => unknown;
@@ -142,11 +147,14 @@ const waitForConnection = 2000;
  * itself, which a role may do to its own settings. A guard against a mistake, not the
  * wall: the walls are the role's rights, the signed scope, and the pooler that clears a
  * connection after every transaction. The function of audit events is called by `audit`
- * alone, which states the outcome and the session.
+ * alone, which states the outcome and the session. A function that runs a text as a
+ * statement (`query_to_xml` and its like) and a name or a text written in escapes (`U&`)
+ * would go past the list, and no statement of ours needs either.
  */
 const sentWords = ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'MERGE', 'WITH', 'VALUES'];
 const notSent = `a statement of the work begins with ${sentWords.slice(0, -1).join(', ')} or ${sentWords.at(-1) ?? ''}`;
-const refusedInside = /set_config|pg_(?:try_)?advisory|(?:platform\.)?audit_append/i;
+const refusedInside =
+  /set_config|pg_(?:try_)?advisory|(?:platform\.)?audit_append|_to_xml|(?<![\w'"$])u&["']/i;
 
 /**
  * Where the statement starts: after space and comments, as the server reads them. A
@@ -227,11 +235,47 @@ interface Writing {
   outcome: 'done' | 'refused' | 'failed';
 }
 
+/** How far the transaction of an act came. */
+interface Progress {
+  wasOpened: boolean;
+  /** Its commit was sent and the connection was lost before the answer. */
+  isUnanswered: boolean;
+}
+
 const audited = `SELECT platform.audit_append(
   action => $1, outcome => $2, session => $3, source_address => $4, country => $5,
   practice => $6, record_type => $7, record => $8, patient => $9, page_number => $10,
   records => $11, version_before => $12, version_after => $13, content_hash => $14,
   second_person => $15, reason_code => $16, record_count => $17, detail => $18) AS id`;
+
+/** Whether a further value is written as it is. Of another, JSON makes `null` or a text. */
+const isWritten = (value: unknown): boolean =>
+  value === null ||
+  typeof value === 'string' ||
+  typeof value === 'boolean' ||
+  Number.isFinite(value);
+
+function detailOf(detail: NonNullable<AuditEvent['detail']>): string {
+  for (const value of Object.values(detail)) {
+    // A copy of the list, in which a hole is a value like any other.
+    if (![...(Array.isArray(value) ? value : [value])].every(isWritten)) {
+      throw new Error(
+        'a further value of an event is a text, a finite number, true, false or null',
+      );
+    }
+  }
+  return JSON.stringify(detail);
+}
+
+function recordsOf(records: NonNullable<AuditEvent['records']>): string {
+  // Asked of what was given, which the types may not have seen.
+  if (records.some(({ type, id }: { type?: unknown; id?: unknown }) => !type || !id)) {
+    throw new Error('a record of an event has its type and its key');
+  }
+  return JSON.stringify(
+    records.map(({ type, id, patient, practice }) => ({ type, id, patient, practice })),
+  );
+}
 
 /** The values of `audited`: the named ones of the event and nothing else it may carry. */
 const valuesOf = (
@@ -250,21 +294,24 @@ const valuesOf = (
   event.record?.patient,
   event.pageNumber,
   // As text: the driver would send a list as an array of the database.
-  event.records &&
-    JSON.stringify(
-      event.records.map(({ type, id, patient, practice }) => ({ type, id, patient, practice })),
-    ),
+  event.records && recordsOf(event.records),
   event.versionBefore,
   event.versionAfter,
   event.contentHash,
   event.secondPerson,
   event.reasonCode,
   event.recordCount,
-  event.detail && JSON.stringify(event.detail),
+  event.detail && detailOf(event.detail),
 ];
 
 /** What the work did wrong when it ended before everything it had started. */
 const endedEarly = 'the work ended while a call or an attempt of its handle was still running';
+
+/** Put beside an error by no assignment, which throws where the error takes no property. */
+function beside(error: unknown, property: 'unrecorded' | 'outcome', value: unknown): void {
+  if (typeof error !== 'object' || error === null) return;
+  Reflect.defineProperty(error, property, { value, enumerable: true, configurable: true });
+}
 
 type Send = (text: string, values?: readonly unknown[]) => Promise<{ rows: unknown[] }>;
 
@@ -317,6 +364,7 @@ export function openDatabase({
     token: string,
     writing: Writing | null,
     work: (tx: ActTransaction) => Promise<T>,
+    progress: Progress = { wasOpened: false, isUnanswered: false },
   ): Promise<Opened<T>> {
     const client = await taken();
     // How the connection stands: whether its transaction was ended, and what it
@@ -354,6 +402,7 @@ export function openDatabase({
           return { opened: false };
         }
         const { tx, close } = handle(principalOf(row as unknown as OpenerRow), writing, send);
+        progress.wasOpened = true;
         let value;
         try {
           value = await work(tx);
@@ -367,9 +416,19 @@ export function openDatabase({
         if (hasFailed) throw new DatabaseError('defect');
         // Nor of an act that left no event.
         if (writing !== null && events === 0) throw new DatabaseError('defect');
+        // Known to be lost before the commit: that one is not sent.
+        const wasThere = state.lost === null;
+        let answer;
+        try {
+          answer = await over('COMMIT');
+        } catch (error) {
+          const wasLost = state.lost !== null || mapped(error).kind === 'gone';
+          progress.isUnanswered = wasThere && wasLost;
+          throw error;
+        }
         // A second wall, which no test reaches: a transaction that had failed answers
         // ROLLBACK to a commit.
-        if ((await over('COMMIT')) !== 'COMMIT') throw new DatabaseError('defect');
+        if (answer !== 'COMMIT') throw new DatabaseError('defect');
         return { opened: true, value };
       } catch (error) {
         if (!state.isOver) await over('ROLLBACK').catch(() => undefined);
@@ -390,13 +449,12 @@ export function openDatabase({
   async function recorded(
     token: string,
     writing: Writing,
-    { practice, record }: NonNullable<Act['subject']>,
+    subject: NonNullable<Act['subject']>,
   ): Promise<void> {
     const write = async (event: AuditEvent): Promise<void> => {
       const { opened } = await transaction(token, writing, (tx) => tx.audit(event));
       if (!opened) throw new Error('the token opens nothing any more');
     };
-    const subject = { ...(practice !== undefined && { practice }), ...(record && { record }) };
     try {
       await write(subject);
     } catch (error) {
@@ -412,28 +470,38 @@ export function openDatabase({
 
     inScope: (token, work) => transaction(token, null, work),
 
-    async act(token, { action, origin, subject = {} }, work) {
-      const scope = { wasOpened: false };
+    async act(token, act, work) {
+      // Copied before the work runs, which may hold what the caller gave and change it.
+      const { action } = act;
+      const origin = act.origin && Object.freeze({ ...act.origin });
+      const { practice, record } = act.subject ?? {};
+      const subject = Object.freeze({
+        ...(practice !== undefined && { practice }),
+        ...(record && { record: Object.freeze({ ...record }) }),
+      });
+      const tell = (reason: unknown): void => {
+        void new Promise((resolve) => {
+          resolve(onUnrecorded({ action, reason }));
+        }).catch(() => undefined);
+      };
+      const progress: Progress = { wasOpened: false, isUnanswered: false };
       try {
-        return await transaction(token, { action, origin, outcome: 'done' }, (tx) => {
-          scope.wasOpened = true;
-          return work(tx);
-        });
+        return await transaction(token, { action, origin, outcome: 'done' }, work, progress);
       } catch (error) {
         // Without a scope nobody is known whose event it would be.
-        if (!scope.wasOpened) throw error;
+        if (!progress.wasOpened) throw error;
+        // The act may have been kept, with its event: one that says it failed could lie.
+        if (progress.isUnanswered) {
+          beside(error, 'outcome', 'unknown');
+          tell(error);
+          throw error;
+        }
         const outcome = error instanceof Refused ? 'refused' : 'failed';
         try {
           await recorded(token, { action, origin, outcome }, subject);
         } catch (reason) {
-          if (typeof error === 'object' && error !== null) {
-            // Not by an assignment, which throws where the error takes no property.
-            const property = { value: reason, enumerable: true, configurable: true };
-            Reflect.defineProperty(error, 'unrecorded', property);
-          }
-          void new Promise((resolve) => {
-            resolve(onUnrecorded({ action, reason }));
-          }).catch(() => undefined);
+          beside(error, 'unrecorded', reason);
+          tell(reason);
         }
         throw error;
       }
