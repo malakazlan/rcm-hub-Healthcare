@@ -10,10 +10,15 @@ import { createApp, type AppOptions } from './app.ts';
 const limit = 1000;
 const late = 1000;
 
-const quiet = createLogger({ service: 'api', build: 'dev' }, () => undefined);
+const lines: string[] = [];
+const log = createLogger({ service: 'api', build: 'dev' }, (line) => void lines.push(line));
 /** An app that knows whoever sends a token, and says yes to all. */
-async function listening(t: TestContext, more: AppOptions = {}): Promise<FastifyInstance> {
-  const app = createApp(quiet, 'dev', {
+async function listening(
+  t: TestContext,
+  more: AppOptions = {},
+  addRoutes: (app: FastifyInstance) => void = () => undefined,
+): Promise<FastifyInstance> {
+  const app = createApp(log, 'dev', {
     operations: {
       dispatch: () => Promise.resolve({ answer: 'ok', output: {} }),
       tokenOf: ({ headers }) => headers['x-sample-token']?.toString(),
@@ -22,6 +27,7 @@ async function listening(t: TestContext, more: AppOptions = {}): Promise<Fastify
     ...more,
   });
   t.after(() => app.close());
+  addRoutes(app);
   await app.listen({ host: '127.0.0.1', port: 0 });
   return app;
 }
@@ -110,4 +116,44 @@ test('api: a request has ten seconds unless a test says otherwise [NFR-AVL]', as
   const { said, took } = await held(app, call(), true);
   assert.match(said, /^HTTP\/1\.1 401 /);
   assert.ok(took < limit);
+});
+
+test('api: a request that its caller cuts is no failure of ours [NFR-AVL]', async (t) => {
+  const app = await listening(t, {}, (own) => {
+    // An error of our own that looks the same, as of a service that we ask.
+    own.post('/ours', () =>
+      Promise.reject(Object.assign(new Error('reset'), { code: 'ECONNRESET', statusCode: 400 })),
+    );
+  });
+  const { port } = app.server.address() as AddressInfo;
+  const from = lines.length;
+  const said = (code: string): Record<string, unknown>[] =>
+    lines
+      .slice(from)
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .filter((line) => line.code === code);
+
+  const cuts = 5;
+  for (let turn = 0; turn < cuts; turn += 1) {
+    const socket = connect(port, '127.0.0.1');
+    socket.write(`${call('X-Sample-Token: a token')}{"a":`);
+    // The body is being read, and then the connection is gone: ended in order, or reset.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    if (turn % 2 === 0) socket.destroy();
+    else socket.resetAndDestroy();
+  }
+  const deadline = Date.now() + 5000;
+  while (said('request.done').length < cuts) {
+    assert.ok(Date.now() < deadline, 'it is not told');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.deepEqual(
+    said('request.done').map(({ level, op, status }) => [level, op, status]),
+    Array.from({ length: cuts }, () => ['info', 'op.call', 400]),
+  );
+  assert.deepEqual(said('error.unhandled'), []);
+
+  const answer = await fetch(`http://127.0.0.1:${String(port)}/ours`, { method: 'POST' });
+  assert.equal(answer.status, 500);
+  assert.equal(said('error.unhandled').length, 1);
 });
