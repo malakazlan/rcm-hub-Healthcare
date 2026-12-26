@@ -2,12 +2,13 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer, type AddressInfo } from 'node:net';
+import { networkInterfaces } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createLogger } from '@rcm/logger';
 import { createApp } from './app.ts';
 import { listen } from './serve.ts';
-import { runServer } from './test-support/run-server.ts';
+import { freePort, runServer } from './test-support/run-server.ts';
 
 const main = join(import.meta.dirname, 'main.ts');
 
@@ -22,6 +23,34 @@ test('api: it listens on the local address only', async (t) => {
     app.addresses().map((bound) => (typeof bound === 'string' ? bound : bound.address)),
     ['127.0.0.1'],
   );
+});
+
+test('api: it listens where it is told to, on every address too [NFR-OPS]', async (t) => {
+  for (const host of ['0.0.0.0', '::']) {
+    const app = createApp(
+      createLogger({ service: 'api', build: 'dev' }, () => undefined),
+      'dev',
+    );
+    t.after(() => app.close());
+    try {
+      await listen(app, 0, host);
+    } catch (error) {
+      // Only a computer without IPv6 may refuse, and only that address.
+      const found = Object.values(networkInterfaces()).flatMap((entries) => entries ?? []);
+      assert.equal(found.filter(({ family }) => family === 'IPv6').length, 0);
+      assert.deepEqual([(error as NodeJS.ErrnoException).code, host], ['listen.failed', '::']);
+      continue;
+    }
+    const bound = app.server.address();
+    assert.ok(typeof bound === 'object' && bound !== null);
+    assert.equal(bound.address, host);
+  }
+
+  // The setting reaches it: the default would not be found at this address.
+  const server = await runServer(t, { LISTEN_HOST: '0.0.0.0' });
+  const health = await fetch(`${server.address.replace('127.0.0.1', '127.0.0.2')}/healthz`);
+  assert.equal(health.status, 200);
+  assert.equal((await server.stop()).status, 0);
 });
 
 test('api: its start and stop are logged, and a stop signal closes it first', async (t) => {
@@ -45,14 +74,16 @@ test('api: a port that cannot be used ends it with a code that says so', async (
   await once(holder, 'listening');
   const taken = String((holder.address() as AddressInfo).port);
 
-  for (const [port, code] of [
-    ['http', 'port.invalid'],
-    ['', 'port.invalid'],
-    ['65536', 'port.invalid'],
-    [taken, 'port.taken'],
+  for (const [port, code, host] of [
+    ['http', 'setting.port', '127.0.0.1'],
+    ['', 'setting.port', '127.0.0.1'],
+    ['65536', 'setting.port', '127.0.0.1'],
+    [taken, 'port.taken', '127.0.0.1'],
+    // An address for documents, which no computer has.
+    [String(await freePort()), 'listen.failed', '192.0.2.1'],
   ] as const) {
     const { status, stdout, stderr } = spawnSync(process.execPath, [main], {
-      env: { ...process.env, PORT: port },
+      env: { ...process.env, PORT: port, LISTEN_HOST: host },
       encoding: 'utf8',
       // A server that starts after all would run for ever.
       timeout: 20_000,

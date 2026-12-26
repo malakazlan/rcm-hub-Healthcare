@@ -29,12 +29,15 @@ pnpm dev
 
 `pnpm install` also switches on the git hooks. `pnpm dev` prints the address of the start page, http://127.0.0.1:5173. No setting is needed; these environment variables change a default:
 
-| Variable      | What it sets                                            | Default          |
-| ------------- | ------------------------------------------------------- | ---------------- |
-| `PORT`        | The port of the interface server                        | 4100             |
-| `WEB_PORT`    | The port of the web application's development server    | 5173             |
-| `BUILD`       | The build the server names: `dev` or a commit hash      | `dev`            |
-| `BROWSER_BIN` | The Edge, Chrome or Chromium that `pnpm screens` starts | The one it finds |
+| Variable                   | What it sets                                                               | Default          |
+| -------------------------- | -------------------------------------------------------------------------- | ---------------- |
+| `PORT`                     | The port of the interface server                                           | 4100             |
+| `WEB_PORT`                 | The port of the web application's development server                       | 5173             |
+| `BUILD`                    | The build the server names: `dev` or a commit hash                         | `dev`            |
+| `LISTEN_HOST`              | The IPv4 or IPv6 address the interface server listens on                   | `127.0.0.1`      |
+| `RCM_DATABASE_URL`         | The pooler's address, as `rcm_application`; without it, health checks only | None             |
+| `RCM_DATABASE_CONNECTIONS` | How many database connections the server may hold, 1 to 60                 | 60               |
+| `BROWSER_BIN`              | The Edge, Chrome or Chromium that `pnpm screens` starts                    | The one it finds |
 
 ## Commands
 

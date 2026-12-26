@@ -3,6 +3,7 @@ import { describeFailure, fingerprintOf } from './failure.ts';
 import { safely } from './safely.ts';
 
 export type { Code } from './codes.ts';
+export { processOutput, type Output } from './output.ts';
 
 /** All that a log line can say besides its code. None of it is free text. */
 export interface Fields {
@@ -43,8 +44,8 @@ const isDottedName = hasForm(/^[a-z][a-z0-9_]{0,31}(?:\.[a-z][a-z0-9_]{0,31}){1,
 /** One word of our own lists, such as an answer or the reason for one: `not_found`. */
 const isWord = hasForm(/^[a-z][a-z_]{0,31}$/);
 const isService = hasForm(/^[a-z][a-z0-9-]{1,31}$/);
-/** `dev`, or the commit the program was built from. */
-const isBuild = hasForm(/^(?:dev|[0-9a-f]{7,40})$/);
+/** `dev`, or the commit the program was built from. A server refuses to start by it, too. */
+export const isBuild = hasForm(/^(?:dev|[0-9a-f]{7,40})$/);
 /** A class is named in code. The name of a primitive that was thrown is its type. */
 const isClassName = hasForm(/^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/);
 const isCode = (value: unknown): boolean => codes.some((code) => code === value);

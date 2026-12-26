@@ -89,3 +89,24 @@ test('api: an answer says what happened and repeats nothing that was sent', asyn
   assert.deepEqual([malformed.statusCode, malformed.json()], [400, { error: 'bad_request' }]);
   assert.equal(lines().filter((line) => line.code === 'error.unhandled').length, 1);
 });
+
+test('api: whether it is ready is said in one word, and is no error when it is not [NFR-AVL]', async () => {
+  let text = '';
+  const log = createLogger({ service: 'api', build: 'dev' }, (line) => (text += line));
+  for (const [app, status, said] of [
+    [createApp(log, 'dev', () => Promise.resolve(true)), 200, 'ready'],
+    [createApp(log, 'dev', () => Promise.resolve(false)), 503, 'unavailable'],
+    // Nobody told it of a database.
+    [createApp(log, 'dev'), 503, 'unavailable'],
+  ] as const) {
+    const answer = await app.inject('/readyz');
+    assert.deepEqual([answer.statusCode, answer.body], [status, JSON.stringify({ status: said })]);
+    assert.equal(answer.headers['cache-control'], 'no-store');
+    const line = JSON.parse(text) as Line;
+    assert.deepEqual(
+      [line.level, line.code, line.op, line.status],
+      ['info', 'request.done', 'readiness.read', status],
+    );
+    text = '';
+  }
+});
