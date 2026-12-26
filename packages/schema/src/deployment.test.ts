@@ -138,7 +138,7 @@ test('deployment: the pooler is the one of the tests in another place [ADR-031]'
   assert.deepEqual(
     deployed.filter((line) => !inTests.includes(line)),
     [
-      '* = host=/run/rcm/socket port=5432',
+      'rcm = host=/run/rcm/socket port=5432',
       'auth_type = hba',
       'auth_hba_file = /etc/rcm/pgbouncer_hba.conf',
       'auth_file = /etc/rcm/pgbouncer_users.txt',

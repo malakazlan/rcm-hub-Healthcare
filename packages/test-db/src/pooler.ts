@@ -14,6 +14,8 @@ export type PoolerPackage = PinnedPackage;
 
 /** Where the pooler of a test server stands inside its container. */
 export const poolerPlace = {
+  // Tests make databases as they go, so any name is one.
+  database: '*',
   folder: '/tmp/pooler',
   listen: { address: '0.0.0.0', port: 6432 },
   server: { host: '127.0.0.1', port: 5432 },

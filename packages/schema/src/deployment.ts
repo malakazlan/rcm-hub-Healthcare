@@ -14,6 +14,7 @@ const group = 'rcm_socket';
 /** How the deployed pooler stands: one door, and a role is the name in its certificate. */
 export const deployedPlace: PoolerPlace = {
   folder: null,
+  database,
   listen: { address: '0.0.0.0', port: 6432 },
   server: { host: socket, port: 5432 },
   login: {

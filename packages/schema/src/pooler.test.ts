@@ -149,7 +149,8 @@ max_prepared_statements = 0
 disable_pqexec = 1
 server_login_retry = 1
 max_db_connections = 62
-max_client_conn = 124
+client_login_timeout = 5
+max_client_conn = 324
 
 [users]
 rcm_application = pool_size=60 max_user_client_connections=120 query_wait_timeout=2 query_timeout=14 idle_transaction_timeout=7 transaction_timeout=17
@@ -195,6 +196,15 @@ rcm_emergency = pool_size=2 max_user_client_connections=4 query_wait_timeout=2 q
     renderPooler([{ ...first, pool: { ...pool, wait: 5000 } }], place),
     / query_wait_timeout=5 query_timeout=17 /,
   );
+
+  // One database by its name, or any: anything else is not written.
+  assert.match(
+    renderPooler(logins, { ...place, database: 'rcm' }),
+    /^\[databases\]\nrcm = host=127\.0\.0\.1 port=5432\n$/m,
+  );
+  for (const name of ['', 'a b', '* = host=x\na', 'pgbouncer', 'A']) {
+    assert.throws(() => renderPooler(logins, { ...place, database: name }), /database/, name);
+  }
 
   // Alone in its container it writes no file and opens no socket beside its port.
   const alone = renderPooler(logins, { ...place, folder: null });
