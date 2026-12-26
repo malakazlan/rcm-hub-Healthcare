@@ -15,12 +15,20 @@ export { tables } from '@rcm/schema';
 
 /**
  * A new database of a test server as a deployment makes it: the roles, then every
- * migration by the real run, with its key. It holds no row of a customer.
+ * migration by the real run, with its key. It holds no row of a customer. `now` is the
+ * day of the deployment, for a test whose rows are of a month it names.
  */
-export async function productDatabase(server: Server): Promise<string> {
+export async function productDatabase(server: Server, now?: Date): Promise<string> {
   const name = server.createDatabase();
   server.sql(name, renderBootstrap(owners, logins));
-  await migrate({ url: server.url(name, 'rcm_migration'), folder: migrationsFolder, tables });
+  await migrate({
+    url: server.url(name, 'rcm_migration'),
+    folder: migrationsFolder,
+    tables,
+    // The months of the monthly tables are made from this day on: today, unless a test
+    // that brings rows of a month of its own says which.
+    ...(now === undefined ? {} : { now }),
+  });
   return name;
 }
 

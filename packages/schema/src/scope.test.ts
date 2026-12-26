@@ -477,12 +477,14 @@ test('scope: every reader answers null for a head whose signature is wrong [ADR-
     });
   });
 
-  // No reader has a way to an answer that does not pass the one verification.
+  // No reader has a way to an answer that does not pass the one verification. The readers
+  // are the functions of the scope's owner: no other owner holds a right on what they read.
   const definitions = server.sql(
     shared,
     `SELECT string_agg(p.oid::regprocedure || ' ' || (pg_get_functiondef(p.oid) LIKE '%platform.scope_checked()%'), ',' ORDER BY p.oid::regprocedure::text)
        FROM pg_proc p
       WHERE p.pronamespace = 'platform'::regnamespace AND p.prosecdef
+        AND pg_get_userbyid(p.proowner) = 'rcm_owner_scope'
         AND p.proname !~ '^scope_(key_renew|begin|open_for_test)$'`,
   );
   assert.equal(
@@ -629,8 +631,8 @@ test('scope: no login role can sign, read the key, or call the writer [ADR-002]'
     server.sql(shared, `SELECT count(*) FROM pg_proc WHERE proname ~ '^(hmac|digest|crypt)'`),
     '0',
   );
-  // What a runtime role may execute of ours: the readers, the staff opener, and the opener
-  // of this test.
+  // What a runtime role may execute of ours: the readers, the staff opener, the opener of
+  // this test, and the writer of audit events.
   assert.equal(
     server.sql(
       shared,
@@ -640,6 +642,7 @@ test('scope: no login role can sign, read the key, or call the writer [ADR-002]'
           AND has_function_privilege('rcm_application', p.oid, 'EXECUTE')`,
     ),
     [
+      'platform.audit_append(text,text,uuid,text,uuid,uuid,integer,jsonb,integer,integer,bytea,uuid,text,integer,jsonb,uuid,inet,text)',
       'platform.scope_account()',
       'platform.scope_all()',
       'platform.scope_begin(text)',
@@ -997,12 +1000,14 @@ test('functions: the scope readers take no firm, account or practice [ADR-002]',
     'platform.scope_practices()',
     'platform.scope_purpose()',
   ]);
-  // In the database: nothing a runtime role may execute takes an identifier.
+  // In the database: nothing a runtime role may execute takes an identifier, but the
+  // writer of audit events. It names what was acted on; the firm and the actor it takes
+  // from the scope, and a practice it is given has to be one the scope holds (audit.test.ts).
   assert.equal(
     server.sql(
       database(),
       `SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-        WHERE n.nspname = 'platform' AND p.proname <> 'scope_open_for_test'
+        WHERE n.nspname = 'platform' AND p.proname NOT IN ('scope_open_for_test', 'audit_append')
           AND (has_function_privilege('rcm_application', p.oid, 'EXECUTE')
                OR has_function_privilege('rcm_emergency', p.oid, 'EXECUTE'))
           AND p.proargtypes::oid[] && ARRAY['uuid'::regtype::oid, 'uuid[]'::regtype::oid]`,

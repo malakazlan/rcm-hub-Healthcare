@@ -36,15 +36,17 @@ test('schema: bootstrap.sql is what roles.ts gives', () => {
   );
 });
 
-/** A database with the bootstrap file and every migration applied. */
-async function migrated(): Promise<string> {
+/**
+ * A database with the bootstrap file and every migration applied. Without the months of
+ * the monthly tables, unless asked: the committed schema must not change with the calendar.
+ */
+async function migrated(withMonths = false): Promise<string> {
   const database = server.createDatabase();
   server.sql(database, readFileSync(join(packageFolder, 'bootstrap.sql'), 'utf8'));
-  // No months are made here, or the committed schema would change with the calendar.
   await migrate({
     url: server.url(database, 'rcm_migration'),
     folder: migrations,
-    monthsAhead: null,
+    ...(withMonths ? {} : { monthsAhead: null }),
   });
   return database;
 }
@@ -72,10 +74,24 @@ test('schema: the definitions of the functions are the committed function-bodies
 });
 
 test('catalogue: what the migrations give is what tables.ts declares [ADR-041]', async () => {
-  // Read again here: a run that writes has just written the definitions.
+  // Read again here: a run that writes has just written the definitions. As a run of the
+  // product leaves it: with the months of the monthly tables.
+  assert.deepEqual(
+    await catalogueDifferences(
+      server.url(await migrated(true)),
+      undefined,
+      undefined,
+      readFunctions(),
+    ),
+    [],
+  );
+  // And a database whose months were not made is told so.
   assert.deepEqual(
     await catalogueDifferences(server.url(await migrated()), undefined, undefined, readFunctions()),
-    [],
+    [
+      'audit.event: the current month has no table',
+      'audit.event_record: the current month has no table',
+    ],
   );
 });
 

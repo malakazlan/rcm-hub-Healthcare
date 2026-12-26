@@ -6,7 +6,7 @@ import { startServer, type Pooler } from '@rcm/test-db';
 import { cast, type Caller } from './cast.ts';
 import { productDatabase, productPooler } from './index.ts';
 import { isolation, probes, type Line, type Setting } from './isolation.ts';
-import { seedRows, type Place, type Seeded } from './rows.ts';
+import { dayOfRows, seedRows, type Place, type Seeded } from './rows.ts';
 import { samples } from './samples.ts';
 import { shapeSamples, shapeSql, shapeTables } from './test-support/shapes.ts';
 
@@ -41,7 +41,7 @@ const setting = (over: Partial<Setting> = {}): Setting => ({
 });
 
 before(async () => {
-  database = await productDatabase(server);
+  database = await productDatabase(server, dayOfRows);
   server.sql(database, shapeSql);
   seeded = seedRows(server, database, all, places, { ...samples, ...shapeSamples });
   const people = cast(seeded, all, places, places);
@@ -78,9 +78,10 @@ test('isolation: without a scope every login reads nothing and writes nothing [S
   const count = (which: 'ran' | 'notApplicable'): number =>
     lines.reduce((sum, line) => sum + line.probes.P9[which], 0);
   assert.equal(count('ran') + count('notApplicable'), all.length * logins.length * 5);
-  // Not run: the read of a list every login may read, and the insert of the migration
-  // login into its own record.
-  assert.equal(count('notApplicable'), 9);
+  // Not run: the read of a list by a login that may read it (six lists of roles and
+  // permissions, three of the audit trail), and the insert of the migration login into its
+  // own record.
+  assert.equal(count('notApplicable'), 12);
   // The two logins of the pooler went through it: the emergency login does nothing else here.
   for (const login of logins.filter(({ pool }) => pool !== null)) {
     assert.match(pooler.log(), new RegExp(`user=${login.name}\\b`), login.name);
@@ -573,6 +574,13 @@ const byHand: Record<string, Table['shape']['by']> = {
   'identity.role_grant': 'firm',
   'identity.practice_assignment': 'firm',
   'identity.location_setting': 'firm',
+  'audit.action': 'platform',
+  'audit.record_type': 'platform',
+  'audit.reason_code': 'platform',
+  'audit.identity_record': 'none',
+  'audit.event': 'none',
+  'audit.event_record': 'none',
+  'audit.event_unsealed': 'none',
 };
 
 test('isolation: the shape of every table is the one written here by hand [ADR-002]', () => {

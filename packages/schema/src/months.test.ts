@@ -124,11 +124,18 @@ const parts = (name: string, parent = 'sample.event'): Promise<string[]> =>
   });
 const names = (found: string[]): string[] => found.map((part) => part.split(' ')[0] ?? '');
 
+/**
+ * The lines about the sample. The monthly tables of the product are in the database too,
+ * with whatever months the run of a test left them: schema.test.ts asks about those.
+ */
+const ofTheSample = (found: string[]): string[] =>
+  found.filter((line) => !line.startsWith('audit.'));
+
 const differences = (
   name: string,
   months: { now: Date; atLeast: number } | null = { now: january, atLeast: 2 },
   declared = all,
-): Promise<string[]> => catalogueDifferences(server.url(name), declared, months);
+): Promise<string[]> => catalogueDifferences(server.url(name), declared, months).then(ofTheSample);
 
 test('months: a month is a UTC month, named for it and bounded by the smallest id of its first millisecond [ADR-030]', () => {
   const months = monthsFrom(new Date('2026-11-30T23:59:59.999Z'), 2);
@@ -351,7 +358,8 @@ test('catalogue: a parent with too few months ahead is reported [ADR-030]', asyn
 
 test('catalogue: asked nothing else, it counts from today and asks what the start profile says [ADR-030]', async () => {
   const name = await database();
-  const today = (): Promise<string[]> => catalogueDifferences(server.url(name), all);
+  const today = (): Promise<string[]> =>
+    catalogueDifferences(server.url(name), all).then(ofTheSample);
   const { alertBelow } = startProfile;
   assert.deepEqual(await today(), ['sample.event: the current month has no table']);
   await run(name, { ahead: alertBelow - 1, now: new Date() });

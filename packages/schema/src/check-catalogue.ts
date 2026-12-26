@@ -86,7 +86,7 @@ export async function catalogueDifferences(
       const { shape } = declaration;
       const isOfAFirm = shape.by === 'practice' || shape.by === 'firm' || shape.by === 'account';
       const needed = [
-        ...(isOfAFirm ? ['firm_id'] : []),
+        ...(isOfAFirm || (declaration.ownerWrites ?? []).length > 0 ? ['firm_id'] : []),
         ...(shape.by === 'tenant' ? ['id'] : []),
         ...(shape.by === 'practice' ? [practiceColumn(shape)] : []),
         ...(shape.by === 'account' ? [shape.column] : []),

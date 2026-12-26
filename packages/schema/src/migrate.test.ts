@@ -44,7 +44,9 @@ function fixture(t: TestContext): Fixture {
       writeFileSync(join(folder, name), `-- owner: ${owner}\n${marker}\n${up}\n-- migrate:down\n`);
     },
     // The folders of these tests hold files of their own and no scope, so no key is made.
-    run: (options = {}) => migrate({ url, folder, pauseMs: 50, scopeKey: false, ...options }),
+    // The folder holds files of its own and none of the product's tables: no months to make.
+    run: (options = {}) =>
+      migrate({ url, folder, pauseMs: 50, scopeKey: false, monthsAhead: null, ...options }),
   };
 }
 

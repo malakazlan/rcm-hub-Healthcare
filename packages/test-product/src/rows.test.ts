@@ -4,7 +4,7 @@ import { tables, type Table } from '@rcm/schema';
 import { isSynthetic } from '@rcm/synthetic';
 import { startServer } from '@rcm/test-db';
 import { productDatabase } from './index.ts';
-import { seedRows, type Place, type Seeded } from './rows.ts';
+import { dayOfRows, seedRows, type Place, type Seeded } from './rows.ts';
 import { samples } from './samples.ts';
 import { shapeSamples, shapeSql, shapeTables } from './test-support/shapes.ts';
 
@@ -23,7 +23,7 @@ const everySample = { ...samples, ...shapeSamples };
 
 /** A database of the product with the sample tables, and whatever else a test adds. */
 async function made(more = ''): Promise<string> {
-  const database = await productDatabase(server);
+  const database = await productDatabase(server, dayOfRows);
   server.sql(database, `${shapeSql}\n${more}`);
   return database;
 }
@@ -60,9 +60,14 @@ test('rows: every table gets a row the database accepts, for every place [SR-P2-
   assert.equal(rowsOf('platform.schema_migration'), 0);
   assert.equal(count(firstDatabase, "platform.schema_migration WHERE name !~ '^[0-9]{14}_'"), 0);
   assert.equal(rowsOf('sample.server_key'), 0);
+  // A list that came with its rows keeps them, and a table that refers to it takes the
+  // first: nothing is added to it.
+  assert.equal(rowsOf('audit.record_type'), 0);
+  assert.equal(count(firstDatabase, 'audit.record_type'), 3);
+  assert.equal(count(firstDatabase, "audit.event_record WHERE record_type = 'account'"), 3);
   // What it says it made is what the database holds.
   for (const { name } of all) {
-    if (name.startsWith('platform.')) continue;
+    if (name.startsWith('platform.') || name === 'audit.record_type') continue;
     assert.equal(count(firstDatabase, name), rowsOf(name), name);
   }
   // A row stands in its place: the firm, the practice and the parent of that place.
