@@ -2,12 +2,13 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer, type AddressInfo } from 'node:net';
+import { networkInterfaces } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createLogger } from '@rcm/logger';
 import { createApp } from './app.ts';
 import { listen } from './serve.ts';
-import { runServer } from './test-support/run-server.ts';
+import { freePort, runServer } from './test-support/run-server.ts';
 
 const main = join(import.meta.dirname, 'main.ts');
 
@@ -34,9 +35,10 @@ test('api: it listens where it is told to, on every address too [NFR-OPS]', asyn
     try {
       await listen(app, 0, host);
     } catch (error) {
-      // A computer without IPv6 says which address it was asked for.
-      const { code, address } = error as NodeJS.ErrnoException & { address?: string };
-      assert.deepEqual([code, address, host], ['EAFNOSUPPORT', '::', '::']);
+      // Only a computer without IPv6 may refuse, and only that address.
+      const found = Object.values(networkInterfaces()).flatMap((entries) => entries ?? []);
+      assert.equal(found.filter(({ family }) => family === 'IPv6').length, 0);
+      assert.deepEqual([(error as NodeJS.ErrnoException).code, host], ['listen.failed', '::']);
       continue;
     }
     const bound = app.server.address();
@@ -72,14 +74,16 @@ test('api: a port that cannot be used ends it with a code that says so', async (
   await once(holder, 'listening');
   const taken = String((holder.address() as AddressInfo).port);
 
-  for (const [port, code] of [
-    ['http', 'setting.port'],
-    ['', 'setting.port'],
-    ['65536', 'setting.port'],
-    [taken, 'port.taken'],
+  for (const [port, code, host] of [
+    ['http', 'setting.port', '127.0.0.1'],
+    ['', 'setting.port', '127.0.0.1'],
+    ['65536', 'setting.port', '127.0.0.1'],
+    [taken, 'port.taken', '127.0.0.1'],
+    // An address for documents, which no computer has.
+    [String(await freePort()), 'listen.failed', '192.0.2.1'],
   ] as const) {
     const { status, stdout, stderr } = spawnSync(process.execPath, [main], {
-      env: { ...process.env, PORT: port },
+      env: { ...process.env, PORT: port, LISTEN_HOST: host },
       encoding: 'utf8',
       // A server that starts after all would run for ever.
       timeout: 20_000,

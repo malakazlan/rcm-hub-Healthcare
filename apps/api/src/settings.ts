@@ -71,6 +71,8 @@ function countOf(text: string, most: number): number | null {
 
 /** The error of a text that is no address holds the text, so it does not leave here. */
 function isDatabaseAddress(text: string): boolean {
+  // The check below would trim or drop these, and the driver would not.
+  if (/[\s\p{Cc}]/u.test(text)) return false;
   try {
     const { protocol, username, password, pathname } = new URL(text);
     // What cannot be decoded, the driver refuses at every connection.

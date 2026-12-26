@@ -76,6 +76,13 @@ test('settings: each that is wrong is refused by its code and its name, never it
         `postgres://rcm:${password}%e9@pooler/rcm`,
         `postgres://rcm%e9:${password}@pooler/rcm`,
         `postgres://rcm:${password}@pooler/rcm%e9`,
+        // What the check would trim or drop, and the driver would not.
+        ...[' ', '\t', '\n', '\r', '\0', '\u001f', '\u007f', '\u00a0', '\u2028'].flatMap((mark) => [
+          `${mark}postgres://rcm:${password}@pooler/rcm`,
+          `postgres://rcm:${password}@pooler/rcm${mark}`,
+          `postgres://rcm:${password}${mark}@pooler/rcm`,
+          `postgres://rcm:${password}@pooler/r${mark}cm`,
+        ]),
       ],
     ],
     RCM_DATABASE_CONNECTIONS: [
@@ -86,7 +93,7 @@ test('settings: each that is wrong is refused by its code and its name, never it
   for (const [name, [code, values]] of Object.entries(wrong)) {
     for (const value of values) {
       const error = refusedWith({ [name]: value });
-      assert.equal(error.code, code, `${name}=${value}`);
+      assert.equal(error.code, code, `${name}=${JSON.stringify(value)}`);
       const all = [error.message, String(error.stack), JSON.stringify(error)].join('\n');
       assert.ok(error.message.includes(name), error.message);
       assert.equal(error.cause, undefined);

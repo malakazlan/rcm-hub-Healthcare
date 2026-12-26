@@ -10,11 +10,14 @@ export interface LaunchedServer {
   output: () => string;
   /** Its status, when it has ended and all it wrote was read. */
   ended: Promise<number | null>;
+  /** Sends a real signal, which on Windows ends a process at once. */
+  signal: () => void;
+  /** Closes the reading end of its log: the next line it writes fails. */
+  stopReading: () => void;
 }
 
-export interface RunningServer {
+export interface RunningServer extends LaunchedServer {
   address: string;
-  output: () => string;
   /** Asks the server to stop, waits for its end, and gives all it wrote and its status. */
   stop: () => Promise<{ status: number | null; output: string }>;
 }
@@ -34,7 +37,13 @@ export async function launchServer(
   child.stdout.on('data', (chunk: Buffer) => (output += chunk.toString()));
   child.stderr.on('data', (chunk: Buffer) => (output += chunk.toString()));
   const ended = once(child, 'close').then(([status]) => status as number | null);
-  return { port, output: () => output, ended };
+  return {
+    port,
+    output: () => output,
+    ended,
+    signal: () => void child.kill('SIGTERM'),
+    stopReading: () => void child.stdout.destroy(),
+  };
 }
 
 /** Starts the seeded server and waits until it answers. */
@@ -42,7 +51,8 @@ export async function runServer(
   t: TestContext,
   env: Record<string, string> = {},
 ): Promise<RunningServer> {
-  const { port, output, ended } = await launchServer(t, env);
+  const launched = await launchServer(t, env);
+  const { port, output, ended } = launched;
   const early = ended.then(() => {
     throw new Error(`the server ended: ${output()}`);
   });
@@ -53,8 +63,8 @@ export async function runServer(
   }
   const address = `http://127.0.0.1:${String(port)}`;
   return {
+    ...launched,
     address,
-    output,
     stop: async () => {
       await fetch(`${address}/stop`, { method: 'POST' });
       return { status: await ended, output: output() };

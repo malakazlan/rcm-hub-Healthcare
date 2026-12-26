@@ -1,6 +1,6 @@
 import { openDatabase, type Database } from '@rcm/data';
 import { unrecordedTo } from '@rcm/dispatcher';
-import { createLogger } from '@rcm/logger';
+import { createLogger, processOutput } from '@rcm/logger';
 import { tables } from '@rcm/schema';
 import type { FastifyInstance } from 'fastify';
 import { createApp } from './app.ts';
@@ -10,8 +10,14 @@ import { localAddress, settingsOf, withCode, type Settings } from './settings.ts
 export const defaultStopLimit = 20_000;
 /** How long the database has to answer whether it is there. */
 const readyLimit = 1000;
-/** How long what is left may keep the process alive once everything was closed. */
-const lastWait = 1000;
+/**
+ * How long a stop waits for the database once the requests are over, in milliseconds. A
+ * connection whose database fell silent is never given back. So a stop lasts the limit
+ * above, these two seconds and `flushLimit` at most: 23 seconds.
+ */
+const databaseLimit = 2000;
+/** How long a stop waits for its last line to be written. */
+const flushLimit = 1000;
 
 /** For the tests, which need routes that no module has yet, and a stop that does not last. */
 export interface ServeOptions {
@@ -24,8 +30,22 @@ export async function serve(
   env: NodeJS.ProcessEnv,
   { addRoutes = () => undefined, stopLimit = defaultStopLimit }: ServeOptions = {},
 ): Promise<void> {
+  const state: {
+    /** The status the process ends with. */
+    status: 0 | 1;
+    isStopping: boolean;
+    hasFailed: boolean;
+    listening: Promise<void> | null;
+    /** Null until there is something to stop. */
+    stop: (() => Promise<void>) | null;
+  } = { status: 0, isStopping: false, hasFailed: false, listening: null, stop: null };
+  // A server that cannot write its log does not serve.
+  const output = processOutput(() => {
+    state.status = 1;
+    void state.stop?.();
+  });
   // A build that is refused below is not written: the log drops it by the same rule.
-  const log = createLogger({ service: 'api', build: env.BUILD ?? 'dev' });
+  const log = createLogger({ service: 'api', build: env.BUILD ?? 'dev' }, output.write);
   let settings: Settings;
   try {
     settings = settingsOf(env);
@@ -50,28 +70,37 @@ export async function serve(
     () => database?.reachable(readyLimit) ?? Promise.resolve(false),
   );
 
-  const state: { isStopping: boolean; listening: Promise<void> | null } = {
-    isStopping: false,
-    listening: null,
-  };
+  /** One stop, whoever asks for it and how often. It ends the process and never rejects. */
   const stop = async (): Promise<void> => {
     if (state.isStopping) return;
     state.isStopping = true;
-    // Closed while it begins to listen, it would fail; how that ends is told by its caller.
-    await state.listening?.catch(() => undefined);
-    await close(app, stopLimit);
-    // A connection whose database fell silent is never given back: it is not waited for.
-    if (database !== null) await within(stopLimit, database.end());
+    try {
+      // Closed while it begins to listen, it would fail; how that ends is told by its caller.
+      await state.listening?.catch(() => undefined);
+      await close(app, stopLimit);
+      if (database !== null) await within(databaseLimit, database.end());
+    } catch (error) {
+      fail(error);
+    }
     log.info('service.stop');
-    // Work of a request that was closed may still run. It does not hold the process.
-    setTimeout(() => process.exit(), lastWait).unref();
+    await within(flushLimit, output.flushed());
+    // Said, not left to the runtime: work of a request that was closed may still run, and
+    // a process that ends by itself gives up its signal handlers before it is gone.
+    process.exit(state.status);
+  };
+  state.stop = stop;
+  /** Tells of the first failure alone, so that telling can never be what fails again. */
+  const fail = (error: unknown): void => {
+    state.status = 1;
+    if (!state.hasFailed) {
+      state.hasFailed = true;
+      log.error('error.unhandled', error);
+    }
+    void stop();
   };
   // Without this, Node prints the error with its message, which can hold what was sent.
-  process.on('uncaughtException', (error) => {
-    log.error('error.unhandled', error);
-    process.exitCode = 1;
-    void stop();
-  });
+  process.on('uncaughtException', fail);
+  // For the whole life of the process: one that is not heard would end it at once.
   for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => void stop());
 
   addRoutes(app, database);
@@ -91,8 +120,14 @@ export async function listen(
   try {
     await app.listen({ host, port });
   } catch (error) {
-    const isTaken = (error as NodeJS.ErrnoException).code === 'EADDRINUSE';
-    throw isTaken ? withCode('port.taken', 'another program uses the port of PORT') : error;
+    const { code, syscall } = error as NodeJS.ErrnoException;
+    if (code === 'EADDRINUSE') {
+      throw withCode('port.taken', 'another program uses the port of PORT');
+    }
+    if (syscall === 'listen') {
+      throw withCode('listen.failed', 'this computer cannot listen at LISTEN_HOST and PORT');
+    }
+    throw error;
   }
 }
 

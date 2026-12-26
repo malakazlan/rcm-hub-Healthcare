@@ -3,6 +3,7 @@ import { describeFailure, fingerprintOf } from './failure.ts';
 import { safely } from './safely.ts';
 
 export type { Code } from './codes.ts';
+export { processOutput, type Output } from './output.ts';
 
 /** All that a log line can say besides its code. None of it is free text. */
 export interface Fields {

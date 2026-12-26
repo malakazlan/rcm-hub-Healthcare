@@ -1,7 +1,7 @@
 import { setTimeout as pause } from 'node:timers/promises';
 import { serve } from '../serve.ts';
 
-const { TEST_STOP_LIMIT: limit, TEST_SIGNAL_AT: signalAt } = process.env;
+const { TEST_STOP_LIMIT: limit, TEST_SIGNAL_AT: signalAt, TEST_CLOSE: closing } = process.env;
 // Windows cannot send a stop signal to another process without ending it at once.
 const signal = (name: 'SIGINT' | 'SIGTERM' = 'SIGTERM'): boolean => process.emit(name);
 let begun = 0;
@@ -48,6 +48,19 @@ await serve(process.env, {
         (tx) => tx.audit(),
       ),
     );
+
+    // Two failures that nobody took, one after the other.
+    app.post('/fail-twice', { config: { op: 'sample.fail' } }, () => {
+      for (const at of [1, 2]) {
+        setImmediate(() => {
+          throw new Error(`failure ${String(at)}`);
+        });
+      }
+      return {};
+    });
+    if (closing === 'fails') {
+      app.addHook('onClose', () => Promise.reject(new Error('it does not close')));
+    }
 
     // The other signal, alone.
     if (signalAt === 'routes') signal('SIGINT');
