@@ -673,6 +673,25 @@ test('keys: the application changes no settled row and removes none [ADR-040]', 
       '42501',
     );
   }
+  // Whatever the columns are: every right a login holds on either table, and no other.
+  assert.equal(
+    server.sql(
+      name,
+      `SELECT string_agg(DISTINCT t.name || ' ' || r.rolname || ' ' || p.name, ', '
+                         ORDER BY t.name || ' ' || r.rolname || ' ' || p.name)
+         FROM (VALUES ('request_key'), ('request_key_outcome')) t (name)
+        CROSS JOIN pg_roles r
+        CROSS JOIN (VALUES ('SELECT'), ('INSERT'), ('UPDATE'), ('REFERENCES')) p (name)
+        WHERE r.rolcanlogin AND NOT r.rolsuper
+          AND has_any_column_privilege(r.oid, 'platform.' || t.name, p.name)`,
+    ),
+    [
+      'request_key rcm_application INSERT',
+      'request_key rcm_application SELECT',
+      'request_key_outcome rcm_application INSERT',
+      'request_key_outcome rcm_application SELECT',
+    ].join(', '),
+  );
   // What the review sent: another answer for a change that was settled.
   for (const forged of [
     `UPDATE platform.request_key_outcome SET outcome = 'forged', made = '{"x": 9}'`,
