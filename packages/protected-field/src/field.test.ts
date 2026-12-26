@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import {
   createDecipheriv,
   createPrivateKey,
@@ -367,6 +368,44 @@ test('protected field: a key has 32 bytes, or nothing is written or read [ADR-02
   ]) {
     refusedAs('no_key', act);
   }
+});
+
+test('protected field: a key that calls itself a secret one is refused, and ends no process [ADR-021]', () => {
+  // In a program of its own: the platform ends the whole process when it is given one.
+  const program = `
+    import { createSecretKey, generateKeyPairSync } from 'node:crypto';
+    import { protect, reveal } from './index.ts';
+    import { place } from './test-support/samples.ts';
+    import { keys } from './test-support/vectors.ts';
+    const stored = protect(keys, 1, place, Uint8Array.of(1));
+    const secretKeys = Object.getPrototypeOf(createSecretKey(new Uint8Array(32)));
+    const curve = generateKeyPairSync('ed25519');
+    const rsa = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    for (const other of [curve.privateKey, curve.publicKey, rsa.privateKey]) {
+      const key = Object.setPrototypeOf(other, secretKeys);
+      for (const act of [
+        () => protect(() => key, 1, place, Uint8Array.of(1)),
+        () => reveal(() => key, place, stored),
+      ]) {
+        try {
+          act();
+          console.log('taken');
+        } catch (error) {
+          console.log(String(error));
+        }
+      }
+    }
+  `;
+  const { status, stdout } = spawnSync(
+    process.execPath,
+    ['--input-type=module', '--eval', program],
+    { cwd: import.meta.dirname, encoding: 'utf8' },
+  );
+  assert.equal(status, 0);
+  assert.deepEqual(
+    stdout.trim().split('\n'),
+    new Array<string>(6).fill('TypeError: data key: not a key of 32 bytes'),
+  );
 });
 
 test('protected field: a text is read back as it was written, or refused [ADR-021]', () => {
