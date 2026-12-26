@@ -232,6 +232,6 @@ function stoppedBy(error: unknown): Stopped {
   }
   return new Stopped(
     exit.database,
-    'stopped before its end, and not by an answer of the database: run `check`, which names what is wrong there',
+    'stopped before its end, and not by an answer of the database: see that it runs, then run `check`, which names what is wrong there',
   );
 }

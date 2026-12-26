@@ -12,7 +12,13 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { createServer, type AddressInfo, type Server as Listener, type Socket } from 'node:net';
+import {
+  connect,
+  createServer,
+  type AddressInfo,
+  type Server as Listener,
+  type Socket,
+} from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test, type TestContext } from 'node:test';
@@ -106,6 +112,12 @@ const notReached = (word: string): Answer =>
   failed(
     3,
     `${word}: the database could not be reached: see that it runs and that the address is right`,
+  );
+
+const stoppedEarly = (word: string): Answer =>
+  failed(
+    3,
+    `${word}: stopped before its end, and not by an answer of the database: see that it runs, then run \`check\`, which names what is wrong there`,
   );
 
 /** A database with the roles and every migration, made by the command itself. */
@@ -422,11 +434,45 @@ test('command: each failure has its exit code and one line that says what to do 
   // What is neither an answer of the database nor a refusal of ours has a line of its own.
   assert.deepEqual(
     await command(['migrate'], environment, { folder: join(folder, 'none') }),
-    failed(
-      3,
-      'migrate: stopped before its end, and not by an answer of the database: run `check`, which names what is wrong there',
-    ),
+    stoppedEarly('migrate'),
   );
+});
+
+test('command: a connection that is cut in the middle of a check ends it with the code of the database [ADR-041]', async (t) => {
+  const { database } = await released();
+  for (const [from, cutAt] of [
+    ['the roles', 'pg_catalog.pg_authid r'],
+    ['the catalogue', 'CREATE SCHEMA rcm_compare'],
+  ] as const) {
+    // Between the command and the server: it passes everything on until that statement.
+    let isCut = false;
+    const [between, address] = await listening((socket) => {
+      const onward = connect(Number(host.port), host.hostname);
+      const cut = (): void => {
+        socket.destroy();
+        onward.destroy();
+      };
+      socket.on('data', (chunk: Buffer) => {
+        if (chunk.includes(cutAt)) {
+          isCut = true;
+          cut();
+        } else onward.write(chunk);
+      });
+      onward.pipe(socket);
+      for (const end of [socket, onward]) end.on('error', cut).on('close', cut);
+    });
+    t.after(() => {
+      between.close();
+    });
+    const through = new URL(server.url(database));
+    through.port = new URL(address).port;
+    assert.deepEqual(
+      await asProcess(['check'], { [superuserAddress]: through.href }),
+      stoppedEarly('check'),
+      from,
+    );
+    assert.ok(isCut, from);
+  }
 });
 
 test('command: an address is read from the environment, and never printed [NFR-SEC-03]', async () => {
