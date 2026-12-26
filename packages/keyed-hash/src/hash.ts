@@ -1,4 +1,11 @@
-import { createHmac, hkdfSync, KeyObject, timingSafeEqual } from 'node:crypto';
+import {
+  createHmac,
+  createSecretKey,
+  hkdfSync,
+  type KeyObject,
+  timingSafeEqual,
+} from 'node:crypto';
+import { types } from 'node:util';
 import { forms } from './forms.ts';
 import { fieldsOf, isBytes, refuse } from './plain.ts';
 import type { Purpose, PurposeList, PurposeVersion } from './purpose.ts';
@@ -62,6 +69,24 @@ const heldIn = ({ name }: Purpose, values: Values): Held =>
 const keyPlace = ({ name }: Purpose, { keyVersion }: PurposeVersion): string =>
   `${name} key version ${String(keyVersion)}`;
 
+const secretKeys = Object.getPrototypeOf(createSecretKey(new Uint8Array(32))) as object;
+
+/**
+ * A secret key of 32 bytes in truth, whatever it says of itself. Nothing else may reach the
+ * platform as a key: it ends the whole process when it is given a private one, or a proxy.
+ */
+function isHashKey(key: unknown): key is KeyObject {
+  try {
+    return (
+      !types.isProxy(key) &&
+      Object.getPrototypeOf(key) === secretKeys &&
+      Reflect.get(secretKeys, 'symmetricKeySize', key) === 32
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** The key of this version, or `undefined` when there is none. Never that of another. */
 function keyOf(
   purpose: Purpose,
@@ -76,7 +101,7 @@ function keyOf(
     return refuse(keyPlace(purpose, version), 'the key could not be had');
   }
   if (key === undefined) return undefined;
-  if (key instanceof KeyObject && key.symmetricKeySize === 32) return key;
+  if (isHashKey(key)) return key;
   if (isBytes(key) && key.length === 32) return key;
   return refuse(keyPlace(purpose, version), 'not a key of 32 bytes');
 }
