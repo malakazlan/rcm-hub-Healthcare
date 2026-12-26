@@ -1,4 +1,5 @@
-import { Client } from 'pg';
+import type { Client } from 'pg';
+import { openClient } from './connection.ts';
 import {
   declarationProblems,
   generate,
@@ -62,15 +63,14 @@ export async function catalogueDifferences(
   tables: Table[] = declaredTables,
   months: MonthsAsked | null = { now: new Date(), atLeast: startProfile.alertBelow },
   functions: DeclaredFunction[] = declaredFunctions,
+  signal?: AbortSignal,
 ): Promise<string[]> {
   // An unsound declaration would be compared as if it were right, and rendered as it stands.
   const unsound = declarationProblems(tables);
   if (unsound.length > 0) return unsound;
   if (months !== null) countOfMonths(months.atLeast);
 
-  const client = new Client({ connectionString: url });
-  client.on('error', () => undefined);
-  await client.connect();
+  const client = await openClient(url, { signal });
   try {
     const { rows: live } = await client.query<LiveTable>(tablesQuery);
     const declared = new Map(tables.map((table) => [table.name, table]));
@@ -675,8 +675,7 @@ async function liveFunctionsOf(client: Client): Promise<LiveFunction[]> {
 
 /** The definition of every function of a database, by its name: what `pnpm schema` writes. */
 export async function functionBodies(url: string): Promise<Record<string, string>> {
-  const client = new Client({ connectionString: url });
-  await client.connect();
+  const client = await openClient(url);
   try {
     return Object.fromEntries((await liveFunctionsOf(client)).map(({ id, body }) => [id, body]));
   } finally {

@@ -4,8 +4,15 @@ import { Client, DatabaseError } from 'pg';
 import { renderBootstrap } from './bootstrap.ts';
 import { catalogueDifferences } from './check-catalogue.ts';
 import { roleDifferences } from './check-roles.ts';
+import { NotReached, openClient, type ConnectionOptions } from './connection.ts';
 import { migrationsFolder } from './files.ts';
-import { AnotherRunIsActive, migrate, MigrationsRefused } from './migrate.ts';
+import {
+  AnotherRunIsActive,
+  describe,
+  migrate,
+  MigrationsRefused,
+  recordDifferences,
+} from './migrate.ts';
 import { logins, owners } from './roles.ts';
 
 /** What the command exits with. A release goes on after 0 only. */
@@ -44,17 +51,23 @@ class Stopped extends Error {
 
 const superuserAddress = 'RCM_DATABASE_SUPERUSER_URL';
 const migrationAddress = 'RCM_DATABASE_MIGRATION_URL';
+const timeLimit = 'RCM_DATABASE_TIME_LIMIT_SECONDS';
 const migrationLogin = 'rcm_migration';
 const committedBootstrap = resolve(import.meta.dirname, '../bootstrap.sql');
 
+/** What a word is given besides the environment. */
+interface Work extends RunOptions {
+  /** Aborted when the time of the command is over: it cuts every connection. */
+  signal: AbortSignal;
+  limitMs: number;
+}
+
 /** Each gives the lines of what it did. */
-const works = new Map<string, (environment: Environment, options: RunOptions) => Promise<string[]>>(
-  [
-    ['roles', applyRoles],
-    ['migrate', applyMigrations],
-    ['check', compare],
-  ],
-);
+const works = new Map<string, (environment: Environment, work: Work) => Promise<string[]>>([
+  ['roles', applyRoles],
+  ['migrate', applyMigrations],
+  ['check', compare],
+]);
 
 /**
  * Runs one word of the database command and gives its exit code. What it did goes to the
@@ -75,7 +88,11 @@ export async function run(
     return exit.misused;
   }
   try {
-    for (const line of await work(environment, options)) stdout.write(`${word}: ${line}\n`);
+    const limitMs = limitIn(environment);
+    const done = await within(limitMs, (signal) =>
+      work(environment, { ...options, signal, limitMs }),
+    );
+    for (const line of done) stdout.write(`${word}: ${line}\n`);
     return exit.done;
   } catch (error) {
     const { code, lines } = stoppedBy(error);
@@ -84,13 +101,39 @@ export async function run(
   }
 }
 
+/**
+ * Ends what does not end by itself. No server and no lock can hold a release for longer,
+ * and what was not committed when the connections are cut is gone.
+ */
+async function within<T>(ms: number, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const cut = new AbortController();
+  let timer: NodeJS.Timeout | undefined;
+  const isOver = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      // Before the cut, whose own error would otherwise be told in the place of this one.
+      reject(
+        new Stopped(
+          exit.database,
+          `stopped, because its ${String(ms / 1000)} seconds are over (${timeLimit}): see what the database waits for, then run again`,
+        ),
+      );
+      cut.abort();
+    }, ms);
+  });
+  try {
+    return await Promise.race([work(cut.signal), isOver]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Applies the generated file in one go: the database takes all of its statements or none. */
 async function applyRoles(
   environment: Environment,
-  { bootstrapFile = committedBootstrap, connectWithinMs }: RunOptions,
+  { bootstrapFile = committedBootstrap, ...connection }: Work,
 ): Promise<string[]> {
-  const url = addressIn(environment, superuserAddress);
-  await connected(url, connectWithinMs, async (client) => {
+  const url = limited(addressIn(environment, superuserAddress));
+  await connected(url, connection, async (client) => {
     const isSuperuser = await holds(
       client,
       'SELECT rolsuper AS holds FROM pg_catalog.pg_roles WHERE rolname = current_user',
@@ -112,11 +155,11 @@ async function applyRoles(
 
 async function applyMigrations(
   environment: Environment,
-  { folder = migrationsFolder, waitForRunMs, connectWithinMs }: RunOptions,
+  { folder = migrationsFolder, limitMs, waitForRunMs = limitMs / 2, ...connection }: Work,
 ): Promise<string[]> {
   const url = addressIn(environment, migrationAddress);
   // Both names: an address can make one role stand in for another from the start.
-  const isMigrationLogin = await connected(url, connectWithinMs, (client) =>
+  const isMigrationLogin = await connected(url, connection, (client) =>
     holds(
       client,
       `SELECT session_user = '${migrationLogin}' AND current_user = '${migrationLogin}' AS holds`,
@@ -125,29 +168,34 @@ async function applyMigrations(
   if (!isMigrationLogin) {
     throw new Stopped(exit.misused, `${migrationAddress} must name the role ${migrationLogin}`);
   }
-  const applied = await migrate({
-    url,
-    folder,
-    ...(waitForRunMs === undefined ? {} : { waitForRunMs }),
-  });
+  const applied = await migrate({ url, folder, waitForRunMs, signal: connection.signal });
   return applied.length === 0 ? ['nothing to apply'] : applied.map((name) => `applied ${name}`);
 }
 
 /**
- * Compares the roles and the catalogue with their declarations, and leaves the database as
+ * Compares the roles, the record of the migrations and the catalogue with what the
+ * repository declares, and leaves the database as
  * it was: the first in a transaction that cannot write, the second in ones that are rolled
  * back, because it lets PostgreSQL make the declared policies on empty copies.
  */
 async function compare(
   environment: Environment,
-  { connectWithinMs }: RunOptions,
+  { folder = migrationsFolder, ...connection }: Work,
 ): Promise<string[]> {
-  const url = addressIn(environment, superuserAddress);
-  const ofRoles = await connected(url, connectWithinMs, async (client) => {
+  const url = limited(addressIn(environment, superuserAddress));
+  const ofRolesAndRecord = await connected(url, connection, async (client) => {
     await client.query('BEGIN TRANSACTION READ ONLY');
-    return await roleDifferences(client);
+    const ofRoles = await roleDifferences(client);
+    return [...ofRoles, ...(await recordDifferences(client, folder)).map(describe)];
   });
-  const differences = [...ofRoles, ...(await catalogueDifferences(url))].sort();
+  const ofCatalogue = await catalogueDifferences(
+    url,
+    undefined,
+    undefined,
+    undefined,
+    connection.signal,
+  );
+  const differences = [...ofRolesAndRecord, ...ofCatalogue].sort();
   if (differences.length > 0) throw new Stopped(exit.differs, ...differences);
   return ['no difference'];
 }
@@ -158,13 +206,30 @@ async function compare(
  */
 function addressIn(environment: Environment, variable: string): string {
   const address = environment[variable] ?? '';
-  const url = /^postgres(?:ql)?:\/\/\S+$/.test(address) ? URL.parse(address) : null;
+  const url = /^postgres(?:ql)?:\/\/[^\s#]+$/.test(address) ? URL.parse(address) : null;
   if (url !== null && url.username !== '' && url.pathname.length > 1 && isReadable(address)) {
     return address;
   }
   throw new Stopped(
     exit.misused,
     `${variable} must hold the address of the database, with a role and a database in it`,
+  );
+}
+
+/**
+ * The address with the limits of the superuser's sessions, which no role setting gives it.
+ * The driver takes both from the address. The words are only added at its end: written
+ * anew, an address could come out with another password.
+ */
+const limited = (address: string): string =>
+  `${address}${address.includes('?') ? '&' : '?'}lock_timeout=5000&statement_timeout=60000`;
+
+function limitIn(environment: Environment): number {
+  const seconds = environment[timeLimit] ?? '600';
+  if (/^[1-9]\d{0,3}$/.test(seconds) && Number(seconds) <= 3600) return Number(seconds) * 1000;
+  throw new Stopped(
+    exit.misused,
+    `${timeLimit} must be a whole number from 1 to 3600, or not be set`,
   );
 }
 
@@ -178,24 +243,13 @@ function isReadable(address: string): boolean {
   }
 }
 
-/** One connection, closed whatever happens. A server that does not answer is not waited for. */
+/** One connection, closed whatever happens. */
 async function connected<T>(
   url: string,
-  connectWithinMs = 10_000,
+  options: ConnectionOptions,
   work: (client: Client) => Promise<T>,
 ): Promise<T> {
-  const client = new Client({ connectionString: url, connectionTimeoutMillis: connectWithinMs });
-  // A connection that breaks says so on the next statement.
-  client.on('error', () => undefined);
-  try {
-    await client.connect();
-  } catch (error) {
-    if (error instanceof DatabaseError) throw error;
-    throw new Stopped(
-      exit.database,
-      'the database could not be reached: see that it runs and that the address is right',
-    );
-  }
+  const client = await openClient(url, options);
   try {
     return await work(client);
   } finally {
@@ -211,17 +265,18 @@ async function holds(client: Client, question: string): Promise<boolean> {
 function stoppedBy(error: unknown): Stopped {
   if (error instanceof Stopped) return error;
   if (error instanceof MigrationsRefused) {
-    return new Stopped(
-      exit.differs,
-      ...error.findings.map(
-        ({ file, line, rule, reason }) => `${file}:${String(line)} ${rule}: ${reason}`,
-      ),
-    );
+    return new Stopped(exit.differs, ...error.findings.map(describe));
   }
   if (error instanceof AnotherRunIsActive) {
     return new Stopped(
       exit.busy,
       'another run holds the database: wait until it has ended, then run again',
+    );
+  }
+  if (error instanceof NotReached) {
+    return new Stopped(
+      exit.database,
+      'the database could not be reached: see that it runs and that the address is right',
     );
   }
   if (error instanceof DatabaseError) {

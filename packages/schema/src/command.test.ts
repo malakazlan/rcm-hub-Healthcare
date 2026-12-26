@@ -37,6 +37,7 @@ after(() => {
 
 const superuserAddress = 'RCM_DATABASE_SUPERUSER_URL';
 const migrationAddress = 'RCM_DATABASE_MIGRATION_URL';
+const timeLimit = 'RCM_DATABASE_TIME_LIMIT_SECONDS';
 const bootstrapFile = join(import.meta.dirname, '../bootstrap.sql');
 const files = readdirSync(migrationsFolder)
   .filter((name) => name.endsWith('.sql'))
@@ -80,14 +81,25 @@ async function command(
   return searched(await run(words, environment, output, options), out, err);
 }
 
-/** The same command as a process of its own, with these variables and no other. */
+/**
+ * The same command as a process of its own, with these variables and no other. It ends when
+ * it has said its last line, whatever the server at the other end does.
+ */
 async function asProcess(words: string[], environment: Record<string, string>): Promise<Answer> {
   const entry = join(import.meta.dirname, 'command.ts');
-  const child = spawn(process.execPath, [entry, ...words], { env: environment });
-  let [out, err] = ['', ''];
-  child.stdout.on('data', (chunk: Buffer) => (out += chunk.toString()));
-  child.stderr.on('data', (chunk: Buffer) => (err += chunk.toString()));
+  const child = spawn(process.execPath, [entry, ...words], { env: environment, timeout: 20_000 });
+  let [out, err, lastLine] = ['', '', Date.now()];
+  child.stdout.on('data', (chunk: Buffer) => {
+    out += chunk.toString();
+    lastLine = Date.now();
+  });
+  child.stderr.on('data', (chunk: Buffer) => {
+    err += chunk.toString();
+    lastLine = Date.now();
+  });
   await once(child, 'close');
+  const after = Date.now() - lastLine;
+  assert.ok(after < 2000, `it ended ${String(after)} ms after its last line`);
   return searched(child.exitCode, out, err);
 }
 
@@ -118,6 +130,12 @@ const stoppedEarly = (word: string): Answer =>
   failed(
     3,
     `${word}: stopped before its end, and not by an answer of the database: see that it runs, then run \`check\`, which names what is wrong there`,
+  );
+
+const outOfTime = (word: string, seconds: number): Answer =>
+  failed(
+    3,
+    `${word}: stopped, because its ${String(seconds)} seconds are over (${timeLimit}): see what the database waits for, then run again`,
   );
 
 /** A database with the roles and every migration, made by the command itself. */
@@ -438,41 +456,236 @@ test('command: each failure has its exit code and one line that says what to do 
   );
 });
 
+/**
+ * Stands between the command and the server and passes everything on, until a statement is
+ * reached: then it cuts that connection, or keeps it open and is silent on it.
+ */
+async function between(
+  t: TestContext,
+  database: string,
+  then: 'cut' | 'hold',
+  isReached: (sent: string, connection: number) => boolean,
+): Promise<{ address: string; opened: string[]; reached: () => boolean }> {
+  const opened: string[] = [];
+  let hasReached = false;
+  const [listener, own] = await listening((socket) => {
+    const onward = connect(Number(host.port), host.hostname);
+    const cut = (): void => {
+      socket.destroy();
+      onward.destroy();
+    };
+    let connection = 0;
+    let isHeld = false;
+    socket.on('data', (chunk: Buffer) => {
+      const sent = chunk.toString('latin1');
+      if (connection === 0) connection = opened.push(sent);
+      if (isHeld) return;
+      if (!isReached(sent, connection)) {
+        onward.write(chunk);
+        return;
+      }
+      hasReached = true;
+      if (then === 'cut') cut();
+      else isHeld = true;
+    });
+    onward.pipe(socket);
+    for (const end of [socket, onward]) end.on('error', cut).on('close', cut);
+  });
+  t.after(() => {
+    listener.close();
+  });
+  const address = new URL(server.url(database));
+  address.port = new URL(own).port;
+  return { address: address.href, opened, reached: () => hasReached };
+}
+
 test('command: a connection that is cut in the middle of a check ends it with the code of the database [ADR-041]', async (t) => {
   const { database } = await released();
-  for (const [from, cutAt] of [
-    ['the roles', 'pg_catalog.pg_authid r'],
-    ['the catalogue', 'CREATE SCHEMA rcm_compare'],
-  ] as const) {
-    // Between the command and the server: it passes everything on until that statement.
-    let isCut = false;
-    const [between, address] = await listening((socket) => {
-      const onward = connect(Number(host.port), host.hostname);
-      const cut = (): void => {
-        socket.destroy();
-        onward.destroy();
-      };
-      socket.on('data', (chunk: Buffer) => {
-        if (chunk.includes(cutAt)) {
-          isCut = true;
-          cut();
-        } else onward.write(chunk);
-      });
-      onward.pipe(socket);
-      for (const end of [socket, onward]) end.on('error', cut).on('close', cut);
-    });
-    t.after(() => {
-      between.close();
-    });
-    const through = new URL(server.url(database));
-    through.port = new URL(address).port;
-    assert.deepEqual(
-      await asProcess(['check'], { [superuserAddress]: through.href }),
-      stoppedEarly('check'),
-      from,
+  for (const statement of ['pg_catalog.pg_authid r', 'CREATE SCHEMA rcm_compare']) {
+    const { address, reached } = await between(t, database, 'cut', (sent) =>
+      sent.includes(statement),
     );
-    assert.ok(isCut, from);
+    assert.deepEqual(
+      await asProcess(['check'], { [superuserAddress]: address }),
+      stoppedEarly('check'),
+      statement,
+    );
+    assert.ok(reached(), statement);
   }
+});
+
+test('command: the program ends when the server refused it and keeps the connection open [ADR-041]', async (t) => {
+  // It asks for a password, which the address does not hold, and then waits without an end.
+  const sockets: Socket[] = [];
+  const [asking, address] = await listening((socket) => {
+    sockets.push(socket);
+    const ask = (kind: number, text: string): void => {
+      const message = Buffer.alloc(9 + text.length);
+      message.write('R');
+      message.writeInt32BE(message.length - 1, 1);
+      message.writeInt32BE(kind, 5);
+      message.write(text, 9);
+      socket.write(message);
+    };
+    // Which method, and then, when the client has chosen it, the question itself.
+    socket.once('data', () => {
+      ask(10, 'SCRAM-SHA-256\0\0');
+      socket.once('data', () => {
+        ask(11, 'r=n,s=cw==,i=1');
+      });
+    });
+    socket.on('error', () => undefined);
+  });
+  t.after(() => {
+    for (const socket of sockets) socket.destroy();
+    asking.close();
+  });
+  for (const [word, variable] of [
+    ['roles', superuserAddress],
+    ['migrate', migrationAddress],
+    ['check', superuserAddress],
+  ] as const) {
+    assert.deepEqual(await asProcess([word], { [variable]: address }), notReached(word));
+  }
+});
+
+test('command: a server that goes silent is not waited for without an end [ADR-041]', async (t) => {
+  const { database, environment } = await released();
+  const isRight = (sent: string): boolean => sent.includes('rolsuper AS holds');
+  const isSecond = (_: string, connection: number): boolean => connection === 2;
+  const roles = await between(t, database, 'hold', isRight);
+  const check = await between(t, database, 'hold', isSecond);
+  const checkInTime = await between(t, database, 'hold', isSecond);
+  const migrate = await between(t, database, 'hold', isSecond);
+  const asLogin = new URL(migrate.address);
+  asLogin.username = 'rcm_migration';
+  const run = await between(t, database, 'hold', (sent) => sent.includes('pg_advisory_lock'));
+  const runAsLogin = new URL(run.address);
+  runAsLogin.username = 'rcm_migration';
+
+  // Held after it connected: the limit of the whole command ends it. Held before that:
+  // the time a connection may take does, unless the limit is over first.
+  const answers = await Promise.all([
+    asProcess(['roles'], { [superuserAddress]: roles.address, [timeLimit]: '2' }),
+    asProcess(['migrate'], { [migrationAddress]: runAsLogin.href, [timeLimit]: '2' }),
+    asProcess(['check'], { [superuserAddress]: checkInTime.address, [timeLimit]: '2' }),
+    asProcess(['check'], { [superuserAddress]: check.address }),
+    asProcess(['migrate'], { [migrationAddress]: asLogin.href }),
+  ]);
+  assert.deepEqual(answers, [
+    outOfTime('roles', 2),
+    outOfTime('migrate', 2),
+    outOfTime('check', 2),
+    notReached('check'),
+    notReached('migrate'),
+  ]);
+  for (const { reached } of [roles, check, checkInTime, migrate, run]) assert.ok(reached());
+
+  // The run that was ended holds nothing: its connection is gone.
+  assert.deepEqual(await command(['migrate'], environment), done('migrate: nothing to apply'));
+});
+
+test('command: roles and check wait for a lock five seconds, and a statement has a minute [ADR-041]', async (t) => {
+  const { database, environment } = await released();
+  await connected(server.url(database), async (other) => {
+    await other.query('BEGIN');
+    await other.query('LOCK TABLE platform.request_key, platform.schema_migration');
+    const start = Date.now();
+    assert.deepEqual(
+      await Promise.all([command(['check'], environment), command(['roles'], environment)]),
+      [answered('check', '55P03'), answered('roles', '55P03')],
+    );
+    const waited = Date.now() - start;
+    assert.ok(waited > 4500 && waited < 9000, `${String(waited)} ms`);
+  });
+
+  // The limits are asked for when a connection opens, so they hold for all of it.
+  const { address, opened } = await between(t, database, 'cut', () => false);
+  const through = { [superuserAddress]: address };
+  assert.deepEqual(await command(['check'], through), done('check: no difference'));
+  assert.deepEqual(await command(['roles'], through), done('roles: applied'));
+  // An address with settings of its own keeps them.
+  const named = { [superuserAddress]: `${address}?application_name=release` };
+  assert.deepEqual(await command(['roles'], named), done('roles: applied'));
+  assert.equal(opened.length, 4);
+  for (const sent of opened) {
+    assert.ok(sent.includes('\0lock_timeout\x005000\0'));
+    assert.ok(sent.includes('\0statement_timeout\x0060000\0'));
+  }
+  assert.ok(opened[3]?.includes('\0application_name\0release\0'));
+});
+
+test('command: the time a command may take is a whole number of seconds from 1 to 3600 [ADR-041]', async () => {
+  const { database, environment } = await released();
+  const wrong = ['', ' ', '0', '3601', '99999', '-1', '1.5', '1e2', '0x10', '05', ' 5', '5\n', 'x'];
+  for (const word of ['roles', 'migrate', 'check']) {
+    for (const seconds of wrong) {
+      assert.deepEqual(
+        await command([word], { ...environment, [timeLimit]: seconds }),
+        failed(2, `${word}: ${timeLimit} must be a whole number from 1 to 3600, or not be set`),
+      );
+    }
+  }
+  for (const seconds of ['10', '3600']) {
+    assert.deepEqual(
+      await command(['check'], { ...environment, [timeLimit]: seconds }),
+      done('check: no difference'),
+    );
+  }
+
+  // A run waits half of its time for another one, so it can still say what it waited for.
+  await connected(server.url(database), async (other) => {
+    await other.query('SELECT pg_advisory_lock($1)', [runLock]);
+    assert.deepEqual(
+      await command(['migrate'], { ...environment, [timeLimit]: '8' }),
+      failed(4, 'migrate: another run holds the database: wait until it has ended, then run again'),
+    );
+  });
+});
+
+test('command: check fails when the record of the migrations is not the files [ADR-041]', async () => {
+  const { database, environment } = await released();
+  const sql = (text: string): string => server.sql(database, text);
+  const check = (): Promise<Answer> => command(['check'], environment);
+  const same = done('check: no difference');
+  const newest = files.at(-1) ?? '';
+  const [first = '', second = ''] = files;
+  const notRecorded = (name: string): string =>
+    `check: ${name}:1 not-recorded: this file is not recorded as applied: run \`migrate\``;
+  const without = async (name: string, line: string): Promise<void> => {
+    const kept = sql(
+      `DELETE FROM platform.schema_migration WHERE name = '${name}' RETURNING sha256`,
+    );
+    assert.deepEqual(await check(), failed(1, line));
+    sql(`INSERT INTO platform.schema_migration (name, sha256) VALUES ('${name}', '${kept}')`);
+    assert.deepEqual(await check(), same);
+  };
+  await without(newest, notRecorded(newest));
+  await without(
+    second,
+    `check: ${second}:1 out-of-order: a later file was applied before this one: give it a name after the newest applied file`,
+  );
+
+  sql(`UPDATE platform.schema_migration SET sha256 = 'x' || sha256 WHERE name = '${first}'`);
+  sql(
+    "INSERT INTO platform.schema_migration (name, sha256) VALUES ('20250101000000_gone.sql', 'x')",
+  );
+  assert.deepEqual(
+    await check(),
+    failed(
+      1,
+      'check: 20250101000000_gone.sql:1 missing: this file was applied and is gone: restore it',
+      `check: ${first}:1 changed: this file was applied and has changed since: restore it and write a new migration`,
+    ),
+  );
+
+  // Before anything was applied there is no record, and that is a difference like the others.
+  const { code, out, err } = await command(['check'], addresses(server.createDatabase()));
+  assert.deepEqual([code, out], [1, []]);
+  assert.deepEqual(
+    err.filter((line) => line.includes('.sql')),
+    files.map(notRecorded),
+  );
 });
 
 test('command: an address is read from the environment, and never printed [NFR-SEC-03]', async () => {
@@ -498,6 +711,7 @@ test('command: an address is read from the environment, and never printed [NFR-S
     own.href.replace(`/${database}`, ''),
     own.href.replace(`/${database}`, '/'),
     `${own.href}?sslrootcert=/${hidden}`,
+    `${own.href}#${hidden}`,
   ];
   for (const [word, variable] of Object.entries(variables)) {
     for (const [index, address] of wrong.entries()) {
