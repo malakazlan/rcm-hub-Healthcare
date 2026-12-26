@@ -81,9 +81,7 @@ export const operationRoute =
   };
 
 function callOf(request: FastifyRequest<{ Params: { name: string } }>): Call {
-  const { params, body, sessionToken: token } = request;
-  // No other value is the input of an operation, not even a list, which is an object too.
-  const input = typeof body === 'object' && !Array.isArray(body) ? body : null;
+  const { params, body: input, sessionToken: token } = request;
   return { name: params.name, caller: 'session', token, input, ...sentWith(request) };
 }
 
