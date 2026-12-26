@@ -148,6 +148,11 @@ export async function catalogueDifferences(
       const { rows } = await client.query<{ difference: string }>(query);
       elsewhere.push(...rows.map(({ difference }) => difference));
     }
+    const tenants = tables.filter(({ shape }) => shape.by === 'tenant').map(({ name }) => name);
+    const { rows: holders } = await client.query<FirmHolder>(firmHolders);
+    elsewhere.push(...withoutAFirm(holders, tenants));
+    const { rows: telling } = await client.query<{ difference: string }>(tenantIndexes, [tenants]);
+    elsewhere.push(...telling.map(({ difference }) => difference));
     const policies = await policyDifferences(client, comparable);
     const { rows: divided } = await client.query<Divided>(dividedQuery);
     const monthly = [
@@ -288,6 +293,84 @@ const keys = `
                                 ON b.attrelid = k.confrelid AND b.attnum = k.confkey[i]
                              WHERE a.attname = 'firm_id' AND b.attname = 'firm_id')) w
    WHERE k.contype = 'f' AND k.conparentid = 0 AND ${ours}`;
+
+interface FirmHolder {
+  name: string;
+  /**
+   * What `firm_id` is paired with in each foreign key that is enforced, validated and
+   * asked for every row.
+   */
+  parents: { parent: string; column: string }[];
+}
+
+/** Every table that holds `firm_id`, with what that column refers to. A part is not asked. */
+const firmHolders = `
+  SELECT n.nspname || '.' || c.relname AS name,
+         ARRAY(SELECT pg_catalog.json_build_object(
+                        'parent', pn.nspname || '.' || pc.relname, 'column', b.attname)
+                 FROM pg_catalog.pg_constraint k
+                CROSS JOIN LATERAL pg_catalog.generate_subscripts(k.conkey, 1) i
+                 JOIN pg_catalog.pg_attribute b
+                   ON b.attrelid = k.confrelid AND b.attnum = k.confkey[i]
+                 JOIN pg_catalog.pg_class pc ON pc.oid = k.confrelid
+                 JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace
+                WHERE k.conrelid = c.oid AND k.contype = 'f' AND k.conenforced AND k.convalidated
+                  AND k.conkey[i] = f.attnum
+                  -- With an empty column in it a key is not asked at all, unless it is
+                  -- matched in full: then firm_id beside it could hold anything.
+                  AND (k.confmatchtype = 'f'
+                       OR NOT EXISTS (SELECT FROM pg_catalog.pg_attribute o
+                                       WHERE o.attrelid = k.conrelid AND o.attnum = ANY (k.conkey)
+                                         AND o.attnum <> f.attnum AND NOT o.attnotnull))) AS parents
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    JOIN pg_catalog.pg_attribute f
+      ON f.attrelid = c.oid AND f.attname = 'firm_id' AND NOT f.attisdropped
+   WHERE c.relkind IN ('r', 'p') AND NOT c.relispartition AND ${ours}
+   ORDER BY 1`;
+
+/**
+ * A `firm_id` is the key of a firm, or it is only a number: it refers to the `id` of a
+ * table declared as the table of the firms, or to the `firm_id` of a table of which that
+ * already holds. A table that refers only to itself, or to one that refers to no firm,
+ * names no firm.
+ */
+function withoutAFirm(holders: FirmHolder[], tenants: string[]): string[] {
+  const held = new Set<string>();
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const { name, parents } of holders) {
+      const holds = parents.some(({ parent, column }) =>
+        column === 'id' ? tenants.includes(parent) : column === 'firm_id' && held.has(parent),
+      );
+      if (holds && !held.has(name)) {
+        held.add(name);
+        grew = true;
+      }
+    }
+  }
+  return holders
+    .filter(({ name }) => !held.has(name))
+    .map(({ name }) => `${name}: firm_id is not part of a foreign key to a firm`);
+}
+
+/**
+ * The table of the firms is read by every firm for its own row. A unique index on it
+ * other than the key of its `id` would tell one firm, by a refused row, what another firm holds.
+ */
+const tenantIndexes = `
+  SELECT n.nspname || '.' || c.relname || ': the unique index ' || x.relname
+         || ' would tell one firm what another holds' AS difference
+    FROM pg_catalog.pg_index i
+    JOIN pg_catalog.pg_class c ON c.oid = i.indrelid
+    JOIN pg_catalog.pg_class x ON x.oid = i.indexrelid
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+   WHERE i.indisunique
+     AND NOT (i.indisprimary AND i.indnkeyatts = 1
+              AND EXISTS (SELECT FROM pg_catalog.pg_attribute a
+                           WHERE a.attrelid = c.oid AND a.attnum = i.indkey[0]
+                             AND a.attname = 'id'))
+     AND n.nspname || '.' || c.relname = ANY ($1::text[])`;
 
 /** From which instant the months ahead are counted, and how many are asked at least. */
 export interface MonthsAsked {
