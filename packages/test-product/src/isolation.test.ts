@@ -44,6 +44,12 @@ before(async () => {
   database = await productDatabase(server, dayOfRows);
   server.sql(database, shapeSql);
   seeded = seedRows(server, database, all, places, { ...samples, ...shapeSamples });
+  // An outcome is the only one of its key: the one of the first place is taken away, so
+  // that its account can add it and another account can try to.
+  server.sql(
+    database,
+    `DELETE FROM platform.request_key_outcome WHERE account_id = '${seeded.account(places[0].account)}'`,
+  );
   const people = cast(seeded, all, places, places);
   server.sql(database, people.sql);
   ({ callers } = people);
@@ -563,6 +569,7 @@ const byHand: Record<string, Table['shape']['by']> = {
   'platform.schema_migration': 'platform',
   'platform.scope_key': 'platform',
   'platform.request_key': 'account',
+  'platform.request_key_outcome': 'account',
   'identity.firm': 'tenant',
   'identity.practice': 'practice',
   'identity.account': 'account',

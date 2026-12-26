@@ -56,11 +56,6 @@ export interface Table {
    */
   writableColumns?: string[] | 'all';
   /**
-   * The columns of an update, where they are fewer than those of an insert: a row that is
-   * added whole and then changed in these columns only.
-   */
-  updatableColumns?: string[];
-  /**
    * The owners whose functions read the table, each with its columns or 'all'. On a table
    * with row security the owner gets a policy that shows every row: the condition of the
    * function is then the wall, so each entry is one line of record 002 point 9.
@@ -172,33 +167,28 @@ export const tables: Table[] = [
     export: { not: 'a secret of the server' },
     text: { inner_pad: 'secret', outer_pad: 'secret' },
   },
+  // The changes that were sent with a key: a change that is sent twice has one effect. Its
+  // row and that of its outcome are added once, and nothing the application sends changes
+  // or removes either.
   {
     ...ofAFirm,
-    // The changes that were sent with a key: a change that is sent twice has one effect.
     name: 'platform.request_key',
-    // The one kind that adds and changes rows and gives nobody a removal.
-    kind: 'versioned',
+    kind: 'fact',
     shape: { by: 'account', column: 'account_id' },
-    rights: { rcm_application: ['SELECT', 'INSERT', 'UPDATE'] },
-    // The database writes the time; a row is settled by these two columns and no other.
-    writableColumns: [
-      'firm_id',
-      'account_id',
-      'key_hash',
-      'operation',
-      'input_hash',
-      'outcome',
-      'made',
-    ],
-    updatableColumns: ['outcome', 'made'],
+    rights: { rcm_application: ['SELECT', 'INSERT'] },
+    writableColumns: ['firm_id', 'account_id', 'key_hash', 'operation', 'input_hash'],
     export: { not: "nothing of the firm's work is in it" },
-    text: {
-      key_hash: 'secret',
-      operation: 'code',
-      input_hash: 'secret',
-      outcome: 'code',
-      made: 'code',
-    },
+    text: { key_hash: 'secret', operation: 'code', input_hash: 'secret' },
+  },
+  {
+    ...ofAFirm,
+    name: 'platform.request_key_outcome',
+    kind: 'fact',
+    shape: { by: 'account', column: 'account_id' },
+    rights: { rcm_application: ['SELECT', 'INSERT'] },
+    writableColumns: ['firm_id', 'account_id', 'key_hash', 'outcome', 'made'],
+    export: { not: "nothing of the firm's work is in it" },
+    text: { key_hash: 'secret', outcome: 'code', made: 'code' },
   },
   // Data file 01. Nothing writes these yet but a migration and a fixture: the writers come
   // with sign-in and with the access functions, and bring their columns.

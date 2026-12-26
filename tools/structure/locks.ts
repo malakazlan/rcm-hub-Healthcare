@@ -14,19 +14,10 @@ const clauses: [string | null, RegExp][] = [
   ['pg_advisory', /\bpg_(?:try_)?advisory/gi],
 ];
 
-/**
- * The head of a policy for updates, up to its command, which has the words of a lock and
- * names the statements the policy judges. What must follow it can follow no lock on rows.
- */
-const updatePolicy =
-  /\bCREATE\s+POLICY\s+(?:\w+|"[^"]+")\s+ON\s+[\w."]+(?:\s+AS\s+\w+)?\s+FOR\s+UPDATE(?=\s+(?:TO|USING|WITH\s+CHECK)\b)/gi;
-
 export function lockClauses(text: string): string[] {
   const found = new Map<number, string>();
-  // As long as before, so that what is found keeps its place in the order.
-  const read = text.replaceAll(updatePolicy, (head) => ';'.repeat(head.length));
   for (const [name, clause] of clauses) {
-    for (const match of read.matchAll(clause)) {
+    for (const match of text.matchAll(clause)) {
       found.set(match.index, name ?? match[0].replace(/\s+/g, ' ').toUpperCase());
     }
   }

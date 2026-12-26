@@ -83,7 +83,6 @@ test('structure: a lock clause outside the lock helper fails the build [ADR-055]
   assert.deepEqual(read.filter(isLockScanned), read);
   assert.deepEqual(notRead.filter(isLockScanned), []);
 
-  const policy = 'CREATE POLICY clerk_update ON billing.claim FOR UPDATE TO clerk';
   const refused: [string, string[]][] = [
     ['SELECT id FROM claim WHERE id = $1 FOR UPDATE', ['FOR UPDATE']],
     ['select 1 from claim\n  for  no key\tupdate nowait', ['FOR NO KEY UPDATE']],
@@ -100,27 +99,7 @@ test('structure: a lock clause outside the lock helper fails the build [ADR-055]
     ['SELECT pg_advisory_xact_lock($1)', ['pg_advisory']],
     ['SELECT pg_try_advisory_lock(1), PG_ADVISORY_UNLOCK_ALL()', ['pg_advisory', 'pg_advisory']],
     ['a FOR UPDATE and a FOR SHARE', ['FOR UPDATE', 'FOR SHARE']],
-    // Only the command of a policy is none: a lock beside it, or in words like it, is one.
-    [`${policy} USING (true);\nSELECT 1 FROM claim FOR UPDATE;`, ['FOR UPDATE']],
-    [`${policy} USING (EXISTS (SELECT 1 FROM claim FOR UPDATE))`, ['FOR UPDATE']],
-    [`${policy} USING (EXISTS (SELECT 1 FROM claim FOR SHARE))`, ['FOR SHARE']],
-    [`SELECT 1 FROM claim FOR UPDATE; ${policy}`, ['FOR UPDATE']],
-    ['CREATE POLICY p ON claim FOR UPDATE', ['FOR UPDATE']],
-    ['CREATE POLICY p ON claim FOR UPDATE NOWAIT', ['FOR UPDATE']],
-    ['CREATE POLICY p ON claim FOR NO KEY UPDATE TO clerk', ['FOR NO KEY UPDATE']],
-    ['CREATE POLICY p ON claim USING (true); SELECT 1 FOR UPDATE TO clerk', ['FOR UPDATE']],
-    ['SELECT 1 FROM claim FOR UPDATE TO clerk', ['FOR UPDATE']],
-    ['CREATE INDEX p ON claim FOR UPDATE TO clerk', ['FOR UPDATE']],
   ];
-  // Every form of a lock on rows, alone and with each word that may follow it.
-  for (const clause of ['FOR UPDATE', 'FOR NO KEY UPDATE', 'FOR SHARE', 'FOR KEY SHARE']) {
-    for (const more of ['', ' OF claim', ' NOWAIT', ' SKIP LOCKED', ' OF claim NOWAIT', ')', ';']) {
-      const text = `SELECT 1 FROM claim ${clause}${more}`;
-      for (const written of [text, text.toLowerCase(), text.replaceAll(' ', '\n\t')]) {
-        refused.push([written, [clause]], [`${policy} USING (true); ${written}`, [clause]]);
-      }
-    }
-  }
   for (const [text, clauses] of refused) assert.deepEqual(lockClauses(text), clauses, text);
   for (const text of [
     'ON CONFLICT (id) DO UPDATE SET note = $1',
@@ -128,12 +107,6 @@ test('structure: a lock clause outside the lock helper fails the build [ADR-055]
     'a lock is asked for through the helper',
     'Where it stands in the lock order. The lock helper.',
     'CREATE POLICY p ON claim FOR SELECT USING (true)',
-    // The command of a policy says which statements it judges, and locks nothing.
-    `${policy} USING (true) WITH CHECK (true);`,
-    'create policy p\n  on claim\n  for update\n  using (true)',
-    'CREATE POLICY p ON claim FOR UPDATE WITH CHECK (true)',
-    'CREATE POLICY "a p" ON "billing"."claim" AS RESTRICTIVE FOR UPDATE TO clerk',
-    `${policy};\n${policy};`,
     'SET LOCAL lock_timeout = 200',
     'for (const update of updates) share(update);',
     'const blockTable = 1; // a block table',

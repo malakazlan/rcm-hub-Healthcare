@@ -51,7 +51,7 @@ interface Row {
 /**
  * Asks for the right to run a change, in the transaction of the change. The row is added
  * first and read only when it was there: the unique key decides between two requests.
- * Whoever is told `new` settles the row before the transaction ends.
+ * Whoever is told `new` settles it before the transaction ends.
  */
 export async function claim(tx: Transaction, asked: Asked): Promise<Claimed> {
   const { firmId, accountId } = tx.principal;
@@ -72,15 +72,17 @@ export async function claim(tx: Transaction, asked: Asked): Promise<Claimed> {
     if (error.kind !== 'unique') throw error;
   }
   const [row] = await tx.query<Row>(
-    `SELECT operation, input_hash, outcome, made FROM platform.request_key
-      WHERE firm_id = $1 AND account_id = $2 AND key_hash = $3`,
+    `SELECT k.operation, k.input_hash, o.outcome, o.made
+       FROM platform.request_key k
+       LEFT JOIN platform.request_key_outcome o USING (firm_id, account_id, key_hash)
+      WHERE k.firm_id = $1 AND k.account_id = $2 AND k.key_hash = $3`,
     [firmId, accountId, key],
   );
   if (row === undefined) throw new DatabaseError('defect');
   if (row.operation !== asked.operation || !timingSafeEqual(row.input_hash, content)) {
     return { is: 'reused' };
   }
-  // No other transaction sees a row before it is settled: this one claimed it itself.
+  // No other transaction sees a key before its outcome: this one claimed it itself.
   if (row.outcome === null || row.made === null) throw new DatabaseError('defect');
   return { is: 'done', outcome: row.outcome, made: row.made };
 }
@@ -98,7 +100,10 @@ function madeText(made: unknown): string {
   return canonicalJson(made, 'made');
 }
 
-/** Keeps what a claimed change answered, once: a settled row does not change. */
+/**
+ * Keeps what a claimed change answered, once. Without a claim before it, or a second time,
+ * it is a `defect`, undone alone as in `claim`: the caller decides about its transaction.
+ */
 export async function settle(
   tx: Transaction,
   { key }: Pick<Asked, 'key'>,
@@ -106,17 +111,29 @@ export async function settle(
 ): Promise<void> {
   const hash = keyHash(key);
   const text = madeText(made);
-  const settled = await tx.query(
-    `UPDATE platform.request_key SET outcome = $4, made = $5::jsonb
-      WHERE firm_id = $1 AND account_id = $2 AND key_hash = $3 AND outcome IS NULL
-     RETURNING 1`,
-    [tx.principal.firmId, tx.principal.accountId, hash, outcome, text],
-  );
-  if (settled.length !== 1) throw new DatabaseError('defect');
+  try {
+    await tx.attempt((inner) =>
+      inner.query(
+        `INSERT INTO platform.request_key_outcome (firm_id, account_id, key_hash, outcome, made)
+         VALUES ($1, $2, $3, $4, $5::jsonb)`,
+        [tx.principal.firmId, tx.principal.accountId, hash, outcome, text],
+      ),
+    );
+  } catch (error) {
+    // The outcome is there already, or its key is not.
+    const isMisplaced =
+      error instanceof DatabaseError && (error.kind === 'unique' || error.kind === 'reference');
+    throw isMisplaced ? new DatabaseError('defect') : error;
+  }
 }
 
-/** How many claims of the scope are not settled: none, when a transaction may commit. */
+/** How many keys of the scope have no outcome: none, when a transaction may commit. */
 export async function unsettled(tx: Transaction): Promise<number> {
-  const rows = await tx.query('SELECT 1 FROM platform.request_key WHERE outcome IS NULL');
+  const rows = await tx.query(
+    `SELECT 1 FROM platform.request_key k
+      WHERE NOT EXISTS (SELECT FROM platform.request_key_outcome o
+                         WHERE o.firm_id = k.firm_id AND o.account_id = k.account_id
+                           AND o.key_hash = k.key_hash)`,
+  );
   return rows.length;
 }
