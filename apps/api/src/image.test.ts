@@ -268,9 +268,11 @@ test('image: the base and Node are the pinned ones, and nothing is fetched while
     readdirSync(join(folder, inFolder), { withFileTypes: true }).flatMap((entry) => {
       const path = join(inFolder, entry.name);
       if (entry.isDirectory()) return [path, ...sizes(folder, path)];
-      return entry.isSymbolicLink()
-        ? `${path} -> ${readlinkSync(join(folder, path))}`
-        : `${path} ${String(statSync(join(folder, path)).size)}`;
+      if (entry.isSymbolicLink()) return `${path} -> ${readlinkSync(join(folder, path))}`;
+      const { size, nlink } = statSync(join(folder, path));
+      // A file of its own, and not another name of one that stands elsewhere.
+      assert.equal(nlink, 1, path);
+      return `${path} ${String(size)}`;
     });
   const first = sizes(context);
   assert.ok(first.length > 1000);
