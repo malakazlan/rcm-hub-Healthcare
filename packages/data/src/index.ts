@@ -1,12 +1,16 @@
 export {
   openDatabase,
+  type Act,
+  type ActTransaction,
+  type AuditEvent,
   type Database,
   type DatabaseOptions,
   type Opened,
+  type Origin,
   type Principal,
   type Transaction,
 } from './database.ts';
-export { DatabaseError, type ErrorKind } from './errors.ts';
+export { DatabaseError, Refused, type ErrorKind } from './errors.ts';
 export {
   lockHelper,
   lockRecord,

@@ -32,6 +32,11 @@ export class DatabaseError extends Error {
   }
 }
 
+/** Thrown by the work of an act to say: not allowed. Its event says "refused", not "failed". */
+export class Refused extends Error {
+  override readonly name = 'Refused';
+}
+
 /** Deny by default: a code that is not here is a defect. */
 const kinds: Readonly<Record<string, ErrorKind>> = {
   '53300': 'busy',
