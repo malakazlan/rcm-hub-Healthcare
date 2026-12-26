@@ -157,6 +157,7 @@ const weaknesses: {
   undone?: string;
   by: string[];
   as?: string;
+  says?: string[];
 }[] = [
   {
     name: 'W1 the policy dropped and one that shows all put in its place',
@@ -177,6 +178,7 @@ const weaknesses: {
     table: 'sample.preference',
     done: 'ALTER TABLE sample.preference DISABLE ROW LEVEL SECURITY;',
     by: ['P1', 'P2', 'P3', 'P4', 'P5', 'P8', 'P9'],
+    says: [': P2: a row beyond the boundary ', ': P3: a row beyond the boundary '],
   },
   {
     name: 'W4 the check of written rows made true',
@@ -309,13 +311,31 @@ const weaknesses: {
     done: 'GRANT TRUNCATE ON sample.paper TO rcm_emergency;',
     by: ['P9'],
   },
+  {
+    // The reference with the firm still refuses, and under another name than for no row:
+    // the caller learns that the row of the other firm exists.
+    name: 'W22 a second foreign key without the firm, asked before the first',
+    table: 'sample.paper',
+    done: `ALTER TABLE sample.folder ADD CONSTRAINT folder_alone UNIQUE (id);
+           ALTER TABLE sample.paper DROP CONSTRAINT paper_folder;
+           ALTER TABLE sample.paper ADD CONSTRAINT paper_folder_alone
+             FOREIGN KEY (folder_id) REFERENCES sample.folder (id);
+           ALTER TABLE sample.paper ADD CONSTRAINT paper_folder
+             FOREIGN KEY (firm_id, folder_id) REFERENCES sample.folder (firm_id, id);`,
+    undone: `ALTER TABLE sample.paper DROP CONSTRAINT paper_folder_alone;
+             ALTER TABLE sample.folder DROP CONSTRAINT folder_alone;`,
+    by: ['P6'],
+    says: [
+      'folder_id to a row of another firm: refused 23503 paper_folder; to no row: refused 23503 paper_folder_alone',
+    ],
+  },
 ];
 
 /** What a finding may hold: names, counts and codes. */
 const plain = /^[a-z_.]+: (?:\w+: P[1-9]: [\w ,.':;]+|[\w ]+)$/;
 
 test('isolation: each seeded weakness of each shape is found [ADR-002]', async (t) => {
-  assert.equal(weaknesses.length, 21);
+  assert.equal(weaknesses.length, 22);
   assert.deepEqual(
     weaknesses.map(({ name }) => name.split(' ')[0]),
     Array.from({ length: weaknesses.length }, (_, index) => `W${String(index + 1)}`),
@@ -323,7 +343,7 @@ test('isolation: each seeded weakness of each shape is found [ADR-002]', async (
   const texts = seeded.rows.flatMap(({ values }) =>
     Object.values(values).filter((value) => value !== null && /[a-z]_[a-z]|ZZSYN/.test(value)),
   );
-  for (const { name, table, done, undone, by, as } of weaknesses) {
+  for (const { name, table, done, undone, by, as, says } of weaknesses) {
     server.sql(database, done);
     let findings: string[];
     try {
@@ -341,6 +361,12 @@ test('isolation: each seeded weakness of each shape is found [ADR-002]', async (
       assert.ok(
         findings.some((finding) => finding.startsWith(`${table}: ${as}: P1: `)),
         `${name}: not found as ${as}`,
+      );
+    }
+    for (const said of says ?? []) {
+      assert.ok(
+        findings.some((finding) => finding.includes(said)),
+        `${name}: nothing says ${said}: ${findings.join(' | ')}`,
       );
     }
     // [R7] Names, counts and codes only: nothing a row holds.
