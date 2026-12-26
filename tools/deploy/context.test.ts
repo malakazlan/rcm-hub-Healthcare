@@ -14,7 +14,9 @@ const folder = mkdtempSync(join(tmpdir(), 'rcm-context-'));
 const http = createServer((request, response) => {
   if (request.url === '/silent') return;
   if (request.url === '/gone') response.writeHead(404).end();
-  else response.end(request.url === '/genuine' ? genuine : 'another file under the same name');
+  else if (request.url?.startsWith('/moved')) {
+    response.writeHead(302, { location: request.url.slice('/moved'.length) }).end();
+  } else response.end(request.url === '/genuine' ? genuine : 'another file under the same name');
 });
 let base: string;
 before(async () => {
@@ -42,6 +44,9 @@ test('context: a package is taken only as it was pinned, from the first address 
     fetchPinned(pinned('/gone', '/changed')),
     /sample\.deb could not be fetched: .*answered 404; .*served another file than the pinned/,
   );
+  // An address that sends elsewhere is followed, and what is there is held against the pin.
+  assert.deepEqual(await fetchPinned(pinned('/moved/genuine')), genuine);
+  await assert.rejects(fetchPinned(pinned('/moved/changed')), /another file than the pinned/);
 });
 
 test('context: it holds the folder of the image and the packages, and nothing old [ADR-001]', async () => {
@@ -53,6 +58,16 @@ test('context: it holds the folder of the image and the packages, and nothing ol
   assert.deepEqual(readFileSync(join(made, 'packages/sample.deb')), genuine);
 
   await assert.rejects(writeContext('database', made, [pinned('/genuine')]), /is not empty/);
+  // The name of a pin is the name of a file in that folder, and nothing else.
+  for (const file of ['../rcm-health', '/tmp/x.deb', 'a/b.deb', '..', '.hidden', '', 'a\nb']) {
+    const place = join(folder, 'named');
+    await assert.rejects(
+      writeContext('database', place, [{ ...pinned('/genuine'), file }]),
+      /is not a plain file name/,
+      file,
+    );
+    assert.ok(!existsSync(place));
+  }
   // A package that cannot be had leaves nothing that could be built.
   const refused = join(folder, 'refused');
   await assert.rejects(writeContext('database', refused, [pinned('/changed')]), /pinned/);

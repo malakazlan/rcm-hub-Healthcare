@@ -3,32 +3,19 @@ import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { pinnedPackages } from '../deploy/context.ts';
+import { faultsOf } from './dockerfile.ts';
 import { gitFiles, readText, root } from './repo-files.ts';
 
 const files = gitFiles('--cached', '--others', '--exclude-standard', '--', 'deploy');
-const dockerfiles = files.filter((path) => path.endsWith('/Dockerfile'));
+const dockerfiles = files.filter((path) => /[^/]*dockerfile[^/]*$/i.test(path));
 const scripts = files.filter((path) => readText(path).startsWith('#!/bin/sh'));
-/** Anything that reaches the network, or asks for a part by a name that can move. */
-const fetches =
-  /\b(curl|wget|apt|apt-get|apk|git|npm|pnpm install|pip)\b|^\s*(ADD|ONBUILD)\b|^#\s*syntax|https?:|--from=(?![a-z]+\b)/im;
-const withoutComments = (text: string): string => text.replaceAll(/^#(?! *syntax).*$/gm, '');
+/** What reaches the network from a script that runs in a container. */
+const fetches = /\b(curl|wget|apt|apt-get|apk|git|npm|pnpm|pip)\b|https?:/;
 
 test('deployed: a Dockerfile takes its parts by their pins and reaches no network [ADR-001]', () => {
   assert.deepEqual(dockerfiles, ['deploy/database/Dockerfile']);
-  for (const path of [...dockerfiles, ...scripts]) {
-    assert.doesNotMatch(withoutComments(readText(path)), fetches, path);
-  }
-  // What the rule is for: each of these is found.
-  for (const line of [
-    'RUN curl -O x',
-    'RUN set -eu; wget x',
-    'RUN apt-get update',
-    'RUN apt install x',
-    'ADD http://example.test/x /x',
-    'ADD x /x',
-    '# syntax=docker/dockerfile:1',
-  ]) {
-    assert.match(withoutComments(line), fetches, line);
+  for (const path of scripts) {
+    assert.doesNotMatch(readText(path).replaceAll(/^#.*$/gm, ''), fetches, path);
   }
 
   const text = readText('deploy/database/Dockerfile');
@@ -36,9 +23,78 @@ test('deployed: a Dockerfile takes its parts by their pins and reaches no networ
     postgres: { image: string };
   };
   assert.match(postgres.image, /^postgres@sha256:[0-9a-f]{64}$/);
-  assert.deepEqual(text.match(/^FROM .*$/gm), [`FROM ${postgres.image}`]);
-  // Every package that is pinned is checked, by its pin, and nothing else is installed.
   const packages = pinnedPackages('database');
+  const pins = { image: postgres.image, packages: packages.map(({ file }) => file) };
+  assert.deepEqual(faultsOf(text, pins), []);
+
+  // Everything that is not on the list is refused, each here for one reason.
+  const from = `FROM ${postgres.image}\n`;
+  for (const [line, reason] of [
+    ['COPY --from=busybox /bin/busybox /bin/', /^COPY takes no --from=busybox$/],
+    ['COPY --from=0 /x /y', /^COPY takes no --from=0$/],
+    ['COPY ../x /x', /^COPY takes no \.\.\/x$/],
+    ['COPY /x /x', /^COPY takes no \/x$/],
+    ['COPY a/../../x /x', /^COPY takes no a\//],
+    ['COPY <<EOF /x\nx\nEOF', /^COPY takes no <<EOF$/],
+    ['COPY ["x", "/x"]', /^COPY takes no \["x",$/],
+    ['ADD x /x', /^no instruction of ours: ADD x \/x$/],
+    ['ADD https://example.test/x /x', /^no instruction of ours: ADD/],
+    ['ONBUILD RUN set -eu', /^no instruction of ours: ONBUILD/],
+    ['SHELL ["/bin/bash", "-c"]', /^no instruction of ours: SHELL/],
+    ['from busybox', /^no instruction of ours: from busybox$/],
+    ['  FROM busybox', /^no instruction of ours: {3}FROM busybox$/],
+    ['copy x /x', /^no instruction of ours: copy/],
+    ['FROM busybox', /^FROM is there once/],
+    [`FROM ${postgres.image}`, /^FROM is there once/],
+    ['RUN --mount=type=bind,from=busybox,target=/x set -eu', /^RUN takes no --mount/],
+    ['RUN --network=host set -eu', /^RUN takes no --network/],
+    ['RUN ["curl", "x"]', /^RUN takes no \["curl"/],
+    ['RUN curl -O x', /^RUN takes no curl -O x$/],
+    ['RUN set -eu; wget x', /^RUN takes no wget x$/],
+    ['RUN set -eu && apt-get update', /^RUN takes no apt-get update$/],
+    ['RUN echo x | sh', /^RUN takes no sh$/],
+    ['RUN cu\\\nrl x', /^RUN takes no curl x$/],
+    ['RUN cu\\\n# a comment\n\nrl x', /^RUN takes no curl x$/],
+    ['RUN cu""rl x', /^RUN takes no cu""rl x$/],
+    ["RUN cu''rl x", /^RUN takes no cu''rl x$/],
+    ['RUN echo x > /dev/tcp/example.test/80', /^RUN takes no echo x > /],
+    ['RUN echo $(curl x)', /^RUN takes no echo \$\(curl x\)$/],
+    ['RUN echo `curl x`', /^RUN takes no echo `curl x`$/],
+    ['RUN echo "x"', /^RUN takes no echo "x"$/],
+    ['RUN echo x & curl x', /^RUN takes no echo x & curl x$/],
+    ['RUN <<EOF\ncurl x\nEOF', /^RUN takes no <<EOF$/],
+    ['RUN perl x', /^RUN takes no perl x$/],
+    ['RUN python3 x', /^RUN takes no python3 x$/],
+    ['RUN openssl s_client x', /^RUN takes no openssl s_client x$/],
+    ['RUN x=y curl x', /^RUN takes no x=y curl x$/],
+    ['RUN install --strip-program=/x -s a b', /^RUN takes no install --strip/],
+    ['RUN echo x; dpkg --install libevent.deb', /^RUN begins with set -eu$/],
+    ['RUN set -eu || echo x', /^RUN takes no $/],
+    ['USER\tpostgres', /^a sign that hides: "\\t"$/],
+    ['RUN dpkg -i other.deb', /^RUN takes no dpkg -i other\.deb$/],
+    ['RUN dpkg --install other.deb', /^RUN takes no dpkg --install other\.deb$/],
+    ['RUN dpkg --install libevent.deb other.deb', /^RUN takes no dpkg --install/],
+  ] as const) {
+    const found = faultsOf(`${from}${line}\n`, pins);
+    assert.match(found[0] ?? 'nothing', reason, line);
+  }
+  for (const start of [
+    'FROM postgres:18.7\n',
+    'FROM postgres\n',
+    `FROM ${postgres.image} AS one\n`,
+    `FROM --platform=x ${postgres.image}\n`,
+    `FROM postgres@sha256:${'0'.repeat(64)}\n`,
+    `ARG x=1\n${from}`,
+    '',
+  ]) {
+    assert.match(faultsOf(`${start}USER postgres\n`, pins)[0] ?? 'nothing', /^FROM is/, start);
+  }
+  // A first line that names another reader of the file, or another sign of a continuation.
+  for (const line of ['# syntax=docker/dockerfile:1', '#escape=`', '# Check = skip=all']) {
+    assert.match(faultsOf(`${line}\n${from}`, pins)[0] ?? 'nothing', /^a directive: /, line);
+  }
+
+  // Every package that is pinned is checked, by its pin, and nothing else is installed.
   assert.equal(packages.length, 3);
   assert.deepEqual(
     text.match(/echo '.*' \| \w+ --check --strict;/g),

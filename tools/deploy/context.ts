@@ -47,6 +47,9 @@ export async function writeContext(
   folder: string,
   packages = pinnedPackages(name),
 ): Promise<void> {
+  for (const { file } of packages) {
+    if (!/^\w[\w.+-]*$/.test(file)) throw new Error(`"${file}" is not a plain file name`);
+  }
   mkdirSync(folder, { recursive: true });
   if (readdirSync(folder).length > 0) throw new Error(`${folder} is not empty: remove it first`);
   const fetched = await Promise.all(packages.map((wanted) => fetchPinned(wanted)));
