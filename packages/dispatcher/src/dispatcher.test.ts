@@ -911,11 +911,6 @@ test('dispatch: an error of the handler is one word, and nothing it did is kept 
     [refusedWith('conflict'), 'conflict', 'refused'],
     [refusedWith('refused'), 'refused', 'refused'],
     [new Refused(text('a refusal')), 'refused', 'refused'],
-    // Past the types: a refusal whose answer is changed after it was made comes to no `ok`,
-    // nor to a word that is not of the list.
-    [Object.assign(refusedWith('conflict'), { answer: 'ok' }), 'failed', 'refused'],
-    [Object.assign(refusedWith('conflict'), { answer: 'no_such_answer' }), 'failed', 'refused'],
-    [Object.assign(refusedWith('conflict'), { answer: ['conflict'] }), 'failed', 'refused'],
     [kindOf('busy'), 'busy', 'failed'],
     [kindOf('timeout'), 'busy', 'failed'],
     [kindOf('serialization'), 'busy', 'failed'],
@@ -1787,9 +1782,123 @@ test('dispatch: a second try after an unanswered commit gets the first result [L
   }
 });
 
+test('dispatch: a change that ran out of time is made once when it is sent again [ADR-040, NFR-RES-01]', async () => {
+  const short = database(2, { workLimit: 1500 });
+  const body = 'out of time';
+  const of: Sample = sample(
+    noteAdd,
+    addAfter((_, { query }) => (of.ran() === 1 ? query('SELECT pg_sleep(3)') : undefined)),
+    {},
+    short,
+  );
+  const call = adding(body);
+  assert.deepEqual(await of.dispatch(call), { answer: 'busy' });
+  assert.deepEqual([of.ran(), notes(body), outcomes(of)], [1, 0, ['failed']]);
+  // The statement was still running: the server undoes the act when it has ended.
+  const running = `SELECT count(*) FROM pg_catalog.pg_stat_activity
+                    WHERE state = 'active' AND query = 'SELECT pg_sleep(3)'`;
+  while (server.sql(name, running) !== '0') await new Promise((resolve) => setTimeout(resolve, 50));
+  const replay = madeNote(await of.dispatch(call));
+  assert.deepEqual(await of.dispatch(call), replay);
+  assert.deepEqual([of.ran(), notes(body)], [2, 1]);
+  assert.deepEqual(outcomes(of), ['failed', 'done', 'done']);
+});
+
+test(
+  'dispatch: two changes that met in a deadlock are each made once when sent again [ADR-040, ADR-055]',
+  { timeout: 60_000 },
+  async () => {
+    // Two locks in opposite orders are what the helper refuses: this database does not ask it.
+    const loose = database(3, { checkLockOrder: false });
+    const bodies = ['one of a deadlock', 'the other of a deadlock'];
+    let holding = 0;
+    let isMet: () => void = () => undefined;
+    const met = new Promise<void>((resolve) => (isMet = resolve));
+    const of = sample(
+      noteAdd,
+      async (input: AddInput, context) => {
+        const row = await addNote(input, context);
+        context.made({ note: row.id, version: 1 });
+        const order = input.body === bodies[0] ? [note1, note2] : [note2, note1];
+        for (const id of order) {
+          await context.takeLocks([{ table: 'sample.note', ids: [id] }]);
+          holding += 1;
+          if (holding === 2) isMet();
+          await met;
+        }
+        await context.audit();
+        return row;
+      },
+      {},
+      loose,
+    );
+    const calls = bodies.map((body) => adding(body));
+    const first = await Promise.all(calls.map((call) => of.dispatch(call)));
+    assert.deepEqual(first.map(({ answer }) => answer).sort(), ['busy', 'ok']);
+    assert.deepEqual([of.ran(), outcomes(of).sort()], [2, ['done', 'failed']]);
+    // The one that was ended is made now, and the one that was done is told again.
+    for (const [index, call] of calls.entries()) {
+      const second = await of.dispatch(call);
+      const before = first[index];
+      assert.ok(before);
+      if (before.answer === 'ok') assert.deepEqual(second, madeNote(before));
+      else assert.ok('output' in second);
+    }
+    assert.deepEqual([of.ran(), bodies.map(notes)], [3, [1, 1]]);
+  },
+);
+
+test('dispatch: a support session gets its own answer to a key, never a replay of a person [ADR-040]', async () => {
+  const call = adding('by a person');
+  const support = { ...call, caller: 'support' } as const;
+  // Of an operation that is for persons it learns that there is none, by any token.
+  const persons = add();
+  madeNote(await persons.dispatch(call));
+  for (const who of ['worker', 'manager', 'nobody']) {
+    const answer = await persons.dispatch({ ...support, token: tokenOf(who) });
+    assert.deepEqual(answer, { answer: 'not_found' });
+  }
+  assert.deepEqual([persons.ran(), persons.counts.act], [1, 1]);
+
+  // Of one that is for both it is answered as the account it has, which is not the person's.
+  const both = sample(
+    noteAdd,
+    async (input: AddInput, context) => {
+      const body = `${input.body} as ${context.principal.accountId}`;
+      const row = await addNote({ ...input, body }, context);
+      await context.audit();
+      context.made({ note: row.id, version: 1 });
+      return row;
+    },
+    { callers: ['session', 'support'] },
+  );
+  const shared = adding('by a person, for both');
+  const person = madeNote(await both.dispatch(shared));
+  const own = madeNote(
+    await both.dispatch({ ...shared, caller: 'support', token: tokenOf('manager') }),
+  );
+  assert.notDeepEqual(own, person);
+  assert.deepEqual(
+    await both.dispatch({ ...shared, caller: 'support', token: tokenOf('manager') }),
+    own,
+  );
+  // One that may not do the act, and one whose session opens nothing.
+  for (const [who, answer] of [
+    ['visitor', 'refused'],
+    ['nobody', 'signed_out'],
+  ] as const) {
+    assert.deepEqual(await both.dispatch({ ...shared, caller: 'support', token: tokenOf(who) }), {
+      answer,
+    });
+  }
+  assert.deepEqual(await both.dispatch(shared), person);
+  assert.equal(both.ran(), 2);
+});
+
 test('dispatch: what a change made is declared once, flat, and by a change alone [ADR-040]', async () => {
   const before = keyRows();
   const nested = { note: { id: note1 } } as unknown as Record<string, string>;
+  let asks = 0;
   const wrong: [string, (context: HandlerContext) => unknown][] = [
     [
       'twice',
@@ -1820,6 +1929,47 @@ test('dispatch: what a change made is declared once, flat, and by a change alone
         context.made(null as unknown as Record<string, string>);
       },
     ],
+    [
+      'nothing',
+      (context) => {
+        context.made(undefined as unknown as Record<string, string>);
+      },
+    ],
+    [
+      'a value too long',
+      (context) => {
+        context.made({ note: 'x'.repeat(5000) });
+      },
+    ],
+    [
+      'too many values',
+      (context) => {
+        context.made(
+          Object.fromEntries(Array.from({ length: 1000 }, (_, n) => [`n${String(n)}`, n])),
+        );
+      },
+    ],
+    [
+      'a getter',
+      (context) => {
+        context.made({
+          get note() {
+            asks += 1;
+            return asks === 1 ? note1 : note2;
+          },
+        });
+      },
+    ],
+    [
+      'nested, and hidden',
+      (context) => {
+        try {
+          context.made(nested);
+        } catch {
+          // The act fails all the same.
+        }
+      },
+    ],
   ];
   for (const [what, declare] of wrong) {
     const body = `made wrongly: ${what}`;
@@ -1832,7 +1982,20 @@ test('dispatch: what a change made is declared once, flat, and by a change alone
     assert.deepEqual(await of.dispatch(adding(body)), { answer: 'failed' }, what);
     assert.deepEqual([of.ran(), notes(body), outcomes(of)], [1, 0, ['failed']], what);
   }
-  assert.deepEqual(keyRows(), before);
+  assert.deepEqual([keyRows(), asks], [before, 0]);
+
+  // It is kept as it was declared, whatever becomes of the object.
+  const values: Record<string, string | number> = { version: 1 };
+  const changing = sample(noteAdd, async (input: AddInput, context) => {
+    const row = await addNote(input, context);
+    await context.audit();
+    values.note = row.id;
+    context.made(values);
+    Object.assign(values, { note: note2, version: 2, more: 'x' });
+    return row;
+  });
+  const changed = adding('made, and changed later');
+  assert.deepEqual(madeNote(await changing.dispatch(changed)), await changing.dispatch(changed));
 
   // What an attempt declared is undone with it, and kept with it.
   const of = sample(noteAdd, async (input: AddInput, context) => {
@@ -1892,7 +2055,27 @@ test('dispatch: a refusal is made with an answer of the list alone [SR-P2-050]',
     assert.deepEqual(await of.dispatch(adding('refused with no answer')), { answer: 'failed' });
     assert.deepEqual([of.ran(), outcomes(of)], [1, ['failed']]);
   }
-  assert.equal(new RefusedWith('key_reused').answer, 'key_reused');
+
+  // Nor is the answer changed later: whoever tries is stopped, and the refusal stays one.
+  for (const change of [
+    (made: RefusedWith) => Object.assign(made, { answer: 'ok' }),
+    (made: RefusedWith) => Object.defineProperty(made, 'answer', { value: 'ok' }),
+    (made: RefusedWith) => delete (made as { answer?: unknown }).answer,
+  ]) {
+    const kept = new RefusedWith('conflict');
+    assert.throws(() => change(kept), TypeError);
+    assert.deepEqual([kept.answer, Object.keys(kept).includes('answer')], ['conflict', true]);
+    const of = sample(noteAdd, () => {
+      try {
+        change(kept);
+      } catch {
+        // Tried, and not done.
+      }
+      throw kept;
+    });
+    assert.deepEqual(await of.dispatch(adding('refused and changed')), { answer: 'conflict' });
+    assert.deepEqual([of.ran(), outcomes(of)], [1, ['refused']]);
+  }
 });
 
 // The last test: it reads what every one above wrote.

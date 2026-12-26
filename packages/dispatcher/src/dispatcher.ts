@@ -111,7 +111,7 @@ export function dispatcher({ registry, database, logger }: DispatcherOptions): D
       const target = targetFrom(found.target(given()));
 
       const work = async (tx: Transaction | ActTransaction): Promise<Result> => {
-        const declared: Made[] = [];
+        const declared: (Made | null)[] = [];
         const context = contextOf(tx, asked && declared);
         const subject = context.principal;
         const verdict = authorize({ registry, operation: found, caller, subject, target });
@@ -128,7 +128,9 @@ export function dispatcher({ registry, database, logger }: DispatcherOptions): D
         const value = await found.handler(given(), context);
         if (asked !== null) {
           const [made = {}, ...more] = declared;
-          if (more.length > 0) throw new Error('a change declares what it made once');
+          if (made === null || more.length > 0) {
+            throw new Error('a change declares what it made once, in the right form');
+          }
           await settle(tx, asked, { outcome: 'ok', made });
         }
         const output = parse(found.output, value);

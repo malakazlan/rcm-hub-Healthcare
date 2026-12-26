@@ -16,13 +16,14 @@ const isRefusal = (answer: unknown): answer is RefusalAnswer =>
  * neither can its caller.
  */
 export class RefusedWith extends Refused {
-  readonly answer: RefusalAnswer;
+  /** Not written again: an assignment throws. The instance stays open for what is put beside. */
+  declare readonly answer: RefusalAnswer;
 
   /** Past the types it throws, so that the act is failed for its caller and in its event. */
   constructor(answer: RefusalAnswer) {
     if (!isRefusal(answer)) throw new TypeError('a refusal has an answer of the list, but not ok');
     super(`refused: ${answer}`);
-    this.answer = answer;
+    Object.defineProperty(this, 'answer', { value: answer, enumerable: true });
   }
 }
 
@@ -55,10 +56,8 @@ export function endingOf(error: unknown): Ending {
     }
     if (error instanceof Refused) {
       // A refusal of no stated kind says that it is not allowed, and no more.
-      const answer = error instanceof RefusedWith ? error.answer : 'refused';
-      if (!isRefusal(answer)) return failed;
       return {
-        answer,
+        answer: error instanceof RefusedWith ? error.answer : 'refused',
         code: 'operation.refused',
         ...(error instanceof NotAuthorized && { reason: error.reason }),
       };

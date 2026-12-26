@@ -4,7 +4,7 @@ import { after, before, test } from 'node:test';
 import { DatabaseError, openDatabase, type Database, type Transaction } from '@rcm/data';
 import { startServer, type Pooler } from '@rcm/test-db';
 import { productDatabase, productPooler, tables } from '@rcm/test-product';
-import { claim, inputHash, settle, unsettled, type Asked, type Claimed } from './index.ts';
+import { claim, inputHash, madeOf, settle, unsettled, type Asked, type Claimed } from './index.ts';
 
 const server = startServer();
 let name: string;
@@ -530,7 +530,18 @@ test('keys: what an act made is a flat list of texts and numbers, of 4,096 bytes
     return asked.key;
   };
   assert.equal(rowsOf(await settled(of(4096))), '1\n1');
-  assert.equal(await refused(settled(of(4097))), 'check 23514');
+  // The table says no: what came so far is a mistake of ours, and no conflict of the caller.
+  assert.equal(await refused(settled(of(4097))), 'defect null');
+  assert.equal(
+    await refused(
+      inside('first', async (tx) => {
+        const asked = asking();
+        await claim(tx, asked);
+        await settle(tx, asked, { outcome: 'No Word', made });
+      }),
+    ),
+    'defect null',
+  );
   assert.equal(rowsOf(await settled({ note: uuid('f2'), version: 9007199254740991 })), '1\n1');
 
   for (const [result, message] of [
@@ -556,7 +567,42 @@ test('keys: what an act made is a flat list of texts and numbers, of 4,096 bytes
       await settle(tx, asked, { outcome: 'added', made });
     });
     assert.deepEqual(await send(asked), done);
+    assert.throws(() => madeOf(result), { name: 'TypeError', message });
   }
+
+  // The same length by the check that comes before the table: in bytes, with every space.
+  for (const [longest, more] of [
+    [of(4096), of(4097)],
+    [
+      { a: 'é'.repeat(2039), b: 12 },
+      { a: 'é'.repeat(2039), b: 123 },
+    ],
+  ] as const) {
+    assert.deepEqual(madeOf(longest), longest);
+    assert.equal(rowsOf(await settled(longest)), '1\n1');
+    assert.throws(() => madeOf(more), { name: 'TypeError', message: /^made: longer than / });
+    assert.equal(await refused(settled(more)), 'defect null');
+  }
+  assert.deepEqual(madeOf({}), {});
+});
+
+test('keys: what an act made is taken as it is at that moment [ADR-040]', () => {
+  const given = { note: uuid('f1'), version: 1 };
+  const taken = madeOf(given);
+  given.version = 2;
+  assert.deepEqual(taken, made);
+  assert.ok(Object.isFrozen(taken));
+  // Nothing of it is run: neither a getter nor a trap.
+  let runs = 0;
+  const run = (): string => String((runs += 1));
+  const wrong: object[] = [
+    Object.defineProperty({}, 'note', { enumerable: true, get: run }),
+    new Proxy({ note: 'x' }, { get: run, ownKeys: () => [run()] }),
+    Object.defineProperty({}, 'note', { value: 'hidden' }),
+    { [Symbol('note')]: 'x' },
+  ];
+  for (const value of wrong) assert.throws(() => madeOf(value), TypeError);
+  assert.equal(runs, 0);
 });
 
 test('keys: a key is a uuid in small letters [ADR-040]', async () => {

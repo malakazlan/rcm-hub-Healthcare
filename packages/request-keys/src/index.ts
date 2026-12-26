@@ -1,6 +1,7 @@
 export {
   claim,
   inputHash,
+  madeOf,
   settle,
   unsettled,
   type Asked,
