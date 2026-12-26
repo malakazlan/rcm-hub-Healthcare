@@ -102,6 +102,31 @@ const backend = async (client: Client): Promise<number> => {
   return row?.pid ?? 0;
 };
 
+test('roles: every login looks for a deadlock after its declared time, also through the pooler, and cannot change it [ADR-055]', async () => {
+  const declared = { rcm_migration: '500ms', rcm_application: '100ms', rcm_emergency: '100ms' };
+  assert.deepEqual(
+    Object.keys(declared),
+    logins.map(({ name }) => name),
+  );
+  const found = await Promise.all(
+    logins.map(async ({ name, pool }) => {
+      const client =
+        pool === null
+          ? new Client({ connectionString: server.url(database, name) })
+          : await connected(name);
+      if (pool === null) await client.connect();
+      try {
+        const [row] = await ask<{ deadlock_timeout: string }>(client, 'SHOW deadlock_timeout');
+        assert.equal(await outcome(ask(client, 'SET deadlock_timeout = 1')), '42501', name);
+        return [name, row?.deadlock_timeout];
+      } finally {
+        await client.end();
+      }
+    }),
+  );
+  assert.deepEqual(Object.fromEntries(found), declared);
+});
+
 test('pooler: the generated file gives each pooled role its pool and no other role a line [ADR-031]', () => {
   const text = renderPooler(logins, place);
   assert.equal(

@@ -24,6 +24,7 @@ ALTER ROLE rcm_migration SET statement_timeout = 60000;
 ALTER ROLE rcm_migration SET idle_in_transaction_session_timeout = 5000;
 ALTER ROLE rcm_migration SET transaction_timeout = 0;
 ALTER ROLE rcm_migration SET lock_timeout = 2000;
+ALTER ROLE rcm_migration SET deadlock_timeout = 500;
 ALTER ROLE rcm_migration SET client_connection_check_interval = 1000;
 ALTER ROLE rcm_migration SET search_path = pg_catalog, pg_temp;
 
@@ -33,6 +34,7 @@ ALTER ROLE rcm_application SET statement_timeout = 10000;
 ALTER ROLE rcm_application SET idle_in_transaction_session_timeout = 5000;
 ALTER ROLE rcm_application SET transaction_timeout = 15000;
 ALTER ROLE rcm_application SET lock_timeout = 300;
+ALTER ROLE rcm_application SET deadlock_timeout = 100;
 ALTER ROLE rcm_application SET client_connection_check_interval = 1000;
 ALTER ROLE rcm_application SET search_path = pg_catalog, pg_temp;
 
@@ -42,6 +44,7 @@ ALTER ROLE rcm_emergency SET statement_timeout = 10000;
 ALTER ROLE rcm_emergency SET idle_in_transaction_session_timeout = 5000;
 ALTER ROLE rcm_emergency SET transaction_timeout = 15000;
 ALTER ROLE rcm_emergency SET lock_timeout = 300;
+ALTER ROLE rcm_emergency SET deadlock_timeout = 100;
 ALTER ROLE rcm_emergency SET client_connection_check_interval = 1000;
 ALTER ROLE rcm_emergency SET search_path = pg_catalog, pg_temp;
 ALTER ROLE rcm_emergency SET default_transaction_read_only = on;
