@@ -228,6 +228,8 @@ test('route: a method that is not POST is told so [ADR-040]', async () => {
       ...refused,
       text: '',
     });
+    // One that Fastify does not know finds no route, as at any other address.
+    assert.deepEqual(await send('sample.note_read', { method: 'PROPFIND', body: read }), noRoute);
     // Neither its body nor whether there is such an operation matters.
     assert.deepEqual(await send('none', { method: 'PUT', type: 'text/xml', body: '<' }), refused);
   });
