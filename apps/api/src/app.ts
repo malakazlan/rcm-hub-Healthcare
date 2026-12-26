@@ -46,6 +46,7 @@ export function createApp(
     frameworkErrors: (_error, request, reply) => {
       // Its type is that of a route not yet known.
       const answer = reply as FastifyReply;
+      if (isUnread(request)) answer.header('connection', 'close');
       answer.code(404).send(notFound);
       logRequest(request, answer);
     },
