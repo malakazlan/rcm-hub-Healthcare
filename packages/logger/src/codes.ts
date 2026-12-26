@@ -5,6 +5,10 @@ export const codes = [
   'request.done',
   'seed.done',
   'error.unhandled',
+  'operation.refused',
+  'operation.failed',
+  'operation.deadlock',
+  'operation.unrecorded',
 ] as const;
 
 export type Code = (typeof codes)[number];

@@ -1,0 +1,1329 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { after, before, test } from 'node:test';
+import type { Operation, Registry } from '@rcm/catalogue';
+import {
+  DatabaseError,
+  openDatabase,
+  Refused,
+  type ActTransaction,
+  type Database,
+  type DatabaseOptions,
+  type Transaction,
+} from '@rcm/data';
+import { createLogger, type Logger } from '@rcm/logger';
+import { startServer, type Pooler } from '@rcm/test-db';
+import { productDatabase, productPooler, tables } from '@rcm/test-product';
+import * as z from 'zod';
+import {
+  dispatcher,
+  RefusedWith,
+  unrecordedTo,
+  type Call,
+  type Dispatcher,
+  type HandlerContext,
+  type RefusalAnswer,
+  type Result,
+} from './index.ts';
+import { lossy } from './test-support/lossy.ts';
+import {
+  a1,
+  a2,
+  b1,
+  c1,
+  fixture,
+  noNote,
+  note1,
+  note2,
+  noteOfA2,
+  noteOfB1,
+  people,
+  tokenOf,
+  type Person,
+} from './test-support/product.ts';
+import {
+  addNote,
+  noteAdd,
+  noteList,
+  noteRead,
+  readNote,
+  registryOf,
+  type AddInput,
+  type ReadInput,
+} from './test-support/samples.ts';
+
+const server = startServer();
+let name: string;
+let pooler: Pooler;
+let db: Database;
+/** Every database this file opened, to close them at the end. */
+const opened: Database[] = [];
+after(async () => {
+  await Promise.all(opened.map((database) => database.end()));
+  server.stop();
+});
+
+/** Every line that any run of this file wrote. */
+const lines: string[] = [];
+const logger = createLogger({ service: 'test', build: 'dev' }, (line) => void lines.push(line));
+/** Every text the calls of this file brought in, and every message that was thrown. */
+const brought = new Set<string>();
+
+before(async () => {
+  name = await productDatabase(server);
+  server.sql(
+    name,
+    `${fixture}
+     -- A deadlock is found while its two parties still wait for each other.
+     ALTER ROLE rcm_application IN DATABASE ${name} SET deadlock_timeout = '50ms';
+     ALTER ROLE rcm_application IN DATABASE ${name} SET lock_timeout = '3s';`,
+  );
+  pooler = await productPooler(server);
+  db = database(3);
+});
+function database(connections: number, more: Partial<DatabaseOptions> = {}): Database {
+  const made = openDatabase({
+    connectionString: pooler.url(name, 'rcm_application'),
+    tables: [...tables, { name: 'sample.note', lockPlace: { place: 3, within: 0 } }],
+    connections,
+    onUnrecorded: unrecordedTo(logger),
+    ...more,
+  });
+  opened.push(made);
+  return made;
+}
+
+/** What a test changes of a sample operation. */
+type Change = Partial<Record<Exclude<keyof Operation, 'handler'>, unknown>>;
+
+/** How often a dispatcher opened a transaction, on the database it stands for. */
+interface Watched {
+  on: Database;
+  counts: { act: number; inScope: number };
+}
+function watched(on: Database = db): Watched {
+  const counts = { act: 0, inScope: 0 };
+  return {
+    counts,
+    on: {
+      act: (token, act, work) => {
+        counts.act += 1;
+        return on.act(token, act, work);
+      },
+      inScope: (token, work) => {
+        counts.inScope += 1;
+        return on.inScope(token, work);
+      },
+      end: () => on.end(),
+    },
+  };
+}
+
+interface Sample {
+  dispatch: Dispatcher['dispatch'];
+  /** How often the handler ran. */
+  ran: () => number;
+  counts: Watched['counts'];
+  /** Its events, oldest first. */
+  events: () => Event[];
+  /** The lines the last call wrote. */
+  said: () => Record<string, unknown>[];
+}
+
+let made = 0;
+/** A dispatcher of one operation: a sample, changed, with an audit action of its own. */
+function sample(
+  base: { name: string; audit: Operation['audit'] },
+  handler: (input: never, context: HandlerContext) => unknown,
+  change: Change = {},
+  on: Database = db,
+): Sample {
+  let audit = base.audit;
+  let action = '';
+  if ('action' in audit) {
+    made += 1;
+    action = `note.case_${String(made)}`;
+    server.sql(name, `INSERT INTO audit.action (code, class) VALUES ('${action}', 'change')`);
+    audit = { action };
+  }
+  let runs = 0;
+  const registry = registryOf({
+    ...base,
+    audit,
+    ...change,
+    handler: (input: never, context: HandlerContext) => {
+      runs += 1;
+      return handler(input, context);
+    },
+  });
+  const { on: database, counts } = watched(on);
+  const { dispatch } = dispatcher({ registry, database, logger });
+  let from = 0;
+  return {
+    dispatch: (call) => {
+      from = lines.length;
+      noted(call);
+      return dispatch(call);
+    },
+    ran: () => runs,
+    counts,
+    events: () => events(action),
+    said: () => lines.slice(from).map(shortOf),
+  };
+}
+
+/** A line without what every line has, and an error of it as its class alone. */
+function shortOf(line: string): Record<string, unknown> {
+  const { time, service, build, error, ...rest } = JSON.parse(line) as Record<string, unknown>;
+  assert.deepEqual([typeof time, service, build], ['string', 'test', 'dev']);
+  return error === undefined ? rest : { ...rest, error: (error as { class: string }).class };
+}
+
+/** Keeps every text of a call, to look for it in the log. */
+function noted(value: unknown): void {
+  if (typeof value === 'string') brought.add(value);
+  else if (typeof value === 'object' && value !== null) {
+    for (const [key, field] of Object.entries(Object.getOwnPropertyDescriptors(value))) {
+      // The kind of the caller is a word of our own list, and a registry is no input.
+      if (key !== 'caller' && key !== 'registry') noted(field.value);
+    }
+  }
+}
+/** A message that no result and no line may hold. */
+function secret(text: string): string {
+  brought.add(text);
+  return text;
+}
+
+interface Event {
+  outcome: string;
+  session: string | null;
+  practice: string | null;
+  record: string | null;
+  address: string | null;
+  country: string | null;
+}
+const events = (action: string): Event[] =>
+  JSON.parse(
+    server.sql(
+      name,
+      `SELECT coalesce(json_agg(json_build_object(
+                'outcome', e.outcome, 'session', e.session_id, 'practice', e.practice_id,
+                'record', r.subject_id, 'address', host(e.source_address),
+                'country', e.country) ORDER BY e.id), '[]')
+         FROM audit.event e
+         LEFT JOIN audit.identity_record r
+           ON r.firm_id = e.firm_id AND r.internal_identifier = e.record_identifier
+        WHERE e.action = '${action}'`,
+    ),
+  ) as Event[];
+const outcomes = (of: Sample): string[] => of.events().map(({ outcome }) => outcome);
+const allEvents = (): number => Number(server.sql(name, 'SELECT count(*) FROM audit.event'));
+const notes = (body: string): number =>
+  Number(server.sql(name, `SELECT count(*) FROM sample.note WHERE body = '${body}'`));
+
+/** A call that is right for `noteRead`, with these fields changed. */
+const reading = (change: Partial<Record<keyof Call, unknown>> = {}): Call =>
+  ({
+    name: 'sample.note_read',
+    caller: 'session',
+    token: tokenOf('worker'),
+    input: { practice_id: a1, note_id: note1 },
+    ...change,
+  }) as Call;
+const adding = (body: string, change: Partial<Record<keyof Call, unknown>> = {}): Call =>
+  ({
+    name: 'sample.note_add',
+    caller: 'session',
+    token: tokenOf('worker'),
+    input: { practice_id: a1, body },
+    key: randomUUID(),
+    ...change,
+  }) as Call;
+const listing = (change: Partial<Record<keyof Call, unknown>> = {}): Call =>
+  reading({ name: 'sample.note_list', input: { practice_id: a1 }, ...change });
+
+const read = (change?: Change, on?: Database): Sample =>
+  sample(noteRead, noteRead.handler, change, on);
+const add = (change?: Change, on?: Database): Sample =>
+  sample(noteAdd, noteAdd.handler, change, on);
+const list = (change?: Change, on?: Database): Sample =>
+  sample(noteList, noteList.handler, change, on);
+
+const firstNote: Result = { answer: 'ok', output: { id: note1, body: 'the first note' } };
+const trap = (): never => {
+  throw new Error(secret('this cannot be read'));
+};
+
+test('dispatch: a call passes each step in order, and the first refusal answers [ADR-006]', async () => {
+  // One operation whose every step can be made to fail, and a call that fails them all.
+  // Each round puts right the step that answered.
+  const wrong = new Set(['target', 'handler', 'output']);
+  const said = new Error(secret('the handler of the order failed'));
+  const of = sample(
+    noteAdd,
+    async (input: AddInput, context) => {
+      if (wrong.has('handler')) throw said;
+      const row = await addNote(input, context);
+      await context.audit();
+      return wrong.has('output') ? { id: 'no uuid' } : row;
+    },
+    {
+      target: ({ practice_id }: AddInput) => {
+        if (wrong.has('target')) throw new Error(secret('the target of the order failed'));
+        return { practices: [practice_id] };
+      },
+    },
+  );
+  let call: Partial<Record<keyof Call, unknown>> = {
+    name: 'sample.nothing',
+    caller: 'job',
+    token: tokenOf('nobody'),
+    input: { practice_id: a2, body: 7 },
+    key: 'no key',
+  };
+  const input = { practice_id: a2, body: 'the note of the order' };
+  const steps: [string, Result, number, number, () => void][] = [
+    ['find', { answer: 'not_found' }, 0, 0, () => (call.name = 'sample.note_add')],
+    ['caller', { answer: 'not_found' }, 0, 0, () => (call.caller = 'session')],
+    [
+      'input',
+      { answer: 'invalid_input', fields: ['body'] },
+      0,
+      0,
+      () => (call = { ...call, input }),
+    ],
+    ['key', { answer: 'key_missing' }, 0, 0, () => (call.key = randomUUID())],
+    ['target', { answer: 'failed' }, 0, 0, () => wrong.delete('target')],
+    ['open', { answer: 'signed_out' }, 0, 1, () => (call.token = tokenOf('visitor'))],
+    ['permission', { answer: 'refused' }, 0, 1, () => (call.token = tokenOf('worker'))],
+    ['scope', { answer: 'not_found' }, 0, 1, () => (call.input = { ...input, practice_id: a1 })],
+    ['handler', { answer: 'failed' }, 1, 1, () => wrong.delete('handler')],
+    ['output', { answer: 'failed' }, 1, 1, () => wrong.delete('output')],
+  ];
+  assert.equal(steps.length, 10);
+  for (const [step, result, ran, acts, right] of steps) {
+    const before = { ran: of.ran(), act: of.counts.act };
+    assert.deepEqual(await of.dispatch(call as unknown as Call), result, step);
+    assert.deepEqual([of.ran() - before.ran, of.counts.act - before.act], [ran, acts], step);
+    assert.equal(notes(input.body), 0, step);
+    right();
+  }
+  const last = await of.dispatch(call as unknown as Call);
+  assert.equal(last.answer, 'ok');
+  assert.equal(notes(input.body), 1);
+  assert.deepEqual(outcomes(of), ['refused', 'refused', 'failed', 'failed', 'done']);
+  assert.equal(of.counts.inScope, 0);
+});
+
+test('dispatch: a good read and a good change answer with what they did [ADR-006]', async () => {
+  const reads = read();
+  assert.deepEqual(await reads.dispatch(reading()), firstNote);
+  // A read asks for no key, and one that comes is not looked at.
+  assert.deepEqual(await reads.dispatch(reading({ key: 'no key' })), firstNote);
+  assert.deepEqual([reads.ran(), reads.counts], [2, { act: 2, inScope: 0 }]);
+  assert.deepEqual(outcomes(reads), ['done', 'done']);
+  assert.deepEqual(reads.said(), []);
+
+  const adds = add();
+  const answer = await adds.dispatch(adding('a good change'));
+  assert.ok(answer.answer === 'ok');
+  const { id } = answer.output as { id: string };
+  assert.deepEqual(answer, { answer: 'ok', output: { id } });
+  assert.equal(
+    server.sql(
+      name,
+      `SELECT practice_id FROM sample.note WHERE id = '${id}' AND body = 'a good change'`,
+    ),
+    a1,
+  );
+  assert.deepEqual([adds.ran(), outcomes(adds)], [1, ['done']]);
+  assert.deepEqual(adds.said(), []);
+
+  // An entry that declares no event runs without an act, and leaves none.
+  const lists = list();
+  const before = allEvents();
+  const { counts } = lists;
+  const result = await lists.dispatch(listing());
+  assert.ok(result.answer === 'ok');
+  assert.ok((result.output as { ids: string[] }).ids.includes(note1));
+  assert.deepEqual([lists.ran(), counts], [1, { act: 0, inScope: 1 }]);
+  assert.equal(allEvents(), before);
+});
+
+test('dispatch: a name that is of no operation opens nothing [ADR-006]', async () => {
+  const of = read();
+  const names = [
+    'sample.other',
+    '__proto__',
+    'constructor',
+    'toString',
+    '',
+    'x'.repeat(10_000),
+    ' sample.note_read',
+    undefined,
+    null,
+    7,
+    ['sample.note_read'],
+    { toString: () => 'sample.note_read' },
+  ];
+  for (const given of names) {
+    assert.deepEqual(await of.dispatch(reading({ name: given })), { answer: 'not_found' });
+    assert.deepEqual(of.said(), []);
+  }
+  for (const caller of ['job', 'agent', '', 'nobody', 'Session', undefined, null, ['session']]) {
+    assert.deepEqual(await of.dispatch(reading({ caller })), { answer: 'not_found' });
+    assert.deepEqual(of.said(), []);
+  }
+  assert.deepEqual([of.ran(), of.counts], [0, { act: 0, inScope: 0 }]);
+});
+
+test('dispatch: what does not fit the input is refused, and the output holds only its fields [ADR-006]', async () => {
+  const of = read();
+  const good = { practice_id: a1, note_id: note1 };
+  const wrong: [string, unknown, string[]][] = [
+    ['a field left out', { practice_id: a1 }, ['note_id']],
+    ['an unknown field', { ...good, invented_field: 'x' }, []],
+    ['a field that names the caller', { ...good, firm_id: people.worker.firm }, []],
+    ['a wrong type', { ...good, note_id: 7 }, ['note_id']],
+    ['two problems, sorted', {}, ['note_id', 'practice_id']],
+    ['an empty text for an identifier', { ...good, note_id: '' }, ['note_id']],
+    ['null', null, []],
+    ['nothing', undefined, []],
+    ['a text', JSON.stringify(good), []],
+    ['a list', [good], []],
+    ['a function in it', { ...good, note_id: () => note1 }, []],
+    [
+      'a field that cannot be read',
+      Object.defineProperty({ ...good }, 'note_id', { get: trap }),
+      [],
+    ],
+  ];
+  for (const [what, input, fields] of wrong) {
+    const result = await of.dispatch(reading({ input }));
+    assert.deepEqual(result, { answer: 'invalid_input', fields }, what);
+    assert.deepEqual(of.said(), [], what);
+  }
+
+  // Each path once, at most twenty, and nothing of what was sent in them.
+  const line = z.strictObject({
+    code: z.enum(['a', 'b']),
+    note: z.string().min(2).startsWith('n'),
+  });
+  const lined = sample(noteList, () => ({ ids: [] }), {
+    input: z.strictObject({ practice_id: z.uuid(), lines: z.array(line) }),
+  });
+  const sent = (lines: unknown[]): Call => listing({ input: { practice_id: a1, lines } });
+  assert.deepEqual(
+    await lined.dispatch(
+      sent([
+        { code: 'a', note: 'x' },
+        { code: 'invented code', note: 'no', invented: 1 },
+      ]),
+    ),
+    { answer: 'invalid_input', fields: ['lines.0.note', 'lines.1', 'lines.1.code'] },
+  );
+  const many = await lined.dispatch(
+    sent(Array.from({ length: 50 }, () => ({ code: 'q', note: 5 }))),
+  );
+  assert.deepEqual(many, {
+    answer: 'invalid_input',
+    fields: [0, 1, 10, 11, 12, 13, 14, 15, 16, 17].flatMap((index) => [
+      `lines.${String(index)}.code`,
+      `lines.${String(index)}.note`,
+    ]),
+  });
+  assert.deepEqual([of.ran(), of.counts], [0, { act: 0, inScope: 0 }]);
+  assert.deepEqual([lined.ran(), lined.counts], [0, { act: 0, inScope: 0 }]);
+
+  // `firstNote` has no `practice_id`, which the handler returned. Nor is one inside let out.
+  assert.deepEqual(await of.dispatch(reading()), firstNote);
+  const deep = sample(noteList, () => ({ rows: [{ id: note1, hidden: 1 }], hidden: 2 }), {
+    output: z.object({ rows: z.array(z.object({ id: z.uuid() })) }),
+  });
+  assert.deepEqual(await deep.dispatch(listing()), {
+    answer: 'ok',
+    output: { rows: [{ id: note1 }] },
+  });
+
+  // An output that does not fit undoes the act, and says nothing of itself.
+  for (const output of [{ id: 'no uuid' }, {}, null, undefined, 'a text']) {
+    const misfit = sample(noteAdd, async (input: AddInput, context) => {
+      await addNote(input, context);
+      await context.audit();
+      return output;
+    });
+    assert.deepEqual(await misfit.dispatch(adding('an output that does not fit')), {
+      answer: 'failed',
+    });
+    assert.equal(notes('an output that does not fit'), 0);
+    assert.deepEqual(outcomes(misfit), ['failed']);
+  }
+});
+
+test('dispatch: a change without its key is refused before anything is opened [ADR-040]', async () => {
+  const of = add();
+  const key = randomUUID();
+  const wrong = [
+    undefined,
+    null,
+    '',
+    'no key',
+    // The first digits are letters, so that small and capital differ.
+    'ABCDEF01-0000-4000-8000-000000000001',
+    `${key}\n`,
+    ` ${key}`,
+    key.replaceAll('-', ''),
+    [key],
+  ];
+  for (const given of wrong) {
+    const call = adding('a change without a key', { key: given });
+    assert.deepEqual(await of.dispatch(call), { answer: 'key_missing' });
+    assert.deepEqual(of.said(), [
+      { level: 'warn', code: 'operation.refused', op: 'sample.note_add', answer: 'key_missing' },
+    ]);
+  }
+  const without = adding('a change without a key');
+  delete without.key;
+  assert.deepEqual(await of.dispatch(without), { answer: 'key_missing' });
+  assert.deepEqual([of.ran(), of.counts, of.events()], [0, { act: 0, inScope: 0 }, []]);
+
+  // With one it runs.
+  assert.equal((await of.dispatch(adding('a change with a key', { key }))).answer, 'ok');
+  assert.equal(notes('a change with a key'), 1);
+});
+
+/** Each refusal that `authorize` gives inside the transaction, by its reason. */
+const refusals: {
+  reason: string;
+  answer: RefusalAnswer;
+  who: Person;
+  practice: string;
+  /** Whether the event may name the practice: whether the caller holds it. */
+  isHeld: boolean;
+  change?: Change;
+}[] = [
+  { reason: 'permission', answer: 'refused', who: 'visitor', practice: a1, isHeld: true },
+  { reason: 'scope', answer: 'not_found', who: 'worker', practice: a2, isHeld: false },
+  { reason: 'firm_state', answer: 'firm_state', who: 'suspended', practice: c1, isHeld: true },
+  {
+    reason: 'freshness',
+    answer: 'reauthenticate',
+    who: 'worker',
+    practice: a1,
+    isHeld: true,
+    change: { freshness: 'recent' },
+  },
+];
+
+test('dispatch: a handler never runs for a caller that authorize refuses [FR-P2-020]', async () => {
+  for (const { reason, answer, who, practice, change } of refusals) {
+    for (const [of, call] of [
+      [read(change), reading({ input: { practice_id: practice, note_id: note1 } })],
+      [
+        add(change),
+        adding('never written', { input: { practice_id: practice, body: 'never written' } }),
+      ],
+      [list(change), listing({ input: { practice_id: practice } })],
+    ] as const) {
+      const result = await of.dispatch({ ...call, token: tokenOf(who) });
+      assert.deepEqual(result, { answer }, `${call.name} ${reason}`);
+      assert.equal(of.ran(), 0);
+      // The check and the refusal are of the one transaction of the call.
+      assert.equal(of.counts.act + of.counts.inScope, 1);
+      assert.deepEqual(of.said(), [
+        { level: 'warn', code: 'operation.refused', op: call.name, answer, reason },
+      ]);
+    }
+  }
+  assert.equal(notes('never written'), 0);
+
+  // A caller the entry does not name comes no further than the door.
+  const forJobs = read({ callers: ['job', 'operator'] });
+  assert.deepEqual(await forJobs.dispatch(reading()), { answer: 'not_found' });
+  assert.deepEqual([forJobs.ran(), forJobs.counts], [0, { act: 0, inScope: 0 }]);
+
+  // Whom it lets through runs, and the handler sees the person that was checked.
+  let seen: HandlerContext['principal'] | undefined;
+  const allowed = sample(noteRead, async (input: ReadInput, context) => {
+    seen = context.principal;
+    await context.audit();
+    return readNote(input, context);
+  });
+  assert.deepEqual(await allowed.dispatch(reading()), firstNote);
+  assert.ok(seen);
+  assert.deepEqual([seen.accountId, seen.practices], [people.worker.account, [a1]]);
+  for (const held of [
+    seen,
+    seen.practices,
+    seen.abroadPractices,
+    seen.permissions,
+    ...seen.permissions,
+  ]) {
+    assert.ok(Object.isFrozen(held));
+  }
+});
+
+test('dispatch: a token that opens nothing is signed out, and leaves nothing [ADR-006]', async () => {
+  const before = allEvents();
+  for (const [of, call] of [
+    [read(), reading()],
+    [add(), adding('by nobody')],
+    [list(), listing()],
+  ] as const) {
+    for (const token of [tokenOf('nobody'), '', 'no token', undefined, null]) {
+      assert.deepEqual(await of.dispatch({ ...call, token } as Call), { answer: 'signed_out' });
+      assert.deepEqual(of.said(), []);
+    }
+    assert.equal(of.counts.act + of.counts.inScope, 5);
+    assert.equal(of.ran(), 0);
+  }
+  assert.equal(allEvents(), before);
+});
+
+test('dispatch: a record of another practice is answered as one that does not exist [SR-P2-030]', async () => {
+  const of = read();
+  const asked = async (who: Person, practice_id: string, note_id: string): Promise<Result> =>
+    of.dispatch(reading({ token: tokenOf(who), input: { practice_id, note_id } }));
+
+  const nothing = await asked('worker', a1, noNote);
+  assert.deepEqual(nothing, { answer: 'not_found' });
+  const others: Record<string, Result> = {
+    'of a practice that is not assigned': await asked('worker', a2, noteOfA2),
+    'of that practice, named under an assigned one': await asked('worker', a1, noteOfA2),
+    'of another firm, by one who has every practice of his own': await asked(
+      'manager',
+      b1,
+      noteOfB1,
+    ),
+    'of another firm, named under a practice of his own': await asked('manager', a1, noteOfB1),
+    'of a practice that does not exist': await asked('manager', noNote, note1),
+    'under a practice of another firm that is not there': await asked('manager', b1, noNote),
+  };
+  assert.equal(Object.keys(others).length, 6);
+  for (const [what, result] of Object.entries(others)) assert.deepEqual(result, nothing, what);
+
+  // They are there for those who may see them.
+  assert.equal((await asked('manager', a2, noteOfA2)).answer, 'ok');
+
+  // Of a list without an event, too: nothing to see is an empty list for both.
+  const lists = list();
+  const empty = await lists.dispatch(
+    listing({ token: tokenOf('manager'), input: { practice_id: b1 } }),
+  );
+  assert.deepEqual(empty, { answer: 'ok', output: { ids: [] } });
+  assert.deepEqual(
+    await lists.dispatch(listing({ token: tokenOf('manager'), input: { practice_id: noNote } })),
+    empty,
+  );
+
+  // Nor can a note be put where the caller does not see: the database refuses the row.
+  const past = sample(noteAdd, (input: AddInput, context) =>
+    addNote({ ...input, practice_id: a2 }, context),
+  );
+  assert.deepEqual(await past.dispatch(adding('put into another practice')), nothing);
+  assert.equal(notes('put into another practice'), 0);
+});
+
+test('dispatch: an error anywhere before the handler runs nothing [SR-P2-050]', async () => {
+  const failed: Result = { answer: 'failed' };
+  // The target throws, or gives what no target is.
+  const hole: unknown[] = [a1];
+  hole[2] = a1;
+  const targets: Record<string, unknown> = {
+    'no target': null,
+    nothing: undefined,
+    'a text': 'firm',
+    'no field': {},
+    'firm that is not true': { firm: false },
+    'the firm and practices': { firm: true, practices: [a1] },
+    'the firm and records': { firm: true, records: [] },
+    'practices that are no list': { practices: a1 },
+    'a practice that is no text': { practices: [a1, 7] },
+    'practices with a hole': { practices: hole },
+    'records that are no list': { practices: [a1], records: { type: 'note', id: note1 } },
+    'a record that is none': { practices: [a1], records: [null] },
+    'a record without its type': { practices: [a1], records: [{ id: note1 }] },
+    'a record without its id': { practices: [a1], records: [{ type: 'note' }] },
+    'a promise': Promise.resolve({ practices: [a1] }),
+  };
+  for (const [what, target] of Object.entries(targets)) {
+    const of = read({ target: () => target });
+    assert.deepEqual(await of.dispatch(reading()), failed, what);
+    assert.deepEqual([of.ran(), of.counts], [0, { act: 0, inScope: 0 }], what);
+    const { error, ...line } = of.said()[0] ?? {};
+    assert.match(String(error), /Error$/);
+    assert.deepEqual(
+      [of.said().length, line],
+      [1, { level: 'error', code: 'operation.failed', op: 'sample.note_read', answer: 'failed' }],
+      what,
+    );
+  }
+  // Whatever it throws: an error that is made for a handler counts for nothing here.
+  for (const thrown of [new Error(secret('the target failed')), new RefusedWith('conflict')]) {
+    const of = read({
+      target: () => {
+        throw thrown;
+      },
+    });
+    assert.deepEqual(await of.dispatch(reading()), failed);
+    assert.deepEqual([of.ran(), of.counts], [0, { act: 0, inScope: 0 }]);
+  }
+  // A target that names no practice is of the right form and is nowhere.
+  const nowhere = read({ target: () => ({ practices: [] }) });
+  assert.deepEqual(await nowhere.dispatch(reading()), { answer: 'not_found' });
+  assert.equal(nowhere.ran(), 0);
+  // What the target reads twice is read once: the check and the event see one value.
+  let asks = 0;
+  const shifting = read({
+    target: () => ({
+      get practices() {
+        asks += 1;
+        return [asks === 1 ? a2 : a1];
+      },
+    }),
+  });
+  assert.deepEqual(await shifting.dispatch(reading()), { answer: 'not_found' });
+  assert.deepEqual([shifting.ran(), asks], [0, 1]);
+
+  // A check of the input that throws, and an error of the check itself.
+  const checked = read({
+    input: z.strictObject({ practice_id: z.uuid(), note_id: z.uuid() }).refine(trap),
+  });
+  assert.deepEqual(await checked.dispatch(reading()), failed);
+  assert.deepEqual([checked.ran(), checked.counts], [0, { act: 0, inScope: 0 }]);
+  for (const [said, answer, reason] of [
+    [{ practices: [7] }, 'refused', 'defect'],
+    [{ practices: null }, 'refused', 'defect'],
+    [{ permissions: null }, 'failed', undefined],
+  ] as const) {
+    /** The database as it is, but for what it says of the caller. */
+    const strange = <Tx extends Transaction>(tx: Tx): Tx => ({
+      ...tx,
+      principal: { ...tx.principal, ...said },
+    });
+    const of = read(undefined, {
+      ...db,
+      act: (token, act, work) =>
+        db.act(token, act, (tx: ActTransaction) => work(strange<ActTransaction>(tx))),
+    });
+    assert.deepEqual(await of.dispatch(reading()), { answer });
+    assert.equal(of.ran(), 0);
+    assert.equal(of.said()[0]?.reason, reason);
+  }
+
+  // A call that is none, or that cannot be read.
+  const of = read();
+  for (const call of [null, undefined, new Proxy({}, { get: trap })]) {
+    assert.deepEqual(await of.dispatch(call as Call), failed);
+    const [line, ...more] = of.said();
+    assert.deepEqual([line?.code, line?.answer, more], ['operation.failed', 'failed', []]);
+    assert.equal('op' in (line ?? {}), false);
+  }
+  for (const call of [{}, 7, 'a text', []]) {
+    assert.deepEqual(await of.dispatch(call as unknown as Call), { answer: 'not_found' });
+  }
+  // A registry that fails, and a database that is not there any more.
+  const broken = { ...registryOf(noteRead), find: trap } as Registry;
+  assert.deepEqual(
+    await dispatcher({ registry: broken, database: db, logger }).dispatch(reading()),
+    failed,
+  );
+  const gone = database(1);
+  await gone.end();
+  assert.deepEqual(await read(undefined, gone).dispatch(reading()), failed);
+  assert.deepEqual([of.ran(), of.counts], [0, { act: 0, inScope: 0 }]);
+});
+
+test('dispatch: an error of the handler is one word, and nothing it did is kept [SR-P2-050]', async () => {
+  const rowsBefore = Number(server.sql(name, 'SELECT count(*) FROM sample.note'));
+  const refusedWith = (answer: string): RefusedWith => new RefusedWith(answer as RefusalAnswer);
+  const text = (what: string): string => secret(`an invented message of ${what}`);
+  const kindOf = (kind: ConstructorParameters<typeof DatabaseError>[0]): DatabaseError =>
+    new DatabaseError(kind);
+  const thrown: [unknown, RefusalAnswer, string][] = [
+    [new Error(text('an error')), 'failed', 'failed'],
+    [text('a text'), 'failed', 'failed'],
+    [undefined, 'failed', 'failed'],
+    [null, 'failed', 'failed'],
+    [{ answer: 'ok', output: text('an object') }, 'failed', 'failed'],
+    [
+      Object.assign(new Error(text('a lookalike')), { name: 'Refused', answer: 'not_found' }),
+      'failed',
+      'failed',
+    ],
+    [refusedWith('not_found'), 'not_found', 'refused'],
+    [refusedWith('conflict'), 'conflict', 'refused'],
+    [refusedWith('refused'), 'refused', 'refused'],
+    [new Refused(text('a refusal')), 'refused', 'refused'],
+    // Past the types: no error comes to `ok`, nor to a word that is not of the list.
+    [refusedWith('ok'), 'failed', 'refused'],
+    [refusedWith('no_such_answer'), 'failed', 'refused'],
+    [refusedWith('toString'), 'failed', 'refused'],
+    [kindOf('busy'), 'busy', 'failed'],
+    [kindOf('timeout'), 'busy', 'failed'],
+    [kindOf('serialization'), 'busy', 'failed'],
+    [kindOf('reference'), 'conflict', 'failed'],
+    [kindOf('defect'), 'failed', 'failed'],
+    [kindOf('gone'), 'failed', 'failed'],
+  ];
+  for (const [error, answer, outcome] of thrown) {
+    for (const isAtOnce of [false, true]) {
+      const of = sample(noteAdd, (input: AddInput, context) => {
+        if (isAtOnce) throw error;
+        return addNote(input, context)
+          .then(() => context.audit())
+          .then(() => {
+            throw error;
+          });
+      });
+      assert.deepEqual(await of.dispatch(adding('written before the error')), { answer });
+      assert.equal(of.ran(), 1);
+      assert.deepEqual(outcomes(of), [outcome]);
+      const [line, ...more] = of.said();
+      const code = answer !== 'failed' && outcome === 'refused' ? 'refused' : 'failed';
+      assert.deepEqual([line?.code, line?.answer, more], [`operation.${code}`, answer, []]);
+      assert.equal(line?.op, 'sample.note_add');
+    }
+  }
+
+  // Errors that the database itself gives.
+  const given: [
+    string,
+    (input: AddInput, context: HandlerContext) => Promise<unknown>,
+    RefusalAnswer,
+  ][] = [
+    [
+      'unique',
+      (input, context) => addNote({ ...input, body: 'the first note' }, context),
+      'conflict',
+    ],
+    ['check', (input, context) => addNote({ ...input, body: '' }, context), 'conflict'],
+    ['denied', (_, { query }) => query('SELECT * FROM identity.session'), 'not_found'],
+    ['a statement of no sense', (_, { query }) => query('SELECT nothing_there'), 'failed'],
+    ['a statement that is not sent', (_, { query }) => query('COMMIT'), 'failed'],
+  ];
+  for (const [what, work, answer] of given) {
+    const of = sample(noteAdd, work);
+    assert.deepEqual(await of.dispatch(adding('refused by the database')), { answer }, what);
+    assert.deepEqual([of.ran(), outcomes(of)], [1, ['failed']], what);
+    assert.equal(of.said()[0]?.code, 'operation.failed');
+  }
+  assert.equal(Number(server.sql(name, 'SELECT count(*) FROM sample.note')), rowsBefore);
+
+  // The same on the way without an event.
+  const plain = sample(noteList, () => Promise.reject(new Error(text('a list'))));
+  assert.deepEqual(await plain.dispatch(listing()), { answer: 'failed' });
+  const unreadable = new Proxy(new Error('x'), { get: trap, getPrototypeOf: trap });
+  const strange = sample(noteList, () => Promise.reject(unreadable));
+  assert.deepEqual(await strange.dispatch(listing()), { answer: 'failed' });
+  const none = sample(noteList, () => Promise.reject(new RefusedWith('not_found')));
+  assert.deepEqual(await none.dispatch(listing()), { answer: 'not_found' });
+});
+
+test('dispatch: a row that another call holds is answered as busy [SR-P2-050]', async () => {
+  const rival = await holding(note1);
+  const of = sample(noteAdd, (_, { takeLocks }) =>
+    takeLocks([{ table: 'sample.note', ids: [note1] }]),
+  );
+  assert.deepEqual(await of.dispatch(adding('beside a held row')), { answer: 'busy' });
+  assert.deepEqual([of.ran(), outcomes(of)], [1, ['failed']]);
+  rival.free();
+  await rival.over;
+});
+
+test('dispatch: what was done, refused or failed is in the audit trail [FR-P3-040]', async () => {
+  const origin = { sourceAddress: '203.0.113.7', country: 'US' };
+  const from = { address: '203.0.113.7', country: 'US' };
+  for (const { who, practice, isHeld, change } of refusals) {
+    const of = read(change);
+    const input = { practice_id: practice, note_id: note1 };
+    await of.dispatch(reading({ token: tokenOf(who), input, origin }));
+    assert.deepEqual(of.events(), [
+      {
+        ...from,
+        outcome: 'refused',
+        session: people[who].session,
+        // One that the caller does not hold is not named, nor what is in it.
+        practice: isHeld ? practice : null,
+        record: isHeld ? note1 : null,
+      },
+    ]);
+  }
+
+  const { session } = people.worker;
+  const said = { ...from, session, practice: a1, record: note1 };
+  const done = read();
+  assert.deepEqual(await done.dispatch(reading({ origin })), firstNote);
+  assert.deepEqual(done.events(), [{ ...said, outcome: 'done' }]);
+
+  const failing = sample(noteRead, () => Promise.reject(new Error('x')));
+  await failing.dispatch(reading({ origin }));
+  assert.deepEqual(failing.events(), [{ ...said, outcome: 'failed' }]);
+  const gone = read();
+  await gone.dispatch(reading({ input: { practice_id: a1, note_id: noNote } }));
+  assert.deepEqual(gone.events(), [
+    { outcome: 'refused', session, practice: a1, record: noNote, address: null, country: null },
+  ]);
+  // Of the whole firm: an event without a practice, and here a refusal, since the
+  // permission reaches the practices alone.
+  const firm = read({ target: () => ({ firm: true }) });
+  assert.deepEqual(await firm.dispatch(reading({ origin })), { answer: 'not_found' });
+  assert.deepEqual(firm.events(), [{ ...said, outcome: 'refused', practice: null, record: null }]);
+
+  // An act that writes no event is no act.
+  const silent = sample(noteAdd, addNote);
+  assert.deepEqual(await silent.dispatch(adding('without an event')), { answer: 'failed' });
+  assert.equal(notes('without an event'), 0);
+  assert.deepEqual(outcomes(silent), ['failed']);
+
+  // An entry that declares none cannot write one, in an attempt either.
+  const before = allEvents();
+  for (const work of [
+    (context: HandlerContext) => context.audit(),
+    (context: HandlerContext) => context.attempt((inner) => inner.audit()),
+  ]) {
+    const undeclared = sample(noteList, async (_, context) => {
+      await work(context);
+      return { ids: [] };
+    });
+    assert.deepEqual(await undeclared.dispatch(listing()), { answer: 'failed' });
+  }
+  assert.equal(allEvents(), before);
+
+  // A refusal whose event cannot be written is a refusal all the same, and the log has both.
+  const unlisted = read({ audit: { action: 'note.not_on_the_list' } });
+  assert.deepEqual(await unlisted.dispatch(reading({ token: tokenOf('visitor') })), {
+    answer: 'refused',
+  });
+  const refusedLine = { level: 'warn', op: 'sample.note_read', answer: 'refused' };
+  assert.deepEqual(unlisted.said(), [
+    {
+      level: 'error',
+      code: 'operation.unrecorded',
+      op: 'note.not_on_the_list',
+      error: 'DatabaseError',
+    },
+    { ...refusedLine, code: 'operation.refused', reason: 'permission' },
+  ]);
+});
+
+test('dispatch: a read answers only when its event is committed [FR-P3-041]', async () => {
+  let inside: string[] | undefined;
+  const of: Sample = sample(noteRead, async (input: ReadInput, context) => {
+    const row = await readNote(input, context);
+    await context.audit();
+    // Written, and not yet there for anybody else.
+    inside = outcomes(of);
+    return row;
+  });
+  assert.deepEqual(await of.dispatch(reading()), firstNote);
+  assert.deepEqual([inside, outcomes(of)], [[], ['done']]);
+
+  // The event is written and cannot be kept: nothing of what was read is answered.
+  const unkept = sample(noteRead, async (input: ReadInput, context) => {
+    const row = await readNote(input, context);
+    await context.audit();
+    await context.query(
+      `INSERT INTO sample.note (id, firm_id, practice_id, body, after_id)
+       VALUES (pg_catalog.uuidv7(), $1, $2, 'spoils the commit', $3)`,
+      [context.principal.firmId, input.practice_id, noNote],
+    );
+    return row;
+  });
+  assert.deepEqual(await unkept.dispatch(reading()), { answer: 'conflict' });
+  assert.deepEqual([unkept.ran(), outcomes(unkept)], [1, ['failed']]);
+});
+
+/** Holds one note in a transaction of another caller, until `free`, or while it takes a second. */
+async function holding(
+  first: string,
+): Promise<{ take: (second: string) => void; free: () => void; over: Promise<unknown> }> {
+  // Two locks in the wrong order are what the helper refuses: this database does not ask it.
+  rivals ??= database(2, { checkLockOrder: false });
+  let next: (second: string | null) => void = () => undefined;
+  let isHeld: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => (isHeld = resolve));
+  const over = rivals.inScope(tokenOf('manager'), async (tx) => {
+    const said = new Promise<string | null>((resolve) => (next = resolve));
+    await tx.takeLocks([{ table: 'sample.note', ids: [first] }]);
+    isHeld();
+    const second = await said;
+    if (second !== null) await tx.takeLocks([{ table: 'sample.note', ids: [second] }]);
+  });
+  await Promise.race([held, over]);
+  return {
+    take: (second) => {
+      next(second);
+    },
+    free: () => {
+      next(null);
+    },
+    over,
+  };
+}
+let rivals: Database | undefined;
+
+/**
+ * A real deadlock, met by the transaction of this context: it holds the first note and asks
+ * for the second, while a rival holds the second and asks for the first. The rival has
+ * looked for a deadlock and found none before the ring is closed, so the server ends the
+ * one that closes it, which is this.
+ */
+async function meetDeadlock(
+  { takeLocks }: HandlerContext,
+  over: Promise<unknown>[],
+): Promise<void> {
+  const rival = await holding(note2);
+  over.push(rival.over);
+  await takeLocks([{ table: 'sample.note', ids: [note1] }]);
+  rival.take(note1);
+  const waiting = 'SELECT count(*) FROM pg_catalog.pg_locks WHERE NOT granted';
+  while (server.sql(name, waiting) === '0') await new Promise((resolve) => setTimeout(resolve, 10));
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  await takeLocks([{ table: 'sample.note', ids: [note2] }]);
+}
+
+test(
+  'dispatch: a read that met a deadlock is run once more, a change never [ADR-055]',
+  { timeout: 60_000 },
+  async () => {
+    const loose = database(2, { checkLockOrder: false });
+    const over: Promise<unknown>[] = [];
+    const deadlock = { level: 'error', code: 'operation.deadlock', error: 'DatabaseError' };
+    /** Meets a deadlock in its first runs, as many as are named, and then does its work. */
+    const meeting = (times: number) => {
+      let runs = 0;
+      return async (context: HandlerContext): Promise<void> => {
+        runs += 1;
+        if (runs <= times) await meetDeadlock(context, over);
+      };
+    };
+    const readAfter = (times: number, base: typeof noteRead | typeof noteList): Sample => {
+      const met = meeting(times);
+      return sample(
+        base,
+        async (input: ReadInput, context) => {
+          await met(context);
+          const row = await readNote(input, context);
+          if ('action' in base.audit) await context.audit();
+          return row;
+        },
+        { input: noteRead.input, output: noteRead.output },
+        loose,
+      );
+    };
+
+    const op = 'sample.note_read';
+    const once = readAfter(1, noteRead);
+    assert.deepEqual(await once.dispatch(reading()), firstNote);
+    assert.deepEqual([once.ran(), outcomes(once)], [2, ['failed', 'done']]);
+    assert.deepEqual(once.said(), [{ ...deadlock, op }]);
+    // Without an event, the same.
+    const plain = readAfter(1, noteList);
+    const { input } = reading();
+    assert.deepEqual(await plain.dispatch(listing({ input })), firstNote);
+    assert.deepEqual([plain.ran(), plain.counts], [2, { act: 0, inScope: 2 }]);
+
+    // A third run would find the way free.
+    const twice = readAfter(2, noteRead);
+    assert.deepEqual(await twice.dispatch(reading()), { answer: 'busy' });
+    assert.deepEqual([twice.ran(), outcomes(twice)], [2, ['failed', 'failed']]);
+    assert.deepEqual(twice.said(), [
+      { ...deadlock, op },
+      { ...deadlock, op, answer: 'busy' },
+    ]);
+
+    const metByChange = meeting(1);
+    const changes = sample(
+      noteAdd,
+      async (added: AddInput, context) => {
+        const row = await addNote(added, context);
+        await metByChange(context);
+        await context.audit();
+        return row;
+      },
+      {},
+      loose,
+    );
+    assert.deepEqual(await changes.dispatch(adding('met a deadlock')), { answer: 'busy' });
+    assert.deepEqual([changes.ran(), outcomes(changes)], [1, ['failed']]);
+    assert.equal(notes('met a deadlock'), 0);
+    assert.deepEqual(changes.said(), [{ ...deadlock, op: 'sample.note_add', answer: 'busy' }]);
+    await Promise.all(over);
+    assert.equal(over.length, 5);
+
+    // A job of the system is no read either. No other error is a reason to run again.
+    const system = sample(noteAdd, () => Promise.reject(new DatabaseError('deadlock')), {
+      kind: 'system',
+      idempotency: 'step_key',
+      callers: ['session', 'job'],
+    });
+    assert.deepEqual(await system.dispatch(adding('by the system')), { answer: 'busy' });
+    assert.equal(system.ran(), 1);
+    for (const kind of ['serialization', 'lock_timeout', 'timeout', 'busy', 'gone'] as const) {
+      const other = sample(noteRead, () => Promise.reject(new DatabaseError(kind)));
+      await other.dispatch(reading());
+      assert.equal(other.ran(), 1, kind);
+    }
+  },
+);
+
+test('dispatch: a commit that was not answered is failed, and never run again [ADR-055]', async () => {
+  const between = await lossy(pooler.url(name, 'rcm_application'));
+  const on = database(1, { connectionString: between.url });
+  const of = sample(
+    noteAdd,
+    async (input: AddInput, context) => {
+      const row = await addNote(input, context);
+      await context.audit();
+      between.lose();
+      return row;
+    },
+    {},
+    on,
+  );
+  assert.deepEqual(await of.dispatch(adding('kept, and not known')), { answer: 'failed' });
+  // The server kept it, which nobody here could know: the log says that it is not known.
+  assert.deepEqual([of.ran(), notes('kept, and not known'), outcomes(of)], [1, 1, ['done']]);
+  const unknown = { level: 'error', code: 'operation.unrecorded', error: 'DatabaseError' };
+  const [told, ...own] = of.said();
+  assert.deepEqual([told?.code, String(told?.op).startsWith('note.case_')], [unknown.code, true]);
+  assert.deepEqual(own, [{ ...unknown, op: 'sample.note_add', answer: 'failed' }]);
+
+  // A read is not run again either, also when the error calls itself a deadlock.
+  const lost = sample(
+    noteRead,
+    async (input: ReadInput, context) => {
+      const row = await readNote(input, context);
+      await context.audit();
+      between.lose();
+      return row;
+    },
+    {},
+    on,
+  );
+  assert.deepEqual(await lost.dispatch(reading()), { answer: 'failed' });
+  assert.equal(lost.ran(), 1);
+  const claimed = sample(noteRead, () =>
+    Promise.reject(Object.assign(new DatabaseError('deadlock'), { outcome: 'unknown' })),
+  );
+  assert.deepEqual(await claimed.dispatch(reading()), { answer: 'failed' });
+  assert.equal(claimed.ran(), 1);
+  assert.equal(claimed.said()[0]?.code, 'operation.unrecorded');
+});
+
+test(
+  'dispatch: two calls at once on a pool of one connection both end [ADR-006]',
+  { timeout: 20_000 },
+  async () => {
+    const one = database(1);
+    const good = read(undefined, one);
+    const bad = read(undefined, one);
+    const refused = { input: { practice_id: a2, note_id: noteOfA2 } };
+    // A refusal needs a second transaction for its event, when the first was given back.
+    assert.deepEqual(
+      await Promise.all([
+        good.dispatch(reading()),
+        bad.dispatch(reading(refused)),
+        good.dispatch(reading()),
+        bad.dispatch(reading(refused)),
+      ]),
+      [firstNote, { answer: 'not_found' }, firstNote, { answer: 'not_found' }],
+    );
+    assert.deepEqual(
+      [outcomes(good), outcomes(bad)],
+      [
+        ['done', 'done'],
+        ['refused', 'refused'],
+      ],
+    );
+  },
+);
+
+test('dispatch: a context that is kept is over with its transaction [ADR-006]', async () => {
+  const one = database(1);
+  const kept: HandlerContext[] = [];
+  const of = sample(
+    noteRead,
+    async (input: ReadInput, context) => {
+      assert.ok(Object.isFrozen(context));
+      assert.deepEqual(Object.keys(context).sort(), [
+        ...['attempt', 'audit', 'principal', 'query', 'takeLocks'],
+      ]);
+      kept.push(context);
+      // An attempt has a context of its own, with the same in it, and is undone alone.
+      await context
+        .attempt(async (inner) => {
+          kept.push(inner);
+          assert.deepEqual(Object.keys(inner), Object.keys(context));
+          assert.equal(inner.principal, context.principal);
+          await inner.audit();
+          await inner.query('SELECT 1 / 0');
+        })
+        .catch(() => undefined);
+      await context.attempt((inner) => inner.audit());
+      return readNote(input, context);
+    },
+    {},
+    one,
+  );
+  assert.deepEqual(await of.dispatch(reading()), firstNote);
+  assert.deepEqual(outcomes(of), ['done']);
+  assert.equal(kept.length, 2);
+  for (const { query, audit, takeLocks, attempt } of kept) {
+    for (const use of [
+      () => query('SELECT 1'),
+      () => audit(),
+      () => takeLocks([{ table: 'sample.note', ids: [note1] }]),
+      () => attempt(() => Promise.resolve()),
+    ]) {
+      await assert.rejects(use, /of this handle is over/);
+    }
+  }
+  assert.deepEqual(await of.dispatch(reading()), firstNote);
+  assert.deepEqual(outcomes(of), ['done', 'done']);
+});
+
+test('dispatch: a call is read once, and nothing that is changed later is used [ADR-006]', async () => {
+  // Changed by the handler in its first run, which fails so that there is a second.
+  const call = {
+    ...reading({ origin: { sourceAddress: '203.0.113.7', country: 'US' } }),
+    input: { practice_id: a1, note_id: note1 },
+    origin: { sourceAddress: '203.0.113.7', country: 'US' },
+  };
+  const change = (): void => {
+    Object.assign(call.input, { practice_id: b1, note_id: noteOfB1 });
+    Object.assign(call.origin, { sourceAddress: '198.51.100.9', country: 'CA' });
+    Object.assign(call, {
+      name: 'sample.other',
+      caller: 'job',
+      token: tokenOf('visitor'),
+      key: 'x',
+    });
+  };
+  const seen: ReadInput[] = [];
+  const of = sample(noteRead, async (input: ReadInput, context) => {
+    seen.push({ ...input });
+    // Its own copy of the input, too: the second run has another.
+    Object.assign(input, { note_id: noteOfA2 });
+    if (seen.length === 1) {
+      change();
+      throw new DatabaseError('deadlock');
+    }
+    await context.audit();
+    return readNote(seen[1] ?? input, context);
+  });
+  assert.deepEqual(await of.dispatch(call), firstNote);
+  assert.deepEqual(seen, Array(2).fill({ practice_id: a1, note_id: note1 }));
+  const said = { session: people.worker.session, address: '203.0.113.7', country: 'US' };
+  assert.deepEqual(of.events(), [
+    // Written after the change was made.
+    { ...said, outcome: 'failed', practice: a1, record: note1 },
+    { ...said, outcome: 'done', practice: null, record: null },
+  ]);
+
+  // The target cannot change what the handler gets, nor by the object it returned.
+  let named: { practices: string[] } | undefined;
+  const targeted = sample(
+    noteRead,
+    async (input: ReadInput, context) => {
+      named?.practices.splice(0, 1, b1);
+      await context.audit();
+      return readNote(input, context);
+    },
+    {
+      target: (input: ReadInput) => {
+        const { practice_id } = input;
+        Object.assign(input, { note_id: noteOfA2 });
+        return (named = { practices: [practice_id] });
+      },
+    },
+  );
+  assert.deepEqual(await targeted.dispatch(reading()), firstNote);
+
+  // Every field is asked for once, and the input as well.
+  const asked: string[] = [];
+  const counting = (value: object): object =>
+    Object.defineProperties(
+      {},
+      Object.fromEntries(
+        Object.entries(value).map(([key, held]) => [
+          key,
+          {
+            enumerable: true,
+            get: () => {
+              asked.push(key);
+              return held as unknown;
+            },
+          },
+        ]),
+      ),
+    );
+  const input = counting({ practice_id: a1, body: 'read once' });
+  const origin = counting({ sourceAddress: '203.0.113.7', country: 'US' });
+  const adds = add();
+  const result = await adds.dispatch(counting(adding('', { input, origin })) as Call);
+  assert.equal(result.answer, 'ok');
+  assert.deepEqual(asked.sort(), [
+    ...['body', 'caller', 'country', 'input', 'key', 'name', 'origin', 'practice_id'],
+    ...['sourceAddress', 'token'],
+  ]);
+
+  // The registry is the one the dispatcher was made with, whatever a caller brings.
+  const other = { ...reading({ name: 'sample.note_list' }), registry: registryOf(noteList) };
+  assert.deepEqual(await of.dispatch(other), { answer: 'not_found' });
+});
+
+test('dispatch: a log that fails changes no answer [ADR-006]', async () => {
+  const failing: Logger = { info: trap, warn: trap, error: trap };
+  const { dispatch } = dispatcher({
+    registry: registryOf(noteRead),
+    database: db,
+    logger: failing,
+  });
+  assert.deepEqual(await dispatch(reading({ token: tokenOf('visitor') })), { answer: 'refused' });
+  assert.deepEqual(await dispatch(null as unknown as Call), { answer: 'failed' });
+});
+
+// The last test: it reads what every one above wrote.
+test('dispatch: the log names the operation and the answer, and nothing of the call [NFR-SEC-09]', () => {
+  assert.ok(lines.length > 60, String(lines.length));
+  const codes = new Set<unknown>();
+  for (const line of lines) {
+    const whole = JSON.parse(line) as Record<string, unknown>;
+    codes.add(whole.code);
+    const known = ['time', 'level', 'service', 'build', 'code', 'op', 'answer', 'reason', 'error'];
+    assert.deepEqual(
+      Object.keys(whole).filter((key) => !known.includes(key)),
+      [],
+      line,
+    );
+    if ('op' in whole) {
+      assert.match(String(whole.op), /^(?:sample\.note_(?:read|add|list)|note\.[a-z0-9_]+)$/);
+    }
+  }
+  assert.deepEqual([...codes].sort(), [
+    'operation.deadlock',
+    'operation.failed',
+    'operation.refused',
+    'operation.unrecorded',
+  ]);
+  // A text of one or two characters is in any line by chance; the names are the entries' own.
+  const names = ['sample.note_read', 'sample.note_add', 'sample.note_list'];
+  const looked = [...brought].filter((text) => text.length > 2 && !names.includes(text));
+  for (const text of [
+    tokenOf('worker'),
+    a1,
+    note1,
+    'a good change',
+    'the handler of the order failed',
+  ]) {
+    assert.ok(looked.includes(text), text);
+  }
+  const all = lines.join('');
+  assert.deepEqual(
+    looked.filter((text) => all.includes(text)),
+    [],
+  );
+});

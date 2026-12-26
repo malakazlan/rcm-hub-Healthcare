@@ -11,6 +11,7 @@ import {
   noPermissionReasons,
   type Caller,
   type FirmState,
+  type Handler,
   type Operation,
 } from './index.ts';
 import { noteAdd, noteRead, noteSweep, problemsOf, wrongWith } from './test-support/samples.ts';
@@ -296,6 +297,28 @@ test('catalogue: target and handler are functions, activity is yes or no', () =>
   }
   const never = (): never => assert.fail('The catalogue calls no function of an entry.');
   assert.deepEqual(wrongWith({ target: never, handler: never }), []);
+});
+
+test('catalogue: a handler may take a second argument, and its type is kept [ADR-006]', () => {
+  interface Handed {
+    say: (text: string) => string;
+  }
+  const entry = defineOperation({
+    ...noteRead,
+    handler: ({ note_id }, context: Handed) => Promise.resolve({ text: context.say(note_id) }),
+  });
+  const kept: Operation<
+    { practice_id: string; note_id: string },
+    { text: string },
+    Handed
+  >['handler'] = entry.handler;
+  // @ts-expect-error The handler does not run without what it asks for.
+  const without: Handler<{ practice_id: string; note_id: string }, { text: string }> =
+    entry.handler;
+  assert.equal(without, kept);
+  const registry = catalogue([entry]);
+  assert.ok(registry.ok);
+  assert.equal(registry.find('sample.note_read')?.handler, kept);
 });
 
 test('catalogue: what a later module enforces is declared as none until it does [ADR-006]', () => {

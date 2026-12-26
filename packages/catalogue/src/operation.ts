@@ -31,13 +31,17 @@ export type Target =
 /** A Zod object whose parsed value is a `Value`. */
 export type Schema<Value> = $ZodObject & $ZodType<Value>;
 
-export type Handler<Input, Output> = (input: Input) => Promise<Output>;
+/** `Context` is what the caller of the handler gives it beside the input. */
+export type Handler<Input, Output, Context = unknown> = (
+  input: Input,
+  context: Context,
+) => Promise<Output>;
 
 /**
  * One function of the product, with everything it is held to. Every field is written, also
  * when it is "none": a rule that was left out cannot be told from one that was forgotten.
  */
-export interface Operation<Input = unknown, Output = unknown> {
+export interface Operation<Input = unknown, Output = unknown, Context = unknown> {
   name: string;
   context: string;
   kind: 'read' | 'change' | 'system';
@@ -63,5 +67,5 @@ export interface Operation<Input = unknown, Output = unknown> {
   inverse: 'none';
   agent: 'never';
   limit: 'none';
-  handler: Handler<Input, Output>;
+  handler: Handler<Input, Output, Context>;
 }

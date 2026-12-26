@@ -1,0 +1,39 @@
+import type { ActTransaction, AuditEvent, Principal, Transaction } from '@rcm/data';
+
+/** All that a handler is given beside its input. It ends with the transaction. */
+export interface HandlerContext {
+  /** Who calls, as the database said it. Frozen. */
+  principal: Principal;
+  query: Transaction['query'];
+  takeLocks: Transaction['takeLocks'];
+  /** Work that may fail alone, with a context of its own. */
+  attempt: <T>(work: (context: HandlerContext) => Promise<T>) => Promise<T>;
+  /** Writes the event of the act. It throws for an entry that declares no audit action. */
+  audit: (event?: AuditEvent) => Promise<string>;
+}
+
+const noAudit = (): never => {
+  throw new Error('this operation declares no audit action, so it writes no event');
+};
+
+const isAct = (tx: Transaction | ActTransaction): tx is ActTransaction => 'audit' in tx;
+
+/** Holds the principal as the database gave it, for the check and the handler alike. */
+function frozen(principal: Principal): Principal {
+  principal.permissions.forEach((held) => Object.freeze(held));
+  for (const list of [principal.permissions, principal.practices, principal.abroadPractices]) {
+    Object.freeze(list);
+  }
+  return Object.freeze(principal);
+}
+
+/** What a handler sees of its transaction, and what it sees of an attempt inside it. */
+export function contextOf(tx: Transaction | ActTransaction): HandlerContext {
+  return Object.freeze({
+    principal: frozen(tx.principal),
+    query: tx.query,
+    takeLocks: tx.takeLocks,
+    attempt: (work) => tx.attempt((inner: Transaction) => work(contextOf(inner))),
+    audit: isAct(tx) ? tx.audit : noAudit,
+  } satisfies HandlerContext);
+}
