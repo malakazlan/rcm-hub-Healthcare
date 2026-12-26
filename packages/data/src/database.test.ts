@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { createServer, type Socket } from 'node:net';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { after, before, test } from 'node:test';
+import { after, before, test, type TestContext } from 'node:test';
 import { inspect } from 'node:util';
 import { startServer, type Pooler } from '@rcm/test-db';
 import { productDatabase, productPooler, tables } from '@rcm/test-product';
@@ -24,6 +24,9 @@ const opened: Database[] = [];
  */
 const warnings: string[] = [];
 process.on('warning', (warning) => void warnings.push(`${warning.name}: ${warning.message}`));
+/** Rejections of this file that nobody took. */
+const untaken: unknown[] = [];
+process.on('unhandledRejection', (reason) => void untaken.push(reason));
 const warned = async (): Promise<string[]> => {
   // A warning is told on a later turn of the loop.
   await new Promise((resolve) => setImmediate(resolve));
@@ -36,7 +39,13 @@ const stopServer = (): void => {
   if (!isStopped) server.stop();
   isStopped = true;
 };
+/**
+ * A test that hangs is ended by its own time-out, which does not keep the process alive:
+ * without this the process would end first, and every later test with it.
+ */
+const awake = setInterval(() => undefined, 1000);
 after(async () => {
+  clearInterval(awake);
   await Promise.all(opened.map((database) => database.end()));
   stopServer();
 });
@@ -128,11 +137,17 @@ const declared: Lockable[] = [
 const serverConnections = 2;
 
 let db: Database;
-function database(connections: number, checkLockOrder?: boolean, of = name): Database {
+function database(
+  connections: number,
+  checkLockOrder?: boolean,
+  of = name,
+  workLimit?: number,
+): Database {
   const made = openDatabase({
     connectionString: pooler.url(of, 'rcm_application'),
     tables: declared,
     connections,
+    ...(workLimit === undefined ? {} : { workLimit }),
     ...(checkLockOrder === undefined ? {} : { checkLockOrder }),
   });
   opened.push(made);
@@ -1518,6 +1533,327 @@ test('inScope: a lost connection fails its own work, and the next call is served
   for (let turn = 0; turn < 12; turn += 1) await inside('adminA', firmOf, one);
   assert.deepEqual(await warned(), []);
 });
+
+/** The limit of a work in the tests below, in milliseconds. */
+const short = 300;
+const limited = (workLimit = short): Database => database(1, undefined, name, workLimit);
+/** A promise that no work sees settle; the end of its test lets go of whoever waits. */
+function never(t: TestContext): Promise<undefined> {
+  const { promise, resolve } = Promise.withResolvers<undefined>();
+  t.after(() => {
+    resolve(undefined);
+  });
+  return promise;
+}
+const pause = (time: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, time));
+const pidOf = async (tx: Transaction): Promise<number> =>
+  (await tx.query<{ pid: number }>('SELECT pg_backend_pid() AS pid'))[0]?.pid ?? 0;
+/** Until the server has ended a connection, and with it whatever was open on it. */
+async function gone(pid: number): Promise<void> {
+  const until = Date.now() + 10_000;
+  while (count(`SELECT count(*) FROM pg_stat_activity WHERE pid = ${String(pid)}`) > 0) {
+    assert.ok(Date.now() < until, 'the server still holds the connection');
+    await pause(50);
+  }
+}
+/** What a call was refused with, and after how long. */
+async function timed(call: () => Promise<unknown>): Promise<{ error: unknown; took: number }> {
+  const started = performance.now();
+  const error = await refused(call());
+  return { error, took: performance.now() - started };
+}
+/** A test of a work that hangs fails after this long, where nothing ends the work. */
+const patience = { timeout: 20_000 };
+
+test(
+  'workLimit: works that never settle do not keep the connections of the pool [NFR-RES-01]',
+  patience,
+  async (t) => {
+    const one = limited();
+    const pids: number[] = [];
+    // One that waits for the connection meanwhile is served when the limit comes.
+    const begun = Promise.withResolvers<undefined>();
+    const hung = refused(
+      one.inScope(tokenOf('adminA'), () => {
+        begun.resolve(undefined);
+        return never(t);
+      }),
+    );
+    await begun.promise;
+    assert.equal(await inside('adminB', firmOf, one), firmB);
+    assert.equal(seen(await hung), 'timeout null');
+    for (let turn = 0; turn < 5; turn += 1) {
+      const { error, took } = await timed(() =>
+        one.inScope(tokenOf('adminA'), async (tx) => {
+          pids.push(await pidOf(tx));
+          await add(tx, 'of a work that never settles');
+          return never(t);
+        }),
+      );
+      assert.equal(seen(error), 'timeout null');
+      assert.ok(took >= short - 10 && took < 5000, `it took ${String(took)} ms`);
+    }
+    // The next call is served, and by none of the connections that were given up.
+    const next = await inside('adminB', async (tx) => [await firmOf(tx), await pidOf(tx)], one);
+    assert.equal(next[0], firmB);
+    assert.equal(new Set([...pids, next[1]]).size, 6);
+    for (const pid of pids) await gone(pid);
+    assert.equal(notes('of a work that never settles'), 0);
+    assert.deepEqual([await warned(), untaken], [[], []]);
+  },
+);
+
+test('workLimit: a statement on its way is not waited for [NFR-RES-01]', patience, async () => {
+  const one = limited();
+  let pid = 0;
+  let onTheWay: Promise<unknown> = Promise.resolve();
+  const slow = async (tx: Transaction): Promise<unknown> => {
+    pid = await pidOf(tx);
+    onTheWay = refused(
+      tx.query(
+        `INSERT INTO sample.note (id, firm_id, body)
+             SELECT pg_catalog.uuidv7(), $1, 'on its way at the limit' FROM pg_sleep(8)`,
+        [tx.principal.firmId],
+      ),
+    );
+    return onTheWay;
+  };
+  const waiting = await timed(() => one.inScope(tokenOf('adminA'), slow));
+  assert.equal(seen(waiting.error), 'timeout null');
+  assert.ok(waiting.took < 5000, `it took ${String(waiting.took)} ms`);
+  assert.equal(await inside('adminB', firmOf, one), firmB);
+  // The work is told that its connection ended.
+  assert.equal(seen(await onTheWay), 'gone null');
+  await gone(pid);
+
+  // A work that ended and left one running: its value is not kept, its error is thrown.
+  const returned = await timed(() =>
+    one.inScope(tokenOf('adminA'), async (tx) => {
+      void slow(tx);
+      await pause(100);
+      return 'done';
+    }),
+  );
+  assert.equal(seen(returned.error), 'timeout null');
+  assert.ok(returned.took < 5000, `it took ${String(returned.took)} ms`);
+  await gone(pid);
+  const stop = new Error('the work stops');
+  const threw = await timed(() =>
+    one.inScope(tokenOf('adminA'), async (tx) => {
+      void slow(tx);
+      await pause(100);
+      throw stop;
+    }),
+  );
+  assert.equal(threw.error, stop);
+  assert.ok(threw.took < 5000, `it took ${String(threw.took)} ms`);
+  await gone(pid);
+  assert.equal(await inside('adminB', firmOf, one), firmB);
+  assert.equal(notes('on its way at the limit'), 0);
+  assert.deepEqual([await warned(), untaken], [[], []]);
+});
+
+test(
+  'workLimit: what a work comes to after the limit is dropped [NFR-RES-01]',
+  patience,
+  async () => {
+    const one = limited();
+    for (const late of ['resolves', 'rejects'] as const) {
+      const gate = Promise.withResolvers<undefined>();
+      const ended = Promise.withResolvers<undefined>();
+      let pid = 0;
+      let wrote: unknown;
+      const call = one.inScope(tokenOf('adminA'), async (tx) => {
+        pid = await pidOf(tx);
+        await add(tx, `before the limit, ${late}`);
+        await gate.promise;
+        wrote = await refused(add(tx, `after the limit, ${late}`));
+        ended.resolve(undefined);
+        if (late === 'rejects') throw new Error('too late');
+        return 'too late';
+      });
+      assert.equal(seen(await refused(call)), 'timeout null', late);
+      gate.resolve(undefined);
+      // Another firm is served by the pool while the late work goes on.
+      const other = await inside(
+        'adminB',
+        async (tx) => {
+          await ended.promise;
+          return firmOf(tx);
+        },
+        one,
+      );
+      assert.equal(other, firmB, late);
+      assert.match(String(wrote), /the transaction of this handle is over/, late);
+      await gone(pid);
+      assert.equal(notes(`before the limit, ${late}`), 0);
+      assert.equal(notes(`after the limit, ${late}`), 0);
+    }
+    assert.deepEqual([await warned(), untaken], [[], []]);
+  },
+);
+
+test('workLimit: every handle is over when the limit comes [NFR-RES-01]', patience, async () => {
+  const one = limited();
+  const gate = Promise.withResolvers<undefined>();
+  const handles: Transaction[] = [];
+  let attempts: Promise<unknown> = Promise.resolve();
+  const { error } = await timed(() =>
+    one.inScope(tokenOf('adminA'), async (tx) => {
+      handles.push(tx);
+      attempts = refused(
+        tx.attempt(async (inner) => {
+          handles.push(inner);
+          await inner.attempt(async (deeper) => {
+            handles.push(deeper);
+            await add(deeper, 'in an attempt at the limit');
+            await gate.promise;
+          });
+        }),
+      );
+      await attempts;
+    }),
+  );
+  assert.equal(seen(error), 'timeout null');
+  assert.equal(handles.length, 3);
+  const use = async (): Promise<void> => {
+    for (const [index, handle] of handles.entries()) {
+      for (const call of [
+        handle.query('SELECT 1'),
+        handle.takeLocks([{ table: 'sample.note', ids: [note1] }]),
+        handle.attempt(() => Promise.resolve(1)),
+      ]) {
+        assert.match(
+          String(await refused(call)),
+          index === 0 ? /the transaction of this handle is over/ : /the attempt of this handle is/,
+        );
+      }
+    }
+  };
+  await use();
+  // The same while the pool serves another firm, and when the attempts come to an end.
+  await inside(
+    'adminB',
+    async (tx) => {
+      await use();
+      gate.resolve(undefined);
+      assert.match(String(await attempts), /handle is over/);
+      await use();
+      assert.equal(await firmOf(tx), firmB);
+    },
+    one,
+  );
+  assert.equal(await inside('adminA', firmOf, one), firmA);
+  assert.equal(notes('in an attempt at the limit'), 0);
+  assert.deepEqual([await warned(), untaken], [[], []]);
+});
+
+test('workLimit: a work under the limit is left alone, and its timer goes with it [NFR-RES-01]', async (t) => {
+  // An odd number, which no other timer of the process has.
+  const limit = 2017;
+  const set = t.mock.method(globalThis, 'setTimeout');
+  const cleared = t.mock.method(globalThis, 'clearTimeout');
+  /** How many timers of the limit were made since the last look, and how many are left. */
+  const timers = (): [number, number] => {
+    const mine = set.mock.calls.filter((call) => call.arguments[1] === limit);
+    const over = new Set(cleared.mock.calls.map((call) => call.arguments[0]));
+    const left = mine.filter(({ result }) => !over.has(result));
+    set.mock.resetCalls();
+    cleared.mock.resetCalls();
+    return [mine.length, left.length];
+  };
+  const one = limited(limit);
+  const pid = await inside('adminA', pidOf, one);
+  assert.deepEqual(timers(), [1, 0]);
+  // Statements for half of the limit.
+  const [slept] = await inside(
+    'adminA',
+    async (tx) => {
+      await add(tx, 'under the limit');
+      await tx.query('SELECT pg_sleep(1)');
+      return [await pidOf(tx)];
+    },
+    one,
+  );
+  assert.equal(slept, pid);
+  assert.equal(notes('under the limit'), 1);
+  assert.deepEqual(timers(), [1, 0]);
+  const stop = new Error('the work stops');
+  assert.equal(await refused(one.inScope(tokenOf('adminA'), () => Promise.reject(stop))), stop);
+  assert.equal(
+    await refused(
+      one.inScope(tokenOf('adminA'), () => {
+        throw stop;
+      }),
+    ),
+    stop,
+  );
+  assert.deepEqual(timers(), [2, 0]);
+  // The connection was given back each time, not ended.
+  assert.equal(await inside('adminA', pidOf, one), pid);
+  // No work, no limit of one.
+  timers();
+  assert.deepEqual(await one.inScope(tokenOf('nobody'), () => Promise.resolve(1)), {
+    opened: false,
+  });
+  assert.deepEqual(timers(), [0, 0]);
+
+  // One that settles just before its limit, and what is after it.
+  const near = limited();
+  assert.equal(
+    await inside('adminA', () => pause(short - 50).then(() => 'in time'), near),
+    'in time',
+  );
+  await pause(100);
+  assert.equal(await inside('adminB', firmOf, near), firmB);
+  assert.deepEqual([await warned(), untaken], [[], []]);
+});
+
+test('workLimit: by default a second above the limit of the database, which answers first [NFR-RES-19]', async (t) => {
+  const set = t.mock.method(globalThis, 'setTimeout');
+  const [limit] = await inside('adminA', (tx) =>
+    tx.query<{ limit: string }>(`SELECT current_setting('transaction_timeout') AS limit`),
+  );
+  assert.deepEqual(limit, { limit: '15s' });
+  assert.equal(set.mock.calls.filter((call) => call.arguments[1] === 16_000).length, 1);
+});
+
+test('workLimit: a limit that is no time is refused when the database is opened [NFR-RES-11]', () => {
+  const open = (workLimit: unknown): Database =>
+    openDatabase({
+      connectionString: pooler.url(name, 'rcm_application'),
+      tables: declared,
+      connections: 1,
+      workLimit: workLimit as number,
+    });
+  // The last is more than a timer holds, which would make it one of 1 ms.
+  for (const wrong of [0, -1, 1.5, '300', 'soon', null, Number.NaN, Infinity, 2 ** 31]) {
+    assert.throws(() => open(wrong), /workLimit is a whole number of milliseconds/, String(wrong));
+  }
+  for (const right of [1, 2 ** 31 - 1]) opened.push(open(right));
+});
+
+test(
+  'workLimit: a database is ended although a work of it hangs [NFR-RES-01]',
+  patience,
+  async (t) => {
+    const one = limited();
+    const begun = Promise.withResolvers<undefined>();
+    const hung = refused(
+      one.inScope(tokenOf('adminA'), () => {
+        begun.resolve(undefined);
+        return never(t);
+      }),
+    );
+    await begun.promise;
+    const started = performance.now();
+    await one.end();
+    const took = performance.now() - started;
+    assert.ok(took < 5000, `it took ${String(took)} ms`);
+    assert.equal(seen(await hung), 'timeout null');
+    assert.deepEqual([await warned(), untaken], [[], []]);
+  },
+);
 
 test('inScope: a server that does not answer is "busy", one that is not there is "gone" [NFR-RES-08]', async () => {
   // It takes the connection and says nothing.

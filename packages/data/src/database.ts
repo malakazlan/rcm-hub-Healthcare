@@ -102,6 +102,9 @@ export interface Database {
   /**
    * Runs the work in one transaction under the scope of a session token. `opened: false`
    * when the token opens nothing: the work did not run, and no reason exists to give.
+   *
+   * A work that is not over at the limit (`workLimit`) is given up: the call is refused
+   * with a `timeout`, nothing of the work is kept, and what it comes to later is dropped.
    */
   inScope: <T>(token: string, work: (tx: Transaction) => Promise<T>) => Promise<Opened<T>>;
   /**
@@ -130,6 +133,12 @@ export interface DatabaseOptions {
   /** Throw when a transaction breaks the lock order. Default: true. */
   checkLockOrder?: boolean;
   /**
+   * How long a work may run, in milliseconds, before it is given up. Default: 16,000, a
+   * second above the limit the application role has on a transaction, so that the
+   * database's own answer comes first where there is one.
+   */
+  workLimit?: number;
+  /**
    * Told of a refused or failed act whose event could not be written, with the reason,
    * and of an act whose commit was not answered, with its error. What it throws is
    * dropped. Default: nothing is done.
@@ -139,6 +148,9 @@ export interface DatabaseOptions {
 
 /** As long as a request waits for a connection before it is told "busy". */
 const waitForConnection = 2000;
+
+/** The longest time a timer of the runtime holds; a longer one would end at once. */
+const longestLimit = 2 ** 31 - 1;
 
 /**
  * The words a statement of the work may begin with: those that read or write rows. Every
@@ -336,8 +348,14 @@ export function openDatabase({
   tables,
   connections,
   checkLockOrder = true,
+  workLimit = 16_000,
   onUnrecorded = () => undefined,
 }: DatabaseOptions): Database {
+  if (!Number.isInteger(workLimit) || workLimit < 1 || workLimit > longestLimit) {
+    throw new Error(
+      `workLimit is a whole number of milliseconds, from 1 to ${String(longestLimit)}`,
+    );
+  }
   const pool = new Pool({
     connectionString,
     max: connections,
@@ -367,9 +385,14 @@ export function openDatabase({
     progress: Progress = { wasOpened: false, isUnanswered: false },
   ): Promise<Opened<T>> {
     const client = await taken();
-    // How the connection stands: whether its transaction was ended, and what it
-    // reported of itself while no statement was on the way.
-    const state: { isOver: boolean; lost: DatabaseError | null } = { isOver: false, lost: null };
+    // How the connection stands: whether its transaction was ended, whether its work was
+    // given up, after which nothing is sent on it, and what it reported of itself while
+    // no statement was on the way.
+    const state: { isOver: boolean; isGivenUp: boolean; lost: DatabaseError | null } = {
+      isOver: false,
+      isGivenUp: false,
+      lost: null,
+    };
     const onError = (error: unknown): void => {
       state.lost ??= mapped(error);
     };
@@ -403,14 +426,29 @@ export function openDatabase({
         }
         const { tx, close } = handle(principalOf(row as unknown as OpenerRow), writing, send);
         progress.wasOpened = true;
+        // The work, and what it left on the way, against its limit. The race takes what
+        // comes second, a rejection as well, and nobody hears of it.
+        const limit = Promise.withResolvers<never>();
+        const timer = setTimeout(() => {
+          state.isGivenUp = true;
+          limit.reject(new DatabaseError('timeout'));
+        }, workLimit);
         let value;
+        let closed;
         try {
-          value = await work(tx);
-        } catch (error) {
-          await close();
-          throw error;
+          try {
+            value = await Promise.race([work(tx), limit.promise]);
+          } catch (error) {
+            // The handles are over at once, in the turn in which the limit came.
+            await Promise.race([close(), limit.promise]).catch(() => undefined);
+            throw error;
+          }
+          closed = await Promise.race([close(), limit.promise]);
+        } finally {
+          // Before the transaction is ended: a commit that was sent is not given up.
+          clearTimeout(timer);
         }
-        const { wasBusy, hasFailed, events } = await close();
+        const { wasBusy, hasFailed, events } = closed;
         if (wasBusy) throw new Error(endedEarly);
         // A statement failed and the work went on: nothing of it is kept.
         if (hasFailed) throw new DatabaseError('defect');
@@ -431,13 +469,14 @@ export function openDatabase({
         if (answer !== 'COMMIT') throw new DatabaseError('defect');
         return { opened: true, value };
       } catch (error) {
-        if (!state.isOver) await over('ROLLBACK').catch(() => undefined);
+        if (!state.isOver && !state.isGivenUp) await over('ROLLBACK').catch(() => undefined);
         throw error;
       }
     } finally {
       client.removeListener('error', onError);
       // A connection whose transaction was not ended for certain serves nobody: it is
-      // ended, not given back. One that was lost is never ended for certain.
+      // ended, not given back. One that was lost is never ended for certain, nor is one
+      // whose work was given up.
       client.release(state.isOver ? undefined : true);
     }
   }
