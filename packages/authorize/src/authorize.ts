@@ -89,8 +89,11 @@ const isOneOf = (list: readonly string[], value: string): boolean => list.includ
 
 /** The marks of every permission held that the operation asks for. */
 function marksFor(permission: Operation['permission'], subject: Subject): ReadonlySet<string> {
-  if (typeof permission === 'object' && 'none' in permission) return new Set(['firm']);
-  const asked = typeof permission === 'string' ? [permission] : permission.anyOf;
+  // By what the entry holds itself: a name that every object answers to is no field of it.
+  const own = typeof permission === 'string' ? { anyOf: [permission] } : permission;
+  if (Object.hasOwn(own, 'none')) return new Set(['firm']);
+  if (!Object.hasOwn(own, 'anyOf') || !('anyOf' in own)) throw new Error('No permission.');
+  const asked = own.anyOf;
   return new Set(
     subject.permissions.filter(({ name }) => isOneOf(asked, name)).map(({ mark }) => mark),
   );

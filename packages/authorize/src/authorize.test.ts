@@ -499,3 +499,65 @@ test('authorize: the verdict and the reasons are fixed [ADR-004]', () => {
   assert.deepEqual(on({}), on({}));
   assert.deepEqual(subject, given);
 });
+
+test('authorize: a field that is only inherited is no field [SR-P2-050]', () => {
+  /** Runs the check while every object answers to a name it was never given. */
+  const polluted = (name: string | number, value: unknown, call: unknown): Verdict => {
+    Object.defineProperty(Object.prototype, name, { value, configurable: true, writable: true });
+    try {
+      return authorize(call as Call);
+    } finally {
+      Reflect.deleteProperty(Object.prototype, name);
+    }
+  };
+  const nobody = { ...subject, permissions: [] };
+  const either = registered({ permission: { anyOf: ['sample.note.read', 'sample.note.work'] } });
+  const whole = { ...subject, permissions: [{ name: 'sample.note.read', mark: 'firm' }] };
+  const without = (field: keyof Subject): object =>
+    Object.fromEntries(Object.entries(subject).filter(([key]) => key !== field));
+
+  // An entry that asks for one of two permissions asks for it still.
+  assert.equal(
+    polluted('none', 'own_session', { ...good, ...either, subject: nobody }).allowed,
+    false,
+  );
+  assert.equal(polluted('anyOf', ['x'], { ...good, subject: nobody }).allowed, false);
+  // A target that names nothing names nothing.
+  assert.equal(polluted('firm', true, { ...good, subject: whole, target: {} }).allowed, false);
+  assert.equal(
+    polluted('firm', true, { ...good, subject: whole, target: { practices: [] } }).allowed,
+    false,
+  );
+  assert.equal(polluted('practices', ['practice-1'], { ...good, target: {} }).allowed, false);
+  // A person without a field has no such field.
+  assert.equal(
+    polluted('everyPractice', true, {
+      ...good,
+      subject: without('everyPractice'),
+      target: { practices: ['practice-3'] },
+    }).allowed,
+    false,
+  );
+  assert.equal(
+    polluted('permissions', [{ name: 'sample.note.read', mark: 'firm' }], {
+      ...good,
+      subject: without('permissions'),
+    }).allowed,
+    false,
+  );
+  assert.equal(
+    polluted('mark', 'firm', {
+      ...good,
+      subject: { ...subject, permissions: [{ name: 'sample.note.read' }] },
+      target: { firm: true },
+    }).allowed,
+    false,
+  );
+  // A hole in a list is no item.
+  const holed: string[] = [];
+  holed.length = 1;
+  assert.equal(polluted(0, 'practice-3', { ...good, target: { practices: holed } }).allowed, false);
+  // And the good call is still good under each of these.
+  assert.deepEqual(polluted('firm', true, good), { allowed: true });
+  assert.deepEqual(polluted('none', 'x', good), { allowed: true });
+});
