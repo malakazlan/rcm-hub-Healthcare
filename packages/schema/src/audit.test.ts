@@ -309,6 +309,13 @@ test('audit: an event holds its fixed fields, each present or empty [FR-P3-003]'
   assert.equal(await refusal(everywhere, { ...base, reason_code: 'because' }), noSuchRow);
   assert.equal(await refusal(everywhere, { ...base, country: 'usa' }), notAllowed);
   assert.equal(await refusal(everywhere, { ...base, page_number: 0 }), notAllowed);
+  assert.equal(await refusal(everywhere, { ...base, version_before: -1 }), notAllowed);
+  assert.equal(await refusal(everywhere, { ...base, version_after: -1 }), notAllowed);
+  assert.equal(await refusal(everywhere, { ...base, record_count: -1 }), notAllowed);
+  assert.equal(
+    await refusal(everywhere, { ...base, version_before: 0, record_count: 0 }),
+    'written',
+  );
   assert.equal(await refusal(everywhere, { ...base, content_hash: '\\xabcd' }), notAllowed);
 
   // The parts: a list of at most 100, an export of more, and nothing but what is named.
@@ -332,6 +339,7 @@ test('audit: an event holds its fixed fields, each present or empty [FR-P3-003]'
     '[{"type": "role"}]',
     '[{"id": "x", "type": "role"}]',
     `[{"type": "role", "id": "${other}", "note": "x"}]`,
+    `[{"type": "role", "id": "${other}", "other": "${other}"}]`,
     `[{"type": 7, "id": "${other}"}]`,
     `[{"type": "role", "id": "${other}", "patient": "nobody"}]`,
   ]) {
@@ -402,6 +410,8 @@ test('audit: an event holds no field that takes words [FR-P3-037]', async () => 
           `INSERT INTO audit.event (${row}, detail) VALUES (${values}, '{"kind": "${words}"}')`,
           notAllowed,
         ],
+        [`INSERT INTO audit.event (${row}, detail) VALUES (${values}, '[1]')`, notAllowed],
+        [`INSERT INTO audit.event (${row}, detail) VALUES (${values}, '7')`, notAllowed],
         [
           `INSERT INTO audit.event (${row.replace('on_behalf', 'tool')}) VALUES (${values.replace("'none'", "'x'")})`,
           '23502',
@@ -427,6 +437,39 @@ test('audit: an event holds no field that takes words [FR-P3-037]', async () => 
           `INSERT INTO audit.identity_record (firm_id, internal_identifier, subject_type, subject_id, state)
            VALUES ('${firmA}', gen_random_uuid(), 'role', gen_random_uuid(), '${words}')`,
           notAllowed,
+        ],
+        [
+          `INSERT INTO audit.event_record (event_id, position, firm_id, record_type, record_identifier)
+           VALUES (uuidv7(), 0, '${firmA}', 'account', gen_random_uuid())`,
+          notAllowed,
+        ],
+        // An erased subject keeps its identifier and loses its key, and only then.
+        [
+          `INSERT INTO audit.identity_record (firm_id, internal_identifier, subject_type, subject_id, state, erased_at)
+           VALUES ('${firmA}', gen_random_uuid(), 'role', gen_random_uuid(), 'retained', now())`,
+          notAllowed,
+        ],
+        [
+          `INSERT INTO audit.identity_record (firm_id, internal_identifier, subject_type, state)
+           VALUES ('${firmA}', gen_random_uuid(), 'role', 'current')`,
+          notAllowed,
+        ],
+        [
+          `INSERT INTO audit.identity_record (firm_id, internal_identifier, subject_type, state, erased_at)
+           VALUES ('${firmA}', gen_random_uuid(), 'role', 'retained', now())`,
+          1,
+        ],
+        [
+          `INSERT INTO audit.identity_record (firm_id, internal_identifier, subject_type, subject_id, state)
+           VALUES ('${firmA}', gen_random_uuid(), '${words}', gen_random_uuid(), 'current')`,
+          noSuchRow,
+        ],
+        // One identifier names one subject.
+        [
+          `INSERT INTO audit.identity_record (firm_id, internal_identifier, subject_type, subject_id, state)
+           VALUES ('${firmA}', '${claim}', 'role', gen_random_uuid(), 'current'),
+                  ('${firmA}', '${claim}', 'role', gen_random_uuid(), 'current')`,
+          '23505',
         ],
         [`INSERT INTO audit.event (${row}) VALUES (${values})`, 1],
       ] as const) {
@@ -647,7 +690,8 @@ test('audit: no login and not the audit owner changes or removes an event [FR-P3
       }
       for (const table of firmTables) {
         for (const statement of [
-          `UPDATE audit.${table} SET firm_id = firm_id`,
+          // Not a value it would have to read: the right to change is the one asked.
+          `UPDATE audit.${table} SET firm_id = DEFAULT`,
           `DELETE FROM audit.${table}`,
           `TRUNCATE audit.${table}`,
         ]) {
@@ -661,7 +705,11 @@ test('audit: no login and not the audit owner changes or removes an event [FR-P3
 });
 
 test('audit: the firm and the actor are those of the scope, whatever the caller says [ADR-002]', async () => {
-  assert.equal(await refusal(null, base), notPermitted);
+  // The function says so itself, before the wall of the tables would.
+  await assert.rejects(appended(null, base), {
+    code: notPermitted,
+    message: 'an audit event is written under a scope',
+  });
   const mine = await eventOf(await appended(inOne, { ...base, practice: a1 }));
   assert.equal(mine.firm_id, firmA);
   assert.equal(mine.actor_identifier, await identifierOf(firmA, 'account', biller));
@@ -707,6 +755,12 @@ test('audit: the firm and the actor are those of the scope, whatever the caller 
     'written',
   );
   assert.equal(await refusal(everywhere, { ...base, practice: a1, ...record, patient }), 'written');
+  // Of the types that come with the tables, an account is of the firm, and a practice and
+  // a patient are of a practice.
+  const ofType = (type: string): Given => ({ ...base, record_type: type, record: claim });
+  assert.equal(await refusal(everywhere, ofType('account')), 'written');
+  assert.equal(await refusal(everywhere, ofType('practice')), notAllowed);
+  assert.equal(await refusal(everywhere, ofType('patient')), notAllowed);
   const loose = (more: object): string => JSON.stringify([{ type: 'claim', id: other, ...more }]);
   assert.equal(await refusal(everywhere, { ...base, records: loose({}) }), notAllowed);
   assert.equal(

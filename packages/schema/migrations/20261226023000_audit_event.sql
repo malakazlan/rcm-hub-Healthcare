@@ -46,9 +46,9 @@ CREATE TABLE audit.event (
   -- space, or a list of at most 100 of these: so it holds no words.
   detail jsonb CHECK (
     pg_catalog.jsonb_typeof(detail) = 'object'
-    AND NOT pg_catalog.jsonb_path_exists(detail, '$.* ? (@.type() == "object")')
-    -- The type and the size are asked of the value itself: a condition on the value would
-    -- be asked of each thing in a list, and never of the list.
+    -- A value, or each thing of a value that is a list: the path opens a list by itself.
+    -- The type and the size are asked as values of their own, or the question would be
+    -- put to each thing in a list and never to the list.
     AND NOT pg_catalog.jsonb_path_exists(detail, '$.*[*].type() ? (@ == "object" || @ == "array")')
     AND NOT pg_catalog.jsonb_path_exists(detail, '$.*.size() ? (@ > 100)')
     AND NOT pg_catalog.jsonb_path_exists(

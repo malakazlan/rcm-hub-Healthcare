@@ -530,6 +530,23 @@ test('catalogue: a change to what an owner writes is reported [ADR-005]', async 
       'audit.identity_record: the policy rcm_owner_audit_insert differs from the generated one',
     ]),
   );
+  // The wall compares the firm of the row: a table without the column cannot have it.
+  const other = database();
+  asOwner(
+    other,
+    `CREATE TABLE sample.loose (id uuid PRIMARY KEY DEFAULT uuidv7(), note text);
+     ALTER TABLE sample.loose ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+     GRANT INSERT ON sample.loose TO rcm_owner_audit;`,
+  );
+  const loose: Table = {
+    ...sample('signing_key'),
+    name: 'sample.loose',
+    ownerWrites: ['rcm_owner_audit'],
+    text: { note: 'code' },
+  };
+  assert.deepEqual(await differences(other, [...all, loose]), [
+    'sample.loose: its shape needs the column firm_id, which is not there',
+  ]);
 });
 
 test('kinds: a drafted migration holds the generated statements and passes the rules of a migration', () => {

@@ -665,7 +665,7 @@ CREATE TABLE audit.event (
     CONSTRAINT event_actor_roles_check CHECK (((array_position(actor_roles, NULL::text) IS NULL) AND (array_to_string(actor_roles, ','::text) ~ '^[a-z_]{1,40}(,[a-z_]{1,40})*$'::text))),
     CONSTRAINT event_content_hash_check CHECK ((octet_length(content_hash) = 32)),
     CONSTRAINT event_country_check CHECK ((country ~ '^[A-Z]{2}$'::text)),
-    CONSTRAINT event_detail_check CHECK (((jsonb_typeof(detail) = 'object'::text) AND (NOT jsonb_path_exists(detail, '$.*?(@.type() == "object")'::jsonpath)) AND (NOT jsonb_path_exists(detail, '$.*[*].type()?(@ == "object" || @ == "array")'::jsonpath)) AND (NOT jsonb_path_exists(detail, '$.*.size()?(@ > 100)'::jsonpath)) AND (NOT jsonb_path_exists(detail, '$.**?(@.type() == "string" && !(@ like_regex "^[A-Za-z0-9_.:+-]{1,64}$"))'::jsonpath)))),
+    CONSTRAINT event_detail_check CHECK (((jsonb_typeof(detail) = 'object'::text) AND (NOT jsonb_path_exists(detail, '$.*[*].type()?(@ == "object" || @ == "array")'::jsonpath)) AND (NOT jsonb_path_exists(detail, '$.*.size()?(@ > 100)'::jsonpath)) AND (NOT jsonb_path_exists(detail, '$.**?(@.type() == "string" && !(@ like_regex "^[A-Za-z0-9_.:+-]{1,64}$"))'::jsonpath)))),
     CONSTRAINT event_instruction_entry_hash_check CHECK ((octet_length(instruction_entry_hash) = 32)),
     CONSTRAINT event_on_behalf_check CHECK ((on_behalf = ANY (ARRAY['none'::text, 'agent'::text, 'support'::text]))),
     CONSTRAINT event_outcome_check CHECK ((outcome = ANY (ARRAY['done'::text, 'refused'::text, 'failed'::text]))),
