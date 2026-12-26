@@ -68,6 +68,8 @@ importers:
         specifier: 8.4.4
         version: 8.4.4(@types/node@22.20.8)
 
+  packages/audit-seal: {}
+
   packages/authorize:
     dependencies:
       '@rcm/catalogue':
@@ -113,6 +115,9 @@ importers:
         specifier: 8.23.1
         version: 8.23.1
     devDependencies:
+      '@rcm/audit-seal':
+        specifier: workspace:*
+        version: link:../audit-seal
       '@rcm/test-db':
         specifier: workspace:*
         version: link:../test-db
