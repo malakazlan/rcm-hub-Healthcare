@@ -252,7 +252,11 @@ test('protected field: a changed byte anywhere is refused [SR-P3-019]', () => {
   // What is no more than a tag still has to be the right one.
   const empty = protect(keys, 1, place, new Uint8Array());
   assert.deepEqual(reveal(keys, place, empty), new Uint8Array());
-  refusedAs('not_this_field', () => reveal(keys, place, Uint8Array.from(empty).fill(0, 45)));
+  // Turned, not set: a byte that is set to a value is unchanged whenever it held that value.
+  const turned = Uint8Array.from(empty, (byte, at) =>
+    at === empty.length - 1 ? byte ^ 0xff : byte,
+  );
+  refusedAs('not_this_field', () => reveal(keys, place, turned));
 });
 
 test('protected field: bytes of another form are no stored value [ADR-021]', () => {
