@@ -24,6 +24,8 @@ export const people = {
   visitor: { account: uuid('d3'), firm: firmA, session: uuid('e3'), practice: a1, hasRole: false },
   /** As the worker, until a test takes the practice away. */
   leaver: { account: uuid('d5'), firm: firmA, session: uuid('e5'), practice: a1, hasRole: true },
+  /** As the worker, whose role a test takes away and gives back. */
+  mover: { account: uuid('d6'), firm: firmA, session: uuid('e6'), practice: a1, hasRole: true },
   suspended: {
     account: uuid('d4'),
     firm: firmC,
@@ -87,8 +89,8 @@ ${everyone
         clock_timestamp(), clock_timestamp(), clock_timestamp(), 'active')`,
   )
   .join(', ')};
-INSERT INTO audit.action (code, class) VALUES
-  ('note.viewed', 'view'), ('note.added', 'change');
+INSERT INTO audit.action (code, class, detail_keys) VALUES
+  ('note.viewed', 'view', '{}'), ('note.added', 'change', '{replay}');
 INSERT INTO audit.record_type (code, of_practice) VALUES ('note', true);
 
 CREATE SCHEMA sample;

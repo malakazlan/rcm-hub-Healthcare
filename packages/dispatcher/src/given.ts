@@ -38,7 +38,7 @@ export function parsedBy(
 }
 
 /** The client key of a change: a uuid as text gives it one form only. */
-export const isKey = (key: unknown): boolean =>
+export const isKey = (key: unknown): key is string =>
   typeof key === 'string' &&
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(key);
 

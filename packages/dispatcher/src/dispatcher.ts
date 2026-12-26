@@ -1,7 +1,8 @@
 /**
  * The one way a function of the product is run, for every caller. The steps are in one
  * order, and the handler is called in one place, after `authorize` in the transaction of
- * the act. Whatever is thrown on the way comes to one word of the list of answers.
+ * the act. A change with the key of its client runs once, however often it is sent.
+ * Whatever is thrown on the way comes to one word of the list of answers.
  */
 import { authorize } from '@rcm/authorize';
 import type { Caller, Operation, Registry } from '@rcm/catalogue';
@@ -14,10 +15,11 @@ import type {
   Transaction,
 } from '@rcm/data';
 import type { Code, Fields, Logger } from '@rcm/logger';
+import { claim, settle, unsettled, type Asked, type Made } from '@rcm/request-keys';
 import { parse } from 'zod/v4/core';
 import { contextOf } from './context.ts';
 import { copied, isKey, parsedBy, subjectOf, targetFrom } from './given.ts';
-import { endingOf, NotAuthorized, type RefusalAnswer } from './refusal.ts';
+import { endingOf, NotAuthorized, RefusedWith, type RefusalAnswer } from './refusal.ts';
 
 export interface Call {
   /** The name of an operation. */
@@ -33,6 +35,8 @@ export interface Call {
 
 export type Result =
   | { answer: 'ok'; output: unknown }
+  /** Done by an earlier call with the same key: what it made, in place of its output. */
+  | { answer: 'ok'; replayed: true; made: Made }
   /** `fields`, for `invalid_input` alone: where the input does not fit, never what it held. */
   | { answer: RefusalAnswer; fields?: string[] };
 
@@ -77,7 +81,7 @@ export function dispatcher({ registry, database, logger }: DispatcherOptions): D
 
   async function dispatch(call: Call): Promise<Result> {
     let entry: Operation | undefined;
-    let run: () => Promise<Opened<unknown>>;
+    let run: () => Promise<Opened<Result>>;
     try {
       // Read once, before anything else: nothing that is changed later is used.
       const { name, caller, token, key, origin } = call;
@@ -91,23 +95,50 @@ export function dispatcher({ registry, database, logger }: DispatcherOptions): D
 
       const parsed = parsedBy(found.input, input);
       if ('fields' in parsed) return { answer: 'invalid_input', fields: parsed.fields };
-      if (found.idempotency === 'client_key' && !isKey(key)) {
-        told('operation.refused', { op: found.name, answer: 'key_missing' });
-        return { answer: 'key_missing' };
-      }
-      if (found.idempotency !== 'client_key' && found.idempotency !== 'none') {
+      /** The change its key stands for. A read has none: a key that comes is not looked at. */
+      let asked: Asked | null = null;
+      if (found.idempotency === 'client_key') {
+        if (!isKey(key)) {
+          told('operation.refused', { op: found.name, answer: 'key_missing' });
+          return { answer: 'key_missing' };
+        }
+        asked = { operation: found.name, key, input: parsed.value };
+      } else if (found.idempotency !== 'none') {
         throw new Error('nothing checks a key of this kind yet, so what asks for one does not run');
       }
       /** The input as it was parsed, for each that takes it: none sees a change of another. */
       const given = (): unknown => structuredClone(parsed.value);
       const target = targetFrom(found.target(given()));
 
-      const work = async (tx: Transaction | ActTransaction): Promise<unknown> => {
-        const context = contextOf(tx);
+      const work = async (tx: Transaction | ActTransaction): Promise<Result> => {
+        const declared: (Made | null)[] = [];
+        const context = contextOf(tx, asked && declared);
         const subject = context.principal;
         const verdict = authorize({ registry, operation: found, caller, subject, target });
         if (!verdict.allowed) throw new NotAuthorized(verdict);
-        return parse(found.output, await found.handler(given(), context));
+        // Only now: who may not do the act learns nothing from the key.
+        const claimed = asked && (await claim(tx, asked));
+        if (claimed?.is === 'reused') throw new RefusedWith('key_reused');
+        if (claimed?.is === 'running') throw new RefusedWith('in_progress');
+        if (claimed?.is === 'done') {
+          if (claimed.outcome !== 'ok') throw new Error('nothing writes this outcome of a key');
+          await context.audit({ ...subjectOf(target), detail: { replay: true } });
+          return { answer: 'ok', replayed: true, made: claimed.made };
+        }
+        const value = await found.handler(given(), context);
+        if (asked !== null) {
+          const [made = {}, ...more] = declared;
+          if (made === null || more.length > 0) {
+            throw new Error('a change declares what it made once, in the right form');
+          }
+          await settle(tx, asked, { outcome: 'ok', made });
+        }
+        const output = parse(found.output, value);
+        // Of a read too, which has no key to claim.
+        if ((await unsettled(tx)) !== 0) {
+          throw new Error('a key would be kept without its outcome');
+        }
+        return { answer: 'ok', output };
       };
       const { audit } = found;
       run =
@@ -143,5 +174,5 @@ export function dispatcher({ registry, database, logger }: DispatcherOptions): D
   return { dispatch };
 }
 
-const resultOf = (opened: Opened<unknown>): Result =>
-  opened.opened ? { answer: 'ok', output: opened.value } : { answer: 'signed_out' };
+const resultOf = (opened: Opened<Result>): Result =>
+  opened.opened ? opened.value : { answer: 'signed_out' };
