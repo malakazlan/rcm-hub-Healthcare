@@ -97,3 +97,26 @@ test('db: after stop the container is gone', () => {
   other.stop();
   assert.throws(() => other.sql(database, 'SELECT 1'));
 });
+
+test('db: a script runs as a role, goes on after a refusal, and says what each statement did', () => {
+  const database = server.createDatabase();
+  server.sql(
+    database,
+    `CREATE ROLE reader LOGIN; CREATE TABLE open (n integer); CREATE TABLE closed (n integer);
+     INSERT INTO open VALUES (1), (2); GRANT SELECT ON open TO reader;`,
+  );
+  assert.equal(
+    server.script(
+      database,
+      'reader',
+      `SELECT current_user;
+       SELECT n FROM closed;
+       \\echo :SQLSTATE
+       SELECT n FROM open;
+       \\echo :SQLSTATE :ROW_COUNT`,
+    ),
+    'reader\n42501\n1\n2\n00000 2',
+  );
+  // A role that cannot log in is an error of the script, not an empty answer.
+  assert.throws(() => server.script(database, 'nobody_at_all', 'SELECT 1;'), /nobody_at_all/);
+});

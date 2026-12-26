@@ -2,7 +2,7 @@
   "name": "@rcm/test-product",
   "version": "0.0.0",
   "private": true,
-  "description": "The product's database for a test: every migration applied, behind the pooler",
+  "description": "The product's database for a test, and the suite that tries every table as every caller",
   "license": "UNLICENSED",
   "type": "module",
   "exports": "./src/index.ts",
@@ -10,7 +10,9 @@
     "kind": "support"
   },
   "dependencies": {
+    "@rcm/data": "workspace:*",
     "@rcm/schema": "workspace:*",
+    "@rcm/synthetic": "workspace:*",
     "@rcm/test-db": "workspace:*"
   }
 }

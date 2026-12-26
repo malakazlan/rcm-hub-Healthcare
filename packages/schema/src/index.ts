@@ -1,6 +1,7 @@
 export { renderBootstrap } from './bootstrap.ts';
 export { catalogueDifferences } from './check-catalogue.ts';
 export { roleDifferences } from './check-roles.ts';
+export { render } from './generate.ts';
 export { migrate, MigrationsRefused, type MigrateOptions } from './migrate.ts';
 export { migrationsFolder } from './files.ts';
 export { startProfile } from './months.ts';

@@ -109,9 +109,15 @@ importers:
 
   packages/test-product:
     dependencies:
+      '@rcm/data':
+        specifier: workspace:*
+        version: link:../data
       '@rcm/schema':
         specifier: workspace:*
         version: link:../schema
+      '@rcm/synthetic':
+        specifier: workspace:*
+        version: link:../synthetic
       '@rcm/test-db':
         specifier: workspace:*
         version: link:../test-db
