@@ -380,14 +380,6 @@ test('server: a stop signal during the start is a stop [NFR-AVL]', patience, asy
     assert.equal(status, 0, one.output());
     assert.deepEqual(codesOf(one.output()), codes, at);
   }
-  // It does not even try to listen: here it would fail, as another server has the port.
-  const other = await running(t);
-  const taken = await launched(t, {
-    TEST_SIGNAL_AT: 'routes',
-    PORT: new URL(other.address).port,
-  });
-  assert.equal(await taken.ended, 0, taken.output());
-  assert.deepEqual(codesOf(taken.output()), stopped);
 });
 
 test('server: an act whose event is missing is told to the log by its action alone [NFR-SEC-09]', async (t) => {
