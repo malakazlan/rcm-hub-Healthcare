@@ -140,6 +140,14 @@ test('answering version: a day that none covers has no answer, and another table
     assert.deepEqual(rows, [{ id: null }, { id: null }, { id: null }]);
   }));
 
+test('answering version: no day has no answer, though a version covers every day [FR-P6-057]', () =>
+  over([{ version: 1, covers: null }], async (client) => {
+    const { rows } = await client.query<{ id: string | null }>(
+      "SELECT platform.answering_version('holiday_list', NULL, '2027-06-30') AS id",
+    );
+    assert.deepEqual(rows, [{ id: null }]);
+  }));
+
 test('answering version: a later release changes no answer of an earlier one for its days [FR-P6-057]', () =>
   over(
     [
@@ -250,7 +258,14 @@ test('holiday day: the last day of a year is unknown without the list of the nex
 test('holiday day: only the lists of the answering version are asked [FR-B11-072]', () =>
   over(
     [
-      { version: 1, covers: year2027, lists: [{ year: 2027, days: ['2027-07-05'] }] },
+      {
+        version: 1,
+        covers: year2027,
+        lists: [
+          { year: 2027, days: ['2027-07-05'] },
+          { year: 2028, days: ['2028-07-04'] },
+        ],
+      },
       { version: 2, covers: year2027, lists: [{ year: 2027, days: ['2027-07-06'] }] },
       { version: 3, covers: year2027, draft: true, lists: [{ year: 2027, days: ['2027-07-07'] }] },
     ],
@@ -260,6 +275,8 @@ test('holiday day: only the lists of the answering version are asked [FR-B11-072
         { day: '2027-07-06', version: second, is_holiday: true },
         { day: '2027-07-07', version: second, is_holiday: false },
       ]);
+      // The list of 2028 is of the other version, so it does not make this day a "no".
+      assert.deepEqual(await answersOf(client, ['2027-12-31']), [null]);
     },
   ));
 

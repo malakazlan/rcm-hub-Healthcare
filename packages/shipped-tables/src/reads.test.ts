@@ -56,6 +56,12 @@ test('reads: a firm asks through the pooler, before a release and after it [ADR-
   const id = server.sql(name, 'SELECT id FROM platform.operator_table_version');
   assert.equal(await version('2027-07-05'), id);
   assert.equal(await version('2030-07-04'), null);
+  // As of a day before it applied, it answers for none of its days.
+  const early = await db.inScope(token, (tx) =>
+    answeringVersion(tx, 'holiday_list', '2027-07-05', '2026-12-31'),
+  );
+  assert.ok(early.opened);
+  assert.equal(early.value, null);
   assert.deepEqual(await ask(['2027-12-31', '2027-07-04', '2030-07-04', '2027-12-31']), [
     { day: '2027-12-31', version: id, isHoliday: true },
     { day: '2027-07-04', version: id, isHoliday: false },

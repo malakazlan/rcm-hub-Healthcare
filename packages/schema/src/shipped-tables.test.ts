@@ -188,6 +188,21 @@ test('shipped tables: the rows of holidays stand under a version of the holidays
   });
 });
 
+test('shipped tables: a version is a draft or released, whoever writes it [FR-P6-057]', async () => {
+  await connected(server.url(empty), (client) =>
+    inTransaction(client, async () => {
+      const add = (state: string): Promise<string | number> =>
+        attempt(
+          client,
+          `INSERT INTO ${version} (operator_table, version, owner, source, applies_from, prepared_by, state)
+           VALUES ('holiday_list', 1, '${owner}', 'invented', '2027-01-01', '${preparer}', '${state}')`,
+        );
+      assert.equal(await add('superseded'), notAllowed);
+      assert.equal(await add('draft'), 1);
+    }),
+  );
+});
+
 /** The hash of a version, written out by hand: what its rows are, in their one order. */
 const vectorText = [
   'operator table version 1',
@@ -273,6 +288,24 @@ test('shipped tables: a second person releases exactly what was seen, once [SR-B
     assert.equal(await release(client, 1, releaser, seen), 'not_draft');
     assert.equal(await release(client, 1, owner, seen), 'not_draft');
     assert.equal(held(database), released);
+  });
+});
+
+test('shipped tables: a release is of one version of one table [SR-B11-09]', async () => {
+  await tried(empty, async (_told, client) => {
+    await client.query(
+      `INSERT INTO platform.operator_table (code, milestone, source, review_months, used_by)
+       VALUES ('sample_list', 1, 'invented', 12, 'a test')`,
+    );
+    await addDraft(client, { table: 'sample_list', version: 1, lists: [] });
+    assert.equal(await release(client, 1, releaser, '0'.repeat(64)), 'not_found');
+    const id = await addDraft(client, { version: 1 });
+    await addDraft(client, { version: 2 });
+    assert.equal(await release(client, 1, releaser, await hashOf(client, id)), 'released');
+    const { rows } = await client.query<{ id: string }>(
+      `SELECT id FROM ${version} WHERE state = 'released'`,
+    );
+    assert.deepEqual(rows, [{ id }]);
   });
 });
 

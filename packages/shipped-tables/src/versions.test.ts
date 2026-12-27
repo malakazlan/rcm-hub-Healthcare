@@ -227,6 +227,34 @@ test('load: a connection that is lost on the way leaves no draft [ADR-049]', asy
   assert.equal((await loadDraft(url, bytes(federal()), accountA)).answer, 'loaded');
 });
 
+test('load and release: what the database did otherwise than asked is an error [ADR-049]', async () => {
+  const database = await productDatabase(server);
+  const url = asMigration(database);
+  server.sql(
+    database,
+    `CREATE FUNCTION platform.other_day() RETURNS trigger LANGUAGE plpgsql AS
+       'BEGIN NEW.observed_on := NEW.observed_on + 1; RETURN NEW; END';
+     CREATE TRIGGER other_day BEFORE INSERT ON platform.holiday_list_day
+       FOR EACH ROW EXECUTE FUNCTION platform.other_day();
+     GRANT EXECUTE ON FUNCTION platform.other_day() TO rcm_owner_tables;`,
+  );
+  const file = bytes(federal());
+  await assert.rejects(loadDraft(url, file, accountA), /what was stored is not what was read/);
+  assert.deepEqual(counts(database), [0, 0, 0]);
+  server.sql(
+    database,
+    `DROP FUNCTION platform.other_day() CASCADE;
+     SET ROLE rcm_owner_tables;
+     CREATE OR REPLACE FUNCTION platform.operator_table_release(
+       table_code text, version_number integer, second_person uuid, seen_sha256 text
+     ) RETURNS text LANGUAGE sql AS 'SELECT ''perhaps''';`,
+  );
+  await assert.rejects(
+    release(url, { version: 1, releasedBy: accountB, sha256: hashOf(file) }),
+    /gave no answer that is known/,
+  );
+});
+
 test('load and release: only the migration login takes either step [ADR-049, LD-180]', async () => {
   const database = await productDatabase(server);
   const file = bytes(federal());
