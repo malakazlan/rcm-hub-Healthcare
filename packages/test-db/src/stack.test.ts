@@ -521,7 +521,10 @@ test(
     const old = enters('/kept');
     assert.notEqual(old.status, 0);
     assert.match(old.stderr, /alert unknown ca/, 'the pooler refuses it, not the client');
-    assert.match(logOf(project.of('rcm-pooler')), /certificate verify failed/);
+    // Its log reaches the container's a moment after its answer.
+    await until('the pooler logs the old certificate', 20, () =>
+      logOf(project.of('rcm-pooler')).includes('certificate verify failed'),
+    );
 
     // Nor is a new server alone: the pooler still holds the authority of the old set.
     works(compose(...renewal));
