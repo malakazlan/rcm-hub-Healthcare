@@ -15,7 +15,7 @@ import {
   NotTheMigrationLogin,
   recordDifferences,
 } from './migrate.ts';
-import { RowsRefused } from './release-rows.ts';
+import { RowsRefused, WrongList } from './release-rows.ts';
 import { logins, owners } from './roles.ts';
 
 /** What the command exits with. A release goes on after 0 only. */
@@ -281,6 +281,9 @@ function stoppedBy(error: unknown): Stopped {
     return new Stopped(exit.differs, ...error.findings.map(describe));
   }
   if (error instanceof RowsRefused) return new Stopped(exit.differs, ...error.problems);
+  if (error instanceof WrongList) {
+    return new Stopped(exit.misused, `the list is refused: ${error.message}`);
+  }
   if (error instanceof NotTheMigrationLogin) {
     return new Stopped(exit.misused, `${migrationAddress} must name the role rcm_migration`);
   }

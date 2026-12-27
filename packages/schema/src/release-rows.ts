@@ -52,6 +52,9 @@ export class RowsRefused extends Error {
   }
 }
 
+/** Nothing was sent: the rows are not of the form that the tables take. It quotes none. */
+export class WrongList extends TypeError {}
+
 /** The owner of both tables. Only a role that may act as it writes them. */
 const owner = 'rcm_owner_tables';
 const mostOperations = 5000;
@@ -82,59 +85,69 @@ function textsOf(form: RegExp, held: unknown): string[] | null {
 function rowsOf<Row>(
   what: string,
   held: unknown,
-  read: (row: Record<string, unknown>) => Row | null,
+  /** Gives the row, or which rule it breaks. */
+  read: (row: Record<string, unknown>) => Row | string,
   nameOf: (row: Row) => string,
 ): Row[] {
-  if (!Array.isArray(held)) throw new TypeError(`there is no list of ${what}s`);
+  if (!Array.isArray(held)) throw new WrongList(`there is no list of ${what}s`);
   const rows = Array.from(held as unknown[], (given, index) => {
-    const row =
-      typeof given === 'object' && given !== null ? read(given as Record<string, unknown>) : null;
-    if (row === null) throw new TypeError(`${what} ${String(index + 1)} is not of the right form`);
+    const place = `${what} ${String(index + 1)}`;
+    if (typeof given !== 'object' || given === null) throw new WrongList(`${place} is not a row`);
+    const row = read(given as Record<string, unknown>);
+    if (typeof row === 'string') throw new WrongList(`${place}: ${row}`);
     return row;
   });
   if (new Set(rows.map(nameOf)).size < rows.length) {
-    throw new TypeError(`the list names an ${what} twice`);
+    throw new WrongList(`the list names an ${what} twice`);
   }
   return rows;
 }
 
+function operationOf({
+  name,
+  permissions: codes,
+  agentToolKind,
+}: Record<string, unknown>): OperationRow | string {
+  if (!has(forms.name, name)) return 'its name is not area.verb of at most 80 characters';
+  const permissions = textsOf(forms.permission, codes);
+  if (permissions === null || permissions.length > mostPermissions) {
+    return `its permissions are not at most ${String(mostPermissions)} codes, each named once`;
+  }
+  if (agentToolKind !== null && !has(forms.toolKind, agentToolKind)) {
+    return 'its agentToolKind is not null, read, light_change or work_change';
+  }
+  return { name, permissions, agentToolKind };
+}
+
+function actionOf({
+  code,
+  class: kind,
+  detailKeys: keys,
+  retired,
+}: Record<string, unknown>): ActionRow | string {
+  if (!has(forms.code, code)) {
+    return 'its code is not of small letters, digits, dots and underscores, at most 63';
+  }
+  if (!has(forms.class, kind)) return 'its class is not change, view, list, export or other';
+  const detailKeys = textsOf(forms.detailKey, keys);
+  if (detailKeys === null) {
+    return 'its detailKeys are not keys of at most 63 characters, each named once';
+  }
+  if (typeof retired !== 'boolean') return 'its retired is not a yes or no';
+  return { code, class: kind, detailKeys, retired };
+}
+
 /**
- * The rows as they were given, once each is of the form that the tables take. `rows` of the
- * catalogue gives no other; this package cannot see where they came from.
+ * The rows as they were given, once each is of the form that the tables take. The catalogue
+ * checks its entries itself; this package cannot see where rows came from.
  */
 function checked({ operations, actions }: ReleaseRows): ReleaseRows {
   if (Array.isArray(operations) && operations.length > mostOperations) {
-    throw new TypeError(`there are more than ${String(mostOperations)} operations`);
+    throw new WrongList(`there are more than ${String(mostOperations)} operations`);
   }
   return {
-    operations: rowsOf(
-      'operation',
-      operations,
-      ({ name, permissions: codes, agentToolKind }) => {
-        const permissions = textsOf(forms.permission, codes);
-        return has(forms.name, name) &&
-          permissions !== null &&
-          permissions.length <= mostPermissions &&
-          (agentToolKind === null || has(forms.toolKind, agentToolKind))
-          ? { name, permissions, agentToolKind }
-          : null;
-      },
-      ({ name }) => name,
-    ),
-    actions: rowsOf(
-      'action',
-      actions,
-      ({ code, class: kind, detailKeys: keys, retired }) => {
-        const detailKeys = textsOf(forms.detailKey, keys);
-        return has(forms.code, code) &&
-          has(forms.class, kind) &&
-          detailKeys !== null &&
-          typeof retired === 'boolean'
-          ? { code, class: kind, detailKeys, retired }
-          : null;
-      },
-      ({ code }) => code,
-    ),
+    operations: rowsOf('operation', operations, operationOf, ({ name }) => name),
+    actions: rowsOf('action', actions, actionOf, ({ code }) => code),
   };
 }
 
