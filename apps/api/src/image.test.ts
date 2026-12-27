@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, readlinkSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -11,6 +12,7 @@ import {
   pins,
   poolerOptions,
   publish,
+  stackSuite,
   startRegistry,
   until,
   type Ended,
@@ -186,6 +188,10 @@ before(async () => {
   await until('the pooler is healthy', 60, () => isHealthy(pooler));
 });
 after(removeAll);
+
+/** The stack of the file, with these images. Only its database is brought up. */
+const stacks = stackSuite('rcm-tbl');
+after(stacks.removeAll);
 
 test('image: it starts and loads every package [ADR-001]', async () => {
   const server = start('alone', [...confined, published], unnamed);
@@ -542,6 +548,113 @@ test('image: roles, migrate and check run from it over the socket [LD-171]', () 
   assert.deepEqual(command(postgres, 'check', ...superuser), clean);
 });
 
+test('image: the stack loads a shipped table from standard input, shows it and releases it [FR-P6-057, SR-B11-09, LD-182]', () => {
+  const file = join(root, 'deploy/compose.yaml');
+  const values = {
+    RCM_DATABASE_IMAGE: databaseImage,
+    RCM_APPLICATION_IMAGE: image,
+    RCM_BUILD: build,
+    RCM_PROXY_NETWORK: network,
+  };
+  const project = stacks.project(file, values);
+  const works = (...words: string[]): string => {
+    const { status, stdout, stderr } = project.compose(...words);
+    assert.equal(status, 0, stderr);
+    return stdout;
+  };
+  /** As an operator runs it on the server, a file on its input: `... rcm-tables load < file`. */
+  const command = (words: string[], input = '', ...options: string[]): Ended => {
+    const { status, stdout, stderr } = spawnSync(
+      process.env.CONTAINER_CLI ?? 'docker',
+      ['compose', `--project-name=${project.name}`, `--file=${file}`, 'run', '--rm', '-T'].concat(
+        options,
+        'rcm-tables',
+        words,
+      ),
+      { encoding: 'utf8', env: { ...process.env, ...values }, input, timeout: 120_000 },
+    );
+    return { status: status ?? -1, stdout, stderr };
+  };
+  works('up', '--detach', '--wait', 'rcm-database');
+  works('run', '--rm', 'rcm-roles');
+  works('run', '--rm', 'rcm-migrate');
+
+  const [person, second] = ['0a', '0b'].map((end) => `0193a000-0000-7000-8000-0000000000${end}`);
+  const by = ['--by', String(person)];
+  const lines = ['list 2027 invented_2027', 'day 2027-01-01', 'day 2027-07-05', ''].join('\n');
+  const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex');
+  const bundle = JSON.stringify({
+    manifest: {
+      table: 'holiday_list',
+      version: 1,
+      owner: person,
+      source: 'An invented list',
+      applies_from: '2027-01-01',
+      covers_from: null,
+      covers_to: null,
+      sha256: sha256(lines),
+    },
+    content: {
+      lists: [{ year: 2027, item_key: 'invented_2027', days: ['2027-01-01', '2027-07-05'] }],
+    },
+  });
+  // The lines as the migration describes them, written by hand.
+  const stored = [
+    ...['operator table version 1', 'table holiday_list', 'version 1', `owner ${String(person)}`],
+    ...['source 16:An invented list', 'applies_from 2027-01-01', 'covers_from -', 'covers_to -'],
+    lines,
+  ].join('\n');
+  const hash = sha256(stored);
+  const told = `applies_from 2027-01-01 covers every day days 2 prepared_by ${String(person)}`;
+
+  // Without a word it is told how it is used, and a file that is too large is not swallowed.
+  const unsaid = command([], bundle);
+  assert.deepEqual([unsaid.status, unsaid.stdout], [2, '']);
+  assert.match(unsaid.stderr, /release <version> --by <uuid> --sha256/);
+  const large = command(['load', ...by], ' '.repeat(3_000_001));
+  assert.deepEqual([large.status, large.stdout], [1, '']);
+  assert.match(large.stderr, /^load: not_a_bundle bundle: is larger than 3 MB$/m);
+
+  for (const [words, input, answer] of [
+    [['load', ...by], bundle, `loaded holiday_list version 1 sha256 ${hash}\n`],
+    [['show'], '', `version 1 draft ${told} released_by -\n`],
+    [['show', '1'], '', `${stored}sha256 ${hash}\n`],
+    [['release', '1', '--by', String(second), '--sha256', hash], '', 'released\n'],
+    [['show'], '', `version 1 released ${told} released_by ${String(second)}\n`],
+  ] as const) {
+    const { status, stdout, stderr } = command([...words], input);
+    assert.deepEqual([status, stdout], [0, answer], stderr);
+  }
+
+  // As the superuser's number, or as the server's, the database lets it in as nobody.
+  for (const user of ['999:1100', '1000:1100']) {
+    const { status, stdout, stderr } = command(['show'], '', `--user=${user}`);
+    assert.deepEqual([status, stdout], [3, ''], user);
+    assert.match(stderr, /show: the database answered with the error 28000/, user);
+  }
+  // Made and not started, so that it can be looked at: held as the other commands are.
+  works('--profile=release', 'create', 'rcm-tables');
+  const { Config, HostConfig, Mounts } = JSON.parse(
+    run(['inspect', '--format={{json .}}', project.of('rcm-tables')]),
+  ) as {
+    Config: Record<string, unknown>;
+    HostConfig: Record<string, unknown>;
+    Mounts: Record<string, unknown>[];
+  };
+  assert.deepEqual(
+    [Config.User, Config.OpenStdin, Config.Tty, Config.Entrypoint],
+    ['1102:1100', true, false, ['node', 'packages/shipped-tables/src/command.ts']],
+  );
+  assert.deepEqual(
+    [HostConfig.NetworkMode, HostConfig.ReadonlyRootfs, HostConfig.Memory, HostConfig.CapDrop],
+    ['none', true, 256 * 1024 ** 2, ['ALL']],
+  );
+  assert.deepEqual(
+    Mounts.map(({ Name, Destination, RW }) => [Name, Destination, RW]),
+    [[`${project.name}_socket`, inside.socket, false]],
+  );
+});
+
 test('publish: the built server refuses an operation call without a session, by the list [LD-169]', async () => {
   const registry = await startRegistry(suite);
   const copy = committedCopy(suite);
@@ -627,7 +740,7 @@ function needed(): Needed {
   const text = (value: Tree | string | undefined): string =>
     typeof value === 'string' ? value : '';
   const [importers, snapshots] = [branch(whole, 'importers'), branch(whole, 'snapshots')];
-  const folders = new Set(['apps/api', 'packages/schema']);
+  const folders = new Set(['apps/api', 'packages/schema', 'packages/shipped-tables']);
   const keys = new Set<string>();
   // A set gives what is added to it while it is walked.
   for (const folder of folders) {

@@ -155,6 +155,11 @@ test('context: the application takes what its manifests ask for, and no test of 
     'packages/schema/src/write-bootstrap.ts': '',
     'packages/schema/src/write-deployment.ts': '',
     'packages/one/src/write-bootstrap.ts': '',
+    // A program too, which no manifest of the server asks for.
+    'packages/shipped-tables/package.json': manifest('shipped-tables', 'context', '@rcm/schema'),
+    'packages/shipped-tables/src/command.ts': '',
+    'packages/shipped-tables/src/command.test.ts': '',
+    'packages/shipped-tables/src/test-support/bundles.ts': '',
   });
   // What was never committed is not of the product, whatever its name.
   repo.write('apps/api/src/notes.ts', '');
@@ -164,6 +169,7 @@ test('context: the application takes what its manifests ask for, and no test of 
     'apps/api',
     'packages/one',
     'packages/schema',
+    'packages/shipped-tables',
     'packages/two',
   ]);
   assert.deepEqual(filesOf(repo.dir), [
@@ -181,6 +187,8 @@ test('context: the application takes what its manifests ask for, and no test of 
     'packages/schema/migrations/exceptions.json',
     'packages/schema/package.json',
     'packages/schema/src/command.ts',
+    'packages/shipped-tables/package.json',
+    'packages/shipped-tables/src/command.ts',
     'packages/two/package.json',
     'packages/two/src/index.ts',
     'pnpm-lock.yaml',
@@ -229,6 +237,7 @@ test('context: every source file in the image is one that a program of it import
     'apps/api/src/main.ts',
     'apps/api/src/release.ts',
     'packages/schema/src/command.ts',
+    'packages/shipped-tables/src/command.ts',
     ...sources.filter((path) => /^packages\/[^/]+\/src\/index\.ts$/.test(path)),
   ]);
   // A set gives what is added to it while it is walked.
@@ -256,6 +265,7 @@ test('context: the application is that of the commit, or its context is refused 
     'packages/schema/package.json': manifest('schema', 'data'),
     'packages/schema/bootstrap.sql': '',
     'packages/schema/migrations/1_first.sql': '',
+    'packages/shipped-tables/package.json': manifest('shipped-tables', 'context'),
   });
   const made = join(folder, 'of the commit');
   const said = async (...more: string[]): Promise<string> => {
