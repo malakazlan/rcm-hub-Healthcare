@@ -333,9 +333,9 @@ test('release rows: an action is added or retired, never changed in kind or drop
   // Everything that is wrong at once, in order. Nor does retiring one let anything else pass.
   await refused(
     [{ ...viewed, class: 'export', detailKeys: [], retired: true }],
+    ofAnotherClass,
     without('count'),
     without('filter'),
-    ofAnotherClass,
     dropped('setting.change'),
   );
 
@@ -664,7 +664,7 @@ test('release rows: a row of a wrong form is told before anything is sent [ADR-0
   }
   for (const release of ['dev', '', 'a1b2c3', 'A1B2C3D', `${first}\n`, part('a', 41), undefined]) {
     await assert.rejects(
-      applyRows(nowhere, { operations: [right], actions: [fine] }, release as string),
+      applyRows(nowhere, { operations: [right], actions: [fine] }, release!),
       TypeError,
       String(release),
     );

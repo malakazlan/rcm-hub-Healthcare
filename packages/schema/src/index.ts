@@ -7,6 +7,16 @@ export { migrate, MigrationsRefused, type MigrateOptions } from './migrate.ts';
 export { migrationsFolder } from './files.ts';
 export { startProfile } from './months.ts';
 export { renderPooler, renderPoolerUsers, type PoolerPlace } from './pooler.ts';
+export {
+  applyRows,
+  rowDifferences,
+  RowsRefused,
+  type ActionRow,
+  type Applied,
+  type Difference,
+  type OperationRow,
+  type ReleaseRows,
+} from './release-rows.ts';
 export { logins, owners, type Limits, type Login, type Owner } from './roles.ts';
 export type { Finding } from './rules.ts';
 export { tables, type Kind, type Table } from './tables.ts';
