@@ -332,6 +332,16 @@ export function seedRows(
       if (same === undefined) rows.push(row);
       byPlace.set(place, same ?? row);
     }
+    // Where a row may be of the firm and of no practice, each firm has one of these too.
+    const shape = declared.get(table.name)?.shape;
+    if (shape?.by === 'practice' && shape.firmRows === true) {
+      const firms = new Map(places.map((place) => [place.firm, place]));
+      for (const place of firms.values()) {
+        const values = valuesOf(table, place, rows.length);
+        values[shape.column ?? 'practice_id'] = null;
+        rows.push({ table: table.name, place, values });
+      }
+    }
     at.set(table.name, byPlace);
     // The line of the error alone, and not as a cause either: the detail line under it
     // can hold a row.

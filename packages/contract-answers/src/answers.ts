@@ -18,6 +18,11 @@ const listed = {
   reauthenticate: { status: 401, retry: false, words: 'Please sign in again to go on.' },
   refused: { status: 403, retry: false, words: 'You cannot do this.' },
   firm_state: { status: 403, retry: false, words: 'This is not available at present.' },
+  needs_second_person: {
+    status: 403,
+    retry: false,
+    words: 'This needs the approval of a second person.',
+  },
   /** The same for what does not exist and for what is outside the scope of the caller. */
   not_found: { status: 404, retry: false, words: 'This was not found.' },
   in_progress: { status: 409, retry: true, words: 'This is still being worked on.' },

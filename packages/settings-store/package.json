@@ -1,0 +1,21 @@
+{
+  "name": "@rcm/settings-store",
+  "version": "0.0.0",
+  "private": true,
+  "description": "A firm's own values for the settings of the product: which one is in force, and the change that one person may make",
+  "license": "UNLICENSED",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "rcm": {
+    "kind": "context"
+  },
+  "dependencies": {
+    "@rcm/contract-answers": "workspace:*",
+    "@rcm/data": "workspace:*",
+    "@rcm/settings": "workspace:*"
+  },
+  "devDependencies": {
+    "@rcm/test-db": "workspace:*",
+    "@rcm/test-product": "workspace:*"
+  }
+}

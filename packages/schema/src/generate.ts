@@ -40,7 +40,9 @@ function condition(shape: Table['shape']): string | null {
   const firm = `firm_id = (select ${scope}.scope_firm())`;
   if (shape.by === 'tenant') return `id = (select ${scope}.scope_firm())`;
   if (shape.by === 'practice') {
-    return `${firm} and ((select ${scope}.scope_all()) or ${practiceColumn(shape)} = any((select ${scope}.scope_practices())::uuid[]))`;
+    const column = practiceColumn(shape);
+    const ofFirm = shape.firmRows === true ? `${column} is null or ` : '';
+    return `${firm} and (${ofFirm}(select ${scope}.scope_all()) or ${column} = any((select ${scope}.scope_practices())::uuid[]))`;
   }
   if (shape.by === 'firm') return `${firm} and (select ${scope}.scope_has('${shape.permission}'))`;
   if (shape.by === 'account')
