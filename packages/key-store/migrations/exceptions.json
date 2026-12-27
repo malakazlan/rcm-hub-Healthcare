@@ -1,0 +1,7 @@
+[
+  {
+    "file": "20261227030000_key_store.sql",
+    "rule": "not-listed",
+    "reason": "The triggers that hold a key to the ways it may change: no right can say that a destroyed key stays destroyed or that a version only grows, and the owner of the tables is held to it as well."
+  }
+]

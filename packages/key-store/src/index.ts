@@ -1,0 +1,20 @@
+export { keyLogins, keyOwners } from './roles.ts';
+export { keyMigrations, keyTables, type KeyTable } from './tables.ts';
+export { rootFromFile, type Root, type RootKeys } from './root.ts';
+export {
+  KeyDatabaseError,
+  openKeyDatabase,
+  type KeyDatabase,
+  type KeyDatabaseOptions,
+  type Query,
+} from './database.ts';
+export {
+  keyStore,
+  type Answer,
+  type KeyStore,
+  type LeafKeys,
+  type NewObjectKey,
+  type ObjectName,
+  type ObjectReference,
+  type Reason,
+} from './store.ts';

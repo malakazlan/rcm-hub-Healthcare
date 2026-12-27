@@ -47,6 +47,9 @@ test('structure: the database driver is imported in the data layer only [ADR-041
         'packages/billing/src/pay.ts',
         'packages/data/src/database.ts',
         'packages/schema/src/migrate.ts',
+        // The keys are in a database without a scope, which @rcm/data cannot open.
+        'packages/key-store/src/database.ts',
+        'packages/key-store/tools/copy.ts',
         'packages/database/src/pool.ts',
       ],
       () => importing[0] ?? '',
@@ -54,6 +57,7 @@ test('structure: the database driver is imported in the data layer only [ADR-041
     [
       'apps/api/src/main.ts: imports the database driver: reach the database through @rcm/data',
       'packages/billing/src/pay.ts: imports the database driver: reach the database through @rcm/data',
+      'packages/key-store/tools/copy.ts: imports the database driver: reach the database through @rcm/data',
       // A folder whose name only begins alike is another package.
       'packages/database/src/pool.ts: imports the database driver: reach the database through @rcm/data',
     ],

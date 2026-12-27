@@ -1,0 +1,24 @@
+{
+  "name": "@rcm/key-store",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The database of the wrapped keys, and the functions that make, open, move and destroy one",
+  "license": "UNLICENSED",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "rcm": {
+    "kind": "context"
+  },
+  "dependencies": {
+    "@rcm/key-wrap": "workspace:*",
+    "@rcm/schema": "workspace:*",
+    "pg": "8.23.1"
+  },
+  "devDependencies": {
+    "@rcm/keyed-hash": "workspace:*",
+    "@rcm/protected-field": "workspace:*",
+    "@rcm/test-db": "workspace:*",
+    "@rcm/test-product": "workspace:*",
+    "@types/pg": "8.23.1"
+  }
+}
