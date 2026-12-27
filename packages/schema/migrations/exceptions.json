@@ -62,6 +62,6 @@
   {
     "file": "20261228010000_job_and_queue.sql",
     "rule": "not-listed",
-    "reason": "The six CREATE TRIGGER statements on tables that this file creates: they refuse a change of what a job or a step is, and a practice that is added to a job whose practices are known, for every role but a superuser (SR-P2-038). Each is declared in tables.ts and compared exactly, and their functions are declared in functions.ts and their definitions are pinned."
+    "reason": "The seven CREATE TRIGGER statements on tables that this file creates: they refuse a change of what a job or a step is, a job that does not begin at its beginning, and a practice that is added to a job whose practices are known, for every role but a superuser (SR-P2-038). Each is declared in tables.ts and compared exactly, and their functions are declared in functions.ts and their definitions are pinned."
   }
 ]

@@ -25,13 +25,17 @@ CREATE TABLE identity.job (
   practices_resolved boolean NOT NULL,
   step text CONSTRAINT job_step CHECK (pg_catalog.length(step) BETWEEN 1 AND 80),
   -- Counts and nothing else: a number for each kind, or for a kind the numbers of what is
-  -- done and to do.
+  -- done and to do. A kind is named by a code, so that no name holds words.
   progress jsonb CONSTRAINT job_progress CHECK (
     pg_catalog.jsonb_typeof(progress) = 'object' AND pg_catalog.octet_length(progress::text) <= 4000
     AND NOT pg_catalog.jsonb_path_exists(progress,
           'strict $.* ? (@.type() <> "number" && @.type() <> "object")')
     AND NOT pg_catalog.jsonb_path_exists(progress,
-          'strict $.* ? (@.type() == "object").* ? (@.type() <> "number")')),
+          'strict $.* ? (@.type() == "object").* ? (@.type() <> "number")')
+    AND NOT pg_catalog.jsonb_path_exists(progress,
+          'strict $.keyvalue() ? (!(@.key like_regex "^[a-z][a-z0-9_]{0,62}$"))')
+    AND NOT pg_catalog.jsonb_path_exists(progress,
+          'strict $.* ? (@.type() == "object").keyvalue() ? (!(@.key like_regex "^[a-z][a-z0-9_]{0,62}$"))')),
   state text NOT NULL CONSTRAINT job_state CHECK (state IN ('queued', 'running', 'done', 'failed', 'stopped')),
   end_cause text CONSTRAINT job_end_cause CHECK (
     end_cause IN ('user_gone', 'right_gone', 'practice_archived', 'import_reversed')),
@@ -291,6 +295,24 @@ END
 $$;
 CREATE TRIGGER job_kept BEFORE UPDATE ON identity.job
   FOR EACH ROW EXECUTE FUNCTION platform.job_kept();
+
+-- A job begins queued and with practices that are not known yet: only then are they counted
+-- when they become known.
+CREATE FUNCTION platform.job_opened() RETURNS trigger
+  LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF NOT (SELECT r.rolsuper FROM pg_roles AS r WHERE r.rolname = current_user) THEN
+    IF NEW.practices_resolved OR NEW.practice_count <> 0 OR NEW.state <> 'queued' THEN
+      RAISE EXCEPTION 'a job begins queued, with practices that are not known yet'
+        USING ERRCODE = 'restrict_violation';
+    END IF;
+  END IF;
+  RETURN NEW;
+END
+$$;
+CREATE TRIGGER job_opened BEFORE INSERT ON identity.job
+  FOR EACH ROW EXECUTE FUNCTION platform.job_opened();
 
 CREATE FUNCTION platform.job_practice_kept() RETURNS trigger
   LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp

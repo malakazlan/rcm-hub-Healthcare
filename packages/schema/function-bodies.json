@@ -6,6 +6,7 @@
   "platform.holiday_day(text,date[],date)": "e40bce33fb32e34b7700a06acc9c3145f2dda11afb13b73743c5988554e37baa",
   "platform.holiday_row_kept()": "7b7a0c5cc0ac33055b90ffabbf237ea7652e4d49f03ba9765d3d8a9963038965",
   "platform.job_kept()": "df6729b7bcf1721a0086603d828610e77d8804d426584c0c9f43fda9d9b7d909",
+  "platform.job_opened()": "785df13ebf62244f3e082e72130ab757e063aa4bc3d832cda205cfedaef00fad",
   "platform.job_practice_added()": "0ed79ff34205b9ea1e9a9e318cb64e52737b67ab2c9e8a173688cced6a3543eb",
   "platform.job_practice_kept()": "9cf4d5d0c1ed25f24720a5442a24bd8e43c4eebe9d5538d79bebdacb2e43c00c",
   "platform.operator_table_release(text,integer,uuid,text)": "c016199da17a2e7c039ecab7b5410ffca9d99202685fdd01e7c2d8ea338b6176",

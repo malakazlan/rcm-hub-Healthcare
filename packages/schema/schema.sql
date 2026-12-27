@@ -482,6 +482,28 @@ $$;
 ALTER FUNCTION platform.job_kept() OWNER TO rcm_owner_tables;
 
 --
+-- Name: job_opened(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_tables
+--
+
+CREATE FUNCTION platform.job_opened() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NOT (SELECT r.rolsuper FROM pg_roles AS r WHERE r.rolname = current_user) THEN
+    IF NEW.practices_resolved OR NEW.practice_count <> 0 OR NEW.state <> 'queued' THEN
+      RAISE EXCEPTION 'a job begins queued, with practices that are not known yet'
+        USING ERRCODE = 'restrict_violation';
+    END IF;
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+
+ALTER FUNCTION platform.job_opened() OWNER TO rcm_owner_tables;
+
+--
 -- Name: job_practice_added(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_tables
 --
 
@@ -1320,7 +1342,7 @@ CREATE TABLE identity.job (
     CONSTRAINT job_finished CHECK (((state = ANY (ARRAY['done'::text, 'failed'::text, 'stopped'::text])) = (finished_at IS NOT NULL))),
     CONSTRAINT job_finished_at CHECK (((finished_at >= '2000-01-01 00:00:00+00'::timestamp with time zone) AND (finished_at < '2100-01-01 00:00:00+00'::timestamp with time zone))),
     CONSTRAINT job_practice_count CHECK (((practice_count >= 0) AND (practice_count <= 100000))),
-    CONSTRAINT job_progress CHECK (((jsonb_typeof(progress) = 'object'::text) AND (octet_length((progress)::text) <= 4000) AND (NOT jsonb_path_exists(progress, 'strict $.*?(@.type() != "number" && @.type() != "object")'::jsonpath)) AND (NOT jsonb_path_exists(progress, 'strict $.*?(@.type() == "object").*?(@.type() != "number")'::jsonpath)))),
+    CONSTRAINT job_progress CHECK (((jsonb_typeof(progress) = 'object'::text) AND (octet_length((progress)::text) <= 4000) AND (NOT jsonb_path_exists(progress, 'strict $.*?(@.type() != "number" && @.type() != "object")'::jsonpath)) AND (NOT jsonb_path_exists(progress, 'strict $.*?(@.type() == "object").*?(@.type() != "number")'::jsonpath)) AND (NOT jsonb_path_exists(progress, 'strict $.keyvalue()?(!(@."key" like_regex "^[a-z][a-z0-9_]{0,62}$"))'::jsonpath)) AND (NOT jsonb_path_exists(progress, 'strict $.*?(@.type() == "object").keyvalue()?(!(@."key" like_regex "^[a-z][a-z0-9_]{0,62}$"))'::jsonpath)))),
     CONSTRAINT job_purpose CHECK (((purpose ~ '^[a-z][a-z0-9_]{0,31}(\.[a-z][a-z0-9_]{0,31}){1,3}$'::text) AND (purpose !~ '__'::text) AND (length(purpose) <= 80))),
     CONSTRAINT job_state CHECK ((state = ANY (ARRAY['queued'::text, 'running'::text, 'done'::text, 'failed'::text, 'stopped'::text]))),
     CONSTRAINT job_step CHECK (((length(step) >= 1) AND (length(step) <= 80))),
@@ -2417,6 +2439,13 @@ CREATE TRIGGER action_only_grows BEFORE DELETE OR UPDATE ON audit.action FOR EAC
 --
 
 CREATE TRIGGER job_kept BEFORE UPDATE ON identity.job FOR EACH ROW EXECUTE FUNCTION platform.job_kept();
+
+
+--
+-- Name: job job_opened; Type: TRIGGER; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE TRIGGER job_opened BEFORE INSERT ON identity.job FOR EACH ROW EXECUTE FUNCTION platform.job_opened();
 
 
 --
@@ -3752,6 +3781,13 @@ REVOKE ALL ON FUNCTION platform.holiday_row_kept() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION platform.job_kept() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION job_opened(); Type: ACL; Schema: platform; Owner: rcm_owner_tables
+--
+
+REVOKE ALL ON FUNCTION platform.job_opened() FROM PUBLIC;
 
 
 --
