@@ -497,7 +497,11 @@ export const tables: Table[] = [
     name: 'identity.job_practice',
     kind: 'editable',
     text: {},
-    triggers: unchangedBy('identity.job_practice', 'job_practice_kept'),
+    triggers: {
+      ...unchangedBy('identity.job_practice', 'job_practice_kept'),
+      job_practice_added:
+        'CREATE TRIGGER job_practice_added BEFORE INSERT ON identity.job_practice FOR EACH ROW EXECUTE FUNCTION platform.job_practice_added()',
+    },
   },
   {
     ...ofAJob,

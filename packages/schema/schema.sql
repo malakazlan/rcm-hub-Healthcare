@@ -467,6 +467,11 @@ BEGIN
           AND (OLD.practices_resolved OR NOT NEW.practices_resolved) THEN
       RAISE EXCEPTION 'the practices of a job become known once, with their number'
         USING ERRCODE = 'restrict_violation';
+    ELSIF NEW.practices_resolved AND NOT OLD.practices_resolved
+          AND NEW.practice_count <> (SELECT count(*) FROM identity.job_practice AS p
+                                      WHERE p.firm_id = OLD.firm_id AND p.job_id = OLD.id) THEN
+      RAISE EXCEPTION 'the number of practices is not that of the rows'
+        USING ERRCODE = 'restrict_violation';
     END IF;
   END IF;
   RETURN NEW;
@@ -475,6 +480,34 @@ $$;
 
 
 ALTER FUNCTION platform.job_kept() OWNER TO rcm_owner_tables;
+
+--
+-- Name: job_practice_added(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_tables
+--
+
+CREATE FUNCTION platform.job_practice_added() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  job_of record;
+BEGIN
+  IF NOT (SELECT r.rolsuper FROM pg_roles AS r WHERE r.rolname = current_user) THEN
+    SELECT j.practices_resolved, j.state INTO job_of
+      FROM identity.job AS j
+     WHERE j.firm_id = NEW.firm_id AND j.id = NEW.job_id
+       FOR SHARE;
+    IF job_of.practices_resolved OR job_of.state IN ('done', 'failed', 'stopped') THEN
+      RAISE EXCEPTION 'the practices of this job are known, or it has ended: open a new job'
+        USING ERRCODE = 'restrict_violation';
+    END IF;
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+
+ALTER FUNCTION platform.job_practice_added() OWNER TO rcm_owner_tables;
 
 --
 -- Name: job_practice_kept(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_tables
@@ -1025,11 +1058,11 @@ DECLARE
     '{due_at,crashes,failures,lease_until,lease_hash,state,failed_code,failed_at,concerns}';
 BEGIN
   IF NOT (SELECT r.rolsuper FROM pg_roles AS r WHERE r.rolname = current_user) THEN
-    IF to_jsonb(NEW) - written <> to_jsonb(OLD) - written THEN
-      RAISE EXCEPTION 'a step keeps its job, its kind, its subject and its purpose: queue a new one'
+    IF OLD.state = 'failed' THEN
+      RAISE EXCEPTION 'a failed step never changes: remove it and queue a new one'
         USING ERRCODE = 'restrict_violation';
-    ELSIF OLD.state = 'failed' AND NEW.state <> 'failed' THEN
-      RAISE EXCEPTION 'a failed step is not made ready by a change'
+    ELSIF to_jsonb(NEW) - written <> to_jsonb(OLD) - written THEN
+      RAISE EXCEPTION 'a step keeps its job, its kind, its subject and its purpose: queue a new one'
         USING ERRCODE = 'restrict_violation';
     END IF;
   END IF;
@@ -1281,12 +1314,13 @@ CREATE TABLE identity.job (
     finished_at timestamp with time zone,
     takes_over_id uuid,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT job_created_at CHECK (((created_at >= '2000-01-01 00:00:00+00'::timestamp with time zone) AND (created_at < '2100-01-01 00:00:00+00'::timestamp with time zone))),
     CONSTRAINT job_end_cause CHECK ((end_cause = ANY (ARRAY['user_gone'::text, 'right_gone'::text, 'practice_archived'::text, 'import_reversed'::text]))),
     CONSTRAINT job_end_cause_of_stopped CHECK (((state = 'stopped'::text) = (end_cause IS NOT NULL))),
     CONSTRAINT job_finished CHECK (((state = ANY (ARRAY['done'::text, 'failed'::text, 'stopped'::text])) = (finished_at IS NOT NULL))),
     CONSTRAINT job_finished_at CHECK (((finished_at >= '2000-01-01 00:00:00+00'::timestamp with time zone) AND (finished_at < '2100-01-01 00:00:00+00'::timestamp with time zone))),
     CONSTRAINT job_practice_count CHECK (((practice_count >= 0) AND (practice_count <= 100000))),
-    CONSTRAINT job_progress CHECK (((jsonb_typeof(progress) = 'object'::text) AND (octet_length((progress)::text) <= 4000))),
+    CONSTRAINT job_progress CHECK (((jsonb_typeof(progress) = 'object'::text) AND (octet_length((progress)::text) <= 4000) AND (NOT jsonb_path_exists(progress, 'strict $.*?(@.type() != "number" && @.type() != "object")'::jsonpath)) AND (NOT jsonb_path_exists(progress, 'strict $.*?(@.type() == "object").*?(@.type() != "number")'::jsonpath)))),
     CONSTRAINT job_purpose CHECK (((purpose ~ '^[a-z][a-z0-9_]{0,31}(\.[a-z][a-z0-9_]{0,31}){1,3}$'::text) AND (purpose !~ '__'::text) AND (length(purpose) <= 80))),
     CONSTRAINT job_state CHECK ((state = ANY (ARRAY['queued'::text, 'running'::text, 'done'::text, 'failed'::text, 'stopped'::text]))),
     CONSTRAINT job_step CHECK (((length(step) >= 1) AND (length(step) <= 80))),
@@ -1395,6 +1429,8 @@ CREATE TABLE identity.platform_job (
     finished_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     concerns uuid GENERATED ALWAYS AS (COALESCE(concerned_firm_id, '00000000-0000-0000-0000-000000000000'::uuid)) STORED NOT NULL,
+    CONSTRAINT platform_job_concerned_firm CHECK ((concerned_firm_id <> '00000000-0000-0000-0000-000000000000'::uuid)),
+    CONSTRAINT platform_job_created_at CHECK (((created_at >= '2000-01-01 00:00:00+00'::timestamp with time zone) AND (created_at < '2100-01-01 00:00:00+00'::timestamp with time zone))),
     CONSTRAINT platform_job_finished CHECK (((state = ANY (ARRAY['done'::text, 'failed'::text, 'stopped'::text])) = (finished_at IS NOT NULL))),
     CONSTRAINT platform_job_finished_at CHECK (((finished_at >= '2000-01-01 00:00:00+00'::timestamp with time zone) AND (finished_at < '2100-01-01 00:00:00+00'::timestamp with time zone))),
     CONSTRAINT platform_job_purpose CHECK ((purpose = ANY (ARRAY['find_due_jobs'::text, 'audit_sealing'::text, 'identity_expiry'::text, 'notices_and_timers'::text, 'module_expiries'::text, 'summaries_and_money_check'::text, 'count_affected_claims'::text, 'deletion'::text, 'reapply_deletions'::text, 'rescan_files'::text, 'metering'::text, 'health_check'::text]))),
@@ -1678,7 +1714,7 @@ CREATE TABLE queue.platform_step (
     firm_id uuid,
     platform_job_id uuid NOT NULL,
     class text NOT NULL,
-    runtime text,
+    runtime text NOT NULL,
     step_kind text NOT NULL,
     subject_kind text NOT NULL,
     subject_id uuid NOT NULL,
@@ -1704,14 +1740,16 @@ CREATE TABLE queue.platform_step (
     CONSTRAINT platform_step_failed_code CHECK ((failed_code ~ '^[a-z][a-z0-9_]{0,62}$'::text)),
     CONSTRAINT platform_step_failed_with_code CHECK (((state = 'failed'::text) = (failed_code IS NOT NULL))),
     CONSTRAINT platform_step_failed_with_instant CHECK (((state = 'failed'::text) = (failed_at IS NOT NULL))),
+    CONSTRAINT platform_step_failed_without_lease CHECK (((state = 'ready'::text) OR (lease_until IS NULL))),
     CONSTRAINT platform_step_failures CHECK (((failures >= 0) AND (failures <= max_failures))),
+    CONSTRAINT platform_step_firm CHECK ((firm_id <> '00000000-0000-0000-0000-000000000000'::uuid)),
     CONSTRAINT platform_step_lease CHECK (((lease_until IS NULL) = (lease_hash IS NULL))),
     CONSTRAINT platform_step_lease_hash CHECK ((octet_length(lease_hash) = 32)),
     CONSTRAINT platform_step_lease_until CHECK (((lease_until >= '2000-01-01 00:00:00+00'::timestamp with time zone) AND (lease_until < '2100-01-01 00:00:00+00'::timestamp with time zone))),
     CONSTRAINT platform_step_max_crashes CHECK (((max_crashes >= 1) AND (max_crashes <= 20))),
     CONSTRAINT platform_step_max_failures CHECK (((max_failures >= 1) AND (max_failures <= 20))),
     CONSTRAINT platform_step_priority CHECK (((priority >= 0) AND (priority <= 9))),
-    CONSTRAINT platform_step_runtime CHECK ((runtime = ANY (ARRAY['node'::text, 'python'::text]))),
+    CONSTRAINT platform_step_runtime CHECK ((runtime = ANY (ARRAY['none'::text, 'node'::text, 'python'::text]))),
     CONSTRAINT platform_step_state CHECK ((state = ANY (ARRAY['ready'::text, 'failed'::text]))),
     CONSTRAINT platform_step_step_key CHECK ((octet_length(step_key) = 32)),
     CONSTRAINT platform_step_step_kind CHECK ((step_kind ~ '^[a-z][a-z0-9_.]{0,62}$'::text)),
@@ -1732,7 +1770,7 @@ CREATE TABLE queue.step (
     firm_id uuid NOT NULL,
     job_id uuid NOT NULL,
     class text NOT NULL,
-    runtime text,
+    runtime text NOT NULL,
     step_kind text NOT NULL,
     purpose text,
     subject_kind text NOT NULL,
@@ -1758,6 +1796,7 @@ CREATE TABLE queue.step (
     CONSTRAINT step_failed_code CHECK ((failed_code ~ '^[a-z][a-z0-9_]{0,62}$'::text)),
     CONSTRAINT step_failed_with_code CHECK (((state = 'failed'::text) = (failed_code IS NOT NULL))),
     CONSTRAINT step_failed_with_instant CHECK (((state = 'failed'::text) = (failed_at IS NOT NULL))),
+    CONSTRAINT step_failed_without_lease CHECK (((state = 'ready'::text) OR (lease_until IS NULL))),
     CONSTRAINT step_failures CHECK (((failures >= 0) AND (failures <= max_failures))),
     CONSTRAINT step_lease CHECK (((lease_until IS NULL) = (lease_hash IS NULL))),
     CONSTRAINT step_lease_hash CHECK ((octet_length(lease_hash) = 32)),
@@ -1766,7 +1805,7 @@ CREATE TABLE queue.step (
     CONSTRAINT step_max_failures CHECK (((max_failures >= 1) AND (max_failures <= 20))),
     CONSTRAINT step_priority CHECK (((priority >= 0) AND (priority <= 9))),
     CONSTRAINT step_purpose CHECK (((purpose ~ '^[a-z][a-z0-9_]{0,31}(\.[a-z][a-z0-9_]{0,31}){1,3}$'::text) AND (purpose !~ '__'::text) AND (length(purpose) <= 80))),
-    CONSTRAINT step_runtime CHECK ((runtime = ANY (ARRAY['node'::text, 'python'::text]))),
+    CONSTRAINT step_runtime CHECK ((runtime = ANY (ARRAY['none'::text, 'node'::text, 'python'::text]))),
     CONSTRAINT step_state CHECK ((state = ANY (ARRAY['ready'::text, 'failed'::text]))),
     CONSTRAINT step_step_key CHECK ((octet_length(step_key) = 32)),
     CONSTRAINT step_step_kind CHECK ((step_kind ~ '^[a-z][a-z0-9_.]{0,62}$'::text)),
@@ -2269,6 +2308,20 @@ ALTER TABLE ONLY settings.setting
 
 
 --
+-- Name: job_practice_of_practice; Type: INDEX; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE INDEX job_practice_of_practice ON identity.job_practice USING btree (firm_id, practice_id);
+
+
+--
+-- Name: job_taken_over; Type: INDEX; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE INDEX job_taken_over ON identity.job USING btree (firm_id, takes_over_id) WHERE (takes_over_id IS NOT NULL);
+
+
+--
 -- Name: location_setting_in_force; Type: INDEX; Schema: identity; Owner: rcm_owner_tables
 --
 
@@ -2364,6 +2417,13 @@ CREATE TRIGGER action_only_grows BEFORE DELETE OR UPDATE ON audit.action FOR EAC
 --
 
 CREATE TRIGGER job_kept BEFORE UPDATE ON identity.job FOR EACH ROW EXECUTE FUNCTION platform.job_kept();
+
+
+--
+-- Name: job_practice job_practice_added; Type: TRIGGER; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE TRIGGER job_practice_added BEFORE INSERT ON identity.job_practice FOR EACH ROW EXECUTE FUNCTION platform.job_practice_added();
 
 
 --
@@ -3692,6 +3752,13 @@ REVOKE ALL ON FUNCTION platform.holiday_row_kept() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION platform.job_kept() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION job_practice_added(); Type: ACL; Schema: platform; Owner: rcm_owner_tables
+--
+
+REVOKE ALL ON FUNCTION platform.job_practice_added() FROM PUBLIC;
 
 
 --

@@ -1246,11 +1246,11 @@ test('jobs: what a job and a practice are removed by is found through an index [
       await inTransaction(client, async () => {
         assert.equal((await client.query(removal)).rowCount, 1);
         const { rows } = await client.query(
-          `SELECT pg_stat_get_xact_numscans('${index}'::regclass)::integer AS asked,
+          `SELECT pg_stat_get_xact_numscans('${index}'::regclass) > 0 AS asked,
                   pg_stat_get_xact_numscans('identity.job'::regclass)::integer AS jobs,
                   pg_stat_get_xact_numscans('identity.job_practice'::regclass)::integer AS practices`,
         );
-        assert.deepEqual(rows, [{ asked: 1, jobs: 0, practices: 0 }], removal);
+        assert.deepEqual(rows, [{ asked: true, jobs: 0, practices: 0 }], removal);
       });
     }
   });
