@@ -1,8 +1,19 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { once } from 'node:events';
+import {
+  existsSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, delimiter, join } from 'node:path';
 import { after, test } from 'node:test';
-import { containers } from './deployed.ts';
+import { containers, until } from './deployed.ts';
 import { committedCopy, startRegistry } from './publishing.ts';
 
 const suite = containers('rcm-pub');
@@ -83,4 +94,66 @@ test('db: the copy of the repository is one commit of the tree in work [ADR-001]
     readFileSync(import.meta.filename, 'utf8'),
   );
   assert.ok(!existsSync(join(copy.folder, 'node_modules')));
+});
+
+test('db: a suite that is interrupted while it publishes leaves no image, registry, folder or program', async () => {
+  const left: Record<string, string[]> = {};
+  for (const how of ['SIGTERM to all', 'its output is cut'] as const) {
+    const prefix = `rcm-pub-cut-${randomBytes(4).toString('hex')}`;
+    // Its push does not end, so that it is in the middle of one when it is interrupted.
+    const folder = suite.makeFolder();
+    const path = process.env.PATH ?? '';
+    writeFileSync(
+      join(folder, 'docker'),
+      `#!/bin/sh\nif [ "$1" = push ]; then echo > '${folder}/pushes'; exec sleep 60; fi\nPATH='${path}' exec docker "$@"\n`,
+      { mode: 0o755 },
+    );
+    const program = spawn(
+      process.execPath,
+      [join(import.meta.dirname, 'test-support/publishes.ts')],
+      {
+        env: { ...process.env, TEST_PREFIX: prefix, PATH: folder + delimiter + path },
+        detached: true,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      },
+    );
+    program.stdout.resume();
+    const ended = once(program, 'exit');
+    const found = (): string[] =>
+      [
+        ...suite.run(['ps', '--all', '--format={{.Names}}']).split('\n'),
+        ...suite.run(['image', 'ls', '--format={{.Repository}}:{{.Tag}}']).split('\n'),
+        ...readdirSync(tmpdir()),
+      ].filter((name) => name.includes(prefix));
+    /** The programs that stand in a folder of the suite, or in one that was. */
+    const running = (): string[] =>
+      readdirSync('/proc').filter((id) => {
+        try {
+          return /^\d+$/.test(id) && readlinkSync(`/proc/${id}/cwd`).includes(prefix);
+        } catch {
+          return false; // It has ended.
+        }
+      });
+    try {
+      await until('it pushes an image', 120, () => existsSync(join(folder, 'pushes')));
+      assert.ok(found().some((name) => name.includes('/database:')));
+      const { pid } = program;
+      assert.ok(pid !== undefined);
+      if (how === 'SIGTERM to all') process.kill(-pid, 'SIGTERM');
+      else program.stdout.destroy();
+      await ended;
+      // The system takes away what has ended.
+      await until('its programs end', 5, () => running().length === 0).catch(() => undefined);
+      left[how] = [...found(), ...running().map((id) => `the program ${id}`)];
+    } finally {
+      program.kill('SIGKILL');
+      for (const id of running()) process.kill(Number(id), 'SIGKILL');
+      for (const name of found()) {
+        suite.attempted(['rm', '--force', '--volumes', name]);
+        suite.attempted(['image', 'rm', '--force', name]);
+        rmSync(join(tmpdir(), basename(name)), { recursive: true, force: true });
+      }
+    }
+  }
+  assert.deepEqual(left, { 'SIGTERM to all': [], 'its output is cut': [] });
 });
