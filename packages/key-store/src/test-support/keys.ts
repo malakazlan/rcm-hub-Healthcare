@@ -1,10 +1,10 @@
-import { migrate, renderBootstrap } from '@rcm/schema';
+import { randomBytes } from 'node:crypto';
+import { run } from '@rcm/schema';
 import { Client, type DatabaseError, type QueryResult } from 'pg';
-import { keyLogins, keyMigrations, keyOwners, keyTables } from '../index.ts';
+import { keyTarget } from '../index.ts';
 
 /** What this needs of the test server. */
 export interface Server {
-  createDatabase: () => string;
   url: (database: string, role?: string) => string;
   sql: (database: string, text: string) => string;
 }
@@ -19,20 +19,24 @@ export const b1 = uuid('b1');
 export const nowhere = uuid('ff');
 export const token = (tail: string): string => uuid(tail);
 
-/** A new database of the server as a deployment of the key store makes it. */
+/**
+ * A new database of the server as a release makes it, by the words of its command. Only its
+ * name is another one, because the stores of a file stand on one server side by side.
+ */
 export async function keyDatabase(server: Server): Promise<string> {
-  const name = server.createDatabase();
-  server.sql(name, renderBootstrap(keyOwners, keyLogins));
-  await migrate({
-    url: server.url(name, 'rcm_keys_migration'),
-    folder: keyMigrations,
-    tables: keyTables,
-    owners: keyOwners,
-    logins: keyLogins,
-    monthsAhead: null,
-    scopeKey: false,
-  });
-  return name;
+  const database = `rcm_keys_${randomBytes(4).toString('hex')}`;
+  const { superuser, migration } = keyTarget.addresses;
+  const said: string[] = [];
+  const stream = { write: (line: string) => said.push(line) };
+  for (const [word, addresses] of [
+    ['roles', { [superuser]: server.url('postgres') }],
+    ['migrate', { [migration]: server.url(database, 'rcm_keys_migration') }],
+  ] as const) {
+    const output = { stdout: stream, stderr: stream };
+    const code = await run([word], addresses, output, {}, { ...keyTarget, database });
+    if (code !== 0) throw new Error(said.join(''));
+  }
+  return database;
 }
 
 export interface Login {

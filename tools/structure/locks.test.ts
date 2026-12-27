@@ -16,6 +16,7 @@ const allowed: Record<string, string[]> = {
   'packages/schema/src/bootstrap.ts': ['pg_advisory'],
   'packages/schema/bootstrap.sql': ['pg_advisory'],
   'packages/schema/schema.sql': ['pg_advisory'],
+  'packages/key-store/bootstrap.sql': ['pg_advisory'],
   // The scanner names what it looks for.
   'tools/structure/locks.ts': ['LOCK TABLE', 'pg_advisory'],
 };

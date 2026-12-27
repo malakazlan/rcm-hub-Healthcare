@@ -15,6 +15,7 @@ import {
   MigrationsRefused,
   NotTheMigrationLogin,
   recordDifferences,
+  waitForOtherRun,
 } from './migrate.ts';
 import { startProfile } from './months.ts';
 import { RowsRefused, WrongList } from './release-rows.ts';
@@ -77,7 +78,12 @@ export interface Target extends DeclaredRoles {
   months: { made: number; alertBelow: number } | null;
   /** Whether a run of the migrations ends with a new key for the scope. */
   scopeKey: boolean;
+  /** Whether `roles` makes the database when it is not there: it then begins in another one. */
+  createDatabase: boolean;
 }
+
+/** The database that every server has, in which the making of another one begins. */
+const maintenance = 'postgres';
 
 export const productTarget: Target = {
   command: 'db',
@@ -92,6 +98,8 @@ export const productTarget: Target = {
   addresses: { superuser: 'RCM_DATABASE_SUPERUSER_URL', migration: migrationAddress },
   months: startProfile,
   scopeKey: true,
+  // The server makes it when it starts for the first time.
+  createDatabase: false,
 };
 
 /** What a word is given besides the environment. */
@@ -187,15 +195,23 @@ async function within<T>(ms: number, work: (signal: AbortSignal) => Promise<T>):
   }
 }
 
-/** Applies the generated file in one go: the database takes all of its statements or none. */
+/**
+ * Applies the generated file in one go: the database takes all of its statements or none.
+ * Where the database is made first, a run that ended in between is completed by the next.
+ */
 async function applyRoles(
   target: Target,
   environment: Environment,
-  { bootstrapFile = target.bootstrapFile, ...connection }: Work,
+  {
+    bootstrapFile = target.bootstrapFile,
+    limitMs,
+    waitForRunMs = limitMs / 2,
+    ...connection
+  }: Work,
 ): Promise<string[]> {
-  const { database, sources, addresses } = target;
+  const { database, sources, addresses, createDatabase } = target;
   const url = limited(addressIn(environment, addresses.superuser));
-  await connectedTo(database, url, connection, async (client) => {
+  await connectedTo(createDatabase ? maintenance : database, url, connection, async (client) => {
     const isSuperuser = await holds(
       client,
       'SELECT rolsuper AS holds FROM pg_catalog.pg_roles WHERE rolname = current_user',
@@ -210,9 +226,61 @@ async function applyRoles(
         `bootstrap.sql is not what roles.ts gives: run \`node ${sources}/write-bootstrap.ts\``,
       );
     }
-    await client.query(file);
+    if (!createDatabase) {
+      await client.query(file);
+      return;
+    }
+    // Held until the file is applied too: two at a time would change the same roles.
+    await waitForOtherRun(client, waitForRunMs);
+    await makeDatabase(client, database);
+    await connectedTo(database, inDatabase(url, database), connection, (made) => made.query(file));
   });
   return ['applied'];
+}
+
+/** The same address with another database in it. */
+function inDatabase(address: string, database: string): string {
+  const url = new URL(address);
+  url.pathname = `/${encodeURIComponent(database)}`;
+  return url.href;
+}
+
+/** What the server says when the name was taken by another session, before or in between. */
+const isTaken = (error: unknown): boolean =>
+  error instanceof DatabaseError && (error.code === '42P04' || error.code === '23505');
+
+/**
+ * Makes a database that is not there, with the encoding and the language of the product's,
+ * or of the server's own where that is not there. From `template0`, which holds nothing of
+ * anybody and which no session uses.
+ */
+async function makeDatabase(client: Client, database: string): Promise<void> {
+  const { rows } = await client.query<{ is_there: boolean; statement: string }>(
+    `SELECT EXISTS (SELECT FROM pg_catalog.pg_database WHERE datname = $1) AS is_there,
+            pg_catalog.format(
+              'CREATE DATABASE %I TEMPLATE template0 ENCODING %L LC_COLLATE %L LC_CTYPE %L',
+              $1::text, pg_catalog.pg_encoding_to_char(d.encoding), d.datcollate, d.datctype)
+            || CASE d.datlocprovider
+                 WHEN 'c' THEN ' LOCALE_PROVIDER libc'
+                 WHEN 'b' THEN pg_catalog.format(' LOCALE_PROVIDER builtin BUILTIN_LOCALE %L', d.datlocale)
+                 WHEN 'i' THEN pg_catalog.format(' LOCALE_PROVIDER icu ICU_LOCALE %L', d.datlocale)
+               END
+            || CASE WHEN d.daticurules IS NULL THEN ''
+                    ELSE pg_catalog.format(' ICU_RULES %L', d.daticurules) END AS statement
+       FROM pg_catalog.pg_database d
+      WHERE d.datname IN ($2, 'template0')
+      ORDER BY d.datname = $2 DESC
+      LIMIT 1`,
+    [database, productTarget.database],
+  );
+  const [found] = rows;
+  if (found === undefined) throw new Error('the server has no template0');
+  if (found.is_there) return;
+  try {
+    await client.query(found.statement);
+  } catch (error) {
+    if (!isTaken(error)) throw error;
+  }
 }
 
 async function applyMigrations(

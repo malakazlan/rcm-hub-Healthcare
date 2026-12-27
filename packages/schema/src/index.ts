@@ -1,5 +1,5 @@
 export { renderBootstrap } from './bootstrap.ts';
-export { catalogueDifferences } from './check-catalogue.ts';
+export { catalogueDifferences, functionBodies } from './check-catalogue.ts';
 export { roleDifferences } from './check-roles.ts';
 export {
   addressIn,
@@ -19,6 +19,7 @@ export { renderDeployment } from './deployment.ts';
 export { render } from './generate.ts';
 export { migrate, MigrationsRefused, type MigrateOptions } from './migrate.ts';
 export { migrationsFolder } from './files.ts';
+export { functionId, type DeclaredFunction } from './functions.ts';
 export { startProfile } from './months.ts';
 export { renderPooler, renderPoolerUsers, type PoolerPlace } from './pooler.ts';
 export {

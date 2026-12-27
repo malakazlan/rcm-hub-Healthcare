@@ -7,7 +7,6 @@ import { resolve } from 'node:path';
 import { after, test } from 'node:test';
 import { setTimeout as pause } from 'node:timers/promises';
 import { startServer } from '@rcm/test-db';
-import { Client } from 'pg';
 import { as } from './test-support/keys.ts';
 
 const server = startServer();
@@ -45,13 +44,13 @@ async function program(path: string, words: string[], env: Record<string, string
   return { code: child.exitCode, out: lines(out), err: lines(err) };
 }
 
-const ofKeys = {
+type Word = 'roles' | 'migrate' | 'check';
+const words: Word[] = ['roles', 'migrate', 'check'];
+const ofKeys: Record<Word, Record<string, string>> = {
   roles: { [superuserAddress]: server.url('postgres') },
   migrate: { [migrationAddress]: server.url('rcm_keys', 'rcm_keys_migration') },
   check: { [superuserAddress]: server.url('rcm_keys') },
 };
-type Word = keyof typeof ofKeys;
-const words = Object.keys(ofKeys) as Word[];
 
 /** A word of the command of the keys, with the address a release gives it unless another is named. */
 const keys = (word: Word, environment: Record<string, string> = {}): Promise<Answer> =>
@@ -547,7 +546,7 @@ test('keys command: roles goes on from a database that is there and not finished
   server.sql('rcm_keys', 'CREATE SCHEMA keys; CREATE TABLE keys.wrapping_key (a integer)');
   assert.deepEqual(
     await keys('migrate'),
-    failed(3, 'migrate: the database answered with the error 42501: its own log says more'),
+    failed(3, 'migrate: the database answered with the error 42P06: its own log says more'),
   );
   const { code, err } = await keys('check');
   assert.equal(code, 1);
@@ -560,14 +559,12 @@ test('keys command: roles goes on from a database that is there and not finished
   }
 });
 
-/** What waits for a lock on the list of the databases, and what holds the lock of a run. */
-const waiting = (): number =>
-  Number(
-    server.sql(
-      'postgres',
-      "SELECT count(*) FROM pg_locks WHERE NOT granted AND relation = 'pg_database'::regclass",
-    ),
-  );
+/** Whether the command has seen that there is no database, and is held in the making of it. */
+const isHeld = (): boolean =>
+  server.sql(
+    'postgres',
+    "SELECT count(*) FROM pg_stat_activity WHERE query LIKE 'CREATE DATABASE%' AND wait_event_type = 'Lock'",
+  ) === '1';
 async function until(what: string, isTrue: () => boolean): Promise<void> {
   const deadline = Date.now() + 20_000;
   while (!isTrue()) {
@@ -587,27 +584,28 @@ test('keys command: two that make the database at a time both end well [LD-178]'
   assert.deepEqual(await keys('migrate'), done(`migrate: applied ${migration}`));
   assert.deepEqual(await keys('check'), same);
 
-  // One made by hand, in the moment after the command saw that there is none.
-  drop('rcm_keys');
-  await as(server.url('postgres'), async (holder) => {
-    await holder.query('BEGIN');
-    await holder.query('LOCK TABLE pg_catalog.pg_database IN SHARE MODE');
-    const client = new Client({ connectionString: server.url('postgres') });
-    await client.connect();
-    const byHand = client.query('CREATE DATABASE rcm_keys').then(
-      () => 'made',
-      (error: unknown) => (error as { code: string }).code,
-    );
-    await until('the one by hand waits', () => waiting() === 1);
-    const run = keys('roles');
-    await until('the command waits', () => waiting() === 2);
-    await holder.query('COMMIT');
-    assert.equal(await byHand, 'made');
-    await client.end();
-    assert.deepEqual(await run, done('roles: applied'));
-  });
-  assert.deepEqual(await keys('migrate'), done(`migrate: applied ${migration}`));
-  assert.deepEqual(await keys('check'), same);
+  // One made by hand, in the moment after the command saw that there is none: it is there
+  // before the making begins, or while it runs.
+  for (const [hold, byHand] of [
+    ["COMMENT ON DATABASE template0 IS 'held'", 'CREATE DATABASE rcm_keys TEMPLATE template1'],
+    ['ALTER DATABASE by_hand RENAME TO rcm_keys', null],
+  ] as const) {
+    drop('rcm_keys');
+    drop('by_hand');
+    server.sql('postgres', 'CREATE DATABASE by_hand');
+    await as(server.url('postgres'), async (holder) => {
+      await holder.query('BEGIN');
+      await holder.query(hold);
+      const run = keys('roles');
+      await until('the command is held', isHeld);
+      if (byHand !== null) server.sql('postgres', byHand);
+      await holder.query('COMMIT');
+      assert.deepEqual(await run, done('roles: applied'), hold);
+    });
+    assert.deepEqual(await keys('migrate'), done(`migrate: applied ${migration}`));
+    assert.deepEqual(await keys('check'), same);
+  }
+  drop('by_hand');
 });
 
 test('keys command: each failure has the exit code and the line of the product’s [LD-178]', async () => {
