@@ -331,7 +331,7 @@ test('image: it holds what runs and nothing else [NFR-SEC-03]', () => {
   );
   // Tests and what helps them, settings and secrets, the tools of the package manager.
   const refused =
-    /\.test\.|(^|\/)(tests?|__tests__|test-support|fixtures|tools|\.git|\.github|\.bin)(\/|$)|(^|\/)\.env|\.(pem|key|crt|p12|pfx)$|(^|\/)(vectors\.json|\.modules\.yaml|\.pnpm-workspace-state[^/]*|lock\.yaml)$/;
+    /\.test(-d)?\.|\.map$|(^|\/)test\.[^/]*$|(^|\/)(tests?|__tests__|benchmarks?|examples?|test-support|fixtures|tools|\.git|\.github|\.bin)(\/|$)|(^|\/)\.env|\.(pem|key|crt|p12|pfx)$|(^|\/)(vectors\.json|\.modules\.yaml|\.pnpm-workspace-state[^/]*|lock\.yaml)$/;
   assert.deepEqual(
     files.filter((path) => refused.test(path)),
     [],

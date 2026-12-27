@@ -15,7 +15,7 @@ import {
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { layers, supportIsForTests } from '../lint/layers.ts';
 import { throwawayRepo } from '../check/test-support/throwaway-repo.ts';
@@ -304,6 +304,10 @@ test('context: what is installed runs elsewhere, and holds no test of others [AD
     'test',
     'lib/tests',
     '__tests__',
+    'lib/benchmark',
+    'benchmarks',
+    'example',
+    'lib/examples',
     'fixtures',
     '.github',
     'node_modules/.bin',
@@ -311,7 +315,25 @@ test('context: what is installed runs elsewhere, and holds no test of others [AD
     mkdirSync(join(modules, path), { recursive: true });
     writeFileSync(join(modules, path, 'x'), '');
   }
-  const rest = ['lib/latest.js', 'index.js', 'contest.js', 'lib/a.test.js', 'lib/a.test.d.ts'];
+  const kept = [
+    'lib/latest.js',
+    'index.js',
+    'contest.js',
+    'lib/map.js',
+    'lib/testing.js',
+    'lib/my-example.js',
+  ];
+  const others = [
+    'lib/a.test.js',
+    'lib/a.test.d.ts',
+    'lib/a.test-d.ts',
+    'test.js',
+    'lib/test.mjs',
+    'lib/test.d.ts',
+    'index.js.map',
+    'index.d.ts.map',
+  ];
+  const rest = [...kept, ...others];
   for (const path of rest) writeFileSync(join(modules, path), '', { mode: 0o600 });
   writeFileSync(join(top, 'node_modules/.modules.yaml'), '');
   writeFileSync(join(top, 'node_modules/.pnpm-workspace-state-v1.json'), '');
@@ -323,7 +345,7 @@ test('context: what is installed runs elsewhere, and holds no test of others [AD
     readdirSync(path, { withFileTypes: true }).flatMap((entry) =>
       entry.isDirectory() ? files(join(path, entry.name)) : [entry.name],
     );
-  assert.deepEqual(files(top).sort(), ['contest.js', 'index.js', 'latest.js', 'one']);
+  assert.deepEqual(files(top).sort(), ['one', ...kept.map((path) => basename(path))].sort());
   assert.equal(statSync(join(modules, 'index.js')).mode & 0o777, 0o644);
   assert.equal(statSync(join(modules, 'lib')).mode & 0o777, 0o755);
 
