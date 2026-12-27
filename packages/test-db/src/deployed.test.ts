@@ -122,6 +122,15 @@ test('db: what is in use for a moment longer is removed all the same', () => {
   assert.notEqual(one.attempted(['volume', 'inspect', volume]).status, 0);
 });
 
+test('db: what is gone already is not waited for', () => {
+  const suite = containers('rcm-app');
+  one.run(['network', 'rm', suite.makeNetwork()]);
+  const began = Date.now();
+  suite.removeAll();
+  // It tries again for five seconds when a removal did not end well.
+  assert.ok(Date.now() - began < 4000, 'the removal was tried again');
+});
+
 test('db: a container of a suite ends by itself after a time, for a suite that was ended by force', async () => {
   const lives = (container: string): string =>
     one.run(['inspect', '--format={{json .Config.Entrypoint}} {{json .Config.Cmd}}', container]);
