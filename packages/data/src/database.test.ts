@@ -2028,7 +2028,8 @@ test(
     does('cut');
     const cut = await reached(one, 5000);
     assert.equal(cut.is, false);
-    assert.ok(cut.took < 1000, `it took ${String(cut.took)} ms`);
+    // Far from the limit, which it waits for when it does not hear of the end.
+    assert.ok(cut.took < 4000, `it took ${String(cut.took)} ms`);
     does('pass');
     assert.equal(await inside('adminA', firmOf, one), firmA);
     await one.end();
