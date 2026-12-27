@@ -864,6 +864,27 @@ test('catalogue: a declaration that is not sound is reported before the database
   ]);
 });
 
+test('catalogue: a declaration is judged by the roles it is given, the owners as well as the logins', async () => {
+  const table: Table = {
+    ...partly({ rights: { sample_login: ['SELECT'] } }),
+    owner: 'sample_owner',
+  };
+  const [login] = logins;
+  assert.ok(login);
+  const own = { owners: [{ name: 'sample_owner' }], logins: [{ ...login, name: 'sample_login' }] };
+  const judged = (roles?: typeof own): Promise<string[]> =>
+    catalogueDifferences(server.url('postgres'), [table], null, [], undefined, roles);
+  assert.deepEqual(await judged(), [
+    'sample.claim_event: sample_owner is not an owner of roles.ts',
+    'sample.claim_event: sample_login is not a login of roles.ts',
+  ]);
+  const found = await judged({
+    ...own,
+    logins: [{ ...login, name: 'sample_login', actsAsOwners: false }],
+  });
+  assert.ok(found.includes('sample.claim_event: declared in tables.ts and not in the database'));
+});
+
 test('catalogue: a right that the declaration does not give, or one it gives and the table lacks, is reported', async () => {
   const name = database();
   asOwner(

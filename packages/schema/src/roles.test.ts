@@ -374,6 +374,38 @@ test('roles: whatever a neighbour can do in this database is reported [SR-P4-044
   });
 });
 
+test('roles: a setting of the whole database, or of every role, is reported by its name alone [ADR-003]', async () => {
+  const database = bootstrapped();
+  const other = server.createDatabase();
+  server.sql(
+    'postgres',
+    `REVOKE CONNECT ON DATABASE ${other} FROM PUBLIC;
+     ALTER DATABASE ${other} SET session_replication_role = 'replica';
+     ALTER ROLE postgres SET work_mem = '8MB'`,
+  );
+  // That of another database is for the check of that one, and a superuser is no role of ours.
+  assert.deepEqual(await differences(database), []);
+  server.sql(
+    'postgres',
+    `ALTER DATABASE ${database} SET session_replication_role = 'replica';
+     ALTER DATABASE ${database} SET application_name = 'a=b';
+     ALTER ROLE ALL SET statement_timeout = 0`,
+  );
+  try {
+    assert.deepEqual(await differences(database), [
+      'every role: application_name is set for this database',
+      'every role: session_replication_role is set for this database',
+      'every role: statement_timeout is set for every database',
+    ]);
+  } finally {
+    server.sql(
+      'postgres',
+      `ALTER DATABASE ${database} RESET ALL; ALTER ROLE ALL RESET ALL; ALTER ROLE postgres RESET ALL;
+       DROP DATABASE ${other}`,
+    );
+  }
+});
+
 test('roles: what an owner creates later is not open to every role', async () => {
   const database = bootstrapped();
   server.sql(

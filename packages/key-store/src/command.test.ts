@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
-import { resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { after, test } from 'node:test';
 import { setTimeout as pause } from 'node:timers/promises';
 import { startServer } from '@rcm/test-db';
+import { front } from './test-support/front.ts';
 import { as } from './test-support/keys.ts';
 
 const server = startServer();
@@ -316,10 +319,34 @@ async function told(
   }
 }
 
+/** What is set for a whole database, or for all of the server, holds for every role in it. */
+const settingsOfAll = (database: string): [string, string, ...string[]][] => [
+  // With this one no trigger fires and no foreign key is asked.
+  [
+    `ALTER DATABASE ${database} SET session_replication_role = 'replica'`,
+    `ALTER DATABASE ${database} RESET session_replication_role`,
+    'every role: session_replication_role is set for this database',
+  ],
+  [
+    "ALTER ROLE ALL SET session_replication_role = 'replica'",
+    'ALTER ROLE ALL RESET session_replication_role',
+    'every role: session_replication_role is set for every database',
+  ],
+  [
+    `ALTER DATABASE ${database} SET work_mem = '1GB'; ALTER ROLE ALL SET work_mem = '2GB';
+     ALTER DATABASE ${database} SET search_path = keys, public`,
+    `ALTER DATABASE ${database} RESET ALL; ALTER ROLE ALL RESET ALL`,
+    'every role: search_path is set for this database',
+    'every role: work_mem is set for every database',
+    'every role: work_mem is set for this database',
+  ],
+];
+
 test('keys command: the check of the product tells what a role of the keys can do in it [SR-P4-044]', async () => {
   await makeProduct();
   await makeKeys();
   await told(() => product('check'), 'rcm', [
+    ...settingsOfAll('rcm'),
     [
       'GRANT CONNECT ON DATABASE rcm TO rcm_key_service',
       'REVOKE CONNECT ON DATABASE rcm FROM rcm_key_service',
@@ -376,6 +403,7 @@ test('keys command: the check of the keys tells what a role of the product can d
   await makeProduct();
   await makeKeys();
   await told(() => keys('check'), 'rcm_keys', [
+    ...settingsOfAll('rcm_keys'),
     [
       'GRANT CONNECT ON DATABASE rcm_keys TO rcm_application',
       'REVOKE CONNECT ON DATABASE rcm_keys FROM rcm_application',
@@ -536,20 +564,130 @@ test('keys command: no login of one database enters the other, by its rights alo
   }
 });
 
+/** The first line of every statement that the server logged, of the databases told to log. */
+const statements = (): string[] =>
+  [
+    ...spawnSync(process.env.CONTAINER_CLI ?? 'docker', ['logs', server.container], {
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+    }).stderr.matchAll(/LOG: {2}(?:statement|execute [^:]+): (.*)/g),
+  ].map(([, text = '']) => text);
+
+test('keys command: a connection that is led to another database asks its name before it does anything [LD-178]', async (t) => {
+  for (const [name, word, role] of [
+    ['rcm', 'migrate', 'rcm_migration'],
+    ['rcm', 'check', 'postgres'],
+    ['rcm_keys', 'migrate', 'rcm_keys_migration'],
+    ['rcm_keys', 'check', 'postgres'],
+  ] as const) {
+    drop('elsewhere');
+    // Where it is led stands all that the word would need to go on.
+    if (name === 'rcm') {
+      drop('rcm');
+      server.sql('postgres', `CREATE DATABASE rcm ${localeOfRcm}`);
+      assert.deepEqual(await product('roles'), done('roles: applied'));
+    } else {
+      drop('rcm_keys');
+      assert.deepEqual(await keys('roles'), done('roles: applied'));
+    }
+    server.sql('postgres', `CREATE DATABASE elsewhere TEMPLATE ${name}`);
+    const [login, its] =
+      name === 'rcm'
+        ? ['rcm_migration', 'rcm_owner_tables, rcm_owner_scope, rcm_owner_audit']
+        : ['rcm_keys_migration', 'rcm_owner_keys'];
+    server.sql('postgres', `GRANT CONNECT ON DATABASE elsewhere TO ${login}`);
+    server.sql('postgres', `GRANT CREATE ON DATABASE elsewhere TO ${its}`);
+    const before = state('elsewhere');
+    const logged = statements().length;
+    server.sql('postgres', "ALTER DATABASE elsewhere SET log_statement = 'all'");
+
+    const { port, asked } = await front(t, server.url(name), {
+      lead: (database, connection) => (connection === 2 ? 'elsewhere' : database),
+    });
+    const address = new URL(server.url(name, role));
+    address.port = String(port);
+    const prefix = name === 'rcm' ? 'RCM' : 'RCM_KEYS';
+    const answer = await program(
+      name === 'rcm' ? 'packages/schema/src/command.ts' : 'packages/key-store/src/command.ts',
+      [word],
+      {
+        [`${prefix}_DATABASE_SUPERUSER_URL`]: address.href,
+        [`${prefix}_DATABASE_MIGRATION_URL`]: address.href,
+      },
+    );
+    assert.deepEqual(
+      answer,
+      failed(2, `${word}: this is the database elsewhere, and the command is for ${name}`),
+    );
+    assert.deepEqual(asked, [name, name]);
+
+    // It was asked its name, and nothing after it: no lock, no schema, not even for a moment.
+    server.sql('elsewhere', "SELECT 'the end'");
+    await until('the server logs the end', () => statements().at(-1) === "SELECT 'the end'");
+    assert.deepEqual(statements().slice(logged), [
+      'SELECT pg_catalog.current_database() AS name',
+      "SELECT 'the end'",
+    ]);
+    server.sql('postgres', 'ALTER DATABASE elsewhere RESET log_statement');
+    assert.equal(state('elsewhere'), before);
+  }
+  drop('elsewhere');
+});
+
+test('keys command: roles goes on over the address of a deployment, and over no address that would change [LD-178]', async (t) => {
+  // The socket of the server, as the stack names it.
+  const folder = mkdtempSync(join(tmpdir(), 'keys-command-'));
+  t.after(() => {
+    rmSync(folder, { recursive: true, force: true });
+  });
+  const { asked } = await front(t, server.url('postgres'), {
+    path: join(folder, '.s.PGSQL.5432'),
+  });
+  drop('rcm_keys');
+  assert.deepEqual(
+    await keys('roles', {
+      [superuserAddress]: `postgres://postgres@localhost/postgres?host=${folder}`,
+    }),
+    done('roles: applied'),
+  );
+  assert.deepEqual(asked, ['postgres', 'rcm_keys']);
+
+  // The driver reads a per cent sign that begins no code as itself, and then the signs
+  // beside it another way when the address is written anew.
+  const { host } = new URL(server.url('postgres'));
+  const some = randomBytes(6).toString('hex');
+  const refused = failed(
+    2,
+    `roles: ${superuserAddress} would read differently with another database in it: write each special sign in it as its code, as %25 for %`,
+  );
+  drop('rcm_keys');
+  for (const address of [
+    `postgres://postgres:${some}%zz^@${host}/postgres`,
+    `postgres://postgres@${host}/postgres?application_name=${some}^%zz&host=127.0.0.1^`,
+  ]) {
+    assert.deepEqual(await keys('roles', { [superuserAddress]: address }), refused);
+    assert.equal(
+      server.sql('postgres', "SELECT count(*) FROM pg_database WHERE datname = 'rcm_keys'"),
+      '0',
+    );
+  }
+  // The same signs, each as its code, are taken.
+  assert.deepEqual(
+    await keys('roles', {
+      [superuserAddress]: `postgres://postgres:${some}%25zz%5E@${host}/postgres`,
+    }),
+    done('roles: applied'),
+  );
+});
+
 test('keys command: the new database is asked for its name before the roles are applied to it [LD-178]', async () => {
   await makeKeys();
+  const logged = statements().length;
   // In this database alone, so nothing of the first connection of `roles` is in the log.
   server.sql('postgres', "ALTER DATABASE rcm_keys SET log_statement = 'all'");
   assert.deepEqual(await keys('roles'), done('roles: applied'));
-  const cli = process.env.CONTAINER_CLI ?? 'docker';
-  const statements = (): string[] =>
-    [
-      ...spawnSync(cli, ['logs', server.container], { encoding: 'utf8' }).stderr.matchAll(
-        /LOG: {2}(?:statement|execute [^:]+): (.*)/g,
-      ),
-    ].map(([, text = '']) => text);
-  await until('the server logs the file', () => statements().length >= 2);
-  assert.deepEqual(statements().slice(0, 2), [
+  await until('the server logs the file', () => statements().length >= logged + 2);
+  assert.deepEqual(statements().slice(logged, logged + 2), [
     'SELECT pg_catalog.current_database() AS name',
     '-- Generated from packages/key-store/src/roles.ts. Do not edit:',
   ]);

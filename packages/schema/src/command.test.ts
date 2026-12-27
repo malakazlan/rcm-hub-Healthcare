@@ -368,10 +368,12 @@ test('command: check changes nothing in the database it checks [ADR-041]', async
   const schema = (): string =>
     server.dumpSchema(database).replaceAll(/^\\(?:un)?restrict .*\n/gm, '');
   const before = schema();
-  server.sql(database, `ALTER DATABASE ${database} SET log_statement = 'all'`);
+  // Of the superuser alone: a setting of the whole database would be a difference.
+  server.sql(database, "ALTER ROLE postgres SET log_statement = 'all'");
   server.sql(database, "SELECT 'the check begins'");
   assert.deepEqual(await command(['check'], environment), done('check: no difference'));
   server.sql(database, "SELECT 'the check has ended'");
+  server.sql(database, 'ALTER ROLE postgres RESET log_statement');
   assert.equal(schema(), before);
 
   // What the server itself wrote down, by connection.
