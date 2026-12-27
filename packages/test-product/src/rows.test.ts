@@ -154,16 +154,21 @@ test('rows: a table without a valid row fails, and says which column [X13]', asy
 });
 
 test('rows: every text about a person carries the marker [SYN]', () => {
-  // The sample tables hold one such column; three rows and the one made after them.
+  // One such column of a sample table: three rows and the one made after them. Two of the
+  // settings: a row for each place and for each firm.
   first.rowFor('sample.paper', places[0] ?? assert.fail());
-  assert.equal(first.personal.length, 4);
+  assert.equal(first.personal.length, 4 + 2 * 5);
   for (const text of first.personal) {
     assert.ok(isSynthetic(text.split(' ').at(-1) ?? ''), text);
   }
-  assert.deepEqual(
-    server.sql(firstDatabase, 'SELECT about FROM sample.paper ORDER BY 1').split('\n'),
-    first.personal.slice(0, 3).sort(),
-  );
+  const held = server
+    .sql(
+      firstDatabase,
+      `SELECT about FROM sample.paper
+       UNION ALL SELECT value FROM settings.setting UNION ALL SELECT reason FROM settings.setting`,
+    )
+    .split('\n');
+  assert.deepEqual(held.sort(), first.personal.slice(0, -1).sort());
   // A text that is not about a person is a plain word of its column.
   assert.match(server.sql(firstDatabase, 'SELECT min(label) FROM sample.paper'), /^label_[a-z]+$/);
 });

@@ -150,7 +150,7 @@ test('settings table: a row that says less or more than a value set by somebody 
     [{ key: 'sample.word\n' }, check('key')],
     [{ value: '' }, check('value')],
     [{ value: 'é'.repeat(2001) }, check('value')],
-    [{ version: 0, replaced_version: -1 }, check('version')],
+    [{ version: 0, replaced_version: -1 }, check('version_number')],
     [{ version: 1, replaced_version: 1 }, check('replaced_version')],
     [{ version: 3, replaced_version: 1 }, check('replaced_version')],
     [{ reason: '' }, check('reason')],
