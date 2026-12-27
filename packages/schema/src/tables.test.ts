@@ -227,6 +227,81 @@ test('kinds: the declarations are sound; a right outside the kind, an unknown ro
   assert.deepEqual(declarationProblems([{ ...event, writableColumns: 'all' }]), []);
 });
 
+/** A table whose rows are added whole and changed in one column only. */
+const partly = (more: Partial<Table>): Table => ({
+  ...sample('claim_event'),
+  kind: 'versioned',
+  rights: { rcm_application: ['SELECT', 'INSERT', 'UPDATE'] },
+  writableColumns: 'all',
+  ...more,
+});
+
+test('kinds: the columns that may be changed are apart from those that may be stated [LD-178]', () => {
+  const grantsOf = (table: Table): string[] =>
+    render(table)
+      .split('\n')
+      .filter((line) => line.startsWith('GRANT'));
+  const on = 'ON sample.claim_event TO rcm_application;';
+  assert.deepEqual(grantsOf(partly({ updatableColumns: ['note', 'made_by'] })), [
+    `GRANT SELECT ${on}`,
+    `GRANT INSERT ${on}`,
+    `GRANT UPDATE (note, made_by) ${on}`,
+  ]);
+  assert.deepEqual(grantsOf(partly({ writableColumns: ['id'], updatableColumns: ['note'] })), [
+    `GRANT SELECT ${on}`,
+    `GRANT INSERT (id) ${on}`,
+    `GRANT UPDATE (note) ${on}`,
+  ]);
+  // Without the field nothing is another than it was, and no table of the product has it.
+  assert.deepEqual(grantsOf(partly({ writableColumns: ['note'] })), [
+    `GRANT SELECT ${on}`,
+    `GRANT INSERT (note) ${on}`,
+    `GRANT UPDATE (note) ${on}`,
+  ]);
+  assert.deepEqual(
+    tables.filter((table) => 'updatableColumns' in table),
+    [],
+  );
+
+  const reads: Table['rights'] = { rcm_application: ['SELECT', 'INSERT'] };
+  const changes: Table['rights'] = { rcm_application: ['SELECT', 'UPDATE'] };
+  const without = (table: Table): Table => {
+    const left = { ...table };
+    delete left.writableColumns;
+    return left;
+  };
+  const cases: [Table, ...string[]][] = [
+    [partly({ updatableColumns: ['note'] })],
+    // What is only changed is never stated whole, so there is nothing more to say.
+    [without(partly({ rights: changes, updatableColumns: ['note'] }))],
+    [without(partly({ rights: changes })), "state the columns a role may write, or 'all'"],
+    [
+      without(partly({ updatableColumns: ['note'] })),
+      "state the columns a role may write, or 'all'",
+    ],
+    [
+      partly({ rights: reads, updatableColumns: ['note'] }),
+      'names columns that may be changed and gives nobody UPDATE',
+    ],
+    [partly({ updatableColumns: [] }), 'the list of columns a role may change is empty'],
+    [
+      partly({ updatableColumns: ['note', 'made_by', 'note'] }),
+      'a column a role may change is listed twice',
+    ],
+    [partly({ updatableColumns: ['no te'] }), '"no te" is not a plain name'],
+    [
+      partly({ writableColumns: ['note'], updatableColumns: ['id'], monthly: { key: 'id' } }),
+      'its months are divided by id, which only the database writes',
+    ],
+  ];
+  for (const [table, ...told] of cases) {
+    assert.deepEqual(
+      declarationProblems([table]),
+      told.map((text) => `sample.claim_event: ${text}`),
+    );
+  }
+});
+
 test('policies: each shape gives its generated text; a reader stands only inside a sub-select [ADR-002]', () => {
   const firm = 'firm_id = (select platform.scope_firm())';
   const practice = `${firm} and ((select platform.scope_all()) or practice_id = any((select platform.scope_practices())::uuid[]))`;
@@ -813,6 +888,31 @@ test('catalogue: a right that the declaration does not give, or one it gives and
       'sample.work_item: rcm_application UPDATE(made_by) is held and not declared',
     ]),
   );
+});
+
+test('catalogue: a right to change one column more or less than declared is reported [LD-178]', async () => {
+  const name = database();
+  const table = partly({ kind: 'editable', updatableColumns: ['note', 'made_by'] });
+  const declared = all.map((one) => (one.name === table.name ? table : one));
+  asOwner(
+    name,
+    `REVOKE ALL ON sample.claim_event FROM rcm_application, rcm_emergency;
+     REVOKE INSERT (note) ON sample.claim_event FROM rcm_application;
+     GRANT SELECT, INSERT, UPDATE (note, id) ON sample.claim_event TO rcm_application`,
+  );
+  const ofRights = async (tablesOf: Table[]): Promise<string[]> =>
+    (await differences(name, tablesOf)).filter((line) => !line.includes('policy'));
+  assert.deepEqual(await ofRights(declared), [
+    'sample.claim_event: rcm_application UPDATE(id) is held and not declared',
+    'sample.claim_event: rcm_application UPDATE(made_by) is declared and not held',
+  ]);
+  const gone = declared.map((one) =>
+    one === table ? { ...table, updatableColumns: ['note', 'id', 'pet_name'] } : one,
+  );
+  assert.deepEqual(await ofRights(gone), [
+    'sample.claim_event: rcm_application UPDATE(pet_name) is declared and not held',
+    'sample.claim_event: tables.ts names the column pet_name, which is not there',
+  ]);
 });
 
 test('catalogue: a right on a schema, a sequence, a view or on what is made later is reported; so is a table of another server', async () => {
