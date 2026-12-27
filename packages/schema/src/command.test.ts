@@ -188,8 +188,13 @@ test('command: migrate applies what is not applied, and says what it did [ADR-04
   assert.deepEqual(await command(['migrate'], environment), done(...applied));
   assert.deepEqual(await command(['check'], environment), done('check: no difference'));
 
+  // Each run ends with a new key for the scope.
+  const key = (): string => server.sql(database, 'SELECT * FROM platform.scope_key');
+  const before = key();
+  assert.notEqual(before, '');
   assert.deepEqual(await command(['roles'], environment), done('roles: applied'));
   assert.deepEqual(await command(['migrate'], environment), done('migrate: nothing to apply'));
+  assert.notEqual(key(), before);
   assert.deepEqual(await command(['check'], environment), done('check: no difference'));
 });
 

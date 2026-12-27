@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
@@ -112,6 +112,14 @@ test('keys command: roles makes the database and its roles, and again it changes
       `SELECT encoding, datlocprovider, datcollate, datctype, datlocale, daticurules
          FROM pg_database WHERE datname = current_database()`,
     );
+  // The file is applied in the new database, and nothing of it where the command began.
+  for (const [name, isThere] of [
+    ['rcm_keys', 't'],
+    ['postgres', 'f'],
+  ] as const) {
+    const found = server.sql(name, "SELECT to_regclass('platform.schema_migration') IS NOT NULL");
+    assert.equal(found, isThere, name);
+  }
   assert.equal(made('rcm_keys'), made('rcm'));
   assert.notEqual(made('rcm_keys'), made('postgres'), 'what is copied differs from the default');
   assert.equal(
@@ -528,6 +536,25 @@ test('keys command: no login of one database enters the other, by its rights alo
   }
 });
 
+test('keys command: the new database is asked for its name before the roles are applied to it [LD-178]', async () => {
+  await makeKeys();
+  // In this database alone, so nothing of the first connection of `roles` is in the log.
+  server.sql('postgres', "ALTER DATABASE rcm_keys SET log_statement = 'all'");
+  assert.deepEqual(await keys('roles'), done('roles: applied'));
+  const cli = process.env.CONTAINER_CLI ?? 'docker';
+  const statements = (): string[] =>
+    [
+      ...spawnSync(cli, ['logs', server.container], { encoding: 'utf8' }).stderr.matchAll(
+        /LOG: {2}(?:statement|execute [^:]+): (.*)/g,
+      ),
+    ].map(([, text = '']) => text);
+  await until('the server logs the file', () => statements().length >= 2);
+  assert.deepEqual(statements().slice(0, 2), [
+    'SELECT pg_catalog.current_database() AS name',
+    '-- Generated from packages/key-store/src/roles.ts. Do not edit:',
+  ]);
+});
+
 test('keys command: roles goes on from a database that is there and not finished [LD-178]', async () => {
   // As it stands when the connection was lost after it was made: open to every role.
   drop('rcm_keys');
@@ -606,9 +633,21 @@ test('keys command: two that make the database at a time both end well [LD-178]'
     assert.deepEqual(await keys('check'), same);
   }
   drop('by_hand');
+
+  // What else stops the making is told as it is, and the next run makes it.
+  drop('rcm_keys');
+  await as(server.url('postgres'), async (holder) => {
+    await holder.query("BEGIN; COMMENT ON DATABASE template0 IS 'held'");
+    assert.deepEqual(
+      await keys('roles'),
+      failed(3, 'roles: the database answered with the error 55P03: its own log says more'),
+    );
+  });
+  assert.deepEqual(await keys('roles'), done('roles: applied'));
 });
 
 test('keys command: each failure has the exit code and the line of the productâ€™s [LD-178]', async () => {
+  await makeProduct();
   await makeKeys();
   const one = { roles: superuserAddress, migrate: migrationAddress, check: superuserAddress };
   const listener = createServer().listen(0, '127.0.0.1');
@@ -689,8 +728,10 @@ test('keys command: each failure has the exit code and the line of the productâ€
   named.searchParams.set('application_name', 'of a release');
   await as(server.url('rcm_keys'), async (other) => {
     await other.query('BEGIN; LOCK TABLE platform.schema_migration');
+    let cutAfter = Infinity;
+    const ofRoles = keys('roles', { [superuserAddress]: named.href, [timeLimit]: '2' });
     const stopped = Promise.all([
-      keys('roles', { [superuserAddress]: named.href, [timeLimit]: '2' }),
+      ofRoles,
       keys('check', { [timeLimit]: '2' }),
       keys('migrate', { [timeLimit]: '2' }),
     ]);
@@ -703,7 +744,11 @@ test('keys command: each failure has the exit code and the line of the productâ€
             WHERE application_name = 'of a release' AND wait_event_type = 'Lock'`,
         ) === 'rcm_keys',
     );
+    // It is cut there, and does not go on until its lock is given up after five seconds.
+    const since = Date.now();
+    void ofRoles.then(() => (cutAfter = Date.now() - since));
     assert.deepEqual(await stopped, [outOfTime('roles'), outOfTime('check'), outOfTime('migrate')]);
+    assert.ok(cutAfter < 4000, `${String(cutAfter)} ms`);
   });
   assert.deepEqual(await keys('check'), same);
 

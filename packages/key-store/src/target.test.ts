@@ -39,6 +39,8 @@ test('key target: each database knows the roles of the other, all of them and no
   ]);
   assert.deepEqual([keyTarget.owners, keyTarget.logins], [keyOwners, keyLogins]);
   assert.deepEqual([productTarget.database, keyTarget.database], ['rcm', 'rcm_keys']);
+  // No table of the keys grows by month, and none is held to a scope.
+  assert.deepEqual([keyTarget.months, keyTarget.scopeKey], [null, false]);
   // What the service and a release may hold together of the server's connections.
   assert.equal(
     keyLogins.reduce((sum, { connections }) => sum + connections, 0),

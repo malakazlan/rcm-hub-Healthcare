@@ -256,7 +256,8 @@ test('roles: a neighbour may be there or not, and its own limits are not looked 
        GRANT ALL ON DATABASE ${own} TO rcm_key_service;
        CREATE TABLE of_keys (a integer);
        GRANT SELECT ON of_keys TO rcm_key_service;
-       ALTER TABLE of_keys OWNER TO rcm_owner_keys`,
+       ALTER TABLE of_keys OWNER TO rcm_owner_keys;
+       ALTER DATABASE ${own} OWNER TO rcm_owner_keys`,
     );
     assert.deepEqual(await differences(database), []);
     server.sql('postgres', `DROP DATABASE ${own}`);
