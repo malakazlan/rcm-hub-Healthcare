@@ -27,7 +27,11 @@ test('check: a failed test is named with its file and its error, and no passed t
   const cause = new Error('1 is not 2');
   const output = await written([
     passed('one'),
-    failed('the second [X-1]', '/repo/tools/sample/a.test.ts', Object.assign(new Error('test failed'), { cause })),
+    failed(
+      'the second [X-1]',
+      '/repo/tools/sample/a.test.ts',
+      Object.assign(new Error('test failed'), { cause }),
+    ),
     passed('three'),
   ]);
   const lines = output.split('\n');
