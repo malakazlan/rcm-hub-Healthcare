@@ -200,10 +200,14 @@ export function seedRows(
   const names = people(seed, 64);
   const personal: string[] = [];
 
-  /** A table no firm has a row in gets one row, which stands in no place. */
+  /**
+   * A table no firm has a row in gets one row, which stands in no place. One that names a
+   * firm in a column of another name has rows of firms all the same.
+   */
   const isPlaced = (table: Described): boolean =>
     declared.get(table.name)?.shape.by === 'tenant' ||
-    table.columns.some((column) => column.name === 'firm_id');
+    table.columns.some((column) => column.name === 'firm_id') ||
+    table.references.some(({ parent }) => declared.get(parent)?.shape.by === 'tenant');
 
   /** The row of a table for each place; a table that stands in no place has one for all. */
   const at = new Map<string, Map<Place | null, Row>>();

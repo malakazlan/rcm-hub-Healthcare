@@ -642,6 +642,103 @@ test('catalogue: a change to what an owner writes is reported [ADR-005]', async 
   ]);
 });
 
+test('policies: an owner that changes rows gets the three rights and sees every row [ADR-014]', () => {
+  const step = (more: Partial<Table>): Table => ({
+    ...sample('signing_key'),
+    name: 'sample.step',
+    ownerReads: [{ owner: 'rcm_owner_audit', columns: 'all' }],
+    ownerChanges: ['rcm_owner_audit'],
+    ...more,
+  });
+  assert.equal(
+    render(step({})),
+    [
+      'ALTER TABLE sample.step ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;',
+      'CREATE POLICY rcm_owner_audit_select ON sample.step FOR SELECT TO rcm_owner_audit USING (true);',
+      'CREATE POLICY rcm_owner_audit_insert ON sample.step FOR INSERT TO rcm_owner_audit WITH CHECK (true);',
+      'CREATE POLICY rcm_owner_audit_update ON sample.step FOR UPDATE TO rcm_owner_audit USING (true) WITH CHECK (true);',
+      'CREATE POLICY rcm_owner_audit_delete ON sample.step FOR DELETE TO rcm_owner_audit USING (true);',
+      'GRANT SELECT ON sample.step TO rcm_owner_audit;',
+      'GRANT INSERT ON sample.step TO rcm_owner_audit;',
+      'GRANT UPDATE ON sample.step TO rcm_owner_audit;',
+      'GRANT DELETE ON sample.step TO rcm_owner_audit;',
+    ].join('\n'),
+  );
+
+  const problems = (more: Partial<Table>): string[] => declarationProblems([step(more)]);
+  const reads = (owner: string, columns: string[] | 'all' = 'all'): Partial<Table> => ({
+    ownerReads: [{ owner, columns }],
+    ownerChanges: [owner],
+  });
+  assert.deepEqual(problems({}), []);
+  assert.deepEqual(problems({ ownerChanges: ['rcm_application'], ownerReads: [] }), [
+    'sample.step: rcm_application changes rows as an owner and is not an owner of roles.ts',
+    'sample.step: rcm_application changes rows as an owner and does not read the whole table',
+  ]);
+  assert.deepEqual(problems({ ownerChanges: ['rcm_owner_audit', 'rcm_owner_audit'] }), [
+    'sample.step: rcm_owner_audit changes rows as an owner twice',
+  ]);
+  assert.deepEqual(problems(reads('rcm_owner_tables')), [
+    'sample.step: rcm_owner_tables owns the table and needs no reading of its own',
+    'sample.step: rcm_owner_tables owns the table and needs no right to change rows of its own',
+  ]);
+  // A change names its row by a condition, and that is a reading.
+  assert.deepEqual(problems(reads('rcm_owner_audit', ['id'])), [
+    'sample.step: rcm_owner_audit changes rows as an owner and does not read the whole table',
+  ]);
+  // One of the two walls for a new row, not both.
+  assert.deepEqual(problems({ ownerWrites: ['rcm_owner_audit'] }), [
+    'sample.step: rcm_owner_audit changes rows as an owner and adds them with that',
+  ]);
+  // Never of what is only added to, and never beside a login that reads the same rows.
+  for (const kind of ['fact', 'derived', 'operated', 'key', 'versioned'] as const) {
+    assert.deepEqual(
+      problems({ kind }),
+      [`sample.step: no owner changes rows of a table of the kind "${kind}"`],
+      kind,
+    );
+  }
+  for (const kind of ['editable', 'cache'] as const) assert.deepEqual(problems({ kind }), []);
+  assert.deepEqual(problems({ shape: { by: 'practice' } }), [
+    'sample.step: an owner changes rows only of a table that no role reads',
+  ]);
+  assert.deepEqual(problems({ owner: 'rcm_owner_scope' }), [
+    'sample.step: a table with an owner of its own is read by no other owner',
+  ]);
+  assert.deepEqual(problems({ owner: 'rcm_owner_scope', ownerReads: [] }), [
+    'sample.step: rcm_owner_audit changes rows as an owner and does not read the whole table',
+    'sample.step: a table with an owner of its own is read by no other owner',
+  ]);
+});
+
+test('catalogue: a change to what an owner may change is reported [ADR-014]', async () => {
+  const name = database();
+  const step: Table = {
+    ...sample('signing_key'),
+    name: 'sample.step',
+    ownerReads: [{ owner: 'rcm_owner_audit', columns: 'all' }],
+    ownerChanges: ['rcm_owner_audit'],
+  };
+  asOwner(name, `CREATE TABLE sample.step (${sampleColumns});\n${render(step)}`);
+  assert.deepEqual(await differences(name, [...all, step]), []);
+  asOwner(
+    name,
+    `REVOKE DELETE ON sample.step FROM rcm_owner_audit;
+     GRANT UPDATE ON sample.step TO rcm_owner_scope;
+     DROP POLICY rcm_owner_audit_delete ON sample.step;
+     ALTER POLICY rcm_owner_audit_update ON sample.step USING (note IS NULL);`,
+  );
+  assert.deepEqual(
+    await differences(name, [...all, step]),
+    sorted([
+      'sample.step: rcm_owner_audit DELETE is declared and not held',
+      'sample.step: rcm_owner_scope UPDATE is held and not declared',
+      'sample.step: the policy rcm_owner_audit_delete is missing',
+      'sample.step: the policy rcm_owner_audit_update differs from the generated one',
+    ]),
+  );
+});
+
 test('kinds: a drafted migration holds the generated statements and passes the rules of a migration', () => {
   const at = new Date('2027-03-04T05:06:07.890Z');
   const names = ['sample.work_item', 'sample.signing_key'];

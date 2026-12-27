@@ -728,6 +728,12 @@ test('tables: the scope owner reads the opener’s columns and no other [ADR-002
       'identity.role_grant rcm_owner_scope firm_id,account_id,account_kind,role_code,role_side,state',
       'identity.practice_assignment rcm_owner_scope firm_id,account_id,all_practices,practice_id,state',
       'identity.location_setting rcm_owner_scope firm_id,level,practice_id,matter,allowed,state',
+      // The queue is written by functions of its owner, and the scope of a job is read.
+      'identity.job rcm_owner_queue all',
+      'identity.job rcm_owner_scope all',
+      'identity.job_practice rcm_owner_queue all',
+      'identity.platform_job rcm_owner_queue all',
+      'identity.platform_job rcm_owner_scope all',
     ],
   );
 
@@ -818,12 +824,14 @@ test('isolation: each core table shows a firm its own rows only [FR-P2-001]', as
 });
 
 test('isolation: no runtime role writes a core table [ADR-003]', async () => {
-  const all = [...customerTables, 'session', ...lists];
+  // The jobs are here for what they declare; that nobody reads them either is in jobs.test.ts.
+  const all = [...customerTables, 'session', ...lists, 'job', 'job_practice', 'platform_job'];
   /** A column every row has, where the table has no state. */
   const columnOf: Record<string, string> = {
     permission_key: 'name',
     role_key: 'code',
     role_permission: 'scope_mark',
+    job_practice: 'job_id',
   };
   assert.deepEqual(
     all.map((table) => `identity.${table}`).sort(),
@@ -853,9 +861,9 @@ test('isolation: no runtime role writes a core table [ADR-003]', async () => {
         ].join(' '),
       ),
     [
-      'firm C3 exported stays 0/0 ',
-      'practice C3 exported erased with the firm 0/2 ',
-      'account C3 exported erased with the firm 0/3 ',
+      'firm C3 exported stays 1/0 ',
+      'practice C3 exported erased with the firm 1/2 ',
+      'account C3 exported erased with the firm 1/3 ',
       'session C3 kept here erased with the firm - identifier_hash',
       'permission_key C2 kept here stays - ',
       'permission C2 kept here stays - ',
@@ -865,6 +873,9 @@ test('isolation: no runtime role writes a core table [ADR-003]', async () => {
       'role_grant C3 exported erased with the firm - ',
       'practice_assignment C3 exported erased with the firm - ',
       'location_setting C3 exported erased with the firm - ',
+      'job C3 kept here erased with the firm 8/0 ',
+      'job_practice C3 kept here erased with the firm - ',
+      'platform_job C3 kept here erased with the firm 8/1 ',
     ],
   );
   for (const role of ['rcm_application', 'rcm_emergency']) {
