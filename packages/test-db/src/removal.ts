@@ -1,4 +1,4 @@
-import { spawnSync, type ChildProcess, type SpawnSyncReturns } from 'node:child_process';
+import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import { basename } from 'node:path';
@@ -8,6 +8,11 @@ export interface Ended {
   status: number;
   stdout: string;
   stderr: string;
+}
+
+/** A program that runs beside this process, as far as its end by force. */
+export interface Program {
+  kill: (signal: 'SIGKILL') => unknown;
 }
 
 /**
@@ -21,7 +26,7 @@ export interface Made {
   /** Whether something was made since the last removal. */
   isOpen: boolean;
   /** The programs that run beside this process and can still ask for a container. */
-  programs: Set<ChildProcess>;
+  programs: Set<Program>;
   folders: string[];
 }
 
@@ -30,7 +35,13 @@ const kinds = [
   { kind: 'container', all: ['--all'], format: '{{.Names}}', how: ['--force', '--volumes'] },
   { kind: 'volume', all: [], format: '{{.Name}}', how: ['--force'] },
   { kind: 'network', all: [], format: '{{.Name}}', how: [] },
-  { kind: 'image', all: [], format: '{{.Repository}}:{{.Tag}}', how: ['--force'] },
+  {
+    kind: 'image',
+    all: ['--digests'],
+    // One that was pulled by its digest has no tag.
+    format: '{{.Repository}}{{if eq .Tag "<none>"}}@{{.Digest}}{{else}}:{{.Tag}}{{end}}',
+    how: ['--force'],
+  },
 ] as const;
 
 const secondsToSweep = 30;

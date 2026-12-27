@@ -50,6 +50,7 @@ pnpm dev
 | `pnpm check --fix`    | Writes the format and lint fixes, then checks                                                                         |
 | `pnpm schema`         | Builds the database from nothing and rewrites `packages/schema/schema.sql` and `function-bodies.json`                 |
 | `pnpm deploy:context` | Fetches and checks what an image pins, and writes the folder it is built from: `pnpm deploy:context <image> [folder]` |
+| `pnpm deploy:publish` | Builds both images of a commit, pushes them to the registry and prints their digests; for the pipeline                |
 | `pnpm deploy:stack`   | Writes `deploy/compose.yaml`; with `check`, holds the four values of a deployment against their form                  |
 | `pnpm migration`      | Drafts a migration file: `pnpm migration <words> [schema.table ...]`                                                  |
 
@@ -66,7 +67,7 @@ The steps of `pnpm check` are format, lint, types, tests, structure and secrets.
 | `workers/`        | Processes that do background work                                             |
 | `deploy/`         | What is deployed: the two images, and the Compose file that runs them         |
 | `tools/check`     | The `check` command                                                           |
-| `tools/deploy`    | The `deploy:context` command                                                  |
+| `tools/deploy`    | The `deploy:context`, `deploy:publish` and `deploy:stack` commands            |
 | `tools/dev`       | The `dev` command                                                             |
 | `tools/hooks`     | The git hooks and the edit guards                                             |
 | `tools/lint`      | Our lint rules: what each kind of package may import, log calls               |
@@ -81,6 +82,8 @@ The steps of `pnpm check` are format, lint, types, tests, structure and secrets.
 2. Write the test first, then the code.
 3. Commit, then run `pnpm check`. A push is refused until the commit has passed.
 4. Open a pull request. The pipeline runs `pnpm check --all`; a change is merged only when it is green and reviewed.
+
+After a change is on `main` and its check has passed, the pipeline publishes the images of the database and of the application, each under the commit as its one tag, to the repository's packages (`ghcr.io`). The summary of that run names each by its digest, which is the name a deployment uses.
 
 ## Data rule
 

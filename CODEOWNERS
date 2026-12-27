@@ -1,8 +1,13 @@
 # A change to the rules, or to what enforces them, needs the owner's review.
 /tools/              @malakazlan
 /.github/            @malakazlan
+/deploy/             @malakazlan
 /CODEOWNERS          @malakazlan
+/package.json        @malakazlan
+/pnpm-lock.yaml      @malakazlan
 /pnpm-workspace.yaml @malakazlan
+/.npmrc              @malakazlan
+/.pnpmfile.cjs       @malakazlan
 # An exception to the rules for migration files is the owner's approval of that file.
 /packages/schema/migrations/exceptions.json @malakazlan
 /packages/schema/src/roles.ts @malakazlan
