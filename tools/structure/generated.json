@@ -5,5 +5,6 @@
   "deploy/database/postgresql.conf": "packages/schema/src/write-deployment.ts",
   "deploy/database/pgbouncer.ini": "packages/schema/src/write-deployment.ts",
   "deploy/database/pgbouncer_hba.conf": "packages/schema/src/write-deployment.ts",
-  "deploy/database/pgbouncer_users.txt": "packages/schema/src/write-deployment.ts"
+  "deploy/database/pgbouncer_users.txt": "packages/schema/src/write-deployment.ts",
+  "deploy/compose.yaml": "tools/deploy/write-stack.ts"
 }
