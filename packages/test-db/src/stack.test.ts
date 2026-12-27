@@ -259,6 +259,9 @@ test('stack: each container runs held as the file says [NFR-SEC]', (t) => {
     );
     assert.equal(HostConfig.ReadonlyRootfs, service !== 'rcm-database', service);
     assert.deepEqual(HostConfig.PortBindings ?? {}, {}, service);
+    // The database shares memory between its processes, and has what Docker gives.
+    const isSmall = service === 'rcm-pooler' || service === 'rcm-api';
+    assert.equal(HostConfig.ShmSize, (isSmall ? 1 : 64) * megabyte, service);
     assert.deepEqual(HostConfig.LogConfig.Config, { 'max-file': '3', 'max-size': '10m' }, service);
   }
   works(
@@ -284,6 +287,22 @@ test('stack: each container runs held as the file says [NFR-SEC]', (t) => {
     assert.match(status, /^CapEff:\t0+$/m, service);
     assert.match(status, /^CapBnd:\t0+$/m, service);
     assert.match(status, /^NoNewPrivs:\t1$/m, service);
+  }
+  // Every place where a process can write: in memory alone, and small. The queues of messages
+  // are the kernel's, and take no file.
+  const open = "find / -not -path '/proc/*' -type d -writable 2>/dev/null || :";
+  const shared = ['/dev/mqueue', '/dev/shm'];
+  for (const [service, places] of [
+    ['rcm-pooler', shared],
+    ['rcm-api', [...shared, '/tmp']],
+  ] as const) {
+    const container = project.of(service);
+    const found = run(['exec', container, 'sh', '-c', open]).trim().split('\n').sort();
+    assert.deepEqual(found, places, service);
+    const fills = 'head -c 2097152 /dev/zero > /dev/shm/x; code=$?; rm /dev/shm/x; exit $code';
+    const full = attempted(['exec', container, 'sh', '-c', fills]);
+    assert.notEqual(full.status, 0, service);
+    assert.match(full.stderr, /No space left on device/, service);
   }
   for (const path of ['/var/lib/postgresql/x', '/run/rcm/socket/x', '/tmp/x', '/x']) {
     const { status, stderr } = attempted(['exec', project.of('rcm-pooler'), 'touch', path]);

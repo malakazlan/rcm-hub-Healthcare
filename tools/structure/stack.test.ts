@@ -155,15 +155,58 @@ test('stack: each container is held as the rules ask [NFR-SEC]', () => {
     const found = changed((services) => (at(services, name).read_only = false));
     assert.deepEqual(found, name === 'rcm-database' ? [] : [`${name}: its files can be written`]);
   }
-  everyService('tmpfs', ['/tmp'], 'a place in memory has no size, or no path');
-  everyService('tmpfs', ['/tmp:size=16m,exec'], 'a place in memory has no size, or no path');
+  const inMemory = Object.fromEntries(
+    Object.entries(stack.services).map(([name, service]) => [
+      name,
+      [service.tmpfs ?? [], service.shm_size ?? 'as Docker has it'],
+    ]),
+  );
+  const noData = '/var/lib/postgresql:size=4k,ro';
+  assert.deepEqual(inMemory, {
+    // PostgreSQL shares memory between its processes there.
+    'rcm-database': [[], 'as Docker has it'],
+    'rcm-pooler': [[noData], '1m'],
+    'rcm-api': [['/tmp:size=16m'], '1m'],
+    // The key of the authority is there while the certificates are made.
+    'rcm-certificates': [[noData], 'as Docker has it'],
+    'rcm-roles': [[], 'as Docker has it'],
+    'rcm-migrate': [[], 'as Docker has it'],
+    'rcm-check': [[], 'as Docker has it'],
+  });
+  const places = 'its places in memory are not the ones that are written down';
+  for (const other of [
+    ['/tmp'],
+    ['/tmp:size=16m,exec'],
+    ['/tmp:size=17m'],
+    ['/run:size=16m'],
+    [noData.replace(',ro', '')],
+    [noData, '/tmp:size=16m'],
+    '/tmp:size=16m',
+  ]) {
+    everyService('tmpfs', other, places);
+  }
+  assert.deepEqual(added({ tmpfs: ['/tmp:size=1m'] }), [`rcm-extra: ${places}`]);
+  assert.deepEqual(
+    changed((services) => (at(services, 'rcm-api').tmpfs = undefined)),
+    [`rcm-api: ${places}`],
+  );
+  const declared = 'the volume that its image declares is on the disk, and open';
   for (const name of ['rcm-pooler', 'rcm-certificates']) {
-    for (const places of [undefined, ['/var/lib/postgresql:size=4k'], ['/tmp:size=4k,ro']]) {
+    for (const other of [undefined, ['/var/lib/postgresql:size=4k'], ['/tmp:size=4k,ro']]) {
       assert.deepEqual(
-        changed((services) => (at(services, name).tmpfs = places)),
-        [`${name}: the volume that its image declares is on the disk, and open`],
+        changed((services) => (at(services, name).tmpfs = other)),
+        [`${name}: ${places}`, `${name}: ${declared}`],
       );
     }
+  }
+  assert.deepEqual(added({ image: databaseImage }), [`rcm-extra: ${declared}`]);
+  const shared = 'its shared memory is not the size that is written down';
+  for (const size of ['2m', '64m', '1g', 1]) everyService('shm_size', size, shared);
+  for (const name of ['rcm-pooler', 'rcm-api']) {
+    assert.deepEqual(
+      changed((services) => (at(services, name).shm_size = undefined)),
+      [`${name}: ${shared}`],
+    );
   }
 
   // No port, no host, no way to more: whatever is not on the list of lines is refused.

@@ -140,6 +140,7 @@ test('stack: Compose reads in the file what the data says, and nothing more [LD-
       command: command ?? null,
       entrypoint: null,
       mem_limit: String(Number(more.mem_limit.replace(/m$/, '')) * 1024 ** 2),
+      ...(more.shm_size !== undefined && { shm_size: String(1024 ** 2) }),
       ...(isClosed && { read_only: true }),
       ...(period !== undefined && { stop_grace_period: period }),
       ...(more.environment && {
