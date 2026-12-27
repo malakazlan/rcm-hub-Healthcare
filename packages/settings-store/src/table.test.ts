@@ -39,7 +39,7 @@ after(async () => {
 });
 
 type Row = Record<string, string | number | boolean | null>;
-/** A right first row of the first firm, by its administrator. */
+/** A right first row of the first firm, as the application writes it. */
 const right: Row = {
   firm_id: firmA,
   key: 'sample.word',
@@ -49,8 +49,6 @@ const right: Row = {
   replaced_version: 0,
   weakens: false,
   reason: 'an invented reason',
-  written_by: 'person',
-  set_by: people.admin.account,
 };
 
 const insert = (tx: Transaction, more: Row): Promise<unknown[]> => {
@@ -78,31 +76,45 @@ async function tried(who: Person, ...rows: Row[]): Promise<string> {
   }
 }
 
+/** What the database says to a row that the superuser adds: its rules, without the rights. */
+function bySuperuser(more: Row): string {
+  const row: Row = { ...right, written_by: 'person', set_by: people.admin.account, ...more };
+  const texts = Object.values(row).map((value) => (value === null ? 'NULL' : `'${String(value)}'`));
+  const [code = '', said = ''] = server
+    .script(
+      name,
+      'postgres',
+      `BEGIN;
+       INSERT INTO settings.setting (${Object.keys(row).join(', ')}) VALUES (${texts.join(', ')});
+       \\echo :SQLSTATE
+       \\echo :LAST_ERROR_MESSAGE
+       ROLLBACK;`,
+    )
+    .split('\n');
+  return code === '00000' ? 'taken' : `${code} ${/constraint "(\w+)"/.exec(said)?.[1] ?? ''}`;
+}
+
 test('settings table: a row stands in the firm of the scope and in a practice it holds [NFR-ISO, SR-P2-014]', async () => {
   const [denied, unknown] = ['42501', '23503 setting_practice'];
-  const setBy = { set_by: people.staff.account };
   assert.equal(await tried('admin', {}), 'taken');
   assert.equal(await tried('admin', { practice_id: a1 }), 'taken');
-  assert.equal(await tried('staff', { ...setBy, practice_id: a1 }), 'taken');
+  assert.equal(await tried('staff', { practice_id: a1 }), 'taken');
   // A value of the firm is changed by whoever holds the permission, whatever the practices.
-  assert.equal(await tried('staff', setBy), 'taken');
-  assert.equal(await tried('staff', { ...setBy, practice_id: a2 }), denied);
-  assert.equal(await tried('staff', { ...setBy, practice_id: b1 }), denied);
+  assert.equal(await tried('staff', {}), 'taken');
+  assert.equal(await tried('staff', { practice_id: a2 }), denied);
+  assert.equal(await tried('staff', { practice_id: b1 }), denied);
   assert.equal(await tried('admin', { firm_id: firmB }), denied);
   assert.equal(await tried('admin', { firm_id: firmB, practice_id: b1 }), denied);
   // Who holds every practice of the firm holds none of another: as if it did not exist.
   assert.equal(await tried('admin', { practice_id: b1 }), unknown);
   assert.equal(await tried('admin', { practice_id: nowhere }), unknown);
-  // Nor is a value set in the name of somebody of another firm.
-  assert.equal(await tried('admin', { set_by: people.elsewhere.account }), '23503 setting_account');
-  assert.equal(await tried('admin', { set_by: nowhere }), '23503 setting_account');
   // Without a scope nothing is added.
   assert.equal(
     server.script(
       name,
       'rcm_application',
-      `INSERT INTO settings.setting (firm_id, key, value, version, replaced_version, weakens, reason, written_by)
-       VALUES ('${firmA}', 'sample.word', 'invented', 1, 0, false, 'an invented reason', 'release');
+      `INSERT INTO settings.setting (firm_id, key, value, version, replaced_version, weakens, reason)
+       VALUES ('${firmA}', 'sample.word', 'invented', 1, 0, false, 'an invented reason');
        \\echo :SQLSTATE`,
     ),
     denied,
@@ -122,7 +134,6 @@ test('settings table: a row stands in the firm of the scope and in a practice it
       firm_id: firmB,
       key: 'sample.seen',
       reason: 'of the other firm',
-      set_by: people.elsewhere.account,
     }),
   );
   const read = "SELECT reason FROM settings.setting WHERE key = 'sample.seen' ORDER BY reason";
@@ -170,16 +181,12 @@ test('settings table: a row that says less or more than a value set by somebody 
     [{ version: 3, replaced_version: 1 }, check('replaced_version')],
     [{ reason: '' }, check('reason')],
     [{ reason: 'é'.repeat(1001) }, check('reason')],
-    [{ written_by: 'system', set_by: null }, check('written_by')],
-    [{ set_by: null }, check('set_by')],
-    [{ written_by: 'release' }, check('set_by')],
     [{ key: null }, '23502'],
     [{ value: null }, '23502'],
     [{ version: null }, '23502'],
     [{ replaced_version: null }, '23502'],
     [{ weakens: null }, '23502'],
     [{ reason: null }, '23502'],
-    [{ written_by: null }, '23502'],
   ];
   for (const [row, expected] of refused) {
     assert.equal(await tried('admin', row), expected, JSON.stringify(row).slice(0, 80));
@@ -189,11 +196,47 @@ test('settings table: a row that says less or more than a value set by somebody 
       'admin',
       { key: 'abc', value: 'v', reason: 'r' },
       { key: 'a_1.b', value: 'é'.repeat(2000), reason: 'é'.repeat(1000) },
-      { key: 'b'.repeat(100), written_by: 'release', set_by: null },
+      { key: 'b'.repeat(100) },
       { key: 'sample.next', version: 7, replaced_version: 6, weakens: true },
     ),
     'taken',
   );
+});
+
+test('settings table: who set a value is the account of the scope, and nobody says otherwise [GR-06, FR-P6-005]', async () => {
+  // Said by the database: the application cannot say it at all, not even as it is.
+  for (const more of [
+    { written_by: 'release' },
+    { written_by: 'release', set_by: null },
+    { set_by: people.staff.account },
+    { set_by: people.elsewhere.account },
+    { set_by: nowhere },
+    { set_by: null },
+    { written_by: 'person' },
+    { set_by: people.admin.account },
+  ]) {
+    assert.equal(await tried('admin', more), '42501', JSON.stringify(more));
+  }
+  for (const who of ['admin', 'staff'] as const) {
+    const rows = await inside(who, async (tx) => {
+      await insert(tx, { key: `sample.by_${who}` });
+      return tx.query('SELECT written_by, set_by FROM settings.setting WHERE key = $1', [
+        `sample.by_${who}`,
+      ]);
+    });
+    assert.deepEqual(rows, [{ written_by: 'person', set_by: people[who].account }], who);
+  }
+
+  // And whoever may say it one day, a later step of a release, is held to what makes sense.
+  const [rule, account] = ['23514 setting_set_by', '23503 setting_account'];
+  assert.equal(bySuperuser({}), 'taken');
+  assert.equal(bySuperuser({ written_by: 'release', set_by: null }), 'taken');
+  assert.equal(bySuperuser({ written_by: 'release' }), rule);
+  assert.equal(bySuperuser({ set_by: null }), rule);
+  assert.equal(bySuperuser({ written_by: 'system', set_by: null }), '23514 setting_written_by');
+  assert.equal(bySuperuser({ written_by: null }), '23502 ');
+  assert.equal(bySuperuser({ set_by: people.elsewhere.account }), account);
+  assert.equal(bySuperuser({ set_by: nowhere }), account);
 });
 
 test('settings table: one row for each version of a value, of the firm and of a practice [FR-P6-005]', async () => {
@@ -238,9 +281,8 @@ test('settings table: it only grows, whoever is signed in to the database [GR-06
     ),
     logins.join(' '),
   );
-  const values = `'${firmA}', 'sample.word', 'invented', 1, 0, false, 'an invented reason', 'person', '${people.admin.account}'`;
-  const columns =
-    'firm_id, key, value, version, replaced_version, weakens, reason, written_by, set_by';
+  const values = `'${firmA}', 'sample.word', 'invented', 1, 0, false, 'an invented reason'`;
+  const columns = 'firm_id, key, value, version, replaced_version, weakens, reason';
   const writes = [
     "UPDATE settings.setting SET value = 'another'",
     'UPDATE settings.setting SET reason = reason',
@@ -292,7 +334,7 @@ test('settings table: it only grows, whoever is signed in to the database [GR-06
                 GROUP BY grantee, privilege_type) t`,
     ),
     [
-      'rcm_application INSERT firm_id,key,practice_id,reason,replaced_version,set_by,value,version,weakens,written_by',
+      'rcm_application INSERT firm_id,key,practice_id,reason,replaced_version,value,version,weakens',
       'rcm_application SELECT firm_id,id,in_force_from,key,practice_id,reason,replaced_version,set_by,value,version,weakens,written_by',
       'rcm_emergency SELECT firm_id,id,in_force_from,key,practice_id,reason,replaced_version,set_by,value,version,weakens,written_by',
     ].join('\n'),
@@ -333,8 +375,6 @@ test('settings table: its declaration, and the action of a change [FR-P6-002, NF
       'replaced_version',
       'weakens',
       'reason',
-      'written_by',
-      'set_by',
     ],
     dataClass: 'C3',
     erase: { with: 'firm' },
