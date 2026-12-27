@@ -141,7 +141,7 @@ export async function catalogueDifferences(
       otherRelations,
       strangeOwners,
       functionRights,
-      triggersAndRules,
+      switchedOffAndRules,
       schemaRights,
       defaultRights,
       outsideSchemas,
@@ -154,6 +154,8 @@ export async function catalogueDifferences(
     elsewhere.push(...withoutAFirm(holders, tenants));
     const { rows: telling } = await client.query<{ difference: string }>(tenantIndexes, [tenants]);
     elsewhere.push(...telling.map(({ difference }) => difference));
+    const { rows: triggers } = await client.query<LiveTrigger>(triggersQuery);
+    elsewhere.push(...triggerDifferences(triggers, tables));
     const policies = await policyDifferences(client, comparable);
     const { rows: divided } = await client.query<Divided>(dividedQuery);
     const monthly = [
@@ -747,16 +749,51 @@ function functionDifferences(live: LiveFunction[], declared: DeclaredFunction[])
   ];
 }
 
-/** A trigger or a rule changes what a statement does. None is declared yet, so none is allowed. */
-const triggersAndRules = `
+interface LiveTrigger {
+  table: string;
+  name: string;
+  definition: string;
+}
+const triggersQuery = `
+  SELECT n.nspname || '.' || c.relname AS "table", t.tgname AS name,
+         pg_catalog.pg_get_triggerdef(t.oid) AS definition
+    FROM pg_catalog.pg_trigger t
+    JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+   WHERE NOT t.tgisinternal AND ${ours}`;
+
+/** A trigger changes what a statement does: each is one that its table declares, as it is declared. */
+function triggerDifferences(live: LiveTrigger[], tables: Table[]): string[] {
+  const declared = new Map(
+    tables.flatMap(({ name: table, triggers = {} }) =>
+      Object.entries(triggers).map(([name, definition]) => [`${table} ${name}`, definition]),
+    ),
+  );
+  const found = new Set(live.map(({ table, name }) => `${table} ${name}`));
+  return [
+    ...live.flatMap(({ table, name, definition }) => {
+      const wanted = declared.get(`${table} ${name}`);
+      if (wanted === undefined) return [`${table}: has the trigger ${name}`];
+      return wanted === definition
+        ? []
+        : [`${table}: the trigger ${name} is not the one that tables.ts declares`];
+    }),
+    ...[...declared.keys()]
+      .filter((key) => !found.has(key))
+      .map((key) => {
+        const [table = '', name = ''] = key.split(' ');
+        return `${table}: the trigger ${name} is declared in tables.ts and not in the database`;
+      }),
+  ];
+}
+
+/** A trigger that is there and does not fire, and rules: none is declared, so none is allowed. */
+const switchedOffAndRules = `
   SELECT n.nspname || '.' || c.relname || ': ' || w.what AS difference
     FROM pg_catalog.pg_class c
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
    CROSS JOIN LATERAL (
-         SELECT 'has the trigger ' || t.tgname AS what
-           FROM pg_catalog.pg_trigger t WHERE t.tgrelid = c.oid AND NOT t.tgisinternal
-         UNION ALL
-         SELECT 'the trigger ' || t.tgname || ' is switched off'
+         SELECT 'the trigger ' || t.tgname || ' is switched off' AS what
            FROM pg_catalog.pg_trigger t WHERE t.tgrelid = c.oid AND t.tgenabled <> 'O'
          UNION ALL
          SELECT 'has the rule ' || r.rulename

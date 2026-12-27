@@ -78,6 +78,11 @@ export interface Table {
   /** Every column of text, JSON or bytes, by what it may hold. */
   text: Record<string, TextKind>;
   /**
+   * The triggers of the table, each by its name with its definition as PostgreSQL prints it.
+   * The live ones are compared with these, so that none is there, gone or changed unseen.
+   */
+  triggers?: Record<string, string>;
+  /**
    * For a table that grows by month: the column whose ranges divide it, one table a UTC
    * month. The migration run makes the months ahead; only the database writes the column.
    */
@@ -378,6 +383,12 @@ export const tables: Table[] = [
     name: 'audit.action',
     kind: 'key',
     text: { code: 'code', class: 'code', detail_keys: 'code' },
+    triggers: {
+      action_only_grows:
+        'CREATE TRIGGER action_only_grows BEFORE DELETE OR UPDATE ON audit.action FOR EACH ROW EXECUTE FUNCTION platform.audit_action_kept()',
+      action_never_emptied:
+        'CREATE TRIGGER action_never_emptied BEFORE TRUNCATE ON audit.action FOR EACH STATEMENT EXECUTE FUNCTION platform.audit_action_kept()',
+    },
   },
   { ...auditList, name: 'audit.record_type', kind: 'key' },
   { ...auditList, name: 'audit.reason_code', kind: 'key' },

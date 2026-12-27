@@ -1,4 +1,5 @@
 {
+  "platform.audit_action_kept()": "06c5b51da25b9d1d2c4135c1dd793b31c782a81db62de638450f8064003c2b93",
   "platform.audit_append(text,text,uuid,text,uuid,uuid,integer,jsonb,integer,integer,bytea,uuid,text,integer,jsonb,uuid,inet,text)": "525696f9ca8d3c168ceb32ddcc0af89e0d4b1a05345cf64e9e12f7692b4136e7",
   "platform.audit_identifier(uuid,uuid,text,uuid)": "07304baac199a57c6ee1c07053a40c2206fbff5e8ec6f7df318532ddbbca5cc6",
   "platform.scope_account()": "6f407baef3bd6e85cb340c247d5c83f0860d86fc3769777c4dc872d41e407d24",

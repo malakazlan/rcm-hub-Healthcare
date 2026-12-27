@@ -60,6 +60,40 @@ CREATE SCHEMA settings;
 ALTER SCHEMA settings OWNER TO rcm_owner_tables;
 
 --
+-- Name: audit_action_kept(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_tables
+--
+
+CREATE FUNCTION platform.audit_action_kept() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NOT (SELECT r.rolsuper FROM pg_roles AS r WHERE r.rolname = current_user) THEN
+    IF TG_OP <> 'UPDATE' THEN
+      RAISE EXCEPTION 'an action is never taken off the list: retire it'
+        USING ERRCODE = 'restrict_violation';
+    ELSIF NEW.code <> OLD.code OR NEW.class <> OLD.class THEN
+      RAISE EXCEPTION 'an action keeps its code and its class: give what is new a code of its own'
+        USING ERRCODE = 'restrict_violation';
+    ELSIF NOT (NEW.detail_keys @> OLD.detail_keys) THEN
+      RAISE EXCEPTION 'an action keeps its detail keys: old events hold them'
+        USING ERRCODE = 'restrict_violation';
+    ELSIF OLD.retired AND NOT NEW.retired THEN
+      RAISE EXCEPTION 'a retired action stays retired: give what is new a code of its own'
+        USING ERRCODE = 'restrict_violation';
+    END IF;
+  END IF;
+  IF TG_OP = 'DELETE' THEN
+    RETURN OLD;
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+
+ALTER FUNCTION platform.audit_action_kept() OWNER TO rcm_owner_tables;
+
+--
 -- Name: audit_append(text, text, uuid, text, uuid, uuid, integer, jsonb, integer, integer, bytea, uuid, text, integer, jsonb, uuid, inet, text); Type: FUNCTION; Schema: platform; Owner: rcm_owner_audit
 --
 
@@ -1544,6 +1578,20 @@ CREATE INDEX request_key_by_time ON platform.request_key USING btree (firm_id, a
 
 
 --
+-- Name: action action_never_emptied; Type: TRIGGER; Schema: audit; Owner: rcm_owner_tables
+--
+
+CREATE TRIGGER action_never_emptied BEFORE TRUNCATE ON audit.action FOR EACH STATEMENT EXECUTE FUNCTION platform.audit_action_kept();
+
+
+--
+-- Name: action action_only_grows; Type: TRIGGER; Schema: audit; Owner: rcm_owner_tables
+--
+
+CREATE TRIGGER action_only_grows BEFORE DELETE OR UPDATE ON audit.action FOR EACH ROW EXECUTE FUNCTION platform.audit_action_kept();
+
+
+--
 -- Name: event event_action_fkey; Type: FK CONSTRAINT; Schema: audit; Owner: rcm_owner_tables
 --
 
@@ -2398,6 +2446,13 @@ REVOKE ALL ON FUNCTION pg_catalog.pg_try_advisory_xact_lock_shared(bigint) FROM 
 --
 
 REVOKE ALL ON FUNCTION pg_catalog.pg_try_advisory_xact_lock_shared(integer, integer) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION audit_action_kept(); Type: ACL; Schema: platform; Owner: rcm_owner_tables
+--
+
+REVOKE ALL ON FUNCTION platform.audit_action_kept() FROM PUBLIC;
 
 
 --

@@ -30,4 +30,39 @@ GRANT SELECT ON platform.operation TO rcm_emergency;
 
 -- An action is never taken off its list, because old events carry it: it is retired.
 ALTER TABLE audit.action ADD COLUMN retired boolean NOT NULL DEFAULT false;
+
+-- What an old event says must stay what it said: an action is added, gets more detail keys
+-- or is retired, and nothing else. The step of a release holds to this by itself; here it
+-- holds for every statement of every role but a superuser. The limit: the owner of the table
+-- can still switch the triggers off or drop them. The check of the catalogue then says so,
+-- and nothing here stops an owner who sets out to do it.
+CREATE FUNCTION platform.audit_action_kept() RETURNS trigger
+  LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF NOT (SELECT r.rolsuper FROM pg_roles AS r WHERE r.rolname = current_user) THEN
+    IF TG_OP <> 'UPDATE' THEN
+      RAISE EXCEPTION 'an action is never taken off the list: retire it'
+        USING ERRCODE = 'restrict_violation';
+    ELSIF NEW.code <> OLD.code OR NEW.class <> OLD.class THEN
+      RAISE EXCEPTION 'an action keeps its code and its class: give what is new a code of its own'
+        USING ERRCODE = 'restrict_violation';
+    ELSIF NOT (NEW.detail_keys @> OLD.detail_keys) THEN
+      RAISE EXCEPTION 'an action keeps its detail keys: old events hold them'
+        USING ERRCODE = 'restrict_violation';
+    ELSIF OLD.retired AND NOT NEW.retired THEN
+      RAISE EXCEPTION 'a retired action stays retired: give what is new a code of its own'
+        USING ERRCODE = 'restrict_violation';
+    END IF;
+  END IF;
+  IF TG_OP = 'DELETE' THEN
+    RETURN OLD;
+  END IF;
+  RETURN NEW;
+END
+$$;
+CREATE TRIGGER action_only_grows BEFORE UPDATE OR DELETE ON audit.action
+  FOR EACH ROW EXECUTE FUNCTION platform.audit_action_kept();
+CREATE TRIGGER action_never_emptied BEFORE TRUNCATE ON audit.action
+  FOR EACH STATEMENT EXECUTE FUNCTION platform.audit_action_kept();
 -- migrate:down
