@@ -208,6 +208,38 @@ services:
       options:
         max-size: '10m'
         max-file: '3'
+  rcm-operations:
+    image: '${RCM_APPLICATION_IMAGE:?the application image, as <registry>/<name>@sha256:<digest>}'
+    command:
+      - node
+      - apps/api/src/release.ts
+      - apply
+    user: '1102:1100'
+    environment:
+      BUILD: '${RCM_BUILD:?the commit that the images are built from}'
+      RCM_DATABASE_MIGRATION_URL: 'postgres://rcm_migration@localhost/rcm?host=/run/rcm/socket'
+    volumes:
+      - type: volume
+        source: socket
+        target: /run/rcm/socket
+        read_only: true
+    mem_limit: '256m'
+    profiles:
+      - release
+    restart: 'no'
+    network_mode: none
+    read_only: true
+    cpus: 0.5
+    pids_limit: 100
+    cap_drop:
+      - ALL
+    security_opt:
+      - 'no-new-privileges:true'
+    ipc: private
+    logging:
+      options:
+        max-size: '10m'
+        max-file: '3'
   rcm-check:
     image: '${RCM_APPLICATION_IMAGE:?the application image, as <registry>/<name>@sha256:<digest>}'
     command:
