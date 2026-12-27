@@ -15,7 +15,7 @@ import {
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { basename, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { layers, supportIsForTests } from '../lint/layers.ts';
 import { throwawayRepo } from '../check/test-support/throwaway-repo.ts';
@@ -149,6 +149,10 @@ test('context: the application takes what its manifests ask for, and no test of 
     'packages/schema/migrations/1_first.sql': '',
     'packages/schema/migrations/exceptions.json': '',
     'packages/schema/src/command.ts': '',
+    'packages/schema/src/new-migration.ts': '',
+    'packages/schema/src/write-bootstrap.ts': '',
+    'packages/schema/src/write-deployment.ts': '',
+    'packages/one/src/write-bootstrap.ts': '',
   });
   // What was never committed is not of the product, whatever its name.
   repo.write('apps/api/src/notes.ts', '');
@@ -168,6 +172,7 @@ test('context: the application takes what its manifests ask for, and no test of 
     'packages/one/package.json',
     'packages/one/src/deep/part.ts',
     'packages/one/src/index.ts',
+    'packages/one/src/write-bootstrap.ts',
     'packages/schema/bootstrap.sql',
     'packages/schema/function-bodies.json',
     'packages/schema/migrations/1_first.sql',
@@ -212,6 +217,26 @@ test('context: the application takes what its manifests ask for, and no test of 
     repo.write('packages/two/package.json', manifest('two', 'core', `@rcm/${name}`));
     assert.throws(() => neededPackages(repo.dir), /which is not for the image/, name);
   }
+});
+
+test('context: every source file in the image is one that a program of it imports [NFR-SEC-03]', () => {
+  const root = resolve(import.meta.dirname, '../..');
+  const sources = filesOf(root).filter((path) => /\/src\/.*\.tsx?$/.test(path));
+  // The programs, and the entry of each package, which is what another imports it by.
+  const reached = new Set([
+    'apps/api/src/main.ts',
+    'packages/schema/src/command.ts',
+    ...sources.filter((path) => /^packages\/[^/]+\/src\/index\.ts$/.test(path)),
+  ]);
+  // A set gives what is added to it while it is walked.
+  for (const path of reached) {
+    const text = readFileSync(join(root, path), 'utf8');
+    for (const [, name = ''] of text.matchAll(/(?:\bfrom|\bimport\(?) ?'(\.[^']+)'/g)) {
+      reached.add(join(dirname(path), name));
+    }
+  }
+  assert.ok(reached.has('packages/schema/src/command-run.ts'));
+  assert.deepEqual([...reached].sort(), sources);
 });
 
 test('context: the application is that of the commit, or its context is refused [ADR-001]', async (t) => {

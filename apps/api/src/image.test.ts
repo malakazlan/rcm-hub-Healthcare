@@ -357,6 +357,14 @@ test('image: it holds what runs and nothing else [NFR-SEC-03]', () => {
     readdirSync(join(root, 'packages/schema/migrations')).sort(),
   );
 
+  // What writes migrations and settings is for the repository.
+  const written = under('packages/schema/src/');
+  assert.ok(written.includes('command.ts'));
+  assert.deepEqual(
+    written.filter((name) => /^(new|write)-/.test(name)),
+    [],
+  );
+
   // Every package of others is one that the lock file gives to production, and all are.
   const installed = `
     const { readdirSync, readFileSync } = require('node:fs');
