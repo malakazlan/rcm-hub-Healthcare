@@ -376,6 +376,27 @@ test('image: it holds what runs and nothing else [NFR-SEC-03]', () => {
   assert.ok(packages.some((name) => name.startsWith('fastify@')));
   assert.deepEqual(found.stdout.trim().split('\n').sort(), packages);
 
+  // And each of them loads: nothing that was left out of one is what it runs.
+  const loads = `
+    const { readdirSync } = require('node:fs');
+    const { createRequire } = require('node:module');
+    const { pathToFileURL } = require('node:url');
+    const stores = readdirSync('node_modules/.pnpm').filter((name) => name !== 'node_modules');
+    (async () => {
+      for (const store of stores) {
+        const name = store.replace(/^(@?[^@_]+)@.*$/, '$1').replace('+', '/');
+        const from = createRequire('/app/node_modules/.pnpm/' + store + '/node_modules/x.js');
+        await import(pathToFileURL(from.resolve(name)).href);
+        console.log(name);
+      }
+    })();`;
+  const loaded = once([], image, ['node', '--eval', loads]);
+  assert.deepEqual([loaded.status, loaded.stderr], [0, '']);
+  assert.deepEqual(
+    [...new Set(loaded.stdout.trim().split('\n'))].sort(),
+    [...new Set(packages.map((name) => name.replace(/@[^@]+$/, '')))].sort(),
+  );
+
   // Nothing that fetches or installs, by its name on the path or anywhere else.
   const programs = 'pnpm npm npx corepack yarn yarnpkg git curl wget apt apt-get dpkg gcc cc make';
   const onPath = `for one in ${programs}; do command -v "$one" || :; done`;

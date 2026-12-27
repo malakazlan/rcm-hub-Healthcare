@@ -125,15 +125,18 @@ function install(folder: string, store: string): void {
   if (status !== 0) throw new Error(`the packages were not installed: ${stdout}${stderr}`.trim());
 }
 
-/** What pnpm notes for itself, with the paths of this machine, and how others test theirs. */
-const notToRun =
-  /^(?:\.bin|\.modules\.yaml|\.pnpm-workspace-state.*|lock\.yaml|tests?|__tests__|fixtures|\.github)$|\.test\./;
+/** What pnpm notes for itself, with the paths of this machine. */
+const ofPnpm = /^(?:\.bin|\.modules\.yaml|\.pnpm-workspace-state.*|lock\.yaml)$/;
+/** How others test, measure and show their packages, and the maps to sources that are not there. */
+const ofOthers =
+  /^(?:tests?|__tests__|fixtures|benchmarks?|examples?|\.github|test\..*)$|\.test(?:-d)?\.|\.map$/;
 
 /** Leaves of the installed packages what runs, the same on every machine. */
 export function settle(top: string, folder: string): void {
   for (const entry of readdirSync(folder, { withFileTypes: true })) {
     const path = join(folder, entry.name);
-    if (relative(top, folder).includes('node_modules') && notToRun.test(entry.name)) {
+    const isInstalled = relative(top, folder).includes('node_modules');
+    if (isInstalled && (ofPnpm.test(entry.name) || ofOthers.test(entry.name))) {
       rmSync(path, { recursive: true });
     } else if (entry.isSymbolicLink()) {
       const target = readlinkSync(path);
