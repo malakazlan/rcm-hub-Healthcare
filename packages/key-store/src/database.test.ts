@@ -190,6 +190,11 @@ test('key store: a connection that is lost ends its transaction and nothing else
   };
   const first = await pid();
   server.sql(keys, `SELECT pg_terminate_backend(${String(first)}, 20000)`);
+  // What the connection said at its end was sent before this is asked for, so it is heard
+  // before this is answered, while the connection is nobody's.
+  await as(server.url(keys), async ({ query }) => {
+    for (let round = 0; round < 10; round += 1) await query('SELECT 1');
+  });
   const deadline = Date.now() + 20_000;
   let next = 0;
   while (next === 0) {
