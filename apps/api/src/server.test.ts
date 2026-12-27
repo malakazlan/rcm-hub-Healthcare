@@ -564,11 +564,15 @@ test('route: the server runs the operations it is given on its database [ADR-040
 });
 
 test(
-  'route: operations that are not declared right stop the start, and are not quoted [ADR-040]',
+  'route: operations or actions that are not declared right stop the start, and are not quoted [ADR-040, ADR-005]',
   patience,
   async (t) => {
-    for (const env of [{}, { RCM_DATABASE_URL: withPassword() }]) {
-      const one = await launched(t, { ...env, TEST_OPERATIONS: 'wrong' });
+    for (const env of [
+      { TEST_OPERATIONS: 'wrong' },
+      { TEST_OPERATIONS: 'wrong', RCM_DATABASE_URL: withPassword() },
+      { TEST_OPERATIONS: 'wrong actions' },
+    ]) {
+      const one = await launched(t, env);
       assert.equal(await one.ended, 1);
       // One line: nothing listens and nothing is stopped.
       const [line, ...more] = linesOf(one.output());
@@ -578,7 +582,7 @@ test(
         ['error', 'catalogue.refused', 'catalogue.refused'],
       );
       assert.ok(Number(line?.count) >= 2);
-      assert.doesNotMatch(one.output(), /Not A Name|dropped/);
+      assert.doesNotMatch(one.output(), /Not A (Name|Code)|dropped/);
     }
   },
 );

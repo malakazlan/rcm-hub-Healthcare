@@ -22,6 +22,7 @@ import {
   noteOfA1,
   noteOfA2,
   noteOfB1,
+  sampleActions,
   sampleOperations,
   sampleTokenOf,
   tokenOf,
@@ -51,7 +52,7 @@ before(async () => {
     connections: 2,
     onUnrecorded: unrecordedTo(log),
   });
-  const registry = catalogue(sampleOperations);
+  const registry = catalogue(sampleOperations, sampleActions);
   assert.ok(registry.ok);
   const { dispatch } = dispatcher({
     registry,
