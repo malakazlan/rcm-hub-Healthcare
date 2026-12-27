@@ -1,12 +1,33 @@
 import type { $ZodTypes } from 'zod/v4/core';
+import { actionPattern, type Action } from './actions.ts';
 import { codePattern, nameProblems } from './names.ts';
 import { callers, firmStates, type Caller, type Operation } from './operation.ts';
-import { fieldsOf, itemsOf, shown } from './plain.ts';
+import {
+  fieldsOf,
+  isObject,
+  itemsOf,
+  notPlain,
+  onList,
+  repeats,
+  shown,
+  unknownField,
+} from './plain.ts';
 import { noAuditReasons, noPermissionReasons } from './reasons.ts';
 import { inputProblems, isObjectSchema } from './schemas.ts';
 
 /** The fields of an entry as they come: every value is unknown until it is checked. */
 type Entry = Readonly<Record<string, unknown>>;
+
+/** What the check of an entry is given beside it, and what it leaves there. */
+interface Around {
+  /** The actions by their codes; null for one that is not declared right. */
+  actions: ReadonlyMap<string, Action | null>;
+  /** Takes the code of every action that an entry names. */
+  named: Set<string>;
+  /** Takes the schemas that the input of the entry is made of. */
+  schemas: Set<$ZodTypes>;
+}
+type Check = (held: unknown, entry: Entry, field: string, around: Around) => string[];
 
 const kinds: readonly unknown[] = ['read', 'change', 'system'] satisfies Operation['kind'][];
 const keys: readonly unknown[] = [
@@ -22,8 +43,6 @@ const freshnesses: readonly unknown[] = [
 ] satisfies Operation['freshness'][];
 /** Callers that are no person at a screen: none of them can sign in again when asked. */
 const neverSignIn = ['job', 'agent', 'machine'] satisfies Caller[];
-/** The pattern of `audit.action.code`. */
-const actionPattern = /^[a-z][a-z0-9_.]{0,62}$/;
 
 const noneYet = (from: string, value: string): Check => {
   const text = value === '[]' ? value : `'${value}'`;
@@ -34,17 +53,6 @@ const noneYet = (from: string, value: string): Check => {
           `its ${field} holds a rule that nobody enforces yet; enforced from ${from}: until then write ${text}`,
         ];
 };
-
-const onList = (field: string, value: unknown, list: readonly unknown[]): string[] =>
-  list.includes(value) ? [] : [`its ${field} is not on the list; write one of ${list.join(', ')}`];
-
-const repeats = (field: string, items: readonly unknown[]): string[] =>
-  [...new Set(items.filter((item, index) => items.indexOf(item) !== index))].map(
-    (item) => `its ${field} repeats ${shown(item)}; name it once`,
-  );
-
-const notPlain = (field: string): string =>
-  `its ${field} is not a plain list; write [a, b], with no hole, getter or other key in it`;
 
 function listProblems(field: string, held: unknown, list: readonly unknown[]): string[] {
   const all = list.join(', ');
@@ -65,10 +73,6 @@ function listProblems(field: string, held: unknown, list: readonly unknown[]): s
 /** Whether these are the fields of `{ [key]: ... }` and nothing beside it. */
 const holdsOnly = (fields: Entry, key: string): boolean =>
   Object.keys(fields).length === 1 && Object.hasOwn(fields, key);
-
-/** An object that is no list. */
-const isObject = (value: unknown): value is object =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
 
 const isReason = (reasons: object, value: unknown): boolean =>
   typeof value === 'string' && Object.hasOwn(reasons, value);
@@ -117,13 +121,49 @@ function permissionProblems(held: unknown, entry: Entry): string[] {
 const auditForm =
   'its audit is not of a known form; write { action: code }, or for a read { none: reason }';
 
-function auditProblems(held: unknown, entry: Entry): string[] {
+/** What each kind of operation may write: the classes, and the rule as a problem says it. */
+const writes: Readonly<
+  Record<Operation['kind'], { classes: readonly Action['class'][]; rule: string }>
+> = {
+  read: {
+    classes: ['view', 'list', 'export', 'other'],
+    rule: 'a read writes view, list, export or other',
+  },
+  change: { classes: ['change', 'other'], rule: 'a change writes change or other' },
+  system: { classes: ['change', 'other'], rule: 'a system act writes change or other' },
+};
+
+/** What does not fit between an entry and the action that it names. */
+function fitProblems(code: string, entry: Entry, { actions, named }: Around): string[] {
+  named.add(code);
+  const action = actions.get(code);
+  const its = `its audit action ${shown(code)}`;
+  if (action === undefined) return [`${its} is not declared; declare it with defineAction`];
+  // What is wrong with the action itself, or with the kind, is told there.
+  const kind = (['read', 'change', 'system'] as const).find((one) => one === entry.kind);
+  if (action === null || kind === undefined) return [];
+  return [
+    ...(action.retired === true ? [`${its} is retired; name one that is in use`] : []),
+    ...(writes[kind].classes.includes(action.class)
+      ? []
+      : [`${its} is of the class ${action.class}; ${writes[kind].rule}`]),
+    ...(entry.idempotency === 'client_key' &&
+    kind !== 'read' &&
+    !action.detailKeys.includes('replay')
+      ? [
+          `${its} does not list the detail replay; add it: a keyed change says there that it was replayed`,
+        ]
+      : []),
+  ];
+}
+
+function auditProblems(held: unknown, entry: Entry, _field: string, around: Around): string[] {
   if (!isObject(held)) return [auditForm];
   const { values, problems } = fieldsOf(held, 'its audit');
   if (problems.length > 0) return problems;
   if (holdsOnly(values, 'action')) {
     return typeof values.action === 'string' && actionPattern.test(values.action)
-      ? []
+      ? fitProblems(values.action, entry, around)
       : [
           'its audit action is not a code; write small letters, digits, dots and underscores, at most 63',
         ];
@@ -178,8 +218,6 @@ function idempotencyProblems(held: unknown, entry: Entry): string[] {
       ];
 }
 
-type Check = (held: unknown, entry: Entry, field: string, visited: Set<$ZodTypes>) => string[];
-
 const isOwnSession = (permission: unknown): boolean =>
   isObject(permission) && fieldsOf(permission, '').values.none === 'own_session';
 
@@ -209,7 +247,7 @@ const checks: Readonly<Record<keyof Operation, Check>> = {
   ],
   target: isFunction,
   idempotency: idempotencyProblems,
-  input: (held, _entry, _field, visited) => inputProblems(held, visited),
+  input: (held, _entry, _field, { schemas }) => inputProblems(held, schemas),
   output: (held) =>
     isObjectSchema(held) ? [] : ['its output is not a Zod object; make it with z.object'],
   audit: auditProblems,
@@ -248,7 +286,11 @@ export interface Checked {
 }
 
 /** Checks one value as an entry. Every field is read once, and nothing of the entry is run. */
-export function checkEntry(value: unknown): Checked {
+export function checkEntry(
+  value: unknown,
+  actions: Around['actions'],
+  named: Around['named'],
+): Checked {
   const schemas = new Set<$ZodTypes>();
   try {
     if (!isObject(value)) {
@@ -261,12 +303,12 @@ export function checkEntry(value: unknown): Checked {
       problems.push(
         ...(values[field] === undefined
           ? [`${field} is left out; write it, also when it is none`]
-          : check(values[field], values, field, schemas)),
+          : check(values[field], values, field, { actions, named, schemas })),
       );
     }
     for (const field of Object.keys(values)) {
       if (Object.hasOwn(checks, field)) continue;
-      problems.push(`${shown(field)} is not a field of an entry; take it out, or correct its name`);
+      problems.push(unknownField(field, 'an entry'));
     }
     return { name: values.name, problems, schemas };
   } catch {

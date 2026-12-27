@@ -304,6 +304,6 @@ test('catalogue: an action does not change after it was declared, nor after it w
   isLocked(loose);
   assert.deepEqual(Object.keys(registry.actions), ['sample.one', 'sample.two']);
   assert.equal(registry.actions['sample.one'], loose);
-  assert.equal(registry.actions['toString'], undefined);
+  assert.equal(Object.getPrototypeOf(registry.actions), null);
   assert.throws(() => Object.assign(registry.actions, { 'sample.three': loose }), TypeError);
 });

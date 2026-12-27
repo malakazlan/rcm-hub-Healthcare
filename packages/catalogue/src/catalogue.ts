@@ -1,20 +1,23 @@
+import { actionPattern, checkAction, type Action } from './actions.ts';
 import { checkEntry } from './checks.ts';
 import { nameProblems } from './names.ts';
 import type { Operation } from './operation.ts';
 import { shown } from './plain.ts';
 import { holdSchema } from './schemas.ts';
 
-/** The operations of the product. There is one only when every entry is right. */
+/** The operations of the product and the actions they write. There is one only when every entry is right. */
 export interface Registry {
   ok: true;
   /** Each operation under its name. */
   operations: Readonly<Record<string, Operation>>;
   find: (name: string) => Operation | undefined;
+  /** Each action of the audit trail under its code, the retired ones too. */
+  actions: Readonly<Record<string, Action>>;
 }
 
 export interface Refusal {
   ok: false;
-  /** Every problem of every entry, sorted: `<name>: <what is wrong>; <what to do>`. */
+  /** Every problem of both lists, sorted: `<name>: <what is wrong>; <what to do>`. */
   problems: string[];
 }
 
@@ -44,10 +47,16 @@ export function defineOperation<Input, Output, Context = unknown>(
   return entry;
 }
 
-/** The entries as they stand now, a hole as `undefined`; null when there is no list. */
-function listOf(entries: unknown): unknown[] | null {
+/** Declares one action of the audit trail. As with an operation, `catalogue` checks it. */
+export function defineAction(action: Action): Action {
+  freeze(action);
+  return action;
+}
+
+/** The items as they stand now, a hole as `undefined`; null when there is no list. */
+function listOf(items: unknown): unknown[] | null {
   try {
-    return Array.isArray(entries) ? Array.from(entries as unknown[]) : null;
+    return Array.isArray(items) ? Array.from(items as unknown[]) : null;
   } catch {
     return null;
   }
@@ -60,25 +69,83 @@ function labelOf(name: unknown, index: number): string {
   return nameProblems(name).length === 0 ? name : `${place} (${shown(name)})`;
 }
 
-/**
- * Checks every entry and gives the registry, or every problem and no registry. It takes
- * any value, because an entry can be made past the types, and throws for none.
- */
-export function catalogue(entries: readonly unknown[]): Registry | Refusal {
-  const list = listOf(entries);
-  if (list === null) {
-    return { ok: false, problems: ['catalogue: it was given no list; give it a list of entries'] };
-  }
-  const checked = list.map((entry) => ({ entry, ...checkEntry(entry) }));
-  const seen = new Set<unknown>();
-  const problems = checked.flatMap(({ name, problems: own }, index) => {
-    const isTwice = typeof name === 'string' && seen.has(name);
-    seen.add(name);
-    return [
-      ...own,
-      ...(isTwice ? ['it is declared more than once; give each operation a name of its own'] : []),
-    ].map((problem) => `${labelOf(name, index)}: ${problem}`);
+/** The same of an action. */
+function actionLabelOf(code: unknown, index: number): string {
+  const place = `action ${String(index + 1)}`;
+  if (typeof code !== 'string') return place;
+  return actionPattern.test(code) ? `action ${code}` : `${place} (${shown(code)})`;
+}
+
+/** The places of the names that an earlier place of the list has already. */
+function repeatedIn(names: readonly unknown[]): ReadonlySet<number> {
+  const first = new Map<unknown, number>();
+  names.forEach((name, index) => {
+    if (!first.has(name)) first.set(name, index);
   });
+  return new Set(
+    names.flatMap((name, index) =>
+      typeof name === 'string' && first.get(name) !== index ? [index] : [],
+    ),
+  );
+}
+
+/**
+ * Checks every entry and every action, and that they fit each other, and gives the registry,
+ * or every problem and no registry. It takes any value, because an entry can be made past
+ * the types, and throws for none.
+ */
+export function catalogue(
+  entries: readonly unknown[],
+  actions: readonly unknown[],
+): Registry | Refusal {
+  const entryList = listOf(entries);
+  const actionList = listOf(actions);
+  if (entryList === null || actionList === null) {
+    const problems = [
+      ...(entryList === null ? ['catalogue: it was given no list; give it a list of entries'] : []),
+      ...(actionList === null
+        ? ['catalogue: it was given no list of actions; give it a list of them']
+        : []),
+    ];
+    return { ok: false, problems };
+  }
+
+  const checkedActions = actionList.map(checkAction);
+  const declared = new Map<string, Action | null>();
+  for (const { code, action } of checkedActions) {
+    if (typeof code === 'string' && !declared.has(code)) declared.set(code, action);
+  }
+  const named = new Set<string>();
+  const checked = entryList.map((entry) => ({ entry, ...checkEntry(entry, declared, named) }));
+
+  const sameName = repeatedIn(checked.map(({ name }) => name));
+  const sameCode = repeatedIn(checkedActions.map(({ code }) => code));
+  const problems = [
+    ...checked.flatMap(({ name, problems: own }, index) =>
+      [
+        ...own,
+        ...(sameName.has(index)
+          ? ['it is declared more than once; give each operation a name of its own']
+          : []),
+      ].map((problem) => `${labelOf(name, index)}: ${problem}`),
+    ),
+    ...checkedActions.flatMap(({ code, action, problems: own }, index) =>
+      [
+        ...own,
+        ...(sameCode.has(index)
+          ? ['it is declared more than once; give each action a code of its own']
+          : []),
+        ...(action !== null &&
+        action.retired !== true &&
+        action.writtenBy === undefined &&
+        !named.has(action.code)
+          ? [
+              'no operation names it; write retired: true if none does any more, or writtenBy: "function" if a function writes it',
+            ]
+          : []),
+      ].map((problem) => `${actionLabelOf(code, index)}: ${problem}`),
+    ),
+  ];
   if (problems.length > 0) return { ok: false, problems: problems.sort() };
 
   // Each was checked above, field by field.
@@ -90,5 +157,15 @@ export function catalogue(entries: readonly unknown[]): Registry | Refusal {
     operations[operation.name] = operation;
   }
   Object.freeze(operations);
-  return Object.freeze({ ok: true, operations, find: (name: string) => operations[name] });
+  const byCode = Object.create(null) as Record<string, Action>;
+  for (const { action } of checkedActions) {
+    if (action !== null) byCode[action.code] = defineAction(action);
+  }
+  Object.freeze(byCode);
+  return Object.freeze({
+    ok: true,
+    operations,
+    find: (name: string) => operations[name],
+    actions: byCode,
+  });
 }
