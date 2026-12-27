@@ -6,6 +6,7 @@ import { catalogueDifferences } from './check-catalogue.ts';
 import { roleDifferences } from './check-roles.ts';
 import { NotReached, openClient, type ConnectionOptions } from './connection.ts';
 import { migrationsFolder } from './files.ts';
+import { functions, type DeclaredFunction } from './functions.ts';
 import {
   AnotherRunIsActive,
   describe,
@@ -15,8 +16,10 @@ import {
   NotTheMigrationLogin,
   recordDifferences,
 } from './migrate.ts';
+import { startProfile } from './months.ts';
 import { RowsRefused, WrongList } from './release-rows.ts';
-import { logins, owners } from './roles.ts';
+import { logins, owners, type Login, type Owner } from './roles.ts';
+import { tables, type Table } from './tables.ts';
 
 /** What the command exits with. A release goes on after 0 only. */
 export const exit = { done: 0, differs: 1, misused: 2, database: 3, busy: 4 };
@@ -32,7 +35,7 @@ export interface Output {
 
 export type Environment = Record<string, string | undefined>;
 
-/** What a test puts in the place of the product's own; the command itself gives none. */
+/** What a test puts in the place of the target's own; the command itself gives none. */
 export interface RunOptions {
   folder?: string;
   bootstrapFile?: string;
@@ -52,10 +55,48 @@ export class Stopped extends Error {
   }
 }
 
-const superuserAddress = 'RCM_DATABASE_SUPERUSER_URL';
 export const migrationAddress = 'RCM_DATABASE_MIGRATION_URL';
 const timeLimit = 'RCM_DATABASE_TIME_LIMIT_SECONDS';
-const committedBootstrap = resolve(import.meta.dirname, '../bootstrap.sql');
+
+/** A database that the command makes, migrates and checks, and all that is declared of it. */
+export interface Target {
+  /** What the command is called in its own lines. */
+  command: string;
+  /** The name of the database. Fixed in the code: no address decides it. */
+  database: string;
+  owners: Owner[];
+  logins: Login[];
+  tables: Table[];
+  functions: DeclaredFunction[];
+  /** The folder of its migration files. */
+  folder: string;
+  /** The committed file of its roles, and the folder of the sources that write it. */
+  bootstrapFile: string;
+  sources: string;
+  migrationLogin: string;
+  /** The names of the variables that hold its addresses. */
+  addresses: { superuser: string; migration: string };
+  /** The months of its monthly tables; null when no table grows by month. */
+  months: { made: number; alertBelow: number } | null;
+  /** Whether a run of the migrations ends with a new key for the scope. */
+  scopeKey: boolean;
+}
+
+export const productTarget: Target = {
+  command: 'db',
+  database: 'rcm',
+  owners,
+  logins,
+  tables,
+  functions,
+  folder: migrationsFolder,
+  bootstrapFile: resolve(import.meta.dirname, '../bootstrap.sql'),
+  sources: 'packages/schema/src',
+  migrationLogin: 'rcm_migration',
+  addresses: { superuser: 'RCM_DATABASE_SUPERUSER_URL', migration: migrationAddress },
+  months: startProfile,
+  scopeKey: true,
+};
 
 /** What a word is given besides the environment. */
 interface Limits extends ConnectionOptions {
@@ -77,13 +118,14 @@ export const run = (
   environment: Environment,
   output: Output,
   options: RunOptions = {},
+  target: Target = productTarget,
 ): Promise<number> =>
   runWord(
-    'db',
+    target.command,
     new Map([
-      ['roles', (given, limits) => applyRoles(given, { ...options, ...limits })],
-      ['migrate', (given, limits) => applyMigrations(given, { ...options, ...limits })],
-      ['check', (given, limits) => compare(given, { ...options, ...limits })],
+      ['roles', (given, limits) => applyRoles(target, given, { ...options, ...limits })],
+      ['migrate', (given, limits) => applyMigrations(target, given, { ...options, ...limits })],
+      ['check', (given, limits) => compare(target, given, { ...options, ...limits })],
     ]) satisfies Words,
     words,
     environment,
@@ -151,23 +193,25 @@ async function within<T>(ms: number, work: (signal: AbortSignal) => Promise<T>):
 
 /** Applies the generated file in one go: the database takes all of its statements or none. */
 async function applyRoles(
+  target: Target,
   environment: Environment,
-  { bootstrapFile = committedBootstrap, ...connection }: Work,
+  { bootstrapFile = target.bootstrapFile, ...connection }: Work,
 ): Promise<string[]> {
-  const url = limited(addressIn(environment, superuserAddress));
-  await connected(url, connection, async (client) => {
+  const { database, sources, addresses } = target;
+  const url = limited(addressIn(environment, addresses.superuser));
+  await connectedTo(database, url, connection, async (client) => {
     const isSuperuser = await holds(
       client,
       'SELECT rolsuper AS holds FROM pg_catalog.pg_roles WHERE rolname = current_user',
     );
     if (!isSuperuser) {
-      throw new Stopped(exit.misused, `${superuserAddress} must name a superuser`);
+      throw new Stopped(exit.misused, `${addresses.superuser} must name a superuser`);
     }
     const file = existsSync(bootstrapFile) ? readFileSync(bootstrapFile, 'utf8') : null;
-    if (file !== renderBootstrap(owners, logins)) {
+    if (file !== renderBootstrap(target.owners, target.logins, sources)) {
       throw new Stopped(
         exit.differs,
-        'bootstrap.sql is not what roles.ts gives: run `node packages/schema/src/write-bootstrap.ts`',
+        `bootstrap.sql is not what roles.ts gives: run \`node ${sources}/write-bootstrap.ts\``,
       );
     }
     await client.query(file);
@@ -176,12 +220,27 @@ async function applyRoles(
 }
 
 async function applyMigrations(
+  target: Target,
   environment: Environment,
-  { folder = migrationsFolder, limitMs, waitForRunMs = limitMs / 2, ...connection }: Work,
+  { folder = target.folder, limitMs, waitForRunMs = limitMs / 2, ...connection }: Work,
 ): Promise<string[]> {
-  const url = addressIn(environment, migrationAddress);
-  if (!(await connected(url, connection, isMigrationLogin))) throw new NotTheMigrationLogin();
-  const applied = await migrate({ url, folder, waitForRunMs, signal: connection.signal });
+  const { database, addresses, migrationLogin, months } = target;
+  const url = addressIn(environment, addresses.migration);
+  const isOurs = await connectedTo(database, url, connection, (client) =>
+    isMigrationLogin(client, migrationLogin),
+  );
+  if (!isOurs) throw notTheLogin(addresses.migration, migrationLogin);
+  const applied = await migrate({
+    url,
+    folder,
+    waitForRunMs,
+    tables: target.tables,
+    owners: target.owners,
+    logins: target.logins,
+    monthsAhead: months === null ? null : months.made,
+    scopeKey: target.scopeKey,
+    signal: connection.signal,
+  });
   return applied.length === 0 ? ['nothing to apply'] : applied.map((name) => `applied ${name}`);
 }
 
@@ -192,21 +251,24 @@ async function applyMigrations(
  * back, because it lets PostgreSQL make the declared policies on empty copies.
  */
 async function compare(
+  target: Target,
   environment: Environment,
-  { folder = migrationsFolder, ...connection }: Work,
+  { folder = target.folder, ...connection }: Work,
 ): Promise<string[]> {
-  const url = limited(addressIn(environment, superuserAddress));
-  const ofRolesAndRecord = await connected(url, connection, async (client) => {
+  const { database, months } = target;
+  const url = limited(addressIn(environment, target.addresses.superuser));
+  const ofRolesAndRecord = await connectedTo(database, url, connection, async (client) => {
     await client.query('BEGIN TRANSACTION READ ONLY');
-    const ofRoles = await roleDifferences(client);
+    const ofRoles = await roleDifferences(client, target);
     return [...ofRoles, ...(await recordDifferences(client, folder)).map(describe)];
   });
   const ofCatalogue = await catalogueDifferences(
     url,
-    undefined,
-    undefined,
-    undefined,
+    target.tables,
+    months === null ? null : { now: new Date(), atLeast: months.alertBelow },
+    target.functions,
     connection.signal,
+    target,
   );
   const differences = [...ofRolesAndRecord, ...ofCatalogue].sort();
   if (differences.length > 0) throw new Stopped(exit.differs, ...differences);
@@ -270,6 +332,32 @@ async function connected<T>(
   }
 }
 
+/**
+ * A connection to the database of this name and to no other. An address that leads to
+ * another one is refused before anything but the question is sent there: what a migration
+ * makes in the wrong database cannot be taken back.
+ */
+const connectedTo = <T>(
+  database: string,
+  url: string,
+  options: ConnectionOptions,
+  work: (client: Client) => Promise<T>,
+): Promise<T> =>
+  connected(url, options, async (client) => {
+    const { rows } = await client.query<{ name: string }>(
+      'SELECT pg_catalog.current_database() AS name',
+    );
+    const name = rows[0]?.name ?? '';
+    if (name === database) return work(client);
+    throw new Stopped(
+      exit.misused,
+      `this is the database ${name}, and the command is for ${database}`,
+    );
+  });
+
+const notTheLogin = (address: string, login: string): Stopped =>
+  new Stopped(exit.misused, `${address} must name the role ${login}`);
+
 async function holds(client: Client, question: string): Promise<boolean> {
   const { rows } = await client.query<{ holds: boolean }>(question);
   return rows[0]?.holds === true;
@@ -285,7 +373,7 @@ function stoppedBy(error: unknown): Stopped {
     return new Stopped(exit.misused, `the list is refused: ${error.message}`);
   }
   if (error instanceof NotTheMigrationLogin) {
-    return new Stopped(exit.misused, `${migrationAddress} must name the role rcm_migration`);
+    return notTheLogin(migrationAddress, productTarget.migrationLogin);
   }
   if (error instanceof AnotherRunIsActive) {
     return new Stopped(

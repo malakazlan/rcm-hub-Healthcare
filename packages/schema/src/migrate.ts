@@ -56,10 +56,11 @@ export class NotTheMigrationLogin extends Error {
 }
 
 /** Whether the connection is of the migration login, and acts as it. */
-export async function isMigrationLogin(client: Client): Promise<boolean> {
+export async function isMigrationLogin(client: Client, login = 'rcm_migration'): Promise<boolean> {
   // Both names: an address can make one role stand in for another from the start.
   const { rows } = await client.query<{ holds: boolean }>(
-    "SELECT session_user = 'rcm_migration' AND current_user = 'rcm_migration' AS holds",
+    'SELECT session_user = $1 AND current_user = $1 AS holds',
+    [login],
   );
   return rows[0]?.holds === true;
 }

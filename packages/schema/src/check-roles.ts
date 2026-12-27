@@ -1,6 +1,6 @@
 import type { Client } from 'pg';
 import { settingsOf } from './bootstrap.ts';
-import { logins, owners } from './roles.ts';
+import { logins, owners, type Login, type Owner } from './roles.ts';
 
 interface LiveRole {
   name: string;
@@ -20,12 +20,21 @@ interface LiveRole {
 /** How the migration login holds an owner role: it may switch to it, and nothing more. */
 const switchOnly = 'SET';
 
+/** The roles that a database declares. */
+export interface DeclaredRoles {
+  owners: Owner[];
+  logins: Login[];
+}
+
 /**
  * Compares the roles of the server with `roles.ts` and names every difference: a role that
  * is not declared, a limit that differs, an attribute no role of ours may hold, a membership
  * and an owned object. An empty list is the only good answer.
  */
-export async function roleDifferences(client: Client): Promise<string[]> {
+export async function roleDifferences(
+  client: Client,
+  declaredRoles: DeclaredRoles = { owners, logins },
+): Promise<string[]> {
   const { rows } = await client.query<LiveRole>(`
     SELECT r.rolname AS name, r.rolcanlogin AS can_login, r.rolconnlimit AS connections,
            (SELECT s.setconfig FROM pg_catalog.pg_db_role_setting s
@@ -64,8 +73,8 @@ export async function roleDifferences(client: Client): Promise<string[]> {
      WHERE r.rolname !~ '^pg_' AND r.oid <> 10
      ORDER BY r.rolname`);
 
-  const ownerNames = new Set(owners.map(({ name }) => name));
-  const declared = new Map(logins.map((login) => [login.name, login]));
+  const ownerNames = new Set(declaredRoles.owners.map(({ name }) => name));
+  const declared = new Map(declaredRoles.logins.map((login) => [login.name, login]));
   const live = new Set(rows.map(({ name }) => name));
   const missing = [...ownerNames, ...declared.keys()]
     .filter((name) => !live.has(name))

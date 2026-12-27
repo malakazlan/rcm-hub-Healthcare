@@ -5,10 +5,14 @@ export {
   addressIn,
   exit,
   migrationAddress,
+  productTarget,
+  run,
   runWord,
   Stopped,
   type Environment,
   type Output,
+  type RunOptions,
+  type Target,
   type Words,
 } from './command-run.ts';
 export { renderDeployment } from './deployment.ts';
