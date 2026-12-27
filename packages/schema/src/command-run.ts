@@ -1,10 +1,17 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { Client, DatabaseError } from 'pg';
 import { renderBootstrap } from './bootstrap.ts';
 import { catalogueDifferences } from './check-catalogue.ts';
 import { productRoles, roleDifferences, type DeclaredRoles } from './check-roles.ts';
-import { NotReached, openClient, type ConnectionOptions } from './connection.ts';
+import {
+  AnotherDatabase,
+  askDatabase,
+  NotReached,
+  openClient,
+  type ConnectionOptions,
+} from './connection.ts';
 import { migrationsFolder } from './files.ts';
 import { functions, type DeclaredFunction } from './functions.ts';
 import {
@@ -198,6 +205,10 @@ async function within<T>(ms: number, work: (signal: AbortSignal) => Promise<T>):
 /**
  * Applies the generated file in one go: the database takes all of its statements or none.
  * Where the database is made first, a run that ended in between is completed by the next.
+ *
+ * The roles of two databases of one server are never made side by side: both runs change
+ * what is of the whole server, and no lock of one database is seen in the other. A run that
+ * failed so has changed nothing or a part, and is completed by running it again.
  */
 async function applyRoles(
   target: Target,
@@ -211,6 +222,8 @@ async function applyRoles(
 ): Promise<string[]> {
   const { database, sources, addresses, createDatabase } = target;
   const url = limited(addressIn(environment, addresses.superuser));
+  // Before anything is done: an address that cannot be taken there makes no database.
+  const urlOfMade = createDatabase ? inDatabase(url, database, addresses.superuser) : null;
   await connectedTo(createDatabase ? maintenance : database, url, connection, async (client) => {
     const isSuperuser = await holds(
       client,
@@ -226,23 +239,39 @@ async function applyRoles(
         `bootstrap.sql is not what roles.ts gives: run \`node ${sources}/write-bootstrap.ts\``,
       );
     }
-    if (!createDatabase) {
+    if (urlOfMade === null) {
       await client.query(file);
       return;
     }
     // Held until the file is applied too: two at a time would change the same roles.
     await waitForOtherRun(client, waitForRunMs);
     await makeDatabase(client, database);
-    await connectedTo(database, inDatabase(url, database), connection, (made) => made.query(file));
+    await connectedTo(database, urlOfMade, connection, (made) => made.query(file));
   });
   return ['applied'];
 }
 
-/** The same address with another database in it. */
-function inDatabase(address: string, database: string): string {
+/**
+ * The same address with another database in it. Written anew, an address can come out with
+ * another password: the driver reads a per cent sign that begins no code as itself, and then
+ * every code beside it as well. So what it reads in the two is compared.
+ */
+function inDatabase(address: string, database: string, variable: string): string {
   const url = new URL(address);
   url.pathname = `/${encodeURIComponent(database)}`;
-  return url.href;
+  const readIn = (text: string): Record<string, unknown> => {
+    // The driver's own type does not name them.
+    const { connectionParameters } = new Client({ connectionString: text }) as unknown as {
+      connectionParameters: Record<string, unknown>;
+    };
+    // The password is there and is left out of a copy.
+    return { ...connectionParameters, password: connectionParameters.password, database };
+  };
+  if (isDeepStrictEqual(readIn(address), readIn(url.href))) return url.href;
+  throw new Stopped(
+    exit.misused,
+    `${variable} would read differently with another database in it: write each special sign in it as its code, as %25 for %`,
+  );
 }
 
 /** What the server says when the name was taken by another session, before or in between. */
@@ -296,6 +325,7 @@ async function applyMigrations(
   if (!isOurs) throw notTheLogin(addresses.migration, migrationLogin);
   const applied = await migrate({
     url,
+    database,
     folder,
     waitForRunMs,
     tables: target.tables,
@@ -396,11 +426,7 @@ async function connected<T>(
   }
 }
 
-/**
- * A connection to the database of this name and to no other. An address that leads to
- * another one is refused before anything but the question is sent there: what a migration
- * makes in the wrong database cannot be taken back.
- */
+/** A connection to the database of this name and to no other. */
 const connectedTo = <T>(
   database: string,
   url: string,
@@ -408,15 +434,8 @@ const connectedTo = <T>(
   work: (client: Client) => Promise<T>,
 ): Promise<T> =>
   connected(url, options, async (client) => {
-    const { rows } = await client.query<{ name: string }>(
-      'SELECT pg_catalog.current_database() AS name',
-    );
-    const name = rows[0]?.name ?? '';
-    if (name === database) return work(client);
-    throw new Stopped(
-      exit.misused,
-      `this is the database ${name}, and the command is for ${database}`,
-    );
+    await askDatabase(client, database);
+    return work(client);
   });
 
 const notTheLogin = (address: string, login: string): Stopped =>
@@ -439,6 +458,7 @@ function stoppedBy(error: unknown): Stopped {
   if (error instanceof NotTheMigrationLogin) {
     return notTheLogin(migrationAddress, productTarget.migrationLogin);
   }
+  if (error instanceof AnotherDatabase) return new Stopped(exit.misused, error.message);
   if (error instanceof AnotherRunIsActive) {
     return new Stopped(
       exit.busy,

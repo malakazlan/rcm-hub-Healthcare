@@ -1,6 +1,6 @@
 import { setTimeout as pause } from 'node:timers/promises';
 import type { Client, DatabaseError } from 'pg';
-import { openClient } from './connection.ts';
+import { askDatabase, openClient } from './connection.ts';
 import { readExceptions, readMigrations, type Migration } from './files.ts';
 import { declarationProblems } from './generate.ts';
 import { countOfMonths, makeMonths, startProfile } from './months.ts';
@@ -16,6 +16,8 @@ import { tables as declaredTables, type Table } from './tables.ts';
 export interface MigrateOptions {
   /** The address of the database, for the migration login. */
   url: string;
+  /** The name that database must have, asked before anything is done. Default: any. */
+  database?: string;
   /** The folder of the migration files. */
   folder: string;
   /** How often one file is tried when it could not get a lock in time. */
@@ -99,6 +101,7 @@ const reasons = {
  */
 export async function migrate({
   url,
+  database,
   folder,
   attempts = 5,
   pauseMs = 1000,
@@ -126,6 +129,7 @@ export async function migrate({
 
   const client = await openClient(url, { signal });
   try {
+    if (database !== undefined) await askDatabase(client, database);
     await waitForOtherRun(client, waitForRunMs);
     const { pending, refused } = againstRecord(files, await readRecord(client));
     refuseIfAny(refused);

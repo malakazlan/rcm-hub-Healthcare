@@ -39,8 +39,9 @@ const passesWalls = ['SUPERUSER', 'CREATEDB', 'CREATEROLE', 'REPLICATION', 'BYPA
  * Compares the roles of the server with `roles.ts` and names every difference: a role that
  * is not declared, a limit that differs, an attribute no role of ours may hold, a membership
  * and an owned object. A neighbour may be there or not; when it is, it reaches nothing in
- * this database, and its limits are for the check of its own one to compare. An empty list
- * is the only good answer.
+ * this database, and its limits are for the check of its own one to compare. A setting of
+ * the whole database is reported as well. An empty list is the only good answer. Rights on
+ * tablespaces are not read.
  */
 export async function roleDifferences(
   client: Client,
@@ -172,7 +173,25 @@ export async function roleDifferences(
         .map((group) => said(`is not a member of ${group}`)),
     ];
   });
-  return [...missing, ...found, ...(await openDoors(client))];
+  return [...missing, ...found, ...(await settingsOfAll(client)), ...(await openDoors(client))];
+}
+
+/**
+ * What is set for a whole database or for the whole server, and so for every role: with
+ * `session_replication_role` no trigger fires. Our limits are of a role, so there is none.
+ * The value stays unsaid.
+ */
+async function settingsOfAll(client: Client): Promise<string[]> {
+  const { rows } = await client.query<{ difference: string }>(`
+    SELECT 'every role: ' || pg_catalog.split_part(c.setting, '=', 1) || ' is set for '
+           || CASE s.setdatabase WHEN 0 THEN 'every database' ELSE 'this database' END AS difference
+      FROM pg_catalog.pg_db_role_setting s
+     CROSS JOIN LATERAL pg_catalog.unnest(s.setconfig) c (setting)
+     WHERE s.setrole = 0
+       AND s.setdatabase IN (0, (SELECT d.oid FROM pg_catalog.pg_database d
+                                  WHERE d.datname = pg_catalog.current_database()))
+     ORDER BY 1`);
+  return rows.map(({ difference }) => difference);
 }
 
 /** What PUBLIC, and so every role, holds on the databases of the server. */

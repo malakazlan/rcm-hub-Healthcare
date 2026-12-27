@@ -334,7 +334,7 @@ const settingsOfAll = (database: string): [string, string, ...string[]][] => [
   ],
   [
     `ALTER DATABASE ${database} SET work_mem = '1GB'; ALTER ROLE ALL SET work_mem = '2GB';
-     ALTER DATABASE ${database} SET search_path = keys, public`,
+     ALTER DATABASE ${database} SET search_path = public`,
     `ALTER DATABASE ${database} RESET ALL; ALTER ROLE ALL RESET ALL`,
     'every role: search_path is set for this database',
     'every role: work_mem is set for every database',
@@ -663,7 +663,8 @@ test('keys command: roles goes on over the address of a deployment, and over no 
   drop('rcm_keys');
   for (const address of [
     `postgres://postgres:${some}%zz^@${host}/postgres`,
-    `postgres://postgres@${host}/postgres?application_name=${some}^%zz&host=127.0.0.1^`,
+    `postgres://${some}%zz^@${host}/postgres`,
+    `postgres://postgres@${host}/postgres?application_name=${some}%zz<`,
   ]) {
     assert.deepEqual(await keys('roles', { [superuserAddress]: address }), refused);
     assert.equal(

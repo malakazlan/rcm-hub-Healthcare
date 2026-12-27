@@ -1,6 +1,6 @@
 import type { Client } from 'pg';
 import { productRoles, type DeclaredRoles } from './check-roles.ts';
-import { openClient } from './connection.ts';
+import { askDatabase, openClient } from './connection.ts';
 import {
   declarationProblems,
   generate,
@@ -65,11 +65,17 @@ interface LiveTable {
  * views, sequences, triggers, rules, and the rights on schemas, on languages, on server
  * parameters and on what is made later; for a table that grows by month also its months;
  * and every function with `functions.ts`, its definition included. An empty list is the
- * only good answer. It does not read what a superuser granted on the system's own tables.
+ * only good answer.
+ *
+ * It does not read what a superuser granted on the system's own tables, to PUBLIC neither,
+ * nor rights on tablespaces. A unique key or a check of a table that was dropped is not
+ * reported: tables.ts does not declare them. The trigger `key_of_one_firm` of the keys rests
+ * on one, `wrapping_key_practice`.
  *
  * It opens a connection of its own, as a role that may create a schema: to compare
  * policies it applies the generated ones to an empty copy of each table and lets
- * PostgreSQL say whether the two are the same, in a transaction that is rolled back.
+ * PostgreSQL say whether the two are the same, in a transaction that is rolled back. With the
+ * name of a database it asks that connection for it first, and goes on in no other.
  */
 export async function catalogueDifferences(
   url: string,
@@ -77,7 +83,10 @@ export async function catalogueDifferences(
   months: MonthsAsked | null = { now: new Date(), atLeast: startProfile.alertBelow },
   functions: DeclaredFunction[] = declaredFunctions,
   signal?: AbortSignal,
-  roles: Pick<DeclaredRoles, 'owners' | 'logins'> = productRoles,
+  {
+    database,
+    ...roles
+  }: Pick<DeclaredRoles, 'owners' | 'logins'> & { database?: string } = productRoles,
 ): Promise<string[]> {
   // An unsound declaration would be compared as if it were right, and rendered as it stands.
   const unsound = declarationProblems(tables, roles.logins, roles.owners);
@@ -87,6 +96,7 @@ export async function catalogueDifferences(
   const names = namesOf(roles);
   const client = await openClient(url, { signal });
   try {
+    if (database !== undefined) await askDatabase(client, database);
     const { rows: live } = await client.query<LiveTable>(tablesQuery);
     const declared = new Map(tables.map((table) => [table.name, table]));
     const found = new Set(live.map(({ name }) => name));
