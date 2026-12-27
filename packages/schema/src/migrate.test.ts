@@ -275,7 +275,8 @@ test('migrations: a database of its own is migrated by the roles it names, and b
     owners: [{ name: 'other_owner' }],
     logins: [{ ...migrationLogin, name: 'other_migration' }],
   };
-  const { database, folder, write, run } = fixture(t);
+  const { folder, write, run } = fixture(t);
+  const database = server.createDatabase();
   server.sql(database, renderBootstrap(own.owners, own.logins));
   const asOwn = {
     url: server.url(database, 'other_migration'),

@@ -4,6 +4,12 @@ import { openClient } from './connection.ts';
 import { readExceptions, readMigrations, type Migration } from './files.ts';
 import { declarationProblems } from './generate.ts';
 import { countOfMonths, makeMonths, startProfile } from './months.ts';
+import {
+  logins as declaredLogins,
+  owners as declaredOwners,
+  type Login,
+  type Owner,
+} from './roles.ts';
 import { checkMigration, onlineIndexOf, withoutExcepted, type Finding } from './rules.ts';
 import { tables as declaredTables, type Table } from './tables.ts';
 
@@ -21,6 +27,10 @@ export interface MigrateOptions {
   onRetry?: (file: string) => void;
   /** The declared tables: those that grow by month get their months after the files. */
   tables?: Table[];
+  /** The owners a file may name. Default: the product's. */
+  owners?: Owner[];
+  /** The logins the tables are declared for: that of `url` is one. Default: the product's. */
+  logins?: Login[];
   /** How many months are made ahead of the current one; null makes none at all. */
   monthsAhead?: number | null;
   /** The instant the current month is read from. */
@@ -78,6 +88,8 @@ export async function migrate({
   waitForRunMs = 10 * 60_000,
   onRetry,
   tables = declaredTables,
+  owners = declaredOwners,
+  logins = declaredLogins,
   monthsAhead = startProfile.made,
   now = new Date(),
   scopeKey = true,
@@ -85,10 +97,15 @@ export async function migrate({
 }: MigrateOptions): Promise<string[]> {
   const files = readMigrations(folder);
   // The names of a declaration stand in statements, so only a sound one is used.
-  const unsound = declarationProblems(tables);
+  const unsound = declarationProblems(tables, logins, owners);
   if (unsound.length > 0) throw new Error(['tables.ts:', ...unsound].join('\n  '));
   if (monthsAhead !== null) countOfMonths(monthsAhead);
-  refuseIfAny(withoutExcepted(files.flatMap(checkMigration), readExceptions(folder)));
+  refuseIfAny(
+    withoutExcepted(
+      files.flatMap((file) => checkMigration(file, owners)),
+      readExceptions(folder),
+    ),
+  );
 
   const client = await openClient(url, { signal });
   try {
@@ -205,7 +222,7 @@ export async function recordDifferences(client: Client, folder: string): Promise
 
 async function apply(client: Client, migration: Migration): Promise<void> {
   const { name, sha256, transactional, up } = migration;
-  // The rules have passed, so the owner is a role of roles.ts and `up` is there.
+  // The rules have passed, so the owner is one of the list and `up` is there.
   const owner = migration.owner ?? '';
   const statements = up ?? '';
   const record = async (): Promise<void> => {

@@ -1,5 +1,5 @@
 import type { Exception, Migration } from './files.ts';
-import { owners } from './roles.ts';
+import { owners as declaredOwners, type Owner } from './roles.ts';
 import { nameAt, readStatements, Unreadable, type Statement } from './statements.ts';
 
 export interface Finding {
@@ -14,7 +14,7 @@ export interface Finding {
 /** Every rule a migration file keeps, by the name an exception uses. */
 const reasons = {
   name: 'name the file <14 digits of UTC time>_<words>.sql, in lower case',
-  owner: `start the file with "-- owner: <role>", one of ${owners.map(({ name }) => name).join(', ')}`,
+  owner: 'start the file with "-- owner: <role>", one of',
   markers:
     'give the file one "-- migrate:up" line, then one "-- migrate:down" line, and nothing before the first but comments',
   'way-back': 'leave "-- migrate:down" empty: a release goes forward only',
@@ -61,13 +61,17 @@ const plainType =
   /^(?:TEXT|INTEGER|INT|BIGINT|SMALLINT|BOOLEAN|UUID|DATE|TIMESTAMPTZ|TIMESTAMP|TIME|WITH|WITHOUT|ZONE|NUMERIC|JSONB|BYTEA|INET|INTERVAL|[0-9]+|[(),[\]])$/;
 const grantable = /^(?:SELECT|INSERT|UPDATE|DELETE|USAGE|EXECUTE|,)$/;
 
-/** Everything wrong with one migration file. A file with a finding is never run. */
-export function checkMigration(migration: Migration): Finding[] {
+/**
+ * Everything wrong with one migration file. A file with a finding is never run. The owners
+ * are those of the product, unless the file is of a database that has its own.
+ */
+export function checkMigration(migration: Migration, owners: Owner[] = declaredOwners): Finding[] {
+  const ownerNames = owners.map(({ name }) => name);
   const found = (rule: Rule, line = 1): Finding => ({
     file: migration.name,
     line,
     rule,
-    reason: reasons[rule],
+    reason: rule === 'owner' ? `${reasons.owner} ${ownerNames.join(', ')}` : reasons[rule],
   });
   const read = (sql: string, firstLine: number): Statement[] | Finding => {
     try {
@@ -80,7 +84,7 @@ export function checkMigration(migration: Migration): Finding[] {
 
   const form: Finding[] = [
     ...(fileName.test(migration.name) ? [] : [found('name')]),
-    ...(owners.some(({ name }) => name === migration.owner) ? [] : [found('owner')]),
+    ...(ownerNames.includes(migration.owner ?? '') ? [] : [found('owner')]),
   ];
   if (migration.up === null) return [...form, found('markers')];
 
