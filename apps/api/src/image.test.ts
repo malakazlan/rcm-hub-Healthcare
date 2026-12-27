@@ -298,6 +298,9 @@ test('image: it runs as nobody special and writes nowhere [NFR-SEC]', () => {
     const { stderr } = once([], image, ['sh', '-c', `echo x >> ${path}`]);
     assert.match(stderr, /Permission denied/, path);
   }
+  // No program lends the rights of its owner or its group to who runs it.
+  const lends = once(['--user=root'], image, ['find', '/', '-xdev', '-perm', '/6000']);
+  assert.deepEqual(lends, { status: 0, stdout: '', stderr: '' });
   const notRoots = once([], image, ['find', '/app', '-not', '-user', 'root']);
   assert.deepEqual(notRoots, { status: 0, stdout: '', stderr: '' });
 });
