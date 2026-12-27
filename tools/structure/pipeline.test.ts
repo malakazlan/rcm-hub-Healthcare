@@ -175,7 +175,7 @@ test("publish: the job has the registry's right and no other, on main alone [08-
   assert.equal(difference(workflow), null);
   // Once each: in the environment of the last step, and in the rights of the last job.
   assert.equal(workflow.match(/\bsecrets\b|github\.token/g)?.length, 1);
-  assert.equal(workflow.match(/\bwrite\b/g)?.length, 1);
+  assert.equal(workflow.match(/: *write/g)?.length, 1);
   assert.ok(workflow.endsWith(token));
 
   refused({

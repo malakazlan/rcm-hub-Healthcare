@@ -80,6 +80,8 @@ The steps are format, lint, types, tests, structure and secrets. The secrets ste
 3. Commit, then run `pnpm check`. A push is refused until the commit has passed.
 4. Open a pull request. The pipeline runs `pnpm check --all`; a change is merged only when it is green and reviewed.
 
+After a change is on `main` and its check has passed, the pipeline publishes the images of the database and of the application, each under the commit as its one tag, to the repository's packages (`ghcr.io`). The summary of that run names each by its digest, which is the name a deployment uses.
+
 ## Data rule
 
 Invented data only. No real patient data may appear in this repository, its tests or its issues.
