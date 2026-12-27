@@ -1099,6 +1099,43 @@ test('catalogue: an owner-rights view, a materialised view, a public function an
   );
 });
 
+test('catalogue: a declared trigger that is gone, changed or switched off is reported [ADR-005]', async () => {
+  const name = database();
+  assert.deepEqual(await differences(name), []);
+  const [guard, whole] = ['action_only_grows', 'action_never_emptied'];
+  const after = async (statements: string): Promise<string[]> => {
+    asOwner(name, statements);
+    return await differences(name);
+  };
+  const off = (trigger: string): string => `audit.action: the trigger ${trigger} is switched off`;
+  // Each of these the owner of the table may do.
+  assert.deepEqual(await after(`ALTER TABLE audit.action DISABLE TRIGGER ${guard}`), [off(guard)]);
+  assert.deepEqual(await after(`ALTER TABLE audit.action ENABLE REPLICA TRIGGER ${guard}`), [
+    off(guard),
+  ]);
+  assert.deepEqual(await after('ALTER TABLE audit.action DISABLE TRIGGER USER'), [
+    off(whole),
+    off(guard),
+  ]);
+  assert.deepEqual(await after('ALTER TABLE audit.action ENABLE TRIGGER USER'), []);
+
+  const made = (when = '', trigger = guard): string =>
+    `CREATE OR REPLACE TRIGGER ${trigger} BEFORE DELETE OR UPDATE ON audit.action
+       FOR EACH ROW ${when} EXECUTE FUNCTION platform.audit_action_kept()`;
+  assert.deepEqual(await after(made('WHEN (false)')), [
+    `audit.action: the trigger ${guard} is not the one that tables.ts declares`,
+  ]);
+  assert.deepEqual(await after(made()), []);
+  const missing = `audit.action: the trigger ${guard} is declared in tables.ts and not in the database`;
+  assert.deepEqual(await after(`DROP TRIGGER ${guard} ON audit.action`), [missing]);
+  // Under another name it is another one.
+  assert.deepEqual(await after(made('', 'watch')), [
+    'audit.action: has the trigger watch',
+    missing,
+  ]);
+  assert.deepEqual(await after(`DROP TRIGGER watch ON audit.action; ${made()}`), []);
+});
+
 test('kinds: a text column that is classified nowhere fails; so does a column the declaration names and the table lacks [ADR-050]', async () => {
   const name = database();
   asOwner(

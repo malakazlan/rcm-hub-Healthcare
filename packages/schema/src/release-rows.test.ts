@@ -75,6 +75,8 @@ const refusedWith =
   };
 
 const notPermitted = '42501';
+/** What the triggers of the list of actions answer. */
+const neverTaken = '23001';
 const notAllowed = '23514';
 const empty = '23502';
 
@@ -211,7 +213,7 @@ test('release rows: nobody but the migration login writes the two lists [ADR-003
     0,
     1,
     2,
-    2,
+    neverTaken,
     '0A000',
   ]);
   for (const login of ['rcm_application', 'rcm_emergency']) {
@@ -225,6 +227,78 @@ test('release rows: nobody but the migration login writes the two lists [ADR-003
       }),
     );
   }
+});
+
+test('action list: plain SQL cannot change what old events mean, not even as the owner [ADR-005]', async () => {
+  const database = await released();
+  await applyRows(
+    asMigration(database),
+    {
+      operations: [],
+      actions: [
+        shipped,
+        action('note.viewed', { detailKeys: ['count', 'filter'] }),
+        action('note.gone', { retired: true }),
+      ],
+    },
+    first,
+  );
+  const ofViewed = (set: string): string =>
+    `UPDATE audit.action SET ${set} WHERE code = 'note.viewed'`;
+  const refused = [
+    ofViewed("class = 'list'"),
+    ofViewed("code = 'note.seen'"),
+    ofViewed("detail_keys = '{count}'"),
+    ofViewed("detail_keys = '{}'"),
+    // One more does not make up for one fewer.
+    ofViewed("detail_keys = '{count,since,kind}'"),
+    ofViewed("retired = true, class = 'other'"),
+    "UPDATE audit.action SET retired = false WHERE code = 'note.gone'",
+    "DELETE FROM audit.action WHERE code = 'note.viewed'",
+    // Retired is not gone: old events carry it.
+    "DELETE FROM audit.action WHERE code = 'note.gone'",
+    // This would empty the trail too.
+    'TRUNCATE audit.action CASCADE',
+    // By ways round.
+    `INSERT INTO audit.action (code, class) VALUES ('note.viewed', 'list')
+     ON CONFLICT (code) DO UPDATE SET class = EXCLUDED.class`,
+    `MERGE INTO audit.action AS a USING (VALUES ('note.viewed')) AS g (code) ON a.code = g.code
+     WHEN MATCHED THEN DELETE`,
+    'UPDATE audit.action SET retired = NOT retired',
+  ];
+  const taken = [
+    ofViewed("detail_keys = '{since,filter,count}'"),
+    ofViewed('code = code, class = class, detail_keys = detail_keys, retired = retired'),
+    ofViewed('retired = true'),
+    "UPDATE audit.action SET detail_keys = '{kind}' WHERE code = 'note.gone'",
+    "INSERT INTO audit.action (code, class) VALUES ('note.added', 'change')",
+  ];
+  const before = held(database);
+  // The login that takes the step, and a superuser that puts its own rights down.
+  for (const url of [asMigration(database), server.url(database)]) {
+    await connected(url, (client) =>
+      inTransaction(client, async () => {
+        await client.query('SET LOCAL ROLE rcm_owner_tables');
+        for (const sql of refused) assert.equal(await attempt(client, sql), neverTaken, sql);
+        for (const sql of taken) assert.equal(await attempt(client, sql), 1, sql);
+      }),
+    );
+  }
+  assert.deepEqual(held(database), before);
+  // A superuser who means it may repair the list.
+  await connected(server.url(database), (client) =>
+    inTransaction(client, async () => {
+      for (const sql of [
+        ofViewed("class = 'list'"),
+        ofViewed("detail_keys = '{}'"),
+        "DELETE FROM audit.action WHERE code = 'note.gone'",
+      ]) {
+        assert.equal(await attempt(client, sql), 1, sql);
+      }
+      const { rows } = await client.query("SELECT FROM audit.action WHERE code = 'note.gone'");
+      assert.equal(rows.length, 0);
+    }),
+  );
 });
 
 test('release rows: after the step the database holds the list, and nothing else [ADR-006]', async () => {
