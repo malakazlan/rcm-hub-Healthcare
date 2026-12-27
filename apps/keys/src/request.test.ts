@@ -41,6 +41,8 @@ test('key service: a request that lacks a field, has one more or one of a wrong 
     { id: firmA },
     firmA.toUpperCase(),
     `{${firmA}}`,
+    ` ${firmA}`,
+    `0${firmA}`,
     `${firmA} `,
     `${firmA}\n`,
     firmA.replaceAll('-', ''),
