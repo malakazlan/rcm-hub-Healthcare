@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { until } from './deployed.ts';
+import { endOf, hasEnded, until } from './deployed.ts';
 import { attempted } from './removal.ts';
 
 const folder = mkdtempSync(join(tmpdir(), 'rcm-limits-'));
@@ -37,8 +37,6 @@ function started(script: string, words: string[], env: Record<string, string>) {
   }
   return { child, heard };
 }
-const isOver = ({ exitCode, signalCode }: ChildProcess): boolean =>
-  exitCode !== null || signalCode !== null;
 
 test(
   'db: a program of the containers that never ends is ended by force, and is named',
@@ -65,7 +63,7 @@ test(
       const { child, heard } = started('stays.ts', ['clean-up'], { CONTAINER_CLI: cli });
       await until('it is at work', 20, () => heard.text.includes('at work'));
       child.kill(signal);
-      await until(`it ends after ${signal}`, 20, () => isOver(child));
+      await until(`it ends after ${signal}`, 20, () => hasEnded(child));
       assert.equal(child.exitCode, 1, signal);
       assert.match(heard.text, /not all was removed: broken/, signal);
     }
@@ -75,7 +73,7 @@ test(
 test('db: a suite that forgets its stack ends all the same', { timeout: 60_000 }, async () => {
   const { child, heard } = started('stays.ts', ['forgotten'], {});
   await until('it is at work', 20, () => heard.text.includes('at work'));
-  await until('it ends', 20, () => isOver(child));
+  await until('it ends', 20, () => hasEnded(child));
   assert.equal(child.exitCode, 0, heard.text);
 });
 
@@ -86,7 +84,7 @@ test(
     const { child, heard } = started('cut-stack.ts', [], {});
     await until('the stack is up', 90, () => /^[0-9a-f]{12}$/m.test(heard.text));
     child.stdin.end();
-    await until('it ends', 60, () => isOver(child));
+    await until('it ends', 60, () => hasEnded(child));
     const id = heard.text.trim();
     for (const kind of ['container', 'volume', 'network']) {
       const words = [kind, 'ls', ...(kind === 'container' ? ['--all'] : []), '--quiet'];
@@ -94,5 +92,31 @@ test(
       const { stdout } = attempted(process.env.CONTAINER_CLI ?? 'docker', [...words, filter]);
       assert.equal(stdout, '', kind);
     }
+  },
+);
+
+test(
+  'db: the end of a program is waited for once it is over too, and not for ever',
+  { timeout: 60_000 },
+  async () => {
+    const run = (...words: string[]): ChildProcess => {
+      const child = spawn('sh', ['-c', ...words], { stdio: 'ignore' });
+      children.push(child);
+      return child;
+    };
+    const early = run('exit 3');
+    await until('it is over', 10, () => hasEnded(early));
+    assert.equal(await endOf(early, 'the early one', 5), 3);
+    const cut = run('sleep 60');
+    cut.kill('SIGKILL');
+    assert.equal(await endOf(cut, 'the one that is cut off', 5), null);
+
+    const deaf = run("trap '' TERM INT; while :; do sleep 1; done");
+    await assert.rejects(
+      endOf(deaf, 'the deaf one', 1),
+      /^Error: the end of the deaf one: not within 1 s$/,
+    );
+    await until('it is ended by force', 5, () => hasEnded(deaf));
+    assert.equal(deaf.signalCode, 'SIGKILL');
   },
 );

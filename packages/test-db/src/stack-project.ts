@@ -32,7 +32,7 @@ export function stackSuite(prefix: string): StackSuite {
   );
   // It waits for this process, and this process does not wait for it.
   watch.unref();
-  (watch.stdin as Pick<Socket, 'unref'>).unref();
+  (watch.stdin as unknown as Pick<Socket, 'unref'>).unref();
   // This comes after the clean-up of `removal.ts`. If that fails, the watch is still there.
   process.once('exit', () => watch.kill('SIGKILL'));
 
