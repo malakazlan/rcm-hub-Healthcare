@@ -1,4 +1,4 @@
-import { renderPooler, renderPoolerUsers, type PoolerPlace } from './pooler.ts';
+import { plainName, renderPooler, renderPoolerUsers, type PoolerPlace } from './pooler.ts';
 import type { Login } from './roles.ts';
 
 /** Inside both containers of the image; `deploy/database` makes these places. */
@@ -53,7 +53,7 @@ const reserved = ['all', 'sameuser', 'samerole', 'samegroup', 'replication', use
 function refuseUnsound(databases: DeployedDatabase[]): void {
   const logins = databases.flatMap((database) => database.logins);
   for (const name of [...databases, ...logins].map((one) => one.name)) {
-    if (!/^[a-z][a-z0-9_]*$/.test(name) || reserved.includes(name)) {
+    if (!plainName.test(name) || reserved.includes(name)) {
       throw new Error(`"${name}" cannot stand in a login file`);
     }
   }
@@ -64,7 +64,11 @@ function refuseUnsound(databases: DeployedDatabase[]): void {
   }
   const releases = databases.map(({ release }) => release);
   for (const word of releases.flatMap(({ map, user }) => [map, user])) {
-    if (!/^[a-z][a-z0-9_]*$/.test(word)) throw new Error(`"${word}" cannot stand in a login file`);
+    if (!plainName.test(word)) throw new Error(`"${word}" cannot stand in a login file`);
+  }
+  // It passes every file mode of the container it runs in.
+  if (releases.some(({ user }) => user === 'root')) {
+    throw new Error('"root" cannot be the user of a release');
   }
   refuseTwice(databases.map(({ name }) => `the database ${name}`));
   refuseTwice(logins.map(({ name }) => name));
