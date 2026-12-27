@@ -134,11 +134,11 @@ export const wasCutOff = (status: number | null): boolean =>
   status === null || status < 0 || status > 128;
 
 /** Removes all that these suites made, and all that appears of it until it has been quiet. */
-export function remove(suites: Made[], quiet = 0): void {
+export function remove(suites: Made[], quiet = 0, seconds = secondsToSweep): void {
   try {
     for (const cli of new Set(suites.map((one) => one.cli))) {
       const ids = suites.filter((one) => one.cli === cli).map(({ id }) => id);
-      sweepUntilQuiet(cli, ids, quiet);
+      sweepUntilQuiet(cli, ids, quiet, seconds);
     }
     for (const one of suites) one.isOpen = false;
   } finally {
@@ -149,8 +149,8 @@ export function remove(suites: Made[], quiet = 0): void {
 }
 
 /** Sweeps until two sweeps in a row, and all of the quiet time, found nothing. */
-function sweepUntilQuiet(cli: string, ids: string[], quiet: number): void {
-  const deadline = Date.now() + secondsToSweep * 1000;
+function sweepUntilQuiet(cli: string, ids: string[], quiet: number, seconds: number): void {
+  const deadline = Date.now() + seconds * 1000;
   let quietSince = Date.now();
   let nothing = 0;
   let failures = 0;
