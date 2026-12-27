@@ -248,6 +248,22 @@ importers:
         specifier: workspace:*
         version: link:../test-product
 
+  packages/shipped-tables:
+    dependencies:
+      '@rcm/data':
+        specifier: workspace:*
+        version: link:../data
+      '@rcm/schema':
+        specifier: workspace:*
+        version: link:../schema
+    devDependencies:
+      '@rcm/test-db':
+        specifier: workspace:*
+        version: link:../test-db
+      '@rcm/test-product':
+        specifier: workspace:*
+        version: link:../test-product
+
   packages/synthetic:
     dependencies:
       '@rcm/logger':

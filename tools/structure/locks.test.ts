@@ -15,7 +15,13 @@ const allowed: Record<string, string[]> = {
   // Takes the advisory functions from every role but the migration login.
   'packages/schema/src/bootstrap.ts': ['pg_advisory'],
   'packages/schema/bootstrap.sql': ['pg_advisory'],
-  'packages/schema/schema.sql': ['pg_advisory'],
+  // A release and a row of a draft lock the version (record 049 point 5): in the database,
+  // where the helper cannot stand.
+  'packages/schema/migrations/20261227040000_shipped_tables.sql': [
+    'FOR NO KEY UPDATE',
+    'FOR SHARE',
+  ],
+  'packages/schema/schema.sql': ['FOR NO KEY UPDATE', 'FOR SHARE', 'pg_advisory'],
   'packages/key-store/bootstrap.sql': ['pg_advisory'],
   // The scanner names what it looks for.
   'tools/structure/locks.ts': ['LOCK TABLE', 'pg_advisory'],

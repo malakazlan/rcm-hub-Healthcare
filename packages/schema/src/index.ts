@@ -21,6 +21,7 @@ export { migrate, MigrationsRefused, type MigrateOptions } from './migrate.ts';
 export { migrationsFolder } from './files.ts';
 export { functionId, type DeclaredFunction } from './functions.ts';
 export { startProfile } from './months.ts';
+export { asTablesOwner, type StepOptions, type StepQuery } from './owner-step.ts';
 export { renderPooler, renderPoolerUsers, type PoolerPlace } from './pooler.ts';
 export {
   applyRows,
