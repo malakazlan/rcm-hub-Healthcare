@@ -1,6 +1,6 @@
 import type { KeyStore, LeafKeys, Refusal } from '@rcm/key-store';
 import type { Code, Fields, Recorder } from '@rcm/logger';
-import type { Grant, Operation } from './identities.ts';
+import { fixed, type Grant, type Identities, type Operation } from './identities.ts';
 import { readRequest, type Request } from './request.ts';
 
 /** Every version of a key that is in use. The bytes are the caller's to overwrite after use. */
@@ -28,7 +28,8 @@ export interface KeyService {
 
 export interface KeyServiceOptions {
   store: KeyStore;
-  identities: Readonly<Record<string, Grant>>;
+  /** Read once, when the service is made. */
+  identities: Identities;
   /** Writes the line of a call, or throws: without its line nothing is given. */
   log: Recorder;
   /** A clock that never goes back, in milliseconds. */
@@ -39,7 +40,7 @@ export interface KeyServiceOptions {
 interface Outcome {
   answer: Response;
   /** Something is wrong with the keys themselves. */
-  alarm?: 'keys.unopenable' | 'keys.zero';
+  alarm?: 'keys.unopenable' | 'keys.zero' | 'keys.no_root';
   count?: number;
 }
 
@@ -61,7 +62,7 @@ const refused = (reason: Reason): Outcome => ({ answer: { ok: false, reason } })
 /** The store's refusal in the words of the service. Why a key was not found is for the log. */
 function refusedBy(refusal: Refusal): Outcome {
   const { reason } = refusal;
-  if (reason === 'no_root') return refused('unavailable');
+  if (reason === 'no_root') return { ...refused('unavailable'), alarm: 'keys.no_root' };
   if (reason !== 'not_found' || refusal.cause === 'absent') return refused(reason);
   return { ...refused(reason), alarm: 'keys.unopenable' };
 }
@@ -90,6 +91,8 @@ function fieldsOf(request: Request | undefined): Record<string, unknown> {
 }
 
 export function keyService({ store, identities, log, now }: KeyServiceOptions): KeyService {
+  const table = fixed(identities);
+
   /** Asks the store for what the identity may have. */
   async function perform(request: Request, { leaf }: Grant, take: Take): Promise<Outcome> {
     switch (request.operation) {
@@ -149,7 +152,7 @@ export function keyService({ store, identities, log, now }: KeyServiceOptions): 
     async serve(identity, value) {
       if (typeof identity !== 'string') throw new TypeError('identity: not a text');
       const started = now();
-      const grant = Object.hasOwn(identities, identity) ? identities[identity] : undefined;
+      const grant = Object.hasOwn(table, identity) ? table[identity] : undefined;
       const { operation, request } = readRequest(value);
 
       /** Writes the line of the call, and only then lets its answer go. */
@@ -195,7 +198,11 @@ export function keyService({ store, identities, log, now }: KeyServiceOptions): 
           outcome = await decide();
         } catch (error) {
           // The store throws for a mistake of ours alone, which is not to pass for an answer.
-          written(refused('unavailable'), true);
+          try {
+            written(refused('unavailable'), true);
+          } catch {
+            // Its line cannot be written either: the mistake is still what has to be known.
+          }
           throw error;
         }
         try {

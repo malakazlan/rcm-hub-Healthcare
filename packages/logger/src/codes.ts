@@ -18,6 +18,7 @@ export const codes = [
   'keys.refused',
   'keys.unopenable',
   'keys.zero',
+  'keys.no_root',
 ] as const;
 
 export type Code = (typeof codes)[number];

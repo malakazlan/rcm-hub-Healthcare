@@ -13,7 +13,23 @@ export interface Grant {
   leaf: readonly ('data' | 'hash')[];
 }
 
+export type Identities = Readonly<Record<string, Grant>>;
+
+/** A copy of a table, which nothing can change while the program runs. */
+export const fixed = (table: Identities): Identities =>
+  Object.freeze(
+    Object.fromEntries(
+      Object.entries(table).map(([name, { operations, leaf }]) => [
+        name,
+        Object.freeze({
+          operations: Object.freeze([...operations]),
+          leaf: Object.freeze([...leaf]),
+        }),
+      ]),
+    ),
+  );
+
 /** Who may ask, by the name of the process, and for what. Any other name is refused. */
-export const identities: Readonly<Record<string, Grant>> = {
+export const identities = fixed({
   api: { operations: ['firm.create', 'practice.create', 'leaf.fetch'], leaf: ['data', 'hash'] },
-};
+});
