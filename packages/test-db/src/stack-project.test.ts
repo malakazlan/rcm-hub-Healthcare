@@ -37,7 +37,7 @@ const whole = ['container', 'container', 'folder', 'folder', 'image']
 test('db: a stack of a suite is brought up, and all of the suite is removed', limit, () => {
   const suite = stackSuite('rcm-stk');
   // The same image under a name of somebody else, which stays.
-  const other = containers('rcm-stk-other');
+  const other = stackSuite('rcm-stk-other');
   try {
     const project = sampleStack(suite);
     assert.equal(run(['inspect', '--format={{.State.Status}}', project.of('stays')]), 'running\n');
