@@ -55,7 +55,7 @@ test('stack: the file is what the data gives, and says nothing that the data doe
   assert.doesNotMatch(text, /latest|password|secret|token|ports|privileged|docker\.sock/i);
   // An image is named once a service, and only by a value that is given.
   const images = text.match(/^ {4}image: .*$/gm) ?? [];
-  assert.equal(images.length, 8);
+  assert.equal(images.length, 11);
   for (const image of images) {
     assert.match(
       image,

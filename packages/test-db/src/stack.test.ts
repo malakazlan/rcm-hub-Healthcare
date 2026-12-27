@@ -51,7 +51,8 @@ const certificates = ['run', '--rm', 'rcm-certificates'];
 const renewal = [
   ...certificates,
   ...['rcm-certificates', inside.certificates, '--pooler-names', 'rcm-pooler'],
-  ...['--owner', 'rcm_application=1000', '--owner', 'rcm_emergency=1103', '--replace'],
+  ...['--owner', 'rcm_application=1000', '--owner', 'rcm_emergency=1103'],
+  ...['--owner', 'rcm_key_service=1105', '--replace'],
 ];
 
 /** Runs a script beside the proxy, which knows the server by the name of its service. */
@@ -87,7 +88,7 @@ test(
 
     assert.equal(
       works(compose(...certificates)),
-      `made in ${inside.certificates}, for 90 days: authority.crt pooler rcm_application rcm_emergency\n`,
+      `made in ${inside.certificates}, for 90 days: authority.crt pooler rcm_application rcm_emergency rcm_key_service\n`,
     );
     // A second run changes nothing: only a renewal, by its own word, does.
     const again = compose(...certificates);
@@ -161,6 +162,121 @@ test('stack: brought up as written, it is ready through the door [LD-169]', limi
   });
 });
 
+/** One text of the server: its databases, its roles, their settings, and the form of each database. */
+const stateOfServer = (of: Project): string => {
+  const ask = (...words: string[]): string =>
+    run(['exec', of.of('rcm-database'), ...words, `--host=${inside.socket}`]);
+  const databases = ask(
+    ...['psql', '--no-psqlrc', '--tuples-only', '--no-align', '--dbname=postgres'],
+    "--command=SELECT datname FROM pg_database WHERE datname LIKE 'rcm%' ORDER BY datname",
+  );
+  return [
+    ask('pg_dumpall', '--globals-only'),
+    ask('psql', '--no-psqlrc', '--list', '--tuples-only', '--no-align'),
+    ...databases
+      .trim()
+      .split('\n')
+      .map((name) => ask('pg_dump', '--schema-only', `--dbname=${name}`)),
+  ]
+    .join('\n')
+    .replaceAll(/^\\(?:un)?restrict .*\n/gm, '');
+};
+
+test(
+  'stack: the product serves and checks clean without the database of the keys, whose other commands stop [LD-181]',
+  limit,
+  () => {
+    const before = stateOfServer(project);
+    assert.doesNotMatch(before, /rcm_key/);
+    assert.equal(readiness(), 200);
+    assert.equal(works(compose('run', '--rm', 'rcm-check')), 'check: no difference\n');
+    // Nobody made the role, and nobody the database. Each stops by what the server says.
+    for (const [service, said] of [
+      [
+        'rcm-keymigrate',
+        'migrate: the database answered with the error 28000: its own log says more',
+      ],
+      ['rcm-keycheck', 'check: the database answered with the error 3D000: its own log says more'],
+    ] as const) {
+      const { status, stdout, stderr } = compose('run', '--rm', service);
+      assert.deepEqual([status, stdout], [3, ''], service);
+      assert.equal(stderr.trim().split('\n').at(-1), said);
+    }
+    const log = logOf(project.of('rcm-database'));
+    assert.match(log, /role "rcm_keys_migration" does not exist/);
+    assert.match(log, /database "rcm_keys" does not exist/);
+    assert.equal(stateOfServer(project), before);
+
+    // Then in their order, beside a product that is there. The check of it knows its neighbours.
+    assert.equal(works(compose('run', '--rm', 'rcm-keyroles')), 'roles: applied\n');
+    assert.match(works(compose('run', '--rm', 'rcm-keymigrate')), /^(migrate: applied \S+\n)+$/);
+    for (const service of ['rcm-keycheck', 'rcm-check']) {
+      assert.equal(works(compose('run', '--rm', service)), 'check: no difference\n', service);
+    }
+  },
+);
+
+test(
+  'stack: a first release runs every command in its order, and a second one changes nothing [LD-181]',
+  limit,
+  () => {
+    const other = suite.project(file, {
+      RCM_DATABASE_IMAGE: images.database,
+      RCM_APPLICATION_IMAGE: images.application,
+      RCM_BUILD: build,
+      RCM_PROXY_NETWORK: makeNetwork(),
+    });
+    works(other.compose(...certificates));
+    works(other.compose('up', '--detach', '--wait'));
+    const release = (): string[] =>
+      ['roles', 'keyroles', 'migrate', 'keymigrate', 'operations', 'check', 'keycheck'].map(
+        (word) => works(other.compose('run', '--rm', `rcm-${word}`)),
+      );
+    const clean = 'check: no difference\n';
+    const [roles, keyRoles, migrated, keysMigrated, , ...checks] = release();
+    assert.deepEqual(
+      [roles, keyRoles, ...checks],
+      ['roles: applied\n', 'roles: applied\n', clean, clean],
+    );
+    assert.match(migrated ?? '', /^(migrate: applied \S+\n)+$/);
+    assert.equal(keysMigrated, 'migrate: applied 20261227030000_key_store.sql\n');
+
+    const before = stateOfServer(other);
+    assert.match(before, /CREATE TABLE keys\.object_key/);
+    assert.match(before, /CREATE TABLE identity\.firm/);
+    const again = release();
+    assert.deepEqual(again.toSpliced(4, 1), [
+      ...['roles: applied\n', 'roles: applied\n'],
+      ...['migrate: nothing to apply\n', 'migrate: nothing to apply\n'],
+      ...[clean, clean],
+    ]);
+    assert.match(again[4] ?? '', /^apply: actions: 0 added.*\napply: operations: 0 added.*\n$/);
+    assert.equal(stateOfServer(other), before);
+    works(other.compose('down', '--volumes'));
+  },
+);
+
+test(
+  'stack: the certificate of the key service is closed to every process but its own [LD-181]',
+  limit,
+  () => {
+    const certificate = `${inside.certificates}/rcm_key_service`;
+    const mounted = `--volume=${project.name}_certificates:${inside.certificates}:ro`;
+    const as = (user: string, ...words: string[]): Ended =>
+      once([`--user=${user}`, '--network=none', mounted], images.database, words);
+    assert.equal(
+      works(as('root', 'sh', '-c', `cd ${certificate}/ && stat --format='%a %u %n' . *`)),
+      '500 1105 .\n400 1105 authority.crt\n400 1105 client.crt\n400 1105 client.key\n',
+    );
+    assert.equal(as('1105', 'cat', `${certificate}/client.key`).status, 0);
+    // The server, the pooler, and those that knock on the socket.
+    for (const user of ['1000', '1101', '1102:1100', '1104:1100', '999:1100', '1103']) {
+      const { status, stderr } = as(user, 'cat', `${certificate}/client.key`);
+      assert.deepEqual([status, stderr.includes('Permission denied')], [1, true], user);
+    }
+  },
+);
+
 test(
   'stack: the list is brought in by a command of its own, as the release user [LD-176]',
   limit,
@@ -202,6 +318,7 @@ test('stack: each container runs held as the file says [NFR-SEC]', limit, (t) =>
       'rcm-migrate',
       'rcm-operations',
       'rcm-check',
+      ...['rcm-keyroles', 'rcm-keymigrate', 'rcm-keycheck'],
     ),
   );
   interface Found {
@@ -266,6 +383,9 @@ test('stack: each container runs held as the file says [NFR-SEC]', limit, (t) =>
     'rcm-migrate': { ...command, user: '1102:1100', mounts: [socket] },
     'rcm-operations': { ...command, user: '1102:1100', mounts: [socket] },
     'rcm-check': { ...command, user: '999:1100', mounts: [socket] },
+    'rcm-keyroles': { ...command, user: '999:1100', mounts: [socket] },
+    'rcm-keymigrate': { ...command, user: '1104:1100', mounts: [socket] },
+    'rcm-keycheck': { ...command, user: '999:1100', mounts: [socket] },
   })) {
     const { Config, HostConfig, Mounts } = JSON.parse(
       inspected(project.of(service), '{{json .}}'),
@@ -309,6 +429,7 @@ test('stack: each container runs held as the file says [NFR-SEC]', limit, (t) =>
       'rcm-migrate',
       'rcm-operations',
       'rcm-check',
+      ...['rcm-keyroles', 'rcm-keymigrate', 'rcm-keycheck'],
     ),
   );
 
@@ -376,6 +497,7 @@ test(
         images.database,
         ['rcm-certificates', '/foreign', '--pooler-names', 'rcm-pooler,pooler'].concat([
           ...['--owner', 'rcm_application=1000', '--owner', 'rcm_emergency=1103'],
+          ...['--owner', 'rcm_key_service=1105'],
         ]),
       ),
     );
