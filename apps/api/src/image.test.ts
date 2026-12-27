@@ -4,15 +4,19 @@ import { readdirSync, readFileSync, readlinkSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import {
+  committedCopy,
   containers,
   databaseOptions,
   inside,
   pins,
   poolerOptions,
+  publish,
+  startRegistry,
   until,
   type Ended,
 } from '@rcm/test-db';
 
+const suite = containers('rcm-app');
 const {
   asDeployed,
   attempted,
@@ -21,14 +25,16 @@ const {
   exitOf,
   isHealthy,
   logOf,
+  makeFolder,
   makeNetwork,
   makeVolume,
   once,
+  madeName,
   portOf,
   removeAll,
   run,
   start,
-} = containers('rcm-app');
+} = suite;
 const root = resolve(import.meta.dirname, '../../..');
 const readText = (path: string): string => readFileSync(join(root, path), 'utf8');
 
@@ -530,6 +536,44 @@ test('image: roles, migrate and check run from it over the socket [LD-171]', () 
   assert.match(changed.stderr, /identity\.by_hand/);
   sql('DROP TABLE identity.by_hand');
   assert.deepEqual(command(postgres, 'check', ...superuser), clean);
+});
+
+test('publish: the built server refuses an operation call without a session, by the list [LD-169]', async () => {
+  const registry = await startRegistry(suite);
+  const copy = committedCopy(suite);
+  const prefix = `own/${madeName('repository')}`;
+  const ended = await publish(suite, copy, {
+    RCM_REGISTRY: registry.address,
+    RCM_IMAGE_PREFIX: prefix,
+    RCM_COMMIT: copy.commit,
+    RCM_REGISTRY_USER: registry.user,
+    RCM_REGISTRY_TOKEN: registry.token,
+  });
+  assert.deepEqual([ended.status, ended.stderr], [0, '']);
+  // As a server gets it: from the registry, by its digest.
+  const application = ended.stdout.split('\n')[1] ?? '';
+  for (const name of ['database', 'application']) {
+    run(['image', 'rm', '--force', `${registry.address}/${prefix}/${name}:${copy.commit}`]);
+  }
+  const login = ['--config', makeFolder()];
+  run(
+    [...login, 'login', `--username=${registry.user}`, '--password-stdin', registry.address],
+    registry.token,
+  );
+  run([...login, 'pull', '--quiet', application]);
+
+  const server = start('published', [...connectedAs('rcm_application'), published], application);
+  await until('the server is ready', 30, async () => (await isReady(server)) === 200);
+  assert.deepEqual((await ask(server, '/healthz'))?.body, { status: 'ok', build: copy.commit });
+  const answer = await fetch(`http://127.0.0.1:${String(portOf(server, 4100))}/api/op/any.thing`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{}',
+  });
+  assert.equal(answer.status, 401);
+  assert.equal(answer.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await answer.json(), { answer: 'signed_out', words: 'You are not signed in.' });
+  await stopped(server);
 });
 
 /** Told to stop, it ends by itself and well, and what it logged names no address. */

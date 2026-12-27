@@ -1,0 +1,6 @@
+{
+  "registry": {
+    "version": "3.1.5",
+    "image": "registry@sha256:b16f50434f3fc0f545c4b340b166b0d80f229c027859729bff1407396d006586"
+  }
+}

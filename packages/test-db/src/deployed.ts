@@ -9,6 +9,7 @@ import {
   remove,
   runToEnd,
   type Ended,
+  type Program,
 } from './removal.ts';
 
 export type { Ended } from './removal.ts';
@@ -100,10 +101,15 @@ export const databaseOptions = (network: string, data: string, socket: string): 
 export interface Containers {
   /** Its random part: it is in every name, and by it all of the suite is found. */
   id: string;
-  /** A name for something that this suite makes by another way than the ones below. */
+  /**
+   * A name for something that this suite makes by another way than the ones below: whatever
+   * holds it in its own name goes with the suite.
+   */
   madeName: (what: string) => string;
   attempted: (args: string[], input?: string) => Ended;
   run: (args: string[], input?: string) => string;
+  /** The programs that are ended by force when the suite is interrupted. */
+  programs: Set<Program>;
   makeVolume: (what: string) => string;
   makeNetwork: () => string;
   makeFolder: () => string;
@@ -280,6 +286,7 @@ export function containers(prefix: string, limit = secondsToLive): Containers {
     madeName,
     attempted,
     run,
+    programs: made.programs,
     makeVolume,
     makeNetwork,
     makeFolder,

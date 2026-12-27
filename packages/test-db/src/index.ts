@@ -15,6 +15,13 @@ export {
 export { stackSuite, type Project, type StackSuite } from './stack-project.ts';
 export { pins } from './pins.ts';
 export { poolerPlace } from './pooler.ts';
+export {
+  committedCopy,
+  publish,
+  startRegistry,
+  type CommittedCopy,
+  type Registry,
+} from './publishing.ts';
 
 /** A pooler in front of a test server. */
 export interface Pooler {
