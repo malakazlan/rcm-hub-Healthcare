@@ -40,6 +40,8 @@ export const samples: Samples = {
   },
   'identity.job': {
     purpose: () => 'generated.operation',
+    // Its practices are not known yet, so their number is none.
+    practice_count: () => '0',
   },
   'queue.step': step,
   'queue.platform_step': step,

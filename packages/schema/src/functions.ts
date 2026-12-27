@@ -90,15 +90,20 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     execute: [],
   })),
   // The triggers that keep what never changes of a job and of a step (record 014).
-  ...['job_kept', 'job_practice_added', 'job_practice_kept', 'platform_job_kept', 'step_kept'].map(
-    (name) => ({
-      name: `platform.${name}`,
-      arguments: [],
-      owner: 'rcm_owner_tables',
-      definer: false,
-      execute: [],
-    }),
-  ),
+  ...[
+    'job_kept',
+    'job_opened',
+    'job_practice_added',
+    'job_practice_kept',
+    'platform_job_kept',
+    'step_kept',
+  ].map((name) => ({
+    name: `platform.${name}`,
+    arguments: [],
+    owner: 'rcm_owner_tables',
+    definer: false,
+    execute: [],
+  })),
   // What a firm asks of them, with the rights of an owner that only reads them.
   {
     name: 'platform.answering_version',

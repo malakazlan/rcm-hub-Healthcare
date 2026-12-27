@@ -488,7 +488,11 @@ export const tables: Table[] = [
     ...ofAJob,
     name: 'identity.job',
     text: { purpose: 'code', step: 'code', progress: 'code', state: 'code', end_cause: 'code' },
-    triggers: unchangedBy('identity.job', 'job_kept'),
+    triggers: {
+      ...unchangedBy('identity.job', 'job_kept'),
+      job_opened:
+        'CREATE TRIGGER job_opened BEFORE INSERT ON identity.job FOR EACH ROW EXECUTE FUNCTION platform.job_opened()',
+    },
     // The last of a transaction.
     lockPlace: { place: 8, within: 0 },
   },
