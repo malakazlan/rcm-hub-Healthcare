@@ -1,6 +1,6 @@
 import { setTimeout as pause } from 'node:timers/promises';
 import { serve, type ServeOptions } from '../serve.ts';
-import { sampleOperations, sampleTokenOf, waits } from './samples.ts';
+import { sampleActions, sampleOperations, sampleTokenOf, waits } from './samples.ts';
 
 const {
   TEST_STOP_LIMIT: limit,
@@ -14,9 +14,17 @@ let begun = 0;
 /** By default the server has the operations of the product, and nobody is signed in. */
 const operationsOf: Record<string, ServeOptions> = {
   none: {},
-  samples: { operations: sampleOperations, tokenOf: sampleTokenOf },
+  samples: { operations: sampleOperations, actions: sampleActions, tokenOf: sampleTokenOf },
   // Two entries that are no operations, one with a text that is not to be written.
-  wrong: { operations: [...sampleOperations, { name: 'Not A Name' }, null] },
+  wrong: {
+    operations: [...sampleOperations, { name: 'Not A Name' }, null],
+    actions: sampleActions,
+  },
+  // Two actions that are none, beside operations that are right.
+  'wrong actions': {
+    operations: sampleOperations,
+    actions: [...sampleActions, { code: 'Not A Code' }, null],
+  },
 };
 
 // The real server with a few more routes, for what no route of its own does yet.

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { setTimeout as pause } from 'node:timers/promises';
-import { defineOperation, type Operation } from '@rcm/catalogue';
+import { defineAction, defineOperation, type Operation } from '@rcm/catalogue';
 import { RefusedWith, type HandlerContext, type RefusalAnswer } from '@rcm/dispatcher';
 import type { FastifyRequest } from 'fastify';
 import * as z from 'zod';
@@ -230,3 +230,9 @@ export const sampleOperations = [
   noteWait,
   noteOfPortal,
 ] as const;
+
+/** Their actions, as the fixture puts them into the database. */
+export const sampleActions = [
+  defineAction({ code: 'note.viewed', class: 'view', detailKeys: [] }),
+  defineAction({ code: 'note.added', class: 'change', detailKeys: ['replay'] }),
+];
