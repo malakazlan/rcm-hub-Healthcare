@@ -161,7 +161,7 @@ test('stack: Compose reads in the file what the data says, and nothing more [LD-
       Object.entries(stack.services).map(([name, service]) => [name, understood(service)]),
     ),
   );
-  const project = (rest as { name: string }).name;
+  const project = (rest as unknown as { name: string }).name;
   assert.deepEqual(
     volumes,
     Object.fromEntries(

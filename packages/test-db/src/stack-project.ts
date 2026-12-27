@@ -11,13 +11,14 @@ const kinds = [
 ] as const;
 
 const made = (kind: string, all: readonly string[], name: string): string[] => {
-  const label = `--filter=label=com.docker.compose.project=${name}`;
-  const { status, stdout, stderr } = attempted([kind, 'ls', ...all, '--quiet', label]);
+  const { status, stdout, stderr } = attempted([
+    ...[kind, 'ls', ...all, '--quiet', `--filter=name=${name}`],
+  ]);
   if (status !== 0) throw new Error(`what is left of ${name} is not known: ${stderr.trim()}`);
   return stdout.split('\n').filter((line) => line !== '');
 };
 
-/** The identifiers of all that is there of a project, by the label that Compose gives it. */
+/** The identifiers of all that is there of a project, by the names, which begin with its own. */
 export const leftOfProject = (name: string): string[] =>
   kinds.flatMap(({ kind, all }) => made(kind, all, name));
 

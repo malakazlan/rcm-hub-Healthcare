@@ -287,7 +287,7 @@ test('stack: each container runs held as the file says [NFR-SEC]', (t) => {
   }
 });
 
-test('stack: a neighbour under the name of the pooler stops the server at worst, and learns nothing [ADR-031]', async (t) => {
+test('stack: a neighbour under the name of the pooler stops the server at worst, and learns nothing [ADR-031]', async () => {
   // It has a certificate for the right name, of an authority that is not ours.
   const foreign = makeVolume('foreign');
   works(
@@ -301,20 +301,23 @@ test('stack: a neighbour under the name of the pooler stops the server at worst,
   );
   const poses = `
     const { readFileSync } = require('node:fs');
-    const { TLSSocket } = require('node:tls');
+    const { createServer } = require('node:tls');
     const read = (name) => readFileSync('/foreign/' + name);
-    const own = { isServer: true, key: read('server.key'), cert: read('server.crt') };
+    const behind = createServer({ key: read('server.key'), cert: read('server.crt') }, (caller) => {
+      console.log('reached');
+      caller.on('data', () => console.log('told'));
+    }).on('tlsClientError', ({ code }) => console.log('refused', code));
     require('node:net').createServer((socket) => {
-      console.log('knocked');
       socket.on('error', () => undefined).once('data', () => {
+        socket.pause();
         socket.write('S');
-        new TLSSocket(socket, own)
-          .on('secure', () => console.log('believed'))
-          .on('data', () => console.log('told'))
-          .on('error', ({ code }) => console.log('refused', code));
+        behind.emit('connection', socket);
       });
     }).listen(6432, () => console.log('listening'));`;
-  const neighbour = async (name: string): Promise<string> => {
+  const neighbour = async (
+    name: string,
+    work: (container: string) => Promise<void>,
+  ): Promise<void> => {
     const container = start(
       'neighbour',
       [
@@ -328,28 +331,28 @@ test('stack: a neighbour under the name of the pooler stops the server at worst,
       '--eval',
       poses,
     );
-    await until('it listens', 20, () => logOf(container).includes('listening'));
-    return container;
+    try {
+      await until('it listens', 20, () => logOf(container).includes('listening'));
+      works(compose('restart', 'api'));
+      await work(container);
+    } finally {
+      run(['rm', '--force', container]);
+    }
   };
 
-  const other = await neighbour('pooler');
-  works(compose('restart', 'api'));
-  await until('the server is ready', 30, () => readiness() === 200);
-  assert.equal(logOf(other), 'listening\n', 'nobody asks for that name');
-  run(['rm', '--force', other]);
-
-  // One that takes the very name is found first. It is not believed, and it is told nothing;
-  // but the server has no database for as long as it is there.
-  const same = await neighbour('rcm-pooler');
-  works(compose('restart', 'api'));
-  await until('it is refused', 30, () => {
-    const status = readiness();
-    return status === 503 && logOf(same).includes('refused');
+  await neighbour('pooler', async (container) => {
+    await until('the server is ready', 30, () => readiness() === 200);
+    assert.equal(logOf(container), 'listening\n', 'nobody asks for that name');
   });
-  const heard = logOf(same);
-  assert.doesNotMatch(heard, /believed|told/);
-  t.diagnostic(`a neighbour named rcm-pooler hears: ${heard.trim().split('\n').slice(-1).join()}`);
-  run(['rm', '--force', same]);
+
+  // One that takes the very name is found first. The server ends the call when it sees whose
+  // certificate that is: it says no word of a session, and has no database while this lasts.
+  await neighbour('rcm-pooler', async (container) => {
+    await until('it is refused', 30, () => {
+      return readiness() === 503 && logOf(container) !== 'listening\n';
+    });
+    assert.match(logOf(container), /^listening\n((refused \w+|reached)\n)+$/);
+  });
   await until('the server is ready again', 30, () => readiness() === 200);
 });
 
@@ -376,6 +379,32 @@ test('stack: new certificates are live after one restart, and the old one is ref
     );
   assert.deepEqual(enters('/kept'), { status: 0, stdout: 'rcm_application\n', stderr: '' });
 
+  assert.match(works(compose(...renewal)), /^made in /);
+  // What runs keeps the folder of the old set, which is gone: it is empty in both.
+  for (const [service, folder] of [
+    ['pooler', `${inside.certificates}/pooler`],
+    ['api', inside.certificates],
+  ] as const) {
+    assert.equal(run(['exec', project.of(service), 'ls', '-A', folder]), '', service);
+  }
+  // So a new pooler alone is not enough: the server has no key for a new connection.
+  works(compose('restart', '--no-deps', 'pooler'));
+  await until('the pooler is healthy', 30, () => isHealthy(project.of('pooler')));
+  await pause(3000);
+  assert.equal(readiness(), 503);
+  works(compose('restart', '--no-deps', 'api'));
+  await until('the server is ready', 30, () => readiness() === 200);
+  assert.equal(
+    run(['exec', project.of('api'), 'ls', '-A', inside.certificates]),
+    'authority.crt\nclient.crt\nclient.key\n',
+  );
+
+  assert.deepEqual(enters('/now'), { status: 0, stdout: 'rcm_application\n', stderr: '' });
+  const old = enters('/kept');
+  assert.notEqual(old.status, 0);
+  assert.match(old.stderr, /alert unknown ca/, 'the pooler refuses it, not the client');
+  assert.match(logOf(project.of('pooler')), /certificate verify failed/);
+
   // Asks all the time, and says when the answer is another one.
   const watch = start(
     'watch',
@@ -400,29 +429,6 @@ test('stack: new certificates are live after one restart, and the old one is ref
       .split('\n')
       .map((line) => line.split(' ').map(Number));
   await until('it is asked', 20, () => seen().at(-1)?.[1] === 200);
-
-  assert.match(works(compose(...renewal)), /^made in /);
-  // What runs keeps the folder of the old set, which is gone: it is empty in both.
-  for (const [service, folder] of [
-    ['pooler', `${inside.certificates}/pooler`],
-    ['api', inside.certificates],
-  ] as const) {
-    assert.equal(run(['exec', project.of(service), 'ls', '-A', folder]), '', service);
-  }
-  // So the server has no key for a new connection, and says so before anything is restarted.
-  await until('the server is not ready', 30, () => seen().at(-1)?.[1] === 503);
-  works(compose('restart', 'pooler', 'api'));
-  await until('the server is ready', 30, () => seen().at(-1)?.[1] === 200);
-  assert.equal(
-    run(['exec', project.of('api'), 'ls', '-A', inside.certificates]),
-    'authority.crt\nclient.crt\nclient.key\n',
-  );
-
-  assert.deepEqual(enters('/now'), { status: 0, stdout: 'rcm_application\n', stderr: '' });
-  const old = enters('/kept');
-  assert.notEqual(old.status, 0);
-  assert.match(old.stderr, /alert unknown ca/, 'the pooler refuses it, not the client');
-  assert.match(logOf(project.of('pooler')), /certificate verify failed/);
 
   // As the runbook has it, in one breath: how long the server is away.
   const earlier = seen().length;

@@ -1,0 +1,246 @@
+# Generated from tools/deploy/stack.ts. Do not edit: change that file, and run
+# `pnpm deploy:stack`. Its four values have no default: `pnpm deploy:stack check` holds
+# their form. The commands under the profile "release" run once each, by their names.
+
+services:
+  database:
+    image: '${RCM_DATABASE_IMAGE:?the database image, as <registry>/<name>@sha256:<digest>}'
+    command:
+      - rcm-database
+    user: postgres
+    restart: unless-stopped
+    network_mode: none
+    volumes:
+      - type: volume
+        source: data
+        target: /var/lib/postgresql
+      - type: volume
+        source: socket
+        target: /run/rcm/socket
+    read_only: false
+    mem_limit: '1200m'
+    pids_limit: 200
+    cap_drop:
+      - ALL
+    security_opt:
+      - 'no-new-privileges:true'
+    ipc: private
+    logging:
+      options:
+        max-size: '10m'
+        max-file: '3'
+    stop_grace_period: '60s'
+  pooler:
+    image: '${RCM_DATABASE_IMAGE:?the database image, as <registry>/<name>@sha256:<digest>}'
+    command:
+      - rcm-pooler
+    user: pgbouncer
+    restart: unless-stopped
+    depends_on:
+      database:
+        condition: service_healthy
+    networks:
+      door:
+        aliases:
+          - rcm-pooler
+    volumes:
+      - type: volume
+        source: socket
+        target: /run/rcm/socket
+        read_only: true
+      - type: volume
+        source: certificates
+        target: /run/rcm/certificates/pooler
+        read_only: true
+        volume:
+          subpath: pooler
+    tmpfs:
+      - '/var/lib/postgresql:size=4k,ro'
+    read_only: true
+    mem_limit: '128m'
+    pids_limit: 100
+    cap_drop:
+      - ALL
+    security_opt:
+      - 'no-new-privileges:true'
+    ipc: private
+    logging:
+      options:
+        max-size: '10m'
+        max-file: '3'
+    stop_grace_period: '15s'
+  api:
+    image: '${RCM_APPLICATION_IMAGE:?the application image, as <registry>/<name>@sha256:<digest>}'
+    user: node
+    restart: unless-stopped
+    depends_on:
+      pooler:
+        condition: service_healthy
+    networks:
+      door: {}
+      proxy: {}
+    environment:
+      BUILD: '${RCM_BUILD:?the commit that the images are built from}'
+      RCM_DATABASE_CONNECTIONS: '10'
+      RCM_DATABASE_URL: 'postgres://rcm_application@rcm-pooler:6432/rcm?sslmode=verify-full&sslrootcert=/run/rcm/certificates/authority.crt&sslcert=/run/rcm/certificates/client.crt&sslkey=/run/rcm/certificates/client.key'
+    volumes:
+      - type: volume
+        source: certificates
+        target: /run/rcm/certificates
+        read_only: true
+        volume:
+          subpath: rcm_application
+    tmpfs:
+      - '/tmp:size=16m'
+    read_only: true
+    mem_limit: '256m'
+    pids_limit: 100
+    cap_drop:
+      - ALL
+    security_opt:
+      - 'no-new-privileges:true'
+    ipc: private
+    logging:
+      options:
+        max-size: '10m'
+        max-file: '3'
+    stop_grace_period: '30s'
+  certificates:
+    image: '${RCM_DATABASE_IMAGE:?the database image, as <registry>/<name>@sha256:<digest>}'
+    command:
+      - rcm-certificates
+      - /run/rcm/certificates
+      - '--pooler-names'
+      - rcm-pooler
+      - '--owner'
+      - 'rcm_application=1000'
+      - '--owner'
+      - 'rcm_emergency=1103'
+    user: root
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+    volumes:
+      - type: volume
+        source: certificates
+        target: /run/rcm/certificates
+    tmpfs:
+      - '/var/lib/postgresql:size=4k,ro'
+    mem_limit: '128m'
+    profiles:
+      - release
+    restart: 'no'
+    network_mode: none
+    read_only: true
+    pids_limit: 100
+    cap_drop:
+      - ALL
+    security_opt:
+      - 'no-new-privileges:true'
+    ipc: private
+    logging:
+      options:
+        max-size: '10m'
+        max-file: '3'
+  roles:
+    image: '${RCM_APPLICATION_IMAGE:?the application image, as <registry>/<name>@sha256:<digest>}'
+    command:
+      - node
+      - packages/schema/src/command.ts
+      - roles
+    user: '999:1100'
+    environment:
+      RCM_DATABASE_SUPERUSER_URL: 'postgres://postgres@localhost/rcm?host=/run/rcm/socket'
+    volumes:
+      - type: volume
+        source: socket
+        target: /run/rcm/socket
+        read_only: true
+    mem_limit: '256m'
+    profiles:
+      - release
+    restart: 'no'
+    network_mode: none
+    read_only: true
+    pids_limit: 100
+    cap_drop:
+      - ALL
+    security_opt:
+      - 'no-new-privileges:true'
+    ipc: private
+    logging:
+      options:
+        max-size: '10m'
+        max-file: '3'
+  migrate:
+    image: '${RCM_APPLICATION_IMAGE:?the application image, as <registry>/<name>@sha256:<digest>}'
+    command:
+      - node
+      - packages/schema/src/command.ts
+      - migrate
+    user: '1102:1100'
+    environment:
+      RCM_DATABASE_MIGRATION_URL: 'postgres://rcm_migration@localhost/rcm?host=/run/rcm/socket'
+    volumes:
+      - type: volume
+        source: socket
+        target: /run/rcm/socket
+        read_only: true
+    mem_limit: '256m'
+    profiles:
+      - release
+    restart: 'no'
+    network_mode: none
+    read_only: true
+    pids_limit: 100
+    cap_drop:
+      - ALL
+    security_opt:
+      - 'no-new-privileges:true'
+    ipc: private
+    logging:
+      options:
+        max-size: '10m'
+        max-file: '3'
+  check:
+    image: '${RCM_APPLICATION_IMAGE:?the application image, as <registry>/<name>@sha256:<digest>}'
+    command:
+      - node
+      - packages/schema/src/command.ts
+      - check
+    user: '999:1100'
+    environment:
+      RCM_DATABASE_SUPERUSER_URL: 'postgres://postgres@localhost/rcm?host=/run/rcm/socket'
+    volumes:
+      - type: volume
+        source: socket
+        target: /run/rcm/socket
+        read_only: true
+    mem_limit: '256m'
+    profiles:
+      - release
+    restart: 'no'
+    network_mode: none
+    read_only: true
+    pids_limit: 100
+    cap_drop:
+      - ALL
+    security_opt:
+      - 'no-new-privileges:true'
+    ipc: private
+    logging:
+      options:
+        max-size: '10m'
+        max-file: '3'
+
+volumes:
+  data: {}
+  socket: {}
+  certificates: {}
+
+networks:
+  door:
+    internal: true
+  proxy:
+    external: true
+    name: '${RCM_PROXY_NETWORK:?the name of the network that the proxy is on}'
