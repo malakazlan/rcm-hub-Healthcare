@@ -1,6 +1,7 @@
-import { spawnSync, type ChildProcess } from 'node:child_process';
+import { spawnSync, type ChildProcess, type SpawnSyncReturns } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { rmSync } from 'node:fs';
+import { basename } from 'node:path';
 
 /** How a program of the containers ended. */
 export interface Ended {
@@ -34,6 +35,8 @@ const kinds = [
 
 const secondsToSweep = 30;
 const betweenSweeps = 250;
+/** One question of a sweep: a program that takes longer will not answer. */
+const secondsToAsk = 60;
 /**
  * A container was seen to appear up to a second after the program that asked for it had
  * been cut off, on a machine with five times the work it can do. After an interruption
@@ -68,16 +71,49 @@ process.once('exit', (code) => {
   const wasInterrupted = code !== 0;
   const mine = [...all].filter((one) => one.isOpen || wasInterrupted);
   for (const { programs } of mine) for (const program of programs) program.kill('SIGKILL');
-  remove(mine, wasInterrupted ? quietAfterInterruption : 0);
+  try {
+    remove(mine, wasInterrupted ? quietAfterInterruption : 0);
+  } catch (error) {
+    // Thrown from here after a stop signal, it goes to the test runner in this process, which
+    // takes it for a failure of a test: the end is called off, and the process stays.
+    process.exitCode = 1;
+    // eslint-disable-next-line rcm/log-calls -- what a clean-up left, for whoever ran the tests
+    console.error((error as Error).message);
+  }
 });
 
-/** Runs a program of the containers and returns how it ended, whatever that was. */
-export function attempted(cli: string, args: string[], input?: string): Ended {
-  const { status, stdout, stderr, error } = spawnSync(cli, args, {
+/** In seconds, for one program: a build on a busy machine takes less than half of it. */
+const secondsToAnswer = 300;
+
+/**
+ * Runs a program to its end, which has a limit: this process does nothing while it waits, not
+ * even hear a signal. A program that does not end is ended by force, and that is a failure.
+ */
+export function runToEnd(
+  file: string,
+  args: string[],
+  options: { input?: string | Buffer | undefined; cwd?: string; env?: NodeJS.ProcessEnv } = {},
+  seconds = secondsToAnswer,
+): SpawnSyncReturns<string> {
+  const ended = spawnSync(file, args, {
+    ...options,
     encoding: 'utf8',
-    input,
     maxBuffer: 1024 ** 3,
+    timeout: seconds * 1000,
+    killSignal: 'SIGKILL',
   });
+  if (ended.error && 'code' in ended.error && ended.error.code === 'ETIMEDOUT') {
+    const words = [basename(file), ...args.filter((word) => !word.startsWith('-')).slice(0, 2)];
+    throw new Error(
+      `${words.join(' ')} did not end within ${String(seconds)} s, and was ended by force`,
+    );
+  }
+  return ended;
+}
+
+/** Runs a program of the containers and returns how it ended, whatever that was. */
+export function attempted(cli: string, args: string[], input?: string, seconds?: number): Ended {
+  const { status, stdout, stderr, error } = runToEnd(cli, args, { input }, seconds);
   if (error) throw new Error('this test needs containers: start Docker', { cause: error });
   return { status: status ?? -1, stdout, stderr };
 }
@@ -131,11 +167,16 @@ function sweep(
 ): { names: string[]; failure?: string; wasCut?: boolean } {
   const names: string[] = [];
   for (const { kind, all: every, format, how } of kinds) {
-    const { status, stdout, stderr } = attempted(cli, [kind, 'ls', ...every, `--format=${format}`]);
+    const { status, stdout, stderr } = attempted(
+      cli,
+      [kind, 'ls', ...every, `--format=${format}`],
+      undefined,
+      secondsToAsk,
+    );
     // A signal that comes to every process of this run cuts this program off as well.
     if (status !== 0) return { names, failure: stderr.trim(), wasCut: wasCutOff(status) };
     const found = stdout.split('\n').filter((name) => ids.some((id) => name.includes(`-${id}`)));
-    if (found.length > 0) attempted(cli, [kind, 'rm', ...how, ...found]);
+    if (found.length > 0) attempted(cli, [kind, 'rm', ...how, ...found], undefined, secondsToAsk);
     names.push(...found);
   }
   return { names };

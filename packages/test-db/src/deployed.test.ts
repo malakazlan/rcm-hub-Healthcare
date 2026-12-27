@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { once } from 'node:events';
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { containers, until } from './deployed.ts';
+import { containers, endOf, until } from './deployed.ts';
 import { image } from './image.ts';
 
+/** Many times what a test here takes, so that one that is stuck is ended and named. */
+const limit = { timeout: 600_000 };
 const one = containers('rcm-app');
 const other = containers('rcm-app');
 after(() => {
@@ -16,20 +17,24 @@ after(() => {
   other.removeAll();
 });
 
-test('db: two suites that build the same image at a time do not take it from each other', () => {
-  const folder = one.makeFolder();
-  writeFileSync(join(folder, 'Dockerfile'), `FROM ${image}\nLABEL built=here\n`);
-  const isThere = (built: string): boolean =>
-    one.attempted(['image', 'inspect', built]).status === 0;
+test(
+  'db: two suites that build the same image at a time do not take it from each other',
+  limit,
+  () => {
+    const folder = one.makeFolder();
+    writeFileSync(join(folder, 'Dockerfile'), `FROM ${image}\nLABEL built=here\n`);
+    const isThere = (built: string): boolean =>
+      one.attempted(['image', 'inspect', built]).status === 0;
 
-  const first = one.buildImage('sample', folder);
-  const second = other.buildImage('sample', folder);
-  assert.ok(isThere(first), 'the second build took the first away');
-  one.removeAll();
-  assert.ok(isThere(second), 'the end of the first suite took the second away');
-  other.removeAll();
-  assert.ok(!isThere(first) && !isThere(second), 'an image is left');
-});
+    const first = one.buildImage('sample', folder);
+    const second = other.buildImage('sample', folder);
+    assert.ok(isThere(first), 'the second build took the first away');
+    one.removeAll();
+    assert.ok(isThere(second), 'the end of the first suite took the second away');
+    other.removeAll();
+    assert.ok(!isThere(first) && !isThere(second), 'an image is left');
+  },
+);
 
 /** All that is there under a name with this beginning, running or not. */
 const leftOf = (prefix: string): string[] => [
@@ -47,7 +52,7 @@ const leftOf = (prefix: string): string[] => [
   ...readdirSync(tmpdir()).filter((name) => name.startsWith(prefix)),
 ];
 
-test('db: a suite that is interrupted leaves nothing of its deployment', async () => {
+test('db: a suite that is interrupted leaves nothing of its deployment', limit, async () => {
   // Without the mark of this run, with which the runner inside would run nothing.
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([name]) => name !== 'NODE_TEST_CONTEXT'),
@@ -81,7 +86,6 @@ test('db: a suite that is interrupted leaves nothing of its deployment', async (
     );
     runner.stdout.resume();
     runner.stderr.resume();
-    const ended = once(runner, 'exit');
     try {
       const { pid } = runner;
       assert.ok(pid !== undefined);
@@ -91,7 +95,7 @@ test('db: a suite that is interrupted leaves nothing of its deployment', async (
         () => one.run(['ps', '--quiet', `--filter=name=${prefix}-last`]) !== '',
       );
       await interrupt(pid);
-      await ended;
+      await endOf(runner, 'the suite that is interrupted', 90);
       await until('nothing is left', 60, () => leftOf(prefix).length === 0).catch(() => undefined);
       left[how] = leftOf(prefix);
     } finally {
@@ -150,76 +154,79 @@ setsid sh -c '
 exec sleep 60
 `;
 
-test('db: what appears only after the suite that asked for it was interrupted is removed as well', async () => {
-  const left: string[] = [];
-  const cases = [
-    ['once', 'SIGTERM'],
-    ['once', 'SIGINT'],
-    ['once, and then its own clean-up', 'SIGTERM'],
-    ['start', 'SIGTERM'],
-    ['volume', 'SIGTERM'],
-    ['deployed', 'SIGTERM'],
-    ['deployed', 'its output is cut'],
-    ['server', 'SIGTERM'],
-  ] as const;
-  for (const [what, how] of cases) {
-    const folder = one.makeFolder();
-    const program = join(folder, 'late');
-    writeFileSync(program, late, { mode: 0o755 });
-    const prefix = `rcm-app-cut-${randomBytes(4).toString('hex')}`;
-    const suite = spawn(
-      process.execPath,
-      [join(import.meta.dirname, 'test-support/cut.ts'), what],
-      {
-        env: {
-          ...process.env,
-          TEST_PREFIX: prefix,
-          LATE: folder,
-          REAL_CLI: process.env.CONTAINER_CLI ?? 'docker',
-          CONTAINER_CLI: program,
+test(
+  'db: what appears only after the suite that asked for it was interrupted is removed as well',
+  limit,
+  async () => {
+    const left: string[] = [];
+    const cases = [
+      ['once', 'SIGTERM'],
+      ['once', 'SIGINT'],
+      ['once, and then its own clean-up', 'SIGTERM'],
+      ['start', 'SIGTERM'],
+      ['volume', 'SIGTERM'],
+      ['deployed', 'SIGTERM'],
+      ['deployed', 'its output is cut'],
+      ['server', 'SIGTERM'],
+    ] as const;
+    for (const [what, how] of cases) {
+      const folder = one.makeFolder();
+      const program = join(folder, 'late');
+      writeFileSync(program, late, { mode: 0o755 });
+      const prefix = `rcm-app-cut-${randomBytes(4).toString('hex')}`;
+      const suite = spawn(
+        process.execPath,
+        [join(import.meta.dirname, 'test-support/cut.ts'), what],
+        {
+          env: {
+            ...process.env,
+            TEST_PREFIX: prefix,
+            LATE: folder,
+            REAL_CLI: process.env.CONTAINER_CLI ?? 'docker',
+            CONTAINER_CLI: program,
+          },
+          detached: true,
+          stdio: ['ignore', 'pipe', 'ignore'],
         },
-        detached: true,
-        stdio: ['ignore', 'pipe', 'ignore'],
-      },
-    );
-    suite.stdout.resume();
-    const { pid } = suite;
-    assert.ok(pid !== undefined);
-    const ended = once(suite, 'exit');
-    const isMade = (): boolean => existsSync(join(folder, 'made'));
-    try {
-      await until('it is asked for', 30, () => existsSync(join(folder, 'asked')));
-      if (how === 'its output is cut') suite.stdout.destroy();
-      else process.kill(-pid, how);
-      await ended;
-      await until('it is made', 30, isMade);
-      // The identifier of a container, or the name of a volume: so it was there.
-      const made = readFileSync(join(folder, 'made'), 'utf8').trim();
-      assert.match(made, /^([0-9a-f]{64}|rcm-app-cut-\S+)$/);
-      const isGone = (): boolean => one.attempted(['inspect', made]).status !== 0;
-      await until('it is gone', 10, isGone).catch(() => undefined);
-      if (!isGone()) {
-        left.push(`${what}, ${how}: it is there`);
-        one.attempted(
-          what === 'volume' ? ['volume', 'rm', made] : ['rm', '--force', '--volumes', made],
-        );
-      }
-      // Nor does a program go on that could still ask for one. The system takes the ended away.
-      await until('its programs end', 10, () => !isRunning(pid)).catch(() => undefined);
-      if (isRunning(pid)) left.push(`${what}, ${how}: its program runs`);
-    } finally {
+      );
+      suite.stdout.resume();
+      const { pid } = suite;
+      assert.ok(pid !== undefined);
+      const isMade = (): boolean => existsSync(join(folder, 'made'));
       try {
-        process.kill(-pid, 'SIGKILL');
-      } catch {
-        // All of it has ended.
+        await until('it is asked for', 30, () => existsSync(join(folder, 'asked')));
+        if (how === 'its output is cut') suite.stdout.destroy();
+        else process.kill(-pid, how);
+        await endOf(suite, 'the suite that is cut off', 90);
+        await until('it is made', 30, isMade);
+        // The identifier of a container, or the name of a volume: so it was there.
+        const made = readFileSync(join(folder, 'made'), 'utf8').trim();
+        assert.match(made, /^([0-9a-f]{64}|rcm-app-cut-\S+)$/);
+        const isGone = (): boolean => one.attempted(['inspect', made]).status !== 0;
+        await until('it is gone', 10, isGone).catch(() => undefined);
+        if (!isGone()) {
+          left.push(`${what}, ${how}: it is there`);
+          one.attempted(
+            what === 'volume' ? ['volume', 'rm', made] : ['rm', '--force', '--volumes', made],
+          );
+        }
+        // Nor does a program go on that could still ask for one. The system takes the ended away.
+        await until('its programs end', 10, () => !isRunning(pid)).catch(() => undefined);
+        if (isRunning(pid)) left.push(`${what}, ${how}: its program runs`);
+      } finally {
+        try {
+          process.kill(-pid, 'SIGKILL');
+        } catch {
+          // All of it has ended.
+        }
+        removeAll(prefix);
       }
-      removeAll(prefix);
     }
-  }
-  assert.deepEqual(left, []);
-});
+    assert.deepEqual(left, []);
+  },
+);
 
-test('db: what is in use for a moment longer is removed all the same', () => {
+test('db: what is in use for a moment longer is removed all the same', limit, () => {
   const suite = containers('rcm-app');
   const volume = suite.makeVolume('used');
   // Not of the suite that ends, and gone by itself after two seconds.
@@ -229,83 +236,91 @@ test('db: what is in use for a moment longer is removed all the same', () => {
   assert.notEqual(one.attempted(['volume', 'inspect', volume]).status, 0);
 });
 
-test('db: a container of a suite ends by itself after a time, for a suite that was ended by force', async () => {
-  const lives = (container: string): string =>
-    one.run(['inspect', '--format={{json .Config.Entrypoint}} {{json .Config.Cmd}}', container]);
-  const long = one.start('long', [], image, 'sleep', '300');
-  assert.match(lives(long), /^\["timeout"\] \[.*"900","sleep","300"\]\n$/);
+test(
+  'db: a container of a suite ends by itself after a time, for a suite that was ended by force',
+  limit,
+  async () => {
+    const lives = (container: string): string =>
+      one.run(['inspect', '--format={{json .Config.Entrypoint}} {{json .Config.Cmd}}', container]);
+    const long = one.start('long', [], image, 'sleep', '300');
+    assert.match(lives(long), /^\["timeout"\] \[.*"900","sleep","300"\]\n$/);
 
-  // One that is told no command runs that of its image, and is held to the time as well.
-  const folder = one.makeFolder();
-  writeFileSync(join(folder, 'Dockerfile'), `FROM ${image}\nCMD ["sleep", "301"]\n`);
-  const brief = containers('rcm-app', 2);
-  try {
-    const short = brief.start('short', [], one.buildImage('sleeper', folder));
-    assert.match(lives(short), /"2","sleep","301"\]\n$/);
-    await until('it ends', 20, () => brief.exitOf(short) === 'exited 124');
-    const cut = brief.once([], image, ['sleep', '300']);
-    assert.equal(cut.status, 124);
-  } finally {
-    brief.removeAll();
-  }
+    // One that is told no command runs that of its image, and is held to the time as well.
+    const folder = one.makeFolder();
+    writeFileSync(join(folder, 'Dockerfile'), `FROM ${image}\nCMD ["sleep", "301"]\n`);
+    const brief = containers('rcm-app', 2);
+    try {
+      const short = brief.start('short', [], one.buildImage('sleeper', folder));
+      assert.match(lives(short), /"2","sleep","301"\]\n$/);
+      await until('it ends', 20, () => brief.exitOf(short) === 'exited 124');
+      const cut = brief.once([], image, ['sleep', '300']);
+      assert.equal(cut.status, 124);
+    } finally {
+      brief.removeAll();
+    }
 
-  // Told to stop, the program inside hears it once, and its own end is that of the container.
-  const told = one.start(
-    'told',
-    [],
-    image,
-    'sh',
-    '-c',
-    "trap 'echo told; exit 7' TERM; echo waits; while :; do sleep 0.1; done",
-  );
-  await until('it waits', 10, () => one.logOf(told).includes('waits'));
-  one.run(['kill', '--signal=TERM', told]);
-  await until('it ends', 10, () => one.exitOf(told).startsWith('exited'));
-  assert.equal(one.exitOf(told), 'exited 7');
-  assert.equal(one.logOf(told), 'waits\ntold\n');
-});
-
-test('db: a container runs as it is deployed for one piece of work, and is gone after it', async () => {
-  const isThere = (name: string): boolean => one.attempted(['inspect', name]).status === 0;
-  // The first process of a container, which hears a signal only if it listens for it. This
-  // image is told to stop by an interrupt.
-  const listens = "trap 'echo told; exit 7' INT; echo $$; while :; do sleep 0.1; done";
-  let name = '';
-  const { status, seconds, log } = await one.asDeployed(
-    'deployed',
-    [],
-    image,
-    ['sh', '-c', listens],
-    async (container) => {
-      name = container;
-      await until('it listens', 10, () => one.logOf(container).includes('1'));
-    },
-  );
-  assert.deepEqual([status, log], [7, '1\ntold\n']);
-  assert.ok(seconds < 10);
-  assert.ok(!isThere(name));
-
-  // Work that fails takes it away at once, though it hears nothing.
-  const failed = one.asDeployed('deaf', [], image, ['sleep', '300'], (container) => {
-    name = container;
-    assert.ok(isThere(container));
-    return Promise.reject(new Error('the work failed'));
-  });
-  await assert.rejects(failed, /the work failed/);
-  assert.ok(!isThere(name));
-
-  // One that ends by itself has not been stopped, and what it said is told.
-  await assert.rejects(
-    one.asDeployed(
-      'brief',
+    // Told to stop, the program inside hears it once, and its own end is that of the container.
+    const told = one.start(
+      'told',
       [],
       image,
-      ['sh', '-c', 'echo why; exit 3'],
-      () => new Promise(() => undefined),
-    ),
-    /ended by itself with 3: why/,
-  );
-});
+      'sh',
+      '-c',
+      "trap 'echo told; exit 7' TERM; echo waits; while :; do sleep 0.1; done",
+    );
+    await until('it waits', 10, () => one.logOf(told).includes('waits'));
+    one.run(['kill', '--signal=TERM', told]);
+    await until('it ends', 10, () => one.exitOf(told).startsWith('exited'));
+    assert.equal(one.exitOf(told), 'exited 7');
+    assert.equal(one.logOf(told), 'waits\ntold\n');
+  },
+);
+
+test(
+  'db: a container runs as it is deployed for one piece of work, and is gone after it',
+  limit,
+  async () => {
+    const isThere = (name: string): boolean => one.attempted(['inspect', name]).status === 0;
+    // The first process of a container, which hears a signal only if it listens for it. This
+    // image is told to stop by an interrupt.
+    const listens = "trap 'echo told; exit 7' INT; echo $$; while :; do sleep 0.1; done";
+    let name = '';
+    const { status, seconds, log } = await one.asDeployed(
+      'deployed',
+      [],
+      image,
+      ['sh', '-c', listens],
+      async (container) => {
+        name = container;
+        await until('it listens', 10, () => one.logOf(container).includes('1'));
+      },
+    );
+    assert.deepEqual([status, log], [7, '1\ntold\n']);
+    assert.ok(seconds < 10);
+    assert.ok(!isThere(name));
+
+    // Work that fails takes it away at once, though it hears nothing.
+    const failed = one.asDeployed('deaf', [], image, ['sleep', '300'], (container) => {
+      name = container;
+      assert.ok(isThere(container));
+      return Promise.reject(new Error('the work failed'));
+    });
+    await assert.rejects(failed, /the work failed/);
+    assert.ok(!isThere(name));
+
+    // One that ends by itself has not been stopped, and what it said is told.
+    await assert.rejects(
+      one.asDeployed(
+        'brief',
+        [],
+        image,
+        ['sh', '-c', 'echo why; exit 3'],
+        () => new Promise(() => undefined),
+      ),
+      /ended by itself with 3: why/,
+    );
+  },
+);
 
 /** For a test that failed: what it left goes, by the names that this file gave. */
 function removeAll(prefix: string): void {
