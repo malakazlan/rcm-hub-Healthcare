@@ -1,6 +1,6 @@
 import type { Client } from 'pg';
 import { settingsOf } from './bootstrap.ts';
-import { logins, owners, type Login, type Owner } from './roles.ts';
+import { logins, neighbours, owners, type Login, type Owner } from './roles.ts';
 
 interface LiveRole {
   name: string;
@@ -15,6 +15,8 @@ interface LiveRole {
   owns: string[];
   /** The rights on this database, as PostgreSQL names them. */
   on_database: string[];
+  /** Everything in this database that it owns or holds a right on, and the database itself. */
+  reaches: string[];
 }
 
 /** How the migration login holds an owner role: it may switch to it, and nothing more. */
@@ -24,16 +26,25 @@ const switchOnly = 'SET';
 export interface DeclaredRoles {
   owners: Owner[];
   logins: Login[];
+  /** The names of the roles that belong to the other database of the server. */
+  neighbours: string[];
 }
+
+export const productRoles: DeclaredRoles = { owners, logins, neighbours };
+
+/** What no role of a neighbour may be: with one of these it passes every wall in here. */
+const passesWalls = ['SUPERUSER', 'CREATEDB', 'CREATEROLE', 'REPLICATION', 'BYPASSRLS'];
 
 /**
  * Compares the roles of the server with `roles.ts` and names every difference: a role that
  * is not declared, a limit that differs, an attribute no role of ours may hold, a membership
- * and an owned object. An empty list is the only good answer.
+ * and an owned object. A neighbour may be there or not; when it is, it reaches nothing in
+ * this database, and its limits are for the check of its own one to compare. An empty list
+ * is the only good answer.
  */
 export async function roleDifferences(
   client: Client,
-  declaredRoles: DeclaredRoles = { owners, logins },
+  declaredRoles: DeclaredRoles = productRoles,
 ): Promise<string[]> {
   const { rows } = await client.query<LiveRole>(`
     SELECT r.rolname AS name, r.rolcanlogin AS can_login, r.rolconnlimit AS connections,
@@ -68,12 +79,25 @@ export async function roleDifferences(
                    FROM pg_catalog.pg_database d,
                         pg_catalog.aclexplode(coalesce(d.datacl, pg_catalog.acldefault('d', d.datdba))) a
                   WHERE d.datname = pg_catalog.current_database() AND a.grantee = r.oid
-                  ORDER BY 1) AS on_database
+                  ORDER BY 1) AS on_database,
+           -- Rights on a column of a table, on a type and on every other kind of object too.
+           -- Those on the database itself are read above, each by its name.
+           ARRAY(SELECT CASE o.deptype WHEN 'o' THEN 'owns ' ELSE 'holds a right on ' END
+                          || pg_catalog.pg_describe_object(o.classid, o.objid, o.objsubid)
+                   FROM pg_catalog.pg_shdepend o
+                   JOIN pg_catalog.pg_database d ON d.datname = pg_catalog.current_database()
+                  WHERE o.refclassid = 'pg_catalog.pg_authid'::pg_catalog.regclass
+                    AND o.refobjid = r.oid
+                    AND ((o.dbid = d.oid AND o.deptype IN ('o', 'a'))
+                         OR (o.classid = 'pg_catalog.pg_database'::pg_catalog.regclass
+                             AND o.objid = d.oid AND o.deptype = 'o'))
+                  ORDER BY 1) AS reaches
       FROM pg_catalog.pg_authid r
      WHERE r.rolname !~ '^pg_' AND r.oid <> 10
      ORDER BY r.rolname`);
 
   const ownerNames = new Set(declaredRoles.owners.map(({ name }) => name));
+  const ofTheOther = new Set(declaredRoles.neighbours);
   const declared = new Map(declaredRoles.logins.map((login) => [login.name, login]));
   const live = new Set(rows.map(({ name }) => name));
   const missing = [...ownerNames, ...declared.keys()]
@@ -97,6 +121,19 @@ export async function roleDifferences(
         ...setElsewhere,
         ...onDatabase('CREATE'),
         ...role.member_of.map((group) => said(`is a member of ${nameOf(group)}`)),
+      ];
+    }
+    if (ofTheOther.has(role.name)) {
+      return [
+        ...role.forbidden
+          .filter((attribute) => passesWalls.includes(attribute))
+          .map((attribute) => said(`${attribute} is set`)),
+        ...role.on_database.map((right) => said(`holds ${right} on this database`)),
+        ...role.reaches.map(said),
+        ...role.member_of
+          .map(nameOf)
+          .filter((group) => !ofTheOther.has(group))
+          .map((group) => said(`is a member of ${group}`)),
       ];
     }
     const login = declared.get(role.name);

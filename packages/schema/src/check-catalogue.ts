@@ -1,5 +1,5 @@
 import type { Client } from 'pg';
-import type { DeclaredRoles } from './check-roles.ts';
+import { productRoles, type DeclaredRoles } from './check-roles.ts';
 import { openClient } from './connection.ts';
 import {
   declarationProblems,
@@ -10,7 +10,6 @@ import {
 } from './generate.ts';
 import { countOfMonths, monthOf, monthsFrom, startProfile } from './months.ts';
 import { functionId, functions as declaredFunctions, type DeclaredFunction } from './functions.ts';
-import { logins, owners } from './roles.ts';
 import { tables as declaredTables, type Table } from './tables.ts';
 
 /** Everything of ours: no system schema. */
@@ -24,7 +23,7 @@ interface RoleNames {
   /** The first owner owns the tables, and the schemas they and the functions stand in. */
   tablesOwner: string;
 }
-const namesOf = (declared: DeclaredRoles): RoleNames => {
+const namesOf = (declared: Pick<DeclaredRoles, 'owners' | 'logins'>): RoleNames => {
   const quoted = (roles: { name: string }[]): string =>
     roles.map(({ name }) => `'${name}'`).join(', ');
   return {
@@ -78,7 +77,7 @@ export async function catalogueDifferences(
   months: MonthsAsked | null = { now: new Date(), atLeast: startProfile.alertBelow },
   functions: DeclaredFunction[] = declaredFunctions,
   signal?: AbortSignal,
-  roles: DeclaredRoles = { owners, logins },
+  roles: Pick<DeclaredRoles, 'owners' | 'logins'> = productRoles,
 ): Promise<string[]> {
   // An unsound declaration would be compared as if it were right, and rendered as it stands.
   const unsound = declarationProblems(tables, roles.logins, roles.owners);

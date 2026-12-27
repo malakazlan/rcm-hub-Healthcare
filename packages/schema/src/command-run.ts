@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { Client, DatabaseError } from 'pg';
 import { renderBootstrap } from './bootstrap.ts';
 import { catalogueDifferences } from './check-catalogue.ts';
-import { roleDifferences } from './check-roles.ts';
+import { productRoles, roleDifferences, type DeclaredRoles } from './check-roles.ts';
 import { NotReached, openClient, type ConnectionOptions } from './connection.ts';
 import { migrationsFolder } from './files.ts';
 import { functions, type DeclaredFunction } from './functions.ts';
@@ -18,7 +18,6 @@ import {
 } from './migrate.ts';
 import { startProfile } from './months.ts';
 import { RowsRefused, WrongList } from './release-rows.ts';
-import { logins, owners, type Login, type Owner } from './roles.ts';
 import { tables, type Table } from './tables.ts';
 
 /** What the command exits with. A release goes on after 0 only. */
@@ -59,13 +58,11 @@ export const migrationAddress = 'RCM_DATABASE_MIGRATION_URL';
 const timeLimit = 'RCM_DATABASE_TIME_LIMIT_SECONDS';
 
 /** A database that the command makes, migrates and checks, and all that is declared of it. */
-export interface Target {
+export interface Target extends DeclaredRoles {
   /** What the command is called in its own lines. */
   command: string;
   /** The name of the database. Fixed in the code: no address decides it. */
   database: string;
-  owners: Owner[];
-  logins: Login[];
   tables: Table[];
   functions: DeclaredFunction[];
   /** The folder of its migration files. */
@@ -85,8 +82,7 @@ export interface Target {
 export const productTarget: Target = {
   command: 'db',
   database: 'rcm',
-  owners,
-  logins,
+  ...productRoles,
   tables,
   functions,
   folder: migrationsFolder,

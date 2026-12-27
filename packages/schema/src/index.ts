@@ -31,6 +31,6 @@ export {
   type OperationRow,
   type ReleaseRows,
 } from './release-rows.ts';
-export { logins, owners, type Limits, type Login, type Owner } from './roles.ts';
+export { logins, neighbours, owners, type Limits, type Login, type Owner } from './roles.ts';
 export type { Finding } from './rules.ts';
 export { tables, type Kind, type Table } from './tables.ts';
