@@ -1,5 +1,14 @@
 import type { Samples } from './rows.ts';
 
+/** A step that nobody has taken: its counts are below what it is allowed. */
+const step = {
+  priority: () => '5',
+  crashes: () => '0',
+  failures: () => '0',
+  max_crashes: () => '5',
+  max_failures: () => '3',
+};
+
 /**
  * What the catalogue cannot tell the generator of rows: a value a check over several
  * columns asks for, or a text that must match a pattern. Written by hand, by table and
@@ -29,6 +38,13 @@ export const samples: Samples = {
   'identity.permission': {
     data_class: () => 'C1',
   },
+  'identity.job': {
+    purpose: () => 'generated.operation',
+    // Its practices are not known yet, so their number is none.
+    practice_count: () => '0',
+  },
+  'queue.step': step,
+  'queue.platform_step': step,
   'settings.setting': {
     // The first value of its key: the version it replaced is always one less.
     version: () => '1',

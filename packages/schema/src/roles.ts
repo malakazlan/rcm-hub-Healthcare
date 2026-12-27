@@ -63,6 +63,8 @@ export const owners: Owner[] = [
   { name: 'rcm_owner_scope' },
   // The function that writes audit events, the only writer of their tables (record 005).
   { name: 'rcm_owner_audit' },
+  // The functions of the queue, the only door to the jobs and their steps (record 014).
+  { name: 'rcm_owner_queue' },
 ];
 
 /**

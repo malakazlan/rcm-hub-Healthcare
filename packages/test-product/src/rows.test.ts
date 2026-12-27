@@ -56,6 +56,25 @@ test('rows: every table gets a row the database accepts, for every place [SR-P2-
   // Where a row may be of the firm alone, each firm has one more.
   assert.equal(rowsOf('sample.notice'), 5);
   assert.equal(count(firstDatabase, 'sample.notice WHERE practice_id IS NULL'), 2);
+  // A run of the platform that names a firm stands in the place of that firm, and so do its steps.
+  assert.equal(rowsOf('identity.platform_job'), 3);
+  assert.equal(count(firstDatabase, 'identity.platform_job WHERE concerned_firm_id IS NULL'), 0);
+  assert.equal(
+    count(
+      firstDatabase,
+      `queue.platform_step s JOIN identity.platform_job j
+          ON j.id = s.platform_job_id AND j.concerned_firm_id = s.firm_id`,
+    ),
+    3,
+  );
+  // A job as one begins: with no number of practices that are not known yet.
+  assert.equal(
+    count(firstDatabase, 'identity.job WHERE practice_count = 0 AND NOT practices_resolved'),
+    3,
+  );
+  for (const table of ['identity.job', 'identity.job_practice', 'queue.step']) {
+    assert.equal(rowsOf(table), 3, table);
+  }
   // A table no firm has a row in has one row; one that nobody reads is left alone.
   assert.equal(rowsOf('identity.permission'), 1);
   assert.equal(rowsOf('platform.scope_key'), 0);
