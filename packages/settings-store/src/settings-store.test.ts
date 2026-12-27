@@ -35,7 +35,6 @@ const opened: Database[] = [];
 async function made(more = ''): Promise<{ name: string; db: Database }> {
   const name = await productDatabase(server);
   server.sql(name, `${firmsSql}\n${more.replaceAll('%name', name)}`);
-  pooler ??= await productPooler(server);
   const db = openDatabase({
     connectionString: pooler.url(name, 'rcm_application'),
     tables,
@@ -48,6 +47,7 @@ async function made(more = ''): Promise<{ name: string; db: Database }> {
 let name: string;
 let db: Database;
 before(async () => {
+  pooler = await productPooler(server);
   ({ name, db } = await made());
 });
 after(async () => {
