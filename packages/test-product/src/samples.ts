@@ -22,6 +22,11 @@ export const samples: Samples = {
   'identity.permission': {
     data_class: () => 'C1',
   },
+  'settings.setting': {
+    // The first value of its key: the version it replaced is always one less.
+    version: () => '1',
+    replaced_version: () => '0',
+  },
   'identity.location_setting': {
     // A row that names a practice is of the level of practices.
     level: () => 'practice',

@@ -53,6 +53,9 @@ test('rows: every table gets a row the database accepts, for every place [SR-P2-
   assert.equal(rowsOf('identity.practice'), 3);
   assert.equal(rowsOf('identity.account'), 3);
   assert.equal(rowsOf('sample.paper'), 3);
+  // Where a row may be of the firm alone, each firm has one more.
+  assert.equal(rowsOf('sample.notice'), 5);
+  assert.equal(count(firstDatabase, 'sample.notice WHERE practice_id IS NULL'), 2);
   // A table no firm has a row in has one row; one that nobody reads is left alone.
   assert.equal(rowsOf('identity.permission'), 1);
   assert.equal(rowsOf('platform.scope_key'), 0);
@@ -64,10 +67,12 @@ test('rows: every table gets a row the database accepts, for every place [SR-P2-
   // first: nothing is added to it.
   assert.equal(rowsOf('audit.record_type'), 0);
   assert.equal(count(firstDatabase, 'audit.record_type'), 3);
+  assert.equal(rowsOf('audit.action'), 0);
   assert.equal(count(firstDatabase, "audit.event_record WHERE record_type = 'account'"), 3);
   // What it says it made is what the database holds.
   for (const { name } of all) {
-    if (name.startsWith('platform.') || name === 'audit.record_type') continue;
+    if (name.startsWith('platform.')) continue;
+    if (name === 'audit.record_type' || name === 'audit.action') continue;
     assert.equal(count(firstDatabase, name), rowsOf(name), name);
   }
   // A row stands in its place: the firm, the practice and the parent of that place.
@@ -149,16 +154,21 @@ test('rows: a table without a valid row fails, and says which column [X13]', asy
 });
 
 test('rows: every text about a person carries the marker [SYN]', () => {
-  // The sample tables hold one such column; three rows and the one made after them.
+  // One such column of a sample table: three rows and the one made after them. Two of the
+  // settings: a row for each place and for each firm.
   first.rowFor('sample.paper', places[0] ?? assert.fail());
-  assert.equal(first.personal.length, 4);
+  assert.equal(first.personal.length, 4 + 2 * 5);
   for (const text of first.personal) {
     assert.ok(isSynthetic(text.split(' ').at(-1) ?? ''), text);
   }
-  assert.deepEqual(
-    server.sql(firstDatabase, 'SELECT about FROM sample.paper ORDER BY 1').split('\n'),
-    first.personal.slice(0, 3).sort(),
-  );
+  const held = server
+    .sql(
+      firstDatabase,
+      `SELECT about FROM sample.paper
+       UNION ALL SELECT value FROM settings.setting UNION ALL SELECT reason FROM settings.setting`,
+    )
+    .split('\n');
+  assert.deepEqual(held.sort(), first.personal.slice(0, -1).sort());
   // A text that is not about a person is a plain word of its column.
   assert.match(server.sql(firstDatabase, 'SELECT min(label) FROM sample.paper'), /^label_[a-z]+$/);
 });

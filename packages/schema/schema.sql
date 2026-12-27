@@ -51,6 +51,15 @@ COMMENT ON SCHEMA platform IS 'Tables of the platform itself, such as the record
 
 
 --
+-- Name: settings; Type: SCHEMA; Schema: -; Owner: rcm_owner_tables
+--
+
+CREATE SCHEMA settings;
+
+
+ALTER SCHEMA settings OWNER TO rcm_owner_tables;
+
+--
 -- Name: audit_append(text, text, uuid, text, uuid, uuid, integer, jsonb, integer, integer, bytea, uuid, text, integer, jsonb, uuid, inet, text); Type: FUNCTION; Schema: platform; Owner: rcm_owner_audit
 --
 
@@ -1139,6 +1148,39 @@ COMMENT ON TABLE platform.scope_key IS 'The key that signs a scope, as the two p
 
 
 --
+-- Name: setting; Type: TABLE; Schema: settings; Owner: rcm_owner_tables
+--
+
+CREATE TABLE settings.setting (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    firm_id uuid NOT NULL,
+    key text NOT NULL,
+    practice_id uuid,
+    value text NOT NULL,
+    version integer NOT NULL,
+    replaced_version integer NOT NULL,
+    weakens boolean NOT NULL,
+    reason text NOT NULL,
+    written_by text DEFAULT 'person'::text NOT NULL,
+    set_by uuid DEFAULT platform.scope_account(),
+    in_force_from timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
+    target uuid GENERATED ALWAYS AS (COALESCE(practice_id, firm_id)) STORED NOT NULL,
+    previous integer GENERATED ALWAYS AS (NULLIF((version - 1), 0)) STORED,
+    CONSTRAINT setting_key CHECK (((key ~ '^[a-z][a-z0-9_.]*$'::text) AND ((length(key) >= 3) AND (length(key) <= 100)))),
+    CONSTRAINT setting_reason CHECK (((length(reason) >= 1) AND (length(reason) <= 1000))),
+    CONSTRAINT setting_replaced_version CHECK ((replaced_version = (version - 1))),
+    CONSTRAINT setting_set_by CHECK (((written_by = 'person'::text) = (set_by IS NOT NULL))),
+    CONSTRAINT setting_value CHECK (((length(value) >= 1) AND (length(value) <= 2000))),
+    CONSTRAINT setting_version_number CHECK (((version >= 1) AND (version <= 1000000))),
+    CONSTRAINT setting_written_by CHECK ((written_by = ANY (ARRAY['person'::text, 'release'::text])))
+);
+
+ALTER TABLE ONLY settings.setting FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE settings.setting OWNER TO rcm_owner_tables;
+
+--
 -- Name: action action_pkey; Type: CONSTRAINT; Schema: audit; Owner: rcm_owner_tables
 --
 
@@ -1400,6 +1442,22 @@ ALTER TABLE ONLY platform.schema_migration
 
 ALTER TABLE ONLY platform.scope_key
     ADD CONSTRAINT scope_key_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: setting setting_pkey; Type: CONSTRAINT; Schema: settings; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY settings.setting
+    ADD CONSTRAINT setting_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: setting setting_version; Type: CONSTRAINT; Schema: settings; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY settings.setting
+    ADD CONSTRAINT setting_version UNIQUE (firm_id, key, target, version);
 
 
 --
@@ -1683,6 +1741,38 @@ ALTER TABLE ONLY platform.request_key_outcome
 
 
 --
+-- Name: setting setting_account; Type: FK CONSTRAINT; Schema: settings; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY settings.setting
+    ADD CONSTRAINT setting_account FOREIGN KEY (firm_id, set_by) REFERENCES identity.account(firm_id, id);
+
+
+--
+-- Name: setting setting_firm_id_fkey; Type: FK CONSTRAINT; Schema: settings; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY settings.setting
+    ADD CONSTRAINT setting_firm_id_fkey FOREIGN KEY (firm_id) REFERENCES identity.firm(id);
+
+
+--
+-- Name: setting setting_practice; Type: FK CONSTRAINT; Schema: settings; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY settings.setting
+    ADD CONSTRAINT setting_practice FOREIGN KEY (firm_id, practice_id) REFERENCES identity.practice(firm_id, id);
+
+
+--
+-- Name: setting setting_previous; Type: FK CONSTRAINT; Schema: settings; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY settings.setting
+    ADD CONSTRAINT setting_previous FOREIGN KEY (firm_id, key, target, previous) REFERENCES settings.setting(firm_id, key, target, version);
+
+
+--
 -- Name: event; Type: ROW SECURITY; Schema: audit; Owner: rcm_owner_tables
 --
 
@@ -1915,6 +2005,33 @@ ALTER TABLE platform.request_key ENABLE ROW LEVEL SECURITY;
 ALTER TABLE platform.request_key_outcome ENABLE ROW LEVEL SECURITY;
 
 --
+-- Name: setting rcm_application_insert; Type: POLICY; Schema: settings; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_application_insert ON settings.setting FOR INSERT TO rcm_application WITH CHECK (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND ((practice_id IS NULL) OR ( SELECT platform.scope_all() AS scope_all) OR (practice_id = ANY (( SELECT platform.scope_practices() AS scope_practices)::uuid[])))));
+
+
+--
+-- Name: setting rcm_application_select; Type: POLICY; Schema: settings; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_application_select ON settings.setting FOR SELECT TO rcm_application USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND ((practice_id IS NULL) OR ( SELECT platform.scope_all() AS scope_all) OR (practice_id = ANY (( SELECT platform.scope_practices() AS scope_practices)::uuid[])))));
+
+
+--
+-- Name: setting rcm_emergency_select; Type: POLICY; Schema: settings; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_emergency_select ON settings.setting FOR SELECT TO rcm_emergency USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND ((practice_id IS NULL) OR ( SELECT platform.scope_all() AS scope_all) OR (practice_id = ANY (( SELECT platform.scope_practices() AS scope_practices)::uuid[])))));
+
+
+--
+-- Name: setting; Type: ROW SECURITY; Schema: settings; Owner: rcm_owner_tables
+--
+
+ALTER TABLE settings.setting ENABLE ROW LEVEL SECURITY;
+
+--
 -- Name: SCHEMA audit; Type: ACL; Schema: -; Owner: rcm_owner_tables
 --
 
@@ -1947,6 +2064,14 @@ GRANT USAGE ON SCHEMA platform TO rcm_emergency;
 --
 
 REVOKE USAGE ON SCHEMA public FROM PUBLIC;
+
+
+--
+-- Name: SCHEMA settings; Type: ACL; Schema: -; Owner: rcm_owner_tables
+--
+
+GRANT USAGE ON SCHEMA settings TO rcm_application;
+GRANT USAGE ON SCHEMA settings TO rcm_emergency;
 
 
 --
@@ -2873,6 +2998,70 @@ GRANT INSERT(made) ON TABLE platform.request_key_outcome TO rcm_application;
 --
 
 GRANT SELECT,INSERT ON TABLE platform.schema_migration TO rcm_migration;
+
+
+--
+-- Name: TABLE setting; Type: ACL; Schema: settings; Owner: rcm_owner_tables
+--
+
+GRANT SELECT ON TABLE settings.setting TO rcm_application;
+GRANT SELECT ON TABLE settings.setting TO rcm_emergency;
+
+
+--
+-- Name: COLUMN setting.firm_id; Type: ACL; Schema: settings; Owner: rcm_owner_tables
+--
+
+GRANT INSERT(firm_id) ON TABLE settings.setting TO rcm_application;
+
+
+--
+-- Name: COLUMN setting.key; Type: ACL; Schema: settings; Owner: rcm_owner_tables
+--
+
+GRANT INSERT(key) ON TABLE settings.setting TO rcm_application;
+
+
+--
+-- Name: COLUMN setting.practice_id; Type: ACL; Schema: settings; Owner: rcm_owner_tables
+--
+
+GRANT INSERT(practice_id) ON TABLE settings.setting TO rcm_application;
+
+
+--
+-- Name: COLUMN setting.value; Type: ACL; Schema: settings; Owner: rcm_owner_tables
+--
+
+GRANT INSERT(value) ON TABLE settings.setting TO rcm_application;
+
+
+--
+-- Name: COLUMN setting.version; Type: ACL; Schema: settings; Owner: rcm_owner_tables
+--
+
+GRANT INSERT(version) ON TABLE settings.setting TO rcm_application;
+
+
+--
+-- Name: COLUMN setting.replaced_version; Type: ACL; Schema: settings; Owner: rcm_owner_tables
+--
+
+GRANT INSERT(replaced_version) ON TABLE settings.setting TO rcm_application;
+
+
+--
+-- Name: COLUMN setting.weakens; Type: ACL; Schema: settings; Owner: rcm_owner_tables
+--
+
+GRANT INSERT(weakens) ON TABLE settings.setting TO rcm_application;
+
+
+--
+-- Name: COLUMN setting.reason; Type: ACL; Schema: settings; Owner: rcm_owner_tables
+--
+
+GRANT INSERT(reason) ON TABLE settings.setting TO rcm_application;
 
 
 --

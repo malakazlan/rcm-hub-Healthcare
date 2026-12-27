@@ -16,9 +16,11 @@ export type Shape =
   | { by: 'tenant' }
   /**
    * The firm of the scope, and a practice the scope holds. The column that holds the
-   * practice is `practice_id`, or the one named.
+   * practice is `practice_id`, or the one named. With `firmRows` a row whose practice is
+   * empty is of the firm, and everybody in it may see and write it as far as the table's
+   * rights go.
    */
-  | { by: 'practice'; column?: string }
+  | { by: 'practice'; column?: string; firmRows?: true }
   /** The firm of the scope, for a user who holds the named permission. */
   | { by: 'firm'; permission: string }
   /** The user's own row: the named column holds the account. */
@@ -330,6 +332,30 @@ export const tables: Table[] = [
       },
     ],
     text: { level: 'code', matter: 'code', state: 'code' },
+  },
+  // Data file 04. A firm's own values for the settings of the catalogue: one row for each
+  // value that was ever set, and the newest of a key and its target is in force. A row
+  // without a practice is of the firm. Some values and reasons name a person. Who set a
+  // value is written by the database: the application may not state it. Erased with the
+  // firm, the one answer that is right for every row: no login can remove a practice, and
+  // the foreign key refuses to while a row of it is here.
+  {
+    ...ofAFirm,
+    name: 'settings.setting',
+    kind: 'fact',
+    shape: { by: 'practice', firmRows: true },
+    rights: { rcm_application: ['SELECT', 'INSERT'], rcm_emergency: ['SELECT'] },
+    writableColumns: [
+      'firm_id',
+      'key',
+      'practice_id',
+      'value',
+      'version',
+      'replaced_version',
+      'weakens',
+      'reason',
+    ],
+    text: { key: 'code', value: 'person', reason: 'person', written_by: 'code' },
   },
   // Data file 02, the audit trail (record 005). The operator's twins come with its roles.
   {
