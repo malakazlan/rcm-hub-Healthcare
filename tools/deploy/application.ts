@@ -12,16 +12,21 @@ import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { layers, supportIsForTests } from '../lint/layers.ts';
 import { packageFolders, readManifest, statedKind } from '../lint/packages.ts';
 
-/** What the image runs: the interface server and the database command. */
-const programs = ['apps/api', 'packages/schema'];
+/** What the image runs: the interface server and the commands of the two databases. */
+const programs = ['apps/api', 'packages/schema', 'packages/key-store'];
 /** What a package needs at run time beside its manifest and its sources. */
 const besides: Record<string, string[]> = {
   'packages/schema': ['bootstrap.sql', 'function-bodies.json', 'migrations'],
+  'packages/key-store': ['bootstrap.sql', 'function-bodies.json', 'migrations'],
 };
-/** Programs for the repository, which write its files. No program of the image imports one. */
-const forTheRepository = ['new-migration', 'write-bootstrap', 'write-deployment'].map(
-  (name) => `packages/schema/src/${name}.ts`,
-);
+/** What writes the files of the repository. No program of the image imports one of them. */
+const forTheRepository = [
+  'packages/schema/src/new-migration.ts',
+  'packages/schema/src/write-bootstrap.ts',
+  'packages/key-store/src/write-bootstrap.ts',
+  'packages/key-store/src/write-deployment.ts',
+  'packages/key-store/src/deployed-databases.ts',
+];
 const ofTests = /\.test\.tsx?$|\/(?:test-support|fixtures)\//;
 
 /**
