@@ -56,6 +56,9 @@ const userOf: Record<string, string> = {
   'rcm-operations': '1102:1100',
   'rcm-tables': '1102:1100',
   'rcm-check': '999:1100',
+  'rcm-keyroles': '999:1100',
+  'rcm-keymigrate': '1104:1100',
+  'rcm-keycheck': '999:1100',
 };
 /** Where a volume may stand in a container. */
 const targetsOf: Record<Mount['source'], string[]> = {
@@ -82,7 +85,51 @@ const knocks = [
   'rcm-operations',
   'rcm-check',
   'rcm-tables',
+  'rcm-keyroles',
+  'rcm-keymigrate',
+  'rcm-keycheck',
 ];
+const onSocket = (role: string, database: string): string =>
+  `postgres://${role}@localhost/${database}?host=/run/rcm/socket`;
+/**
+ * The one address of a database that a service is given, with its variable; nobody else is
+ * given one. This holds what a service is told, not what it could reach: the superuser on the
+ * socket is let into every database, so a service of it is also tied to its program below.
+ */
+const addressOf: Record<string, [variable: string, address: string]> = {
+  'rcm-api': [
+    'RCM_DATABASE_URL',
+    'postgres://rcm_application@rcm-pooler:6432/rcm?sslmode=verify-full' +
+      '&sslrootcert=/run/rcm/certificates/authority.crt' +
+      '&sslcert=/run/rcm/certificates/client.crt&sslkey=/run/rcm/certificates/client.key',
+  ],
+  'rcm-roles': ['RCM_DATABASE_SUPERUSER_URL', onSocket('postgres', 'rcm')],
+  'rcm-migrate': ['RCM_DATABASE_MIGRATION_URL', onSocket('rcm_migration', 'rcm')],
+  'rcm-operations': ['RCM_DATABASE_MIGRATION_URL', onSocket('rcm_migration', 'rcm')],
+  'rcm-check': ['RCM_DATABASE_SUPERUSER_URL', onSocket('postgres', 'rcm')],
+  'rcm-tables': ['RCM_DATABASE_MIGRATION_URL', onSocket('rcm_migration', 'rcm')],
+  'rcm-keyroles': ['RCM_KEYS_DATABASE_SUPERUSER_URL', onSocket('postgres', 'postgres')],
+  'rcm-keymigrate': ['RCM_KEYS_DATABASE_MIGRATION_URL', onSocket('rcm_keys_migration', 'rcm_keys')],
+  'rcm-keycheck': ['RCM_KEYS_DATABASE_SUPERUSER_URL', onSocket('postgres', 'rcm_keys')],
+};
+const commandOf = (name: string, word: string): string[] => [
+  'node',
+  `packages/${name}/src/command.ts`,
+  word,
+];
+/** The first words of the command of each service. One that is not here has no command. */
+const programOf: Record<string, string[]> = {
+  'rcm-database': ['rcm-database'],
+  'rcm-pooler': ['rcm-pooler'],
+  'rcm-certificates': ['rcm-certificates'],
+  'rcm-roles': commandOf('schema', 'roles'),
+  'rcm-migrate': commandOf('schema', 'migrate'),
+  'rcm-operations': ['node', 'apps/api/src/release.ts', 'apply'],
+  'rcm-check': commandOf('schema', 'check'),
+  'rcm-keyroles': commandOf('key-store', 'roles'),
+  'rcm-keymigrate': commandOf('key-store', 'migrate'),
+  'rcm-keycheck': commandOf('key-store', 'check'),
+};
 /** The one that is given its words and a file when it is run: they are read by this program. */
 const takesWords = {
   name: 'rcm-tables',
@@ -200,6 +247,8 @@ function* faultsOfService(name: string, service: Service): Generator<string> {
   if (service.stdin_open !== (isGiven ? true : undefined)) {
     yield 'its input is open, or is closed to what it reads there';
   }
+  yield* faultsOfProgram(name, service);
+  yield* faultsOfAddresses(name, service);
 }
 
 function* faultsOfMounts(name: string, service: Service): Generator<string> {
@@ -294,6 +343,30 @@ function* faultsOfWords(service: Service): Generator<string> {
   }
   if (Object.entries(environment).some(weakens)) {
     yield 'its settings weaken the look at a certificate, or change how a program runs';
+  }
+}
+
+function* faultsOfProgram(name: string, { command, entrypoint }: Service): Generator<string> {
+  const own = programOf[name];
+  if (!isDeepStrictEqual(command?.slice(0, own?.length ?? 0), own)) {
+    yield 'its program is not the one that is written down';
+  }
+  // A word can hand a program an address as well as a setting can: `env NAME=...` is one.
+  const variables = Object.values(addressOf).map(([variable]) => variable);
+  const isAddress = (word: unknown): boolean =>
+    /postgres(?:ql)?:/i.test(String(word)) || variables.some((one) => String(word).includes(one));
+  if ([command, entrypoint].flat().some(isAddress)) {
+    yield 'its words name the address of a database';
+  }
+}
+
+function* faultsOfAddresses(name: string, { environment = {} }: Service): Generator<string> {
+  const addresses = Object.entries(environment).filter(
+    ([variable, value]) => variable.endsWith('_URL') || /^postgres(?:ql)?:/i.test(value),
+  );
+  const own = addressOf[name];
+  if (!isDeepStrictEqual(addresses, own === undefined ? [] : [own])) {
+    yield 'it has another address of a database than its own';
   }
 }
 

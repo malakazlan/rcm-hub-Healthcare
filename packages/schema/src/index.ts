@@ -15,7 +15,7 @@ export {
   type Target,
   type Words,
 } from './command-run.ts';
-export { renderDeployment } from './deployment.ts';
+export { renderDeployment, type DeployedDatabase } from './deployment.ts';
 export { render } from './generate.ts';
 export { migrate, MigrationsRefused, type MigrateOptions } from './migrate.ts';
 export { migrationsFolder } from './files.ts';

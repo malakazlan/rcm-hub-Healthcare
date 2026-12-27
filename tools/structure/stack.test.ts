@@ -52,6 +52,9 @@ test('stack: it breaks none of its rules, and a service that is right may be add
     'rcm-operations',
     'rcm-check',
     'rcm-tables',
+    'rcm-keyroles',
+    'rcm-keymigrate',
+    'rcm-keycheck',
   ]);
 });
 
@@ -61,7 +64,11 @@ test('stack: each has a name that no neighbour has [ADR-031]', () => {
   for (const name of ['api', 'pooler', 'rcm', 'rcm-', 'rcm_api', 'x-rcm-api', 'RCM-api']) {
     const found = changed((services) => {
       services[name] = structuredClone(at(services, 'rcm-check')) as unknown as Service;
-      Object.assign(services[name], { volumes: undefined });
+      Object.assign(services[name], {
+        volumes: undefined,
+        environment: undefined,
+        command: undefined,
+      });
     });
     assert.deepEqual(found, [`${name}: its name does not start with rcm-`]);
   }
@@ -81,6 +88,9 @@ test('stack: every image is named by a digest that is given, and by nothing else
     'rcm-operations': applicationImage,
     'rcm-tables': applicationImage,
     'rcm-check': applicationImage,
+    'rcm-keyroles': applicationImage,
+    'rcm-keymigrate': applicationImage,
+    'rcm-keycheck': applicationImage,
   });
   const reason = 'its image is not one of the two that are given';
   for (const image of [
@@ -136,9 +146,12 @@ test('stack: each container is held as the rules ask [NFR-SEC]', () => {
     'rcm-operations': '1102:1100',
     'rcm-tables': '1102:1100',
     'rcm-check': '999:1100',
+    'rcm-keyroles': '999:1100',
+    'rcm-keymigrate': '1104:1100',
+    'rcm-keycheck': '999:1100',
   };
   for (const [name, user] of Object.entries(own)) {
-    for (const other of ['999:1100', '1102:1100', '1000:1000', 'node', 'postgres']) {
+    for (const other of ['999:1100', '1102:1100', '1104:1100', '1000:1000', 'node', 'postgres']) {
       assert.deepEqual(
         changed((services) => (at(services, name).user = other)),
         other === user ? [] : [`${name}: it runs as another user than its own`],
@@ -208,6 +221,9 @@ test('stack: each container is held as the rules ask [NFR-SEC]', () => {
     'rcm-operations': [[], 'as Docker has it'],
     'rcm-tables': [[], 'as Docker has it'],
     'rcm-check': [[], 'as Docker has it'],
+    'rcm-keyroles': [[], 'as Docker has it'],
+    'rcm-keymigrate': [[], 'as Docker has it'],
+    'rcm-keycheck': [[], 'as Docker has it'],
   });
   const places = 'its places in memory are not the ones that are written down';
   for (const other of [
@@ -380,6 +396,9 @@ test("stack: a process sees its own keys and no other's [LD-171]", () => {
     'rcm-operations': [socket],
     'rcm-tables': [socket],
     'rcm-check': [socket],
+    'rcm-keyroles': [socket],
+    'rcm-keymigrate': [socket],
+    'rcm-keycheck': [socket],
   });
 
   const target = '/run/rcm/certificates';
@@ -400,6 +419,7 @@ test("stack: a process sees its own keys and no other's [LD-171]", () => {
   for (const mount of [
     folder('pooler'),
     folder('rcm_emergency'),
+    folder('rcm_key_service'),
     folder('.'),
     folder('rcm_application/..'),
     folder('current/pooler'),
@@ -471,6 +491,9 @@ test("stack: a process sees its own keys and no other's [LD-171]", () => {
     'rcm-operations',
     'rcm-tables',
     'rcm-check',
+    'rcm-keyroles',
+    'rcm-keymigrate',
+    'rcm-keycheck',
   ]) {
     assert.deepEqual(
       changed((services) => {
@@ -500,6 +523,9 @@ test('stack: the limits add up to what the plan allows [08-5]', () => {
     'rcm-operations': ['256m', 100, 'release'],
     'rcm-tables': ['256m', 100, 'release'],
     'rcm-check': ['256m', 100, 'release'],
+    'rcm-keyroles': ['256m', 100, 'release'],
+    'rcm-keymigrate': ['256m', 100, 'release'],
+    'rcm-keycheck': ['256m', 100, 'release'],
   });
   const reason = 'the containers that stay may use more than 1600 MB together';
   const with_ = (limit: string): string[] =>
@@ -524,6 +550,9 @@ test('stack: each has a share of the processors, and leaves one to the neighbour
     'rcm-operations': 0.5,
     'rcm-tables': 0.5,
     'rcm-check': 0.5,
+    'rcm-keyroles': 0.5,
+    'rcm-keymigrate': 0.5,
+    'rcm-keycheck': 0.5,
   });
   // Nothing, or a zero, is all of the processors.
   for (const cpus of [undefined, 0, -1, '0.5', Number.NaN, Number.POSITIVE_INFINITY]) {
@@ -585,6 +614,9 @@ test('stack: a plain `up` starts none of the commands, and nothing before what i
     'rcm-operations': command,
     'rcm-tables': command,
     'rcm-check': command,
+    'rcm-keyroles': command,
+    'rcm-keymigrate': command,
+    'rcm-keycheck': command,
   });
   const reason = 'it is neither a command that runs once nor a container that stays';
   for (const name of [
@@ -594,6 +626,9 @@ test('stack: a plain `up` starts none of the commands, and nothing before what i
     'rcm-operations',
     'rcm-tables',
     'rcm-check',
+    'rcm-keyroles',
+    'rcm-keymigrate',
+    'rcm-keycheck',
   ]) {
     for (const profiles of [undefined, [], ['other'], ['release', 'other']]) {
       const found = changed((services) => (at(services, name).profiles = profiles));
@@ -678,6 +713,7 @@ test('stack: each runs the program that it is named for, as the user that the pi
   };
   const socketOf = (user: string): string => `${String(users[user])}:${String(groups.rcm_socket)}`;
   const command = (word: string): string => `node packages/schema/src/command.ts ${word}`;
+  const ofKeys = (word: string): string => `node packages/key-store/src/command.ts ${word}`;
   const who = Object.fromEntries(
     Object.entries(stack.services).map(([name, service]) => [
       name,
@@ -685,6 +721,7 @@ test('stack: each runs the program that it is named for, as the user that the pi
     ]),
   );
   assert.deepEqual([users.postgres, users.rcm_release, groups.rcm_socket], [999, 1102, 1100]);
+  assert.equal(users.rcm_keys_release, 1104);
   assert.deepEqual(who, {
     'rcm-database': ['postgres', 'rcm-database'],
     'rcm-pooler': ['pgbouncer', 'rcm-pooler'],
@@ -692,7 +729,7 @@ test('stack: each runs the program that it is named for, as the user that the pi
     'rcm-certificates': [
       'root',
       'rcm-certificates /run/rcm/certificates --pooler-names rcm-pooler' +
-        ' --owner rcm_application=1000 --owner rcm_emergency=1103',
+        ' --owner rcm_application=1000 --owner rcm_emergency=1103 --owner rcm_key_service=1105',
     ],
     'rcm-roles': [socketOf('postgres'), command('roles')],
     'rcm-migrate': [socketOf('rcm_release'), command('migrate')],
@@ -700,14 +737,19 @@ test('stack: each runs the program that it is named for, as the user that the pi
     // Its words are given on the line that runs it.
     'rcm-tables': [socketOf('rcm_release'), undefined],
     'rcm-check': [socketOf('postgres'), command('check')],
+    'rcm-keyroles': [socketOf('postgres'), ofKeys('roles')],
+    'rcm-keymigrate': [socketOf('rcm_keys_release'), ofKeys('migrate')],
+    'rcm-keycheck': [socketOf('postgres'), ofKeys('check')],
   });
-  // Every role of the pooler has an owner, and nobody of the images is the second one.
+  // Every role of the pooler has an owner, and nobody of the images is the second or the third.
   const roles = [...readText('deploy/database/pgbouncer_users.txt').matchAll(/^"(\w+)"/gm)];
   assert.deepEqual(
     roles.map(([, name]) => name),
-    ['rcm_application', 'rcm_emergency'],
+    ['rcm_application', 'rcm_emergency', 'rcm_key_service'],
   );
-  assert.ok(![...Object.values(users), ...Object.values(groups), 1000].includes(1103));
+  for (const number of [1103, 1105]) {
+    assert.ok(![...Object.values(users), ...Object.values(groups), 1000].includes(number));
+  }
 
   const socket = '/run/rcm/socket';
   const superuser = {
@@ -776,4 +818,120 @@ test('stack: one command is given its words and its input, and no other takes ei
     `rcm-extra: ${entry}`,
     `rcm-extra: ${input}`,
   ]);
+});
+
+test("stack: a command of one database is given that one's address, and no other [LD-181]", () => {
+  const socket = '/run/rcm/socket';
+  // Written out: the first begins in the database that every server has, and makes the other.
+  assert.deepEqual(stack.services['rcm-keyroles']?.environment, {
+    RCM_KEYS_DATABASE_SUPERUSER_URL: `postgres://postgres@localhost/postgres?host=${socket}`,
+  });
+  assert.deepEqual(stack.services['rcm-keymigrate']?.environment, {
+    RCM_KEYS_DATABASE_MIGRATION_URL: `postgres://rcm_keys_migration@localhost/rcm_keys?host=${socket}`,
+  });
+  assert.deepEqual(stack.services['rcm-keycheck']?.environment, {
+    RCM_KEYS_DATABASE_SUPERUSER_URL: `postgres://postgres@localhost/rcm_keys?host=${socket}`,
+  });
+
+  const foreign = 'it has another address of a database than its own';
+  const given = (name: string, environment: Record<string, string>): string[] =>
+    changed((services) => (at(services, name).environment = environment));
+  const addressed = Object.entries(stack.services).filter(([, { environment = {} }]) =>
+    Object.keys(environment).some((name) => name.endsWith('_URL')),
+  );
+  assert.equal(addressed.length, 9);
+  const addressesOf = (name: string): Record<string, string> =>
+    Object.fromEntries(
+      Object.entries(stack.services[name]?.environment ?? {}).filter(([key]) =>
+        key.endsWith('_URL'),
+      ),
+    );
+  // The address of any other, in the place of its own or beside it.
+  for (const [name, { environment: own = {} }] of addressed) {
+    for (const [other] of addressed) {
+      const theirs = addressesOf(other);
+      const isSame = JSON.stringify(theirs) === JSON.stringify(addressesOf(name));
+      const expected = isSame ? [] : [`${name}: ${foreign}`];
+      assert.deepEqual(given(name, theirs), expected, `${name} as ${other}`);
+      assert.deepEqual(given(name, { ...own, ...theirs }), expected, `${name} and ${other}`);
+    }
+    assert.deepEqual(given(name, {}), [`${name}: ${foreign}`], `${name} without one`);
+  }
+  // The right variable with an address that leads elsewhere, also by a word behind the name.
+  const variable = 'RCM_KEYS_DATABASE_MIGRATION_URL';
+  for (const address of [
+    `postgres://rcm_keys_migration@localhost/rcm?host=${socket}`,
+    `postgres://rcm_keys_migration@localhost/rcm_key?host=${socket}`,
+    `postgres://rcm_migration@localhost/rcm_keys?host=${socket}`,
+    `postgres://rcm_keys_migration@localhost/rcm_keys?host=${socket}&user=postgres`,
+    'rcm_keys',
+  ]) {
+    const found = given('rcm-keymigrate', { [variable]: address });
+    assert.deepEqual(found, [`rcm-keymigrate: ${foreign}`], address);
+  }
+  // Whoever is not written down has none, whatever the variable is called.
+  const address = `postgres://postgres@localhost/rcm_keys?host=${socket}`;
+  for (const name of [variable, 'RCM_DATABASE_URL', 'X']) {
+    assert.deepEqual(added({ environment: { [name]: address } }), [`rcm-extra: ${foreign}`]);
+  }
+  // Nor something that is no address, under the name of one.
+  assert.deepEqual(added({ environment: { [variable]: 'rcm_keys' } }), [`rcm-extra: ${foreign}`]);
+  assert.deepEqual(given('rcm-database', { X: address }), [`rcm-database: ${foreign}`]);
+});
+
+test('stack: a command of one database runs its own program, and no word of it names an address [LD-181]', () => {
+  const socket = '/run/rcm/socket';
+  const ofProduct = `postgres://postgres@localhost/rcm?host=${socket}`;
+  const ofKeys = `postgres://postgres@localhost/rcm_keys?host=${socket}`;
+  const program = 'its program is not the one that is written down';
+  const words = 'its words name the address of a database';
+  const foreign = 'it has another address of a database than its own';
+  const given = (name: string, more: Record<string, unknown>): string[] =>
+    changed((services) => Object.assign(at(services, name), more));
+  const keysProgram = ['node', 'packages/key-store/src/command.ts'];
+  const productProgram = ['node', 'packages/schema/src/command.ts'];
+
+  // The superuser is let into both databases, so what each of its services is given counts.
+  const variable = 'RCM_KEYS_DATABASE_SUPERUSER_URL';
+  const byWord = ['env', `${variable}=${ofKeys}`, ...keysProgram, 'check'];
+  assert.deepEqual(given('rcm-check', { command: byWord }), [
+    `rcm-check: ${program}`,
+    `rcm-check: ${words}`,
+  ]);
+  assert.deepEqual(
+    given('rcm-keycheck', {
+      command: [...productProgram, 'check'],
+      environment: { RCM_DATABASE_SUPERUSER_URL: ofProduct },
+    }),
+    [`rcm-keycheck: ${program}`, `rcm-keycheck: ${foreign}`],
+  );
+  assert.deepEqual(given('rcm-keymigrate', { command: [...productProgram, 'migrate'] }), [
+    `rcm-keymigrate: ${program}`,
+  ]);
+  for (const name of ['rcm-check', 'rcm-keycheck']) {
+    const both = { RCM_DATABASE_SUPERUSER_URL: ofProduct, [variable]: ofKeys };
+    assert.deepEqual(given(name, { environment: both }), [`${name}: ${foreign}`]);
+  }
+
+  // Each with the first words of every other, and with none. What is said to the last word too.
+  const commands = Object.entries(stack.services).filter(([, { command }]) => command);
+  assert.equal(commands.length, 10);
+  for (const [name, { command: own = [] }] of commands) {
+    for (const [other, { command }] of commands) {
+      const expected = other === name ? [] : [`${name}: ${program}`];
+      assert.deepEqual(given(name, { command }), expected, `${name} as ${other}`);
+    }
+    for (const command of [undefined, [], ['sh', '-c', ...own], ['node', '--import=/tmp/x.mjs']]) {
+      assert.deepEqual(given(name, { command }), [`${name}: ${program}`], name);
+    }
+  }
+  assert.deepEqual(added({ command: [...keysProgram, 'check'] }), [`rcm-extra: ${program}`]);
+
+  // Behind its own words, and in the entry of the one whose words are given to it.
+  const own = stack.services['rcm-check']?.command ?? [];
+  for (const word of [ofKeys, 'x=POSTGRESQL://x', variable, 'RCM_DATABASE_URL=x']) {
+    assert.deepEqual(given('rcm-check', { command: [...own, word] }), [`rcm-check: ${words}`]);
+    const entrypoint = [...(stack.services['rcm-tables']?.entrypoint ?? []), word];
+    assert.ok(given('rcm-tables', { entrypoint }).includes(`rcm-tables: ${words}`), word);
+  }
 });
