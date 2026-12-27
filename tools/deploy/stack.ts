@@ -19,7 +19,7 @@ export interface Service {
   restart: 'unless-stopped' | 'no';
   depends_on?: Record<string, { condition: 'service_healthy' }>;
   network_mode?: 'none';
-  networks?: Record<string, { aliases?: string[] }>;
+  networks?: Record<string, Record<string, never>>;
   environment?: Record<string, string>;
   volumes?: Mount[];
   tmpfs?: string[];
@@ -34,7 +34,7 @@ export interface Service {
   logging: { options: Record<string, string> };
 }
 
-/** What the Compose file says, as data: `yaml.ts` writes it and `stack-rules.ts` holds it. */
+/** What the Compose file says, as data: `stack-file.ts` writes it and `stack-rules.ts` holds it. */
 export interface Stack {
   services: Record<string, Service>;
   volumes: Record<string, Record<string, never>>;
@@ -66,8 +66,9 @@ export const proxyNetwork = given(
 );
 
 /**
- * The pooler on the door's network, and in its certificate. The server is on the proxy's
- * network too, where others live: whoever has the name of a service there is found before it.
+ * The pooler on the door's network, and in its certificate: the name of its service. The
+ * server is on the proxy's network too, where others live. Whoever has the name of a service
+ * there is found before it, and is asked in its place: so every name begins with `rcm-`.
  */
 const poolerName = 'rcm-pooler';
 /**
@@ -127,7 +128,7 @@ const asSuperuser = [users.postgres, 'RCM_DATABASE_SUPERUSER_URL', 'postgres'] a
 
 export const stack: Stack = {
   services: {
-    database: {
+    'rcm-database': {
       image: databaseImage,
       command: ['rcm-database'],
       user: 'postgres',
@@ -143,13 +144,13 @@ export const stack: Stack = {
       ...held,
       stop_grace_period: '60s',
     },
-    pooler: {
+    'rcm-pooler': {
       image: databaseImage,
       command: ['rcm-pooler'],
       user: 'pgbouncer',
       restart: 'unless-stopped',
-      depends_on: { database: { condition: 'service_healthy' } },
-      networks: { door: { aliases: [poolerName] } },
+      depends_on: { 'rcm-database': { condition: 'service_healthy' } },
+      networks: { door: {} },
       volumes: [
         socket(),
         {
@@ -167,11 +168,11 @@ export const stack: Stack = {
       ...held,
       stop_grace_period: '15s',
     },
-    api: {
+    'rcm-api': {
       image: applicationImage,
       user: 'node',
       restart: 'unless-stopped',
-      depends_on: { pooler: { condition: 'service_healthy' } },
+      depends_on: { 'rcm-pooler': { condition: 'service_healthy' } },
       networks: { door: {}, proxy: {} },
       environment: {
         BUILD: build,
@@ -198,7 +199,7 @@ export const stack: Stack = {
       ...held,
       stop_grace_period: '30s',
     },
-    certificates: {
+    'rcm-certificates': {
       image: databaseImage,
       command: [
         ...['rcm-certificates', place.certificates, '--pooler-names', poolerName],
@@ -215,14 +216,14 @@ export const stack: Stack = {
       mem_limit: '128m',
       ...once,
     },
-    roles: databaseCommand('roles', ...asSuperuser),
-    migrate: databaseCommand(
+    'rcm-roles': databaseCommand('roles', ...asSuperuser),
+    'rcm-migrate': databaseCommand(
       'migrate',
       users.rcm_release,
       'RCM_DATABASE_MIGRATION_URL',
       'rcm_migration',
     ),
-    check: databaseCommand('check', ...asSuperuser),
+    'rcm-check': databaseCommand('check', ...asSuperuser),
   },
   volumes: { data: {}, socket: {}, certificates: {} },
   networks: { door: { internal: true }, proxy: { external: true, name: proxyNetwork } },

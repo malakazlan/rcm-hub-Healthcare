@@ -3,7 +3,7 @@
 # their form. The commands under the profile "release" run once each, by their names.
 
 services:
-  database:
+  rcm-database:
     image: '${RCM_DATABASE_IMAGE:?the database image, as <registry>/<name>@sha256:<digest>}'
     command:
       - rcm-database
@@ -30,19 +30,17 @@ services:
         max-size: '10m'
         max-file: '3'
     stop_grace_period: '60s'
-  pooler:
+  rcm-pooler:
     image: '${RCM_DATABASE_IMAGE:?the database image, as <registry>/<name>@sha256:<digest>}'
     command:
       - rcm-pooler
     user: pgbouncer
     restart: unless-stopped
     depends_on:
-      database:
+      rcm-database:
         condition: service_healthy
     networks:
-      door:
-        aliases:
-          - rcm-pooler
+      door: {}
     volumes:
       - type: volume
         source: socket
@@ -69,12 +67,12 @@ services:
         max-size: '10m'
         max-file: '3'
     stop_grace_period: '15s'
-  api:
+  rcm-api:
     image: '${RCM_APPLICATION_IMAGE:?the application image, as <registry>/<name>@sha256:<digest>}'
     user: node
     restart: unless-stopped
     depends_on:
-      pooler:
+      rcm-pooler:
         condition: service_healthy
     networks:
       door: {}
@@ -105,7 +103,7 @@ services:
         max-size: '10m'
         max-file: '3'
     stop_grace_period: '30s'
-  certificates:
+  rcm-certificates:
     image: '${RCM_DATABASE_IMAGE:?the database image, as <registry>/<name>@sha256:<digest>}'
     command:
       - rcm-certificates
@@ -142,7 +140,7 @@ services:
       options:
         max-size: '10m'
         max-file: '3'
-  roles:
+  rcm-roles:
     image: '${RCM_APPLICATION_IMAGE:?the application image, as <registry>/<name>@sha256:<digest>}'
     command:
       - node
@@ -172,7 +170,7 @@ services:
       options:
         max-size: '10m'
         max-file: '3'
-  migrate:
+  rcm-migrate:
     image: '${RCM_APPLICATION_IMAGE:?the application image, as <registry>/<name>@sha256:<digest>}'
     command:
       - node
@@ -202,7 +200,7 @@ services:
       options:
         max-size: '10m'
         max-file: '3'
-  check:
+  rcm-check:
     image: '${RCM_APPLICATION_IMAGE:?the application image, as <registry>/<name>@sha256:<digest>}'
     command:
       - node

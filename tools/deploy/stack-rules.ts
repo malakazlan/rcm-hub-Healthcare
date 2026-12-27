@@ -23,15 +23,21 @@ const held: Partial<Record<keyof Service, unknown>> = {
   logging: { options: { 'max-size': '10m', 'max-file': '3' } },
 };
 /** The one container that is root, and the one whose files are not closed. */
-const setsOwners = { name: 'certificates', capabilities: ['CHOWN', 'DAC_OVERRIDE'] };
-const writes = 'database';
+const setsOwners = { name: 'rcm-certificates', capabilities: ['CHOWN', 'DAC_OVERRIDE'] };
+const writes = 'rcm-database';
 /** Who is on a network, by its name: nobody else is. */
-const networksOf: Record<string, string[]> = { pooler: ['door'], api: ['door', 'proxy'] };
+const networksOf: Record<string, string[]> = {
+  'rcm-pooler': ['door'],
+  'rcm-api': ['door', 'proxy'],
+};
 /** The one folder of certificates that a service sees. */
-const certificatesOf: Record<string, string> = { pooler: 'pooler', api: 'rcm_application' };
-const knocks = ['pooler', 'roles', 'migrate', 'check'];
+const certificatesOf: Record<string, string> = {
+  'rcm-pooler': 'pooler',
+  'rcm-api': 'rcm_application',
+};
+const knocks = ['rcm-pooler', 'rcm-roles', 'rcm-migrate', 'rcm-check'];
 /** The longest that each program takes to stop by itself, in seconds. */
-const stopsIn: Record<string, number> = { database: 30, pooler: 10, api: 23 };
+const stopsIn: Record<string, number> = { 'rcm-database': 30, 'rcm-pooler': 10, 'rcm-api': 23 };
 /** In megabytes, for the containers that stay: the server has a neighbour. */
 const memoryInAll = 1600;
 
@@ -69,6 +75,8 @@ export function faultsOf(stack: Stack): string[] {
 }
 
 function* faultsOfService(name: string, service: Service): Generator<string> {
+  // Its name is also its name on the network that is shared with others.
+  if (!/^rcm-[a-z]+$/.test(name)) yield 'its name does not start with rcm-';
   for (const line of Object.keys(service)) {
     if (!lines.has(line)) yield `"${line}" is not a line that a service may have`;
   }
@@ -106,11 +114,11 @@ function* faultsOfService(name: string, service: Service): Generator<string> {
 function* faultsOfMounts(name: string, service: Service): Generator<string> {
   const { image, volumes = [], tmpfs = [] } = service;
   const allowed: Record<string, (mount: Mount) => boolean> = {
-    data: () => name === 'database',
+    data: () => name === 'rcm-database',
     socket: ({ read_only: isClosed }) =>
-      name === 'database' || (knocks.includes(name) && isClosed === true),
+      name === 'rcm-database' || (knocks.includes(name) && isClosed === true),
     certificates: ({ read_only: isClosed, volume }) =>
-      name === 'certificates'
+      name === 'rcm-certificates'
         ? volume === undefined
         : isClosed === true &&
           name in certificatesOf &&
@@ -144,6 +152,10 @@ function* faultsOfNetworks(name: string, service: Service): Generator<string> {
     yield 'it says neither its networks nor that it has none';
   } else if (!isDeepStrictEqual(joined, networksOf[name] ?? [])) {
     yield 'it is on a network that is not its own';
+  }
+  // A network is joined under the name of the service, and with not one word more.
+  if (!Object.values(networks ?? {}).every((more) => isDeepStrictEqual(more, {}))) {
+    yield 'it is on a network under another name than its own';
   }
 }
 
