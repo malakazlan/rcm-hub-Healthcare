@@ -67,6 +67,11 @@ test('rows: every table gets a row the database accepts, for every place [SR-P2-
     ),
     3,
   );
+  // A job as one begins: with no number of practices that are not known yet.
+  assert.equal(
+    count(firstDatabase, 'identity.job WHERE practice_count = 0 AND NOT practices_resolved'),
+    3,
+  );
   for (const table of ['identity.job', 'identity.job_practice', 'queue.step']) {
     assert.equal(rowsOf(table), 3, table);
   }

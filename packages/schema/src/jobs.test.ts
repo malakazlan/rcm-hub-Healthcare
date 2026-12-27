@@ -156,6 +156,12 @@ const asQueue = <T>(database: string, work: (client: Client) => Promise<T>): Pro
 const tried = (work: (told: Told, client: Client) => Promise<void>): Promise<void> =>
   asQueue(shared, (client) => inTransaction(client, () => work(teller(client), client)));
 
+/** And as a superuser, whom no trigger refuses: what then refuses is a check or a reference. */
+const triedPastTriggers: typeof tried = (work) =>
+  connected(server.url(shared), (client) =>
+    inTransaction(client, () => work(teller(client), client)),
+  );
+
 const neverChanged = '23001';
 const notPermitted = '42501';
 
@@ -298,8 +304,8 @@ test('jobs: the login files of the deployment do not know the owner of the queue
 
 /** Each wrong row: what differs from the right one, and the answer. */
 type Cases = [object, number | string][];
-async function taken(table: Name, cases: Cases): Promise<void> {
-  await tried(async (told, client) => {
+async function taken(table: Name, cases: Cases, asWhom = tried): Promise<void> {
+  await asWhom(async (told, client) => {
     for (const [more, answer] of cases) {
       assert.equal(
         await told(insertion(table, { ...right[table], ...more })),
@@ -346,86 +352,134 @@ const ends = (table: string): Cases => [
 test('jobs: a job takes a right row and no other [FR-P2-067, SR-P2-012]', async () => {
   const longest = `${'a'.repeat(32)}.${'b'.repeat(32)}.${'c'.repeat(14)}`;
   assert.equal(longest.length, 80);
+  await taken(
+    'identity.job',
+    [
+      [{}, 1],
+      ...missing('identity.job'),
+      [{ firm_id: nowhere }, '23503 job_firm_id_fkey'],
+      // A colleague, nobody, and a person of another firm.
+      [{ started_by: otherA }, 1],
+      [{ started_by: nowhere }, '23503 job_started_by'],
+      [{ started_by: userB }, '23503 job_started_by'],
+      // Of the form of an operation's name. That the operation exists is asked when a job is
+      // opened: a job lives longer than an operation may.
+      [{ purpose: 'area.sub_area.verb.more' }, 1],
+      [{ purpose: longest }, 1],
+      ...[
+        `${longest}c`,
+        '',
+        'sample',
+        'Sample.run',
+        'sample.run\n',
+        'sample..run',
+        'sample.run__now',
+        'a.b.c.d.e',
+        `a.${'b'.repeat(33)}`,
+        'sample.1run',
+      ].map((purpose): [object, string] => [{ purpose }, '23514 job_purpose']),
+      [{ practice_count: -1 }, '23514 job_practice_count'],
+      [{ practice_count: 100_000 }, 1],
+      [{ practice_count: 100_001 }, '23514 job_practice_count'],
+      ...ends('job'),
+      [{ progress: '{"done": 1, "to_do": 2}' }, 1],
+      [{ progress: '[1]' }, '23514 job_progress'],
+      [{ progress: '"text"' }, '23514 job_progress'],
+      [{ progress: 'null' }, '23514 job_progress'],
+      // Counts by kind, or of what is done and to do of a kind, and no word of anything.
+      [{ progress: '{}' }, 1],
+      [{ progress: '{"done": 3}' }, 1],
+      [{ progress: '{"claims": {"done": 3, "to_do": 7}}' }, 1],
+      [{ progress: '{"claims": {"done": 3}, "lines": 12}' }, 1],
+      [{ progress: '{"claims": {}}' }, 1],
+      [{ progress: `{"${'a'.repeat(63)}": {"b_2": 3, "${'c'.repeat(63)}": 7}}` }, 1],
+      ...[
+        '{"note": "some words"}',
+        '{"done": 3, "note": "some words"}',
+        '{"done": true}',
+        '{"done": null}',
+        '{"done": [1]}',
+        '{"done": ["some words"]}',
+        '{"done": []}',
+        '{"claims": {"note": "some words"}}',
+        '{"claims": {"done": 3, "note": "some words"}}',
+        '{"claims": {"done": false}}',
+        '{"claims": {"done": null}}',
+        '{"claims": {"done": [1]}}',
+        '{"claims": {"lines": {"done": 3}}}',
+        '{"claims": {"lines": {}}}',
+        // A kind is named by a code: its name is no place for words either.
+        '{"some words": 1}',
+        '{"done": 3, "some words": 1}',
+        '{"Done": 1}',
+        '{"done\\n": 1}',
+        '{"1st": 1}',
+        '{"": 1}',
+        `{"${'a'.repeat(64)}": 1}`,
+        '{"some words": {"done": 3}}',
+        '{"some words": {}}',
+        '{"claims": {"Done": 3}}',
+        '{"claims": {"done": 3, "some words": 1}}',
+        '{"claims": {"done\\n": 3}}',
+        `{"claims": {"${'a'.repeat(64)}": 3}}`,
+        '7',
+        'true',
+        '[]',
+        '[{"done": 3}]',
+      ].map((progress): [object, string] => [{ progress }, '23514 job_progress']),
+      // As PostgreSQL prints it: {"a": …} is seven bytes and the number.
+      [{ progress: `{"a": ${'1'.repeat(3993)}}` }, 1],
+      [{ progress: `{"a": ${'1'.repeat(3994)}}` }, '23514 job_progress'],
+      // A cause belongs to a job that was stopped, and such a job has one.
+      ...['user_gone', 'right_gone', 'practice_archived', 'import_reversed'].map(
+        (end_cause): [object, number] => [{ state: 'stopped', finished_at: noon, end_cause }, 1],
+      ),
+      [{ state: 'stopped', end_cause: 'user_gone' }, '23514 job_finished'],
+      [{ state: 'stopped', finished_at: noon }, '23514 job_end_cause_of_stopped'],
+      [
+        { state: 'failed', finished_at: noon, end_cause: 'user_gone' },
+        '23514 job_end_cause_of_stopped',
+      ],
+      [{ end_cause: 'user_gone' }, '23514 job_end_cause_of_stopped'],
+      [{ state: 'stopped', finished_at: noon, end_cause: 'tired' }, '23514 job_end_cause'],
+      [{ takes_over_id: jobA }, 1],
+      [{ takes_over_id: jobB }, '23503 job_takes_over'],
+      [{ takes_over_id: nowhere }, '23503 job_takes_over'],
+      [{ id: nowhere, takes_over_id: nowhere }, '23514 job_takes_over_itself'],
+      [{ id: jobA }, '23505 job_pkey'],
+    ],
+    triedPastTriggers,
+  );
+});
+
+test('jobs: a job begins queued, with practices that are not known yet [SR-P2-038]', async () => {
   await taken('identity.job', [
     [{}, 1],
-    ...missing('identity.job'),
-    [{ firm_id: nowhere }, '23503 job_firm_id_fkey'],
-    // A colleague, nobody, and a person of another firm.
-    [{ started_by: otherA }, 1],
-    [{ started_by: nowhere }, '23503 job_started_by'],
-    [{ started_by: userB }, '23503 job_started_by'],
-    // Of the form of an operation's name. That the operation exists is asked when a job is
-    // opened: a job lives longer than an operation may.
-    [{ purpose: 'area.sub_area.verb.more' }, 1],
-    [{ purpose: longest }, 1],
-    ...[
-      `${longest}c`,
-      '',
-      'sample',
-      'Sample.run',
-      'sample.run\n',
-      'sample..run',
-      'sample.run__now',
-      'a.b.c.d.e',
-      `a.${'b'.repeat(33)}`,
-      'sample.1run',
-    ].map((purpose): [object, string] => [{ purpose }, '23514 job_purpose']),
-    [{ practice_count: -1 }, '23514 job_practice_count'],
-    [{ practice_count: 100_000 }, 1],
-    [{ practice_count: 100_001 }, '23514 job_practice_count'],
-    ...ends('job'),
-    [{ progress: '{"done": 1, "to_do": 2}' }, 1],
-    [{ progress: '[1]' }, '23514 job_progress'],
-    [{ progress: '"text"' }, '23514 job_progress'],
-    [{ progress: 'null' }, '23514 job_progress'],
-    // Counts by kind, or of what is done and to do of a kind, and no word of anything.
-    [{ progress: '{}' }, 1],
-    [{ progress: '{"done": 3}' }, 1],
-    [{ progress: '{"claims": {"done": 3, "to_do": 7}}' }, 1],
-    [{ progress: '{"claims": {"done": 3}, "lines": 12}' }, 1],
-    [{ progress: '{"claims": {}}' }, 1],
-    ...[
-      '{"note": "some words"}',
-      '{"done": 3, "note": "some words"}',
-      '{"done": true}',
-      '{"done": null}',
-      '{"done": [1]}',
-      '{"done": ["some words"]}',
-      '{"done": []}',
-      '{"claims": {"note": "some words"}}',
-      '{"claims": {"done": 3, "note": "some words"}}',
-      '{"claims": {"done": false}}',
-      '{"claims": {"done": null}}',
-      '{"claims": {"done": [1]}}',
-      '{"claims": {"lines": {"done": 3}}}',
-      '{"claims": {"lines": {}}}',
-      '7',
-      'true',
-      '[]',
-      '[{"done": 3}]',
-    ].map((progress): [object, string] => [{ progress }, '23514 job_progress']),
-    // As PostgreSQL prints it: {"a": …} is seven bytes and the number.
-    [{ progress: `{"a": ${'1'.repeat(3993)}}` }, 1],
-    [{ progress: `{"a": ${'1'.repeat(3994)}}` }, '23514 job_progress'],
-    [{ progress: `{"${'é'.repeat(2000)}": 1}` }, '23514 job_progress'],
-    // A cause belongs to a job that was stopped, and such a job has one.
-    ...['user_gone', 'right_gone', 'practice_archived', 'import_reversed'].map(
-      (end_cause): [object, number] => [{ state: 'stopped', finished_at: noon, end_cause }, 1],
-    ),
-    [{ state: 'stopped', end_cause: 'user_gone' }, '23514 job_finished'],
-    [{ state: 'stopped', finished_at: noon }, '23514 job_end_cause_of_stopped'],
-    [
-      { state: 'failed', finished_at: noon, end_cause: 'user_gone' },
-      '23514 job_end_cause_of_stopped',
-    ],
-    [{ end_cause: 'user_gone' }, '23514 job_end_cause_of_stopped'],
-    [{ state: 'stopped', finished_at: noon, end_cause: 'tired' }, '23514 job_end_cause'],
-    [{ takes_over_id: jobA }, 1],
-    [{ takes_over_id: jobB }, '23503 job_takes_over'],
-    [{ takes_over_id: nowhere }, '23503 job_takes_over'],
-    [{ id: nowhere, takes_over_id: nowhere }, '23514 job_takes_over_itself'],
-    [{ id: jobA }, '23505 job_pkey'],
+    [{ all_practices: true, takes_over_id: jobA }, 1],
+    [{ practices_resolved: true }, neverChanged],
+    [{ practices_resolved: true, practice_count: 5 }, neverChanged],
+    [{ practice_count: 1 }, neverChanged],
+    [{ state: 'running' }, neverChanged],
+    ...['done', 'failed'].map((state): [object, string] => [
+      { state, finished_at: noon },
+      neverChanged,
+    ]),
+    [{ state: 'stopped', finished_at: noon, end_cause: 'user_gone' }, neverChanged],
   ]);
+  // Opened, its practices, and then they are known.
+  await tried(async (told) => {
+    const id = uuid('d8');
+    const change = changer(told, 'identity.job', id);
+    assert.equal(await told(insertion('identity.job', { ...right['identity.job'], id })), 1);
+    for (const practice_id of [a1, a2]) {
+      assert.equal(
+        await told(insertion('identity.job_practice', { firm_id: firmA, job_id: id, practice_id })),
+        1,
+      );
+    }
+    assert.equal(await change({ practice_count: 2, practices_resolved: true }), 1);
+    assert.equal(await change({ state: 'running' }), 1);
+  });
 });
 
 test('jobs: a practice of a job is of the firm of the job [SR-P2-012]', async () => {
@@ -804,8 +858,9 @@ test('jobs: a job goes from queued to running to one end, and a finished one nev
     for (const from of states) {
       for (const to of states) {
         await tried(async (told, client) => {
-          await client.query(insertion(table, { ...right[table], id: nowhere, ...at(from) }));
+          await client.query(insertion(table, { ...right[table], id: nowhere }));
           const change = changer(told, table, nowhere);
+          if (from !== 'queued') assert.equal(await change(at(from)), 1);
           const answer = (goes[from] ?? []).includes(to) ? 1 : neverChanged;
           assert.equal(await change(at(to)), answer, `${table}: ${from} to ${to}`);
           if (isFinished(from)) {
@@ -1272,6 +1327,7 @@ test('jobs: what a job and a practice are removed by is found through an index [
 test('catalogue: a trigger of the jobs or the queue that is switched off, gone or changed is reported [SR-P2-038, ADR-005]', async () => {
   const kept: [Name, string][] = [
     ['identity.job', 'job_kept'],
+    ['identity.job', 'job_opened'],
     ['identity.job_practice', 'job_practice_kept'],
     ['identity.job_practice', 'job_practice_added'],
     ['identity.platform_job', 'platform_job_kept'],
@@ -1312,7 +1368,7 @@ test('catalogue: a trigger of the jobs or the queue that is switched off, gone o
   for (const [table, trigger] of kept) {
     const name = trigger === 'platform_step_kept' ? 'step_kept' : trigger;
     asTables(
-      `CREATE TRIGGER ${trigger} ${trigger === 'job_practice_added' ? 'BEFORE INSERT' : 'BEFORE UPDATE'} ON ${table} FOR EACH ROW WHEN (false)
+      `CREATE TRIGGER ${trigger} ${['job_opened', 'job_practice_added'].includes(trigger) ? 'BEFORE INSERT' : 'BEFORE UPDATE'} ON ${table} FOR EACH ROW WHEN (false)
          EXECUTE FUNCTION platform.${name}()`,
     );
   }
@@ -1326,6 +1382,7 @@ test('catalogue: a trigger of the jobs or the queue that is switched off, gone o
   const other = await made();
   for (const name of [
     'job_kept',
+    'job_opened',
     'job_practice_added',
     'job_practice_kept',
     'platform_job_kept',
@@ -1340,6 +1397,7 @@ test('catalogue: a trigger of the jobs or the queue that is switched off, gone o
   }
   assert.deepEqual(await catalogueDifferences(server.url(other)), [
     'platform.job_kept(): its definition is not the one in function-bodies.json',
+    'platform.job_opened(): its definition is not the one in function-bodies.json',
     'platform.job_practice_added(): its definition is not the one in function-bodies.json',
     'platform.job_practice_kept(): its definition is not the one in function-bodies.json',
     'platform.platform_job_kept(): its definition is not the one in function-bodies.json',
