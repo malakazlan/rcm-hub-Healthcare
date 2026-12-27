@@ -162,6 +162,34 @@ importers:
         specifier: workspace:*
         version: link:../test-product
 
+  packages/key-store:
+    dependencies:
+      '@rcm/key-wrap':
+        specifier: workspace:*
+        version: link:../key-wrap
+      '@rcm/schema':
+        specifier: workspace:*
+        version: link:../schema
+      pg:
+        specifier: 8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@rcm/keyed-hash':
+        specifier: workspace:*
+        version: link:../keyed-hash
+      '@rcm/protected-field':
+        specifier: workspace:*
+        version: link:../protected-field
+      '@rcm/test-db':
+        specifier: workspace:*
+        version: link:../test-db
+      '@rcm/test-product':
+        specifier: workspace:*
+        version: link:../test-product
+      '@types/pg':
+        specifier: 8.23.1
+        version: 8.23.1
+
   packages/key-wrap: {}
 
   packages/keyed-hash: {}

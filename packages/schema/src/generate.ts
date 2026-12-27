@@ -1,4 +1,9 @@
-import { logins as declaredLogins, owners, type Login } from './roles.ts';
+import {
+  logins as declaredLogins,
+  owners as declaredOwners,
+  type Login,
+  type Owner,
+} from './roles.ts';
 import { rightsOfKind, type Right, type Table } from './tables.ts';
 
 export interface Grant {
@@ -139,7 +144,11 @@ const personal = ['patient', 'patient-maskable', 'person'];
  * What is wrong with the declarations themselves, before any database is asked. The
  * generator and the catalogue check trust a declaration only when this list is empty.
  */
-export function declarationProblems(tables: Table[], logins: Login[] = declaredLogins): string[] {
+export function declarationProblems(
+  tables: Table[],
+  logins: Login[] = declaredLogins,
+  owners: Owner[] = declaredOwners,
+): string[] {
   const seen = new Set<string>();
   const placed = new Map<string, string>();
   return tables.flatMap((table) => {
@@ -308,7 +317,7 @@ export function draftMigration(
 ): { name: string; text: string } {
   if (!plainName.test(words))
     throw new Error(`"${words}" is not a name of small letters, digits and _`);
-  const [owner] = owners;
+  const [owner] = declaredOwners;
   if (owner === undefined) throw new Error('roles.ts declares no owner');
   const [problem] = declarationProblems(declared);
   if (problem !== undefined) throw new Error(problem);
