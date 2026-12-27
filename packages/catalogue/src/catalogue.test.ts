@@ -643,6 +643,7 @@ test('structure: the package exports the catalogue, the names and the closed lis
     'noAuditReasons',
     'noPermissionReasons',
     'operationName',
+    'rows',
     'toolName',
   ]);
   assert.deepEqual(Object.keys(noPermissionReasons), ['own_session', 'public_status']);
