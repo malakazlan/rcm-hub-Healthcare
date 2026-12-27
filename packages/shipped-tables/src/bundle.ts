@@ -32,6 +32,8 @@ export type ReadBundle =
   | { ok: false; place: string; rule: string };
 
 const mostBytes = 3_000_000;
+/** A bundle has five: itself, its content, the lists, a list and its days. */
+const mostNested = 8;
 const mostYears = 20;
 const mostDays = 40;
 const highestVersion = 1_000_000;
@@ -201,6 +203,63 @@ const versionHash = (bundle: Bundle): string =>
     ].join('\n'),
   );
 
+/** The place after the string that starts here, in a text that is JSON. */
+function endOfString(text: string, start: number): number {
+  let at = start + 1;
+  while (text[at] !== '"') at += text[at] === '\\' ? 2 : 1;
+  return at + 1;
+}
+
+/** Every name that a bundle uses: a place says no other, because it would repeat the file. */
+const names = new Set([
+  ...['manifest', 'content', 'lists', 'year', 'item_key', 'days', 'table', 'version', 'owner'],
+  ...['source', 'applies_from', 'covers_from', 'covers_to', 'sha256'],
+]);
+
+/**
+ * Refuses an object that names a field twice, in a text that is JSON. The parser keeps the
+ * last value and says nothing, so a reader of the file could have seen the other one.
+ */
+function eachNamedOnce(text: string): void {
+  /** What is open: an object with its names so far, or a list; and where in it we are. */
+  const open: { seen: Set<string> | null; at: string | number }[] = [];
+  const place = (): string =>
+    open
+      .slice(0, -1)
+      .map(({ at }) =>
+        typeof at === 'number' ? `[${String(at)}]` : `.${names.has(at) ? at : '?'}`,
+      )
+      .join('')
+      .replace(/^\./, '') || 'bundle';
+  let isName = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const mark = text[index];
+    const inside = open.at(-1);
+    if (mark === '{' || mark === '[') {
+      if (open.length === mostNested) throw new Wrong('bundle', 'is nested too deeply');
+      isName = mark === '{';
+      open.push(isName ? { seen: new Set(), at: '' } : { seen: null, at: 0 });
+    } else if (mark === '}' || mark === ']') {
+      open.pop();
+      isName = false;
+    } else if (mark === ',' && inside !== undefined) {
+      isName = inside.seen !== null;
+      if (typeof inside.at === 'number') inside.at += 1;
+    } else if (mark === '"') {
+      const end = endOfString(text, index);
+      if (isName && inside?.seen) {
+        // Read as the parser reads it: one name can be spelt in many ways.
+        const name = JSON.parse(text.slice(index, end)) as string;
+        if (inside.seen.has(name)) throw new Wrong(place(), 'names a field twice');
+        inside.seen.add(name);
+        inside.at = name;
+      }
+      isName = false;
+      index = end - 1;
+    }
+  }
+}
+
 function parsed(file: Uint8Array): unknown {
   const place = 'bundle';
   if (file.byteLength > mostBytes) throw new Wrong(place, 'is larger than 3 MB');
@@ -210,11 +269,14 @@ function parsed(file: Uint8Array): unknown {
   } catch {
     throw new Wrong(place, 'is not text in UTF-8');
   }
+  let value: unknown;
   try {
-    return JSON.parse(text);
+    value = JSON.parse(text);
   } catch {
     throw new Wrong(place, 'is not JSON');
   }
+  eachNamedOnce(text);
+  return value;
 }
 
 /**

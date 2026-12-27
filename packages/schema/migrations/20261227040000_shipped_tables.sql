@@ -69,8 +69,9 @@ CREATE TABLE platform.holiday_list_day (
 GRANT SELECT ON platform.holiday_list_day TO rcm_owner_scope;
 
 -- What a version may become: a draft is released, and nothing else, for every role but a
--- superuser. The limit is that of audit.action: the owner of the table can switch the
--- triggers off, and the check of the catalogue then says so.
+-- superuser. The limits: the owner of the table can switch the triggers off, as for
+-- audit.action, and the check of the catalogue then says so; and a plain UPDATE of the owner
+-- can release a draft without the hash that the function below asks for.
 CREATE FUNCTION platform.operator_table_version_kept() RETURNS trigger
   LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
 AS $$
@@ -183,9 +184,12 @@ CREATE FUNCTION platform.operator_table_version_hash(version uuid) RETURNS text
      WHERE v.id = operator_table_version_hash.version);
 
 -- Releases a draft for the second person, who names what was seen. It answers a word:
--- released, not_found, not_draft, same_person or other_content, and only the first one has
--- written. It runs with the rights of its caller, and no role that logs in may run it.
--- Beside it nothing else writes a version: a release step holds the lock of the runs.
+-- released, not_found, not_draft, same_person, empty or other_content, and only the first
+-- one has written. Empty is a version without a list or with a list of no day: it would
+-- answer "unknown" for ever or, worse, "no". It runs with the rights of its caller, and no
+-- role that logs in may run it.
+-- The steps of a release hold the lock of the runs, so none adds a row beside this. An
+-- owner who writes by hand without that lock is not waited for.
 CREATE FUNCTION platform.operator_table_release(
   table_code text, version_number integer, second_person uuid, seen_sha256 text
 ) RETURNS text
@@ -203,6 +207,13 @@ BEGIN
     RETURN 'not_draft';
   ELSIF second_person IS NULL OR second_person = found_version.prepared_by THEN
     RETURN 'same_person';
+  ELSIF NOT EXISTS (SELECT FROM platform.holiday_list AS l
+                     WHERE l.operator_table_version = found_version.id)
+        OR EXISTS (SELECT FROM platform.holiday_list AS l
+                    WHERE l.operator_table_version = found_version.id
+                      AND NOT EXISTS (SELECT FROM platform.holiday_list_day AS d
+                                       WHERE d.holiday_list = l.id)) THEN
+    RETURN 'empty';
   ELSIF seen_sha256 IS DISTINCT FROM platform.operator_table_version_hash(found_version.id) THEN
     RETURN 'other_content';
   END IF;

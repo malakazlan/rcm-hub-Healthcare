@@ -29,7 +29,9 @@ export async function asTablesOwner<T>(
       async <Row>(text: string, values: readonly unknown[] = []) =>
         (await client.query(text, [...values])).rows as Row[],
     );
-    await client.query('COMMIT');
+    // After a statement that failed, COMMIT undoes everything and is no error: it says so.
+    const { command } = await client.query('COMMIT');
+    if (command !== 'COMMIT') throw new Error('the step was undone: a statement in it failed');
     return answer;
   } finally {
     await client.end();

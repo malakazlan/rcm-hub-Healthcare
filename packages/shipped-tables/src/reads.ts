@@ -7,6 +7,8 @@ export interface Holiday {
   version: string | null;
   /** Null is unknown, for want of a version or of a list, and never "no". */
   isHoliday: boolean | null;
+  /** The list that gives the answer, to be kept beside the version; null for unknown. */
+  itemKey: string | null;
 }
 
 /**
@@ -36,7 +38,8 @@ export const holidays = (
   asOfDay: string,
 ): Promise<Holiday[]> =>
   tx.query<Holiday>(
-    `SELECT pg_catalog.to_char(day::timestamp, 'YYYY-MM-DD') AS day, version, is_holiday AS "isHoliday"
+    `SELECT pg_catalog.to_char(day::timestamp, 'YYYY-MM-DD') AS day, version, is_holiday AS "isHoliday",
+            item_key AS "itemKey"
        FROM platform.holiday_day('holiday_list', $1::date[], $2)`,
     [days, asOfDay],
   );

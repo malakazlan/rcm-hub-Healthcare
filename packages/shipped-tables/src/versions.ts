@@ -17,6 +17,8 @@ const releaseAnswers = [
   'not_draft',
   /** The one who prepared it. */
   'same_person',
+  /** It has no list, or a list with no day. */
+  'empty',
   /** The stored version is not the one whose hash was given. */
   'other_content',
 ] as const;
