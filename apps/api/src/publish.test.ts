@@ -36,6 +36,8 @@ interface Published extends Ended {
   left: string[];
   /** Whether a helper that keeps credentials of this computer was asked for anything. */
   askedHelper: boolean;
+  /** How each line that the test had run beside a call ended. */
+  hooked: (number | null)[];
 }
 
 async function published({
@@ -70,11 +72,16 @@ async function published({
   const path = process.env.PATH ?? '';
   const settings: Settings = {
     log: at('calls'),
+    hooked: at('hooked'),
     path: at('helpers') + delimiter + path,
     ...(hook ? { hook } : {}),
   };
   writeFileSync(at('settings'), JSON.stringify(settings));
-  writeFileSync(at('calls'), '');
+  for (const name of ['calls', 'hooked']) writeFileSync(at(name), '');
+  const linesOf = (name: string): string[] =>
+    readFileSync(at(name), 'utf8')
+      .split('\n')
+      .filter((line) => line !== '');
   writeFileSync(at('summary'), 'Before.\n');
   for (const name of names) {
     owns('image', `${registry.address}/${prefix}/${name}:${of.commit}`);
@@ -94,16 +101,14 @@ async function published({
   });
   return {
     ...ended,
-    calls: readFileSync(at('calls'), 'utf8')
-      .split('\n')
-      .filter((line) => line !== '')
-      .map((line) => JSON.parse(line) as Call),
+    calls: linesOf('calls').map((line) => JSON.parse(line) as Call),
     summary: readFileSync(at('summary'), 'utf8'),
     left: [
       ...readdirSync(at('temporary')),
       ...readdirSync(at('home')).filter((name) => name === '.docker'),
     ],
     askedHelper: existsSync(at('helper')),
+    hooked: linesOf('hooked').map((line) => JSON.parse(line) as number | null),
   };
 }
 
@@ -248,7 +253,7 @@ test('publish: the token stands in no argument, no other program, no line and no
   }
   assert.deepEqual(dockerCalls(first), [
     ...['build', 'build', 'login'],
-    ...['push', 'buildx', 'image', 'push', 'buildx', 'image'],
+    ...['push', 'buildx', 'push', 'buildx'],
     'logout',
   ]);
   // What Docker writes down stands in a folder of this run, and in no store of the computer.
@@ -271,6 +276,7 @@ test('publish: a token the registry does not take publishes nothing and is told 
     token,
     hook: { when: 'before', words: 'docker login', line: `echo '${says}' >&2` },
   });
+  assert.deepEqual(refused.hooked, [0]);
   assert.deepEqual([refused.status, refused.stdout], [3, '']);
   assert.equal(refused.stderr, 'publish: the login at the registry failed: unauthorized\n');
   assert.equal(refused.summary, 'Before.\n');
@@ -289,6 +295,7 @@ test('publish: a registry that goes away fails the run, and the next run ends we
       line: `docker stop -t 5 ${registry.container} >/dev/null`,
     },
   });
+  assert.deepEqual(stopped.hooked, [0]);
   // Nothing is reported of the one that is there.
   assert.deepEqual([stopped.status, stopped.stdout, stopped.summary], [3, '', 'Before.\n']);
   assert.equal(stopped.stderr, 'publish: the push of application failed: connection refused\n');
@@ -316,9 +323,11 @@ test('publish: a digest is that of the registry, and of the image that was built
     hook: {
       when: 'after',
       words: 'docker push',
-      line: `docker buildx imagetools create --annotation index:by=other --tag ${name} ${name} 2>/dev/null`,
+      // A list with the image in it, which every kind of manifest can be put into.
+      line: `docker buildx imagetools create --prefer-index --tag ${name} ${name}`,
     },
   });
+  assert.deepEqual(changed.hooked, [0]);
   assert.deepEqual([changed.status, changed.stdout, changed.summary], [3, '', 'Before.\n']);
   assert.equal(
     changed.stderr,
