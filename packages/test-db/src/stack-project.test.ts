@@ -7,13 +7,13 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { image } from './image.ts';
 import { containers, until } from './index.ts';
-import { leftOf, stackSuite } from './stack-project.ts';
+import { stackSuite } from './stack-project.ts';
 import { sampleStack } from './test-support/sample-stack.ts';
 
 const { run } = containers('rcm-stk');
 
-/** All that is there under a name, asked for without the code that removes it. */
-const foundOf = (name: string): string[] =>
+/** All that has the random part of a suite in its name, found without the code that removes it. */
+const foundOf = (id: string): string[] =>
   [
     ...[
       ['ps', '--all', '--format=container {{.Names}}'],
@@ -22,9 +22,9 @@ const foundOf = (name: string): string[] =>
       ['image', 'ls', '--format=image {{.Repository}}'],
     ].flatMap((list) => run(list).split('\n')),
     ...readdirSync(tmpdir()).map((folder) => `folder ${folder}`),
-  ].filter((found) => found.split(' ')[1]?.startsWith(name));
-const kindsOf = (name: string): string[] =>
-  foundOf(name)
+  ].filter((found) => found.includes(`-${id}`));
+const kindsOf = (id: string): string[] =>
+  foundOf(id)
     .map((found) => found.split(' ')[0] ?? '')
     .sort();
 /** Two containers, a volume, two networks of the project and one beside it, and the rest. */
@@ -39,8 +39,7 @@ test('db: a stack of a suite is brought up, and all of the suite is removed', ()
   try {
     const project = sampleStack(suite);
     assert.equal(run(['inspect', '--format={{.State.Status}}', project.of('stays')]), 'running\n');
-    assert.deepEqual(kindsOf(suite.name), whole);
-    assert.equal(leftOf(suite.name).length, whole.length);
+    assert.deepEqual(kindsOf(suite.id), whole);
     const folder = other.makeFolder();
     writeFileSync(join(folder, 'Dockerfile'), `FROM ${image}\nLABEL of=sample\n`);
     const kept = other.buildImage('kept', folder);
@@ -50,7 +49,7 @@ test('db: a stack of a suite is brought up, and all of the suite is removed', ()
     suite.removeAll();
     other.removeAll();
   }
-  assert.deepEqual(foundOf(suite.name), []);
+  assert.deepEqual(foundOf(suite.id), []);
 });
 
 test('db: of a suite that is ended by force nothing is left, its images and networks too', async () => {
@@ -60,14 +59,14 @@ test('db: of a suite that is ended by force nothing is left, its images and netw
   let said = '';
   cut.stdout.setEncoding('utf8').on('data', (text: string) => (said += text));
   await until('the stack is up', 60, () => said.includes('\n'));
-  const name = said.trim();
-  assert.match(name, /^rcm-stk-cut-[0-9a-f]{12}$/);
-  assert.deepEqual(kindsOf(name), whole);
+  const id = said.trim();
+  assert.match(id, /^[0-9a-f]{12}$/);
+  assert.deepEqual(kindsOf(id), whole);
   const ended = once(cut, 'exit');
   cut.kill('SIGKILL');
   await ended;
-  await until('nothing is left', 30, () => foundOf(name).length === 0).catch(() => undefined);
-  assert.deepEqual(foundOf(name), []);
+  await until('nothing is left', 30, () => foundOf(id).length === 0).catch(() => undefined);
+  assert.deepEqual(foundOf(id), []);
 });
 
 test('db: a suite does not outlive its time', async () => {
@@ -77,11 +76,11 @@ test('db: a suite does not outlive its time', async () => {
     // The watch of a suite that hangs: its input stays open, and its time is over.
     const watch = spawn(
       process.execPath,
-      [join(import.meta.dirname, 'watch-stack.ts'), suite.name, '1'],
+      [join(import.meta.dirname, 'watch-stack.ts'), suite.id, '1'],
       { stdio: ['pipe', 'ignore', 'inherit'] },
     );
     assert.deepEqual(await once(watch, 'exit'), [0, null]);
-    assert.deepEqual(foundOf(suite.name), []);
+    assert.deepEqual(foundOf(suite.id), []);
   } finally {
     suite.removeAll();
   }

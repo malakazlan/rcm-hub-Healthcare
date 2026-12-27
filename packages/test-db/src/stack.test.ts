@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { setTimeout as pause } from 'node:timers/promises';
-import { inside, leftOf, stackSuite, until, type Ended, type Project } from './index.ts';
+import { inside, stackSuite, until, type Ended, type Project } from './index.ts';
 
 const file = resolve(import.meta.dirname, '../../../deploy/compose.yaml');
 const build = 'a1b2c3d4e5f6';
@@ -543,9 +543,20 @@ test('stack: each stops by itself inside its time, and what was there is there a
 });
 
 test('stack: taken down, nothing of it is left [LD-169]', () => {
-  assert.ok(leftOf(project.name).length > 0);
+  const left = (): string[] =>
+    [
+      ['container', 'ls', '--all', '--format={{.Names}}'],
+      ['volume', 'ls', '--format={{.Name}}'],
+      ['network', 'ls', '--format={{.Name}}'],
+    ].flatMap((list) =>
+      run(list)
+        .split('\n')
+        .filter((name) => name.startsWith(project.name)),
+    );
+  // Three containers, three volumes and the door.
+  assert.equal(left().length, 7);
   works(compose('down', '--volumes'));
-  assert.deepEqual(leftOf(project.name), []);
+  assert.deepEqual(left(), []);
   // The network of the proxy is not of the stack, and stays.
   assert.equal(attempted(['network', 'inspect', shared]).status, 0);
 });
