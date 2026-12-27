@@ -70,7 +70,8 @@ export interface Line {
 export async function lineTo(
   { port, ca }: Place,
   pair: Pair | undefined,
-  options: ConnectionOptions = {},
+  // The types of Node do not name the second, which it passes on to the connection.
+  options: ConnectionOptions & { allowHalfOpen?: boolean } = {},
 ): Promise<Line> {
   const socket = connect({
     ...{ host: '127.0.0.1', servername: 'localhost', port, ca, ...pair, ...options },

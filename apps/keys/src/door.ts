@@ -134,10 +134,11 @@ export function keyDoor({
     }
     if (!recorded('bad_request', { status: 400 })) return void socket.destroy();
     const answer = JSON.stringify({ ok: false, reason: 'bad_request' });
-    socket.end(
+    socket.write(
       `HTTP/1.1 400 Bad Request\r\nConnection: close\r\nCache-Control: no-store\r\n` +
         `Content-Type: application/json\r\nContent-Length: ${String(answer.length)}\r\n\r\n${answer}`,
     );
+    socket.destroySoon();
   });
 
   /** Whether the line of a refusal was written. */
