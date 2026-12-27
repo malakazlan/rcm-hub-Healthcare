@@ -177,6 +177,8 @@ test('settings table: a row that says less or more than a value set by somebody 
     [{ value: '' }, check('value')],
     [{ value: 'é'.repeat(2001) }, check('value')],
     [{ version: 0, replaced_version: -1 }, check('version_number')],
+    [{ version: 1_000_001, replaced_version: 1_000_000 }, check('version_number')],
+    [{ version: 2 ** 31 - 1, replaced_version: 2 ** 31 - 2 }, check('version_number')],
     [{ version: 1, replaced_version: 1 }, check('replaced_version')],
     [{ version: 3, replaced_version: 1 }, check('replaced_version')],
     [{ reason: '' }, check('reason')],
@@ -197,7 +199,7 @@ test('settings table: a row that says less or more than a value set by somebody 
       { key: 'abc', value: 'v', reason: 'r' },
       { key: 'a_1.b', value: 'é'.repeat(2000), reason: 'é'.repeat(1000) },
       { key: 'b'.repeat(100) },
-      { key: 'sample.next', version: 7, replaced_version: 6, weakens: true },
+      { key: 'sample.next', weakens: true },
     ),
     'taken',
   );
@@ -263,9 +265,36 @@ test('settings table: one row for each version of a value, of the firm and of a 
     ),
     [
       'CREATE UNIQUE INDEX setting_pkey ON settings.setting USING btree (id)',
-      'CREATE UNIQUE INDEX setting_version ON settings.setting USING btree (firm_id, key, practice_id, version) NULLS NOT DISTINCT',
+      'CREATE UNIQUE INDEX setting_version ON settings.setting USING btree (firm_id, key, target, version)',
     ].join('\n'),
   );
+});
+
+test('settings table: a version follows the one before it, of the same key and target [FR-P6-005, GR-06]', async () => {
+  const missing = '23503 setting_previous';
+  const at = (version: number): Row => ({ version, replaced_version: version - 1 });
+  // On an empty key only the first, up to the highest there may be.
+  for (const version of [2, 5, 7, 1_000_000]) {
+    assert.equal(await tried('admin', at(version)), missing, String(version));
+    assert.equal(await tried('admin', { ...at(version), practice_id: a1 }), missing);
+  }
+  assert.equal(await tried('admin', at(1), at(2), at(3)), 'taken');
+  assert.equal(await tried('admin', at(1), at(3)), missing);
+  assert.equal(await tried('admin', at(1), { ...at(2), key: 'sample.other' }), missing);
+  // The first of one target does not let in the second of another.
+  const [ofA1, ofA2] = [{ practice_id: a1 }, { practice_id: a2 }];
+  assert.equal(await tried('admin', { ...at(1), ...ofA1 }, { ...at(2), ...ofA1 }), 'taken');
+  assert.equal(await tried('admin', { ...at(1), ...ofA1 }, at(2)), missing);
+  assert.equal(await tried('admin', { ...at(1), ...ofA1 }, { ...at(2), ...ofA2 }), missing);
+  assert.equal(await tried('admin', at(1), { ...at(2), ...ofA1 }), missing);
+  // Nor that of another firm, which is kept while this is asked.
+  await inside('elsewhere', (tx) => insert(tx, { firm_id: firmB, key: 'sample.first' }));
+  assert.equal(await tried('admin', { ...at(2), key: 'sample.first' }), missing);
+  // What it follows is worked out by the database, and nobody states it.
+  for (const more of [{ target: firmA }, { target: a1 }, { previous: 1 }, { previous: null }]) {
+    assert.equal(await tried('admin', more), '428C9', JSON.stringify(more));
+    assert.equal(bySuperuser(more), '428C9 ', JSON.stringify(more));
+  }
 });
 
 test('settings table: it only grows, whoever is signed in to the database [GR-06, FR-P6-005]', async () => {
@@ -335,8 +364,8 @@ test('settings table: it only grows, whoever is signed in to the database [GR-06
     ),
     [
       'rcm_application INSERT firm_id,key,practice_id,reason,replaced_version,value,version,weakens',
-      'rcm_application SELECT firm_id,id,in_force_from,key,practice_id,reason,replaced_version,set_by,value,version,weakens,written_by',
-      'rcm_emergency SELECT firm_id,id,in_force_from,key,practice_id,reason,replaced_version,set_by,value,version,weakens,written_by',
+      'rcm_application SELECT firm_id,id,in_force_from,key,practice_id,previous,reason,replaced_version,set_by,target,value,version,weakens,written_by',
+      'rcm_emergency SELECT firm_id,id,in_force_from,key,practice_id,previous,reason,replaced_version,set_by,target,value,version,weakens,written_by',
     ].join('\n'),
   );
 });

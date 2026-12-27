@@ -178,11 +178,17 @@ async function leavesNothing(
 }
 const set = (version: number): Changed => ({ answer: 'ok', changed: true, version });
 /** Rows that were written past the function, as the superuser. */
-const written = (key: string, practice: string | null, value: string, version = 1): void => {
+const written = (
+  key: string,
+  practice: string | null,
+  value: string,
+  version = 1,
+  from = 'clock_timestamp()',
+): void => {
   server.sql(
     name,
-    `INSERT INTO settings.setting (firm_id, key, practice_id, value, version, replaced_version, weakens, reason, written_by)
-     VALUES ('${firmA}', '${key}', ${practice === null ? 'NULL' : `'${practice}'`}, '${value}', ${String(version)}, ${String(version - 1)}, false, 'invented', 'release')`,
+    `INSERT INTO settings.setting (firm_id, key, practice_id, value, version, replaced_version, weakens, reason, written_by, in_force_from)
+     VALUES ('${firmA}', '${key}', ${practice === null ? 'NULL' : `'${practice}'`}, '${value}', ${String(version)}, ${String(version - 1)}, false, 'invented', 'release', ${from})`,
   );
 };
 
@@ -269,8 +275,11 @@ test('settings store: the value in force is the newest row of its own level, els
     });
   }
   assert.equal(rows().filter((row) => row.includes(expiry)).length, 3);
-  // By its number, not by the letters of it or by the order of the rows.
-  for (const version of [11, 9, 10]) written(expiry, null, String(version), version);
+  // By its number, not by the letters of it or by the time of the rows.
+  for (const version of [4, 5, 6, 7, 8, 9, 10, 11]) {
+    const earlier = `clock_timestamp() - interval '${String(version)} days'`;
+    written(expiry, null, String(version), version, earlier);
+  }
   const newest = await reading('admin', expiry);
   assert.deepEqual(newest, { answer: 'ok', text: '11', value: 11, version: 11, from: 'firm' });
 
@@ -717,6 +726,6 @@ test('settings store: the value in force is one row of the index, however long i
     t.diagnostic(`${read?.['Node Type'] ?? told} ${read?.['Index Cond'] ?? ''}`);
     assert.equal(read?.['Actual Rows'], 1);
     assert.equal(read['Rows Removed by Filter'] ?? 0, 0);
-    assert.match(read['Index Cond'] ?? '', /firm_id = .* AND \(key = .* AND \(practice_id /);
+    assert.match(read['Index Cond'] ?? '', /firm_id = .* AND \(key = .* AND \(target = /);
   }
 });
