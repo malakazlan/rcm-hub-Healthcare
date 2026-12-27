@@ -544,7 +544,11 @@ async function stopped(server: string): Promise<void> {
   assert.equal(exitOf(server), 'exited 0');
   const log = logOf(server);
   assert.match(log, /service\.start[^]*service\.stop/);
-  assert.doesNotMatch(log, /postgres:|rcm-pooler|6432|certificates|client\.(crt|key)/);
+  // The port is searched for as a number of its own: a request's random id may hold its digits.
+  assert.doesNotMatch(
+    log,
+    /postgres:|rcm-pooler|(?<![0-9a-f-])6432(?![0-9a-f-])|certificates|client\.(crt|key)/,
+  );
 }
 
 /** What the lock file gives to production, by its own words: our folders, others' packages. */
