@@ -444,6 +444,16 @@ test('step kinds: the check names each difference and a row changed by hand, and
   assert.deepEqual(await rowDifferences(asMigration(database), rows), [
     { kind: 'step kind differs', name: 'sample.c' },
   ]);
+  // Its side alone, which the table does not take while its rule is there.
+  await applyRows(asMigration(database), rows, second);
+  server.sql(
+    database,
+    `ALTER TABLE ${table} DROP CONSTRAINT step_kind_of_platform;
+     UPDATE ${table} SET of = 'platform' WHERE code = 'sample.a'`,
+  );
+  assert.deepEqual(await rowDifferences(asMigration(database), rows), [
+    { kind: 'step kind differs', name: 'sample.a' },
+  ]);
 });
 
 test('step kinds: a kind whose step waits is not removed, and nothing of the step is written [ADR-014, LD-188]', async () => {
