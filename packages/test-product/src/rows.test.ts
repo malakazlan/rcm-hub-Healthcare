@@ -67,10 +67,12 @@ test('rows: every table gets a row the database accepts, for every place [SR-P2-
   // first: nothing is added to it.
   assert.equal(rowsOf('audit.record_type'), 0);
   assert.equal(count(firstDatabase, 'audit.record_type'), 3);
+  assert.equal(rowsOf('audit.action'), 0);
   assert.equal(count(firstDatabase, "audit.event_record WHERE record_type = 'account'"), 3);
   // What it says it made is what the database holds.
   for (const { name } of all) {
-    if (name.startsWith('platform.') || name === 'audit.record_type') continue;
+    if (name.startsWith('platform.')) continue;
+    if (name === 'audit.record_type' || name === 'audit.action') continue;
     assert.equal(count(firstDatabase, name), rowsOf(name), name);
   }
   // A row stands in its place: the firm, the practice and the parent of that place.
