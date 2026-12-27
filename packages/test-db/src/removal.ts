@@ -39,7 +39,7 @@ const betweenSweeps = 250;
  * been cut off, on a machine with five times the work it can do. After an interruption
  * nothing may have appeared for this long, in milliseconds.
  */
-const quietAfterInterruption = 5000;
+export const quietAfterInterruption = 5000;
 /** A program that is cut off waits for nothing; one that fails this often will not answer. */
 const failuresToGiveUp = 3;
 

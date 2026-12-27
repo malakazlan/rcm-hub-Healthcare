@@ -1,0 +1,279 @@
+import { isDeepStrictEqual } from 'node:util';
+import {
+  applicationImage,
+  build,
+  databaseImage,
+  proxyNetwork,
+  type Mount,
+  type Service,
+  type Stack,
+} from './stack.ts';
+
+/** Every line that a service may have. One that opens a door, such as `ports`, is not here. */
+const lines = new Set(
+  ['image', 'command', 'user', 'profiles', 'restart', 'depends_on', 'network_mode', 'networks']
+    .concat([
+      'environment',
+      'volumes',
+      'tmpfs',
+      'shm_size',
+      'read_only',
+      'mem_limit',
+      'cpus',
+      'pids_limit',
+    ])
+    .concat(['cap_drop', 'cap_add', 'security_opt', 'ipc', 'stop_grace_period', 'logging']),
+);
+/** What is the same in every service. */
+const held: Partial<Record<keyof Service, unknown>> = {
+  cap_drop: ['ALL'],
+  security_opt: ['no-new-privileges:true'],
+  ipc: 'private',
+  logging: { options: { 'max-size': '10m', 'max-file': '3' } },
+};
+/** The one container that is root, and the one whose files are not closed. */
+const setsOwners = { name: 'rcm-certificates', capabilities: ['CHOWN', 'DAC_OVERRIDE'] };
+const writes = 'rcm-database';
+/** The one user of each: a command runs with the right of its number, and with no other. */
+const userOf: Record<string, string> = {
+  'rcm-database': 'postgres',
+  'rcm-pooler': 'pgbouncer',
+  'rcm-api': 'node',
+  'rcm-certificates': 'root',
+  'rcm-roles': '999:1100',
+  'rcm-migrate': '1102:1100',
+  'rcm-check': '999:1100',
+};
+/** Where a volume may stand in a container. */
+const targetsOf: Record<Mount['source'], string[]> = {
+  data: ['/var/lib/postgresql'],
+  socket: ['/run/rcm/socket'],
+  certificates: ['/run/rcm/certificates', '/run/rcm/certificates/pooler'],
+};
+const wordsOfMount = ['type', 'source', 'target', 'read_only', 'volume'];
+const waitsFor = ['service_healthy', 'service_completed_successfully'];
+/** Who is on a network, by its name: nobody else is. */
+const networksOf: Record<string, string[]> = {
+  'rcm-pooler': ['door'],
+  'rcm-api': ['door', 'proxy'],
+};
+/** The one folder of certificates that a service sees. */
+const certificatesOf: Record<string, string> = {
+  'rcm-pooler': 'pooler',
+  'rcm-api': 'rcm_application',
+};
+const knocks = ['rcm-pooler', 'rcm-roles', 'rcm-migrate', 'rcm-check'];
+/** The one place that is empty and closed over the volume that the database image declares. */
+const noData = '/var/lib/postgresql:size=4k,ro';
+/** The places in memory of a service: no other has one. */
+const memoryOf: Record<string, string[]> = {
+  'rcm-pooler': [noData],
+  'rcm-api': ['/tmp:size=16m'],
+  'rcm-certificates': [noData],
+};
+/** What a service has at /dev/shm; any other has what Docker gives. */
+const sharedOf: Record<string, string> = { 'rcm-pooler': '1m', 'rcm-api': '1m' };
+/** The longest that each program takes to stop by itself, in seconds. */
+const stopsIn: Record<string, number> = { 'rcm-database': 30, 'rcm-pooler': 10, 'rcm-api': 23 };
+/** In megabytes, for the containers that stay: the server has a neighbour. */
+const memoryInAll = 1600;
+/** Of the two processors of the server. */
+const processorsInAll = 1.75;
+
+const number = (form: RegExp, value: unknown): number | null => {
+  const found = typeof value === 'string' ? form.exec(value)?.[1] : undefined;
+  return found === undefined ? null : Number(found);
+};
+const megabytes = ({ mem_limit: limit }: Service): number | null => number(/^([1-9]\d*)m$/, limit);
+
+/** Every rule that a stack breaks, by the service that breaks it. None is waived by a comment. */
+export function faultsOf(stack: Stack): string[] {
+  const services = Object.entries(stack.services);
+  const faults = services.flatMap(([name, service]) =>
+    [...faultsOfService(name, service)].map((fault) => `${name}: ${fault}`),
+  );
+  for (const part of Object.keys(stack)) {
+    if (!['services', 'volumes', 'networks'].includes(part)) {
+      faults.push(`"${part}" is not a part of the file`);
+    }
+  }
+  if (!isDeepStrictEqual(stack.volumes, { data: {}, socket: {}, certificates: {} })) {
+    faults.push('the volumes are not the three that are named, each without a word more');
+  }
+  const networks = { door: { internal: true }, proxy: { external: true, name: proxyNetwork } };
+  if (!isDeepStrictEqual(stack.networks, networks)) {
+    faults.push('the networks are not the closed door and the one of the proxy');
+  }
+  const stays = services
+    .map(([, service]) => service)
+    .filter(({ profiles }) => profiles === undefined);
+  const inAll = (used: (service: Service) => number): number =>
+    stays.reduce((sum, service) => sum + used(service), 0);
+  if (inAll((service) => megabytes(service) ?? 0) > memoryInAll) {
+    faults.push(`the containers that stay may use more than ${String(memoryInAll)} MB together`);
+  }
+  if (inAll(({ cpus }) => cpus) > processorsInAll) {
+    faults.push(
+      `the containers that stay may use more than ${String(processorsInAll)} processors together`,
+    );
+  }
+  return faults;
+}
+
+function* faultsOfService(name: string, service: Service): Generator<string> {
+  // Its name is also its name on the network that is shared with others.
+  if (!/^rcm-[a-z]+$/.test(name)) yield 'its name does not start with rcm-';
+  for (const line of Object.keys(service)) {
+    if (!lines.has(line)) yield `"${line}" is not a line that a service may have`;
+  }
+  const {
+    image,
+    user,
+    cap_add: capabilities,
+    pids_limit: processes,
+    tmpfs = [],
+    shm_size: shared,
+  } = service;
+  if (image !== databaseImage && image !== applicationImage) {
+    yield 'its image is not one of the two that are given';
+  }
+  const isRoot = name === setsOwners.name && user === 'root';
+  const isNobodySpecial =
+    typeof user === 'string' && /^(?:(?!root$)[a-z_]+|[1-9]\d*:[1-9]\d*)$/.test(user);
+  if (!isRoot && !isNobodySpecial) yield 'it runs as root, or as nobody that is named';
+  if ((userOf[name] ?? user) !== user) yield 'it runs as another user than its own';
+  const own = name === setsOwners.name ? setsOwners.capabilities : undefined;
+  if (!isDeepStrictEqual(capabilities, own)) {
+    yield 'it has a capability that is not its own';
+  }
+  for (const [line, value] of Object.entries(held)) {
+    if (!isDeepStrictEqual(service[line as keyof Service], value)) {
+      yield `it is not held as the others are: ${line}`;
+    }
+  }
+  if (megabytes(service) === null) yield 'its memory has no limit in megabytes';
+  if (!Number.isFinite(service.cpus) || service.cpus <= 0) {
+    yield 'it has no share of the processors';
+  }
+  if (!Number.isInteger(processes) || processes < 1 || processes > 200) {
+    yield 'its processes have no limit from 1 to 200';
+  }
+  if (typeof service.read_only !== 'boolean') yield 'it does not say whether its files are closed';
+  else if (!service.read_only && name !== writes) yield 'its files can be written';
+  if (!isDeepStrictEqual(tmpfs, memoryOf[name] ?? [])) {
+    yield 'its places in memory are not the ones that are written down';
+  }
+  if (shared !== sharedOf[name]) yield 'its shared memory is not the size that is written down';
+  yield* faultsOfMounts(name, service);
+  yield* faultsOfNetworks(name, service);
+  yield* faultsOfLife(name, service);
+  yield* faultsOfWords(service);
+}
+
+function* faultsOfMounts(name: string, service: Service): Generator<string> {
+  const { image, volumes = [], tmpfs = [] } = service;
+  const allowed: Record<string, (mount: Mount) => boolean> = {
+    data: () => name === 'rcm-database',
+    socket: ({ read_only: isClosed }) =>
+      name === 'rcm-database' || (knocks.includes(name) && isClosed === true),
+    certificates: ({ read_only: isClosed, volume }) =>
+      name === 'rcm-certificates'
+        ? volume === undefined
+        : isClosed === true &&
+          name in certificatesOf &&
+          isDeepStrictEqual(volume, { subpath: certificatesOf[name] }),
+  };
+  for (const mount of volumes) {
+    const isAllowed = allowed[mount.source];
+    const kind: string = mount.type;
+    if (kind !== 'volume' || !isAllowed) {
+      yield 'it mounts something else than a volume of the stack';
+    } else if (
+      !targetsOf[mount.source].includes(mount.target) ||
+      !Object.keys(mount).every((word) => wordsOfMount.includes(word)) ||
+      (mount.source !== 'certificates' && mount.volume !== undefined)
+    ) {
+      yield 'it mounts a volume at another place, or with a word that is not known';
+    } else if (!isAllowed(mount)) {
+      yield mount.source === 'certificates'
+        ? 'it mounts certificates that are not its own, or can write them'
+        : `it mounts "${mount.source}", which is not for it, or can write it`;
+    }
+  }
+  const isCovered = volumes.some(({ source }) => source === 'data') || tmpfs.includes(noData);
+  if (image === databaseImage && !isCovered) {
+    yield 'the volume that its image declares is on the disk, and open';
+  }
+}
+
+function* faultsOfNetworks(name: string, service: Service): Generator<string> {
+  const { networks } = service;
+  const mode: string | undefined = service.network_mode;
+  const joined = Object.keys(networks ?? {});
+  // Without a word, Compose puts a container on a network of its own making.
+  if (mode === undefined ? joined.length === 0 : mode !== 'none' || networks !== undefined) {
+    yield 'it says neither its networks nor that it has none';
+  } else if (!isDeepStrictEqual(joined, networksOf[name] ?? [])) {
+    yield 'it is on a network that is not its own';
+  }
+  // A network is joined under the name of the service, and with not one word more.
+  if (!Object.values(networks ?? {}).every((more) => isDeepStrictEqual(more, {}))) {
+    yield 'it is on a network under another name than its own';
+  }
+}
+
+function* faultsOfLife(name: string, service: Service): Generator<string> {
+  const { profiles, restart, depends_on: needs = {}, stop_grace_period: period } = service;
+  if (
+    !Object.values(needs).every((need) =>
+      waitsFor.some((condition) => isDeepStrictEqual(need, { condition })),
+    )
+  ) {
+    yield 'it waits for something else than a service that is healthy, or done';
+  }
+  const stays = profiles === undefined && restart === 'unless-stopped';
+  const runsOnce = isDeepStrictEqual(profiles, ['release']) && restart === 'no';
+  if (!stays && !runsOnce) {
+    yield 'it is neither a command that runs once nor a container that stays';
+  }
+  if (profiles !== undefined) return;
+  const own = stopsIn[name];
+  if (own === undefined) yield 'how long it takes to stop is not written down';
+  else if ((number(/^(\d+)s$/, period) ?? 0) <= own) {
+    yield `it is ended by force before its own ${String(own)} s are over`;
+  }
+}
+
+function* faultsOfWords(service: Service): Generator<string> {
+  const { command = [], environment = {} } = service;
+  if (!Array.isArray(command) || command.some((word) => word.includes('$'))) {
+    yield 'its command is not a list of plain words';
+  }
+  const secret = /pass|secret|token|credential/i;
+  const isPlain = ([name, value]: [string, unknown]): boolean =>
+    typeof value === 'string' &&
+    !secret.test(name) &&
+    !name.endsWith('KEY') &&
+    !secret.test(value) &&
+    !/:\/\/[^/@]*:[^/@]*@/.test(value) &&
+    (value === build || !value.includes('$'));
+  if (!Object.entries(environment).every(isPlain)) {
+    yield 'its settings hold a secret, or a value that is not one of the four';
+  }
+  if (Object.entries(environment).some(weakens)) {
+    yield 'its settings weaken the look at a certificate, or change how a program runs';
+  }
+}
+
+/**
+ * Whether a setting is one that a program obeys before ours does, or an address that can be
+ * reached without a look at whose certificate it is. The socket has none, and is no network.
+ */
+function weakens([name, value]: [string, unknown]): boolean {
+  if (/^(?:NODE_|LD_|PG)/.test(name)) return true;
+  if (typeof value !== 'string' || !/^postgres(?:ql)?:/i.test(value)) return false;
+  const { hostname, searchParams } = new URL(value);
+  if (hostname === 'localhost' && searchParams.get('host') === targetsOf.socket[0]) return false;
+  const isSeen = isDeepStrictEqual(searchParams.getAll('sslmode'), ['verify-full']);
+  return !isSeen || searchParams.has('ssl') || searchParams.has('host');
+}
