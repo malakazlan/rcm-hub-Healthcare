@@ -49,6 +49,7 @@ test('stack: it breaks none of its rules, and a service that is right may be add
     'rcm-certificates',
     'rcm-roles',
     'rcm-migrate',
+    'rcm-operations',
     'rcm-check',
   ]);
 });
@@ -76,6 +77,7 @@ test('stack: every image is named by a digest that is given, and by nothing else
     'rcm-certificates': databaseImage,
     'rcm-roles': applicationImage,
     'rcm-migrate': applicationImage,
+    'rcm-operations': applicationImage,
     'rcm-check': applicationImage,
   });
   const reason = 'its image is not one of the two that are given';
@@ -129,6 +131,7 @@ test('stack: each container is held as the rules ask [NFR-SEC]', () => {
     'rcm-certificates': 'root',
     'rcm-roles': '999:1100',
     'rcm-migrate': '1102:1100',
+    'rcm-operations': '1102:1100',
     'rcm-check': '999:1100',
   };
   for (const [name, user] of Object.entries(own)) {
@@ -199,6 +202,7 @@ test('stack: each container is held as the rules ask [NFR-SEC]', () => {
     'rcm-certificates': [[noData], 'as Docker has it'],
     'rcm-roles': [[], 'as Docker has it'],
     'rcm-migrate': [[], 'as Docker has it'],
+    'rcm-operations': [[], 'as Docker has it'],
     'rcm-check': [[], 'as Docker has it'],
   });
   const places = 'its places in memory are not the ones that are written down';
@@ -369,6 +373,7 @@ test("stack: a process sees its own keys and no other's [LD-171]", () => {
     'rcm-certificates': ['certificates /run/rcm/certificates'],
     'rcm-roles': [socket],
     'rcm-migrate': [socket],
+    'rcm-operations': [socket],
     'rcm-check': [socket],
   });
 
@@ -454,7 +459,7 @@ test("stack: a process sees its own keys and no other's [LD-171]", () => {
       }
     });
   }
-  for (const name of ['rcm-pooler', 'rcm-roles', 'rcm-migrate', 'rcm-check']) {
+  for (const name of ['rcm-pooler', 'rcm-roles', 'rcm-migrate', 'rcm-operations', 'rcm-check']) {
     assert.deepEqual(
       changed((services) => {
         for (const mount of services[name]?.volumes ?? []) {
@@ -480,6 +485,7 @@ test('stack: the limits add up to what the plan allows [08-5]', () => {
     'rcm-certificates': ['128m', 100, 'release'],
     'rcm-roles': ['256m', 100, 'release'],
     'rcm-migrate': ['256m', 100, 'release'],
+    'rcm-operations': ['256m', 100, 'release'],
     'rcm-check': ['256m', 100, 'release'],
   });
   const reason = 'the containers that stay may use more than 1600 MB together';
@@ -502,6 +508,7 @@ test('stack: each has a share of the processors, and leaves one to the neighbour
     'rcm-certificates': 0.5,
     'rcm-roles': 0.5,
     'rcm-migrate': 0.5,
+    'rcm-operations': 0.5,
     'rcm-check': 0.5,
   });
   // Nothing, or a zero, is all of the processors.
@@ -561,10 +568,17 @@ test('stack: a plain `up` starts none of the commands, and nothing before what i
     'rcm-certificates': command,
     'rcm-roles': command,
     'rcm-migrate': command,
+    'rcm-operations': command,
     'rcm-check': command,
   });
   const reason = 'it is neither a command that runs once nor a container that stays';
-  for (const name of ['rcm-certificates', 'rcm-roles', 'rcm-migrate', 'rcm-check']) {
+  for (const name of [
+    'rcm-certificates',
+    'rcm-roles',
+    'rcm-migrate',
+    'rcm-operations',
+    'rcm-check',
+  ]) {
     for (const profiles of [undefined, [], ['other'], ['release', 'other']]) {
       const found = changed((services) => (at(services, name).profiles = profiles));
       assert.ok(found.includes(`${name}: ${reason}`), `${name}: ${found.join('; ')}`);
@@ -666,6 +680,7 @@ test('stack: each runs the program that it is named for, as the user that the pi
     ],
     'rcm-roles': [socketOf('postgres'), command('roles')],
     'rcm-migrate': [socketOf('rcm_release'), command('migrate')],
+    'rcm-operations': [socketOf('rcm_release'), 'node apps/api/src/release.ts apply'],
     'rcm-check': [socketOf('postgres'), command('check')],
   });
   // Every role of the pooler has an owner, and nobody of the images is the second one.
@@ -682,7 +697,13 @@ test('stack: each runs the program that it is named for, as the user that the pi
   };
   assert.deepEqual(stack.services['rcm-roles']?.environment, superuser);
   assert.deepEqual(stack.services['rcm-check']?.environment, superuser);
-  assert.deepEqual(stack.services['rcm-migrate']?.environment, {
+  const migration = {
     RCM_DATABASE_MIGRATION_URL: `postgres://rcm_migration@localhost/rcm?host=${socket}`,
+  };
+  assert.deepEqual(stack.services['rcm-migrate']?.environment, migration);
+  // What it writes names the commit that it is from: the one that the server names.
+  assert.deepEqual(stack.services['rcm-operations']?.environment, {
+    BUILD: stack.services['rcm-api']?.environment?.BUILD,
+    ...migration,
   });
 });
