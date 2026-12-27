@@ -376,6 +376,28 @@ test('image: it holds what runs and nothing else [NFR-SEC-03]', () => {
     [],
   );
 
+  // The same of the database of the keys, whose command says how it is used and does nothing.
+  const ofKeys = ['bootstrap.sql', 'function-bodies.json', 'migrations'];
+  assert.deepEqual(under('packages/key-store/'), [
+    ...ofKeys,
+    'node_modules',
+    'package.json',
+    'src',
+  ]);
+  assert.deepEqual(
+    under('packages/key-store/migrations/'),
+    readdirSync(join(root, 'packages/key-store/migrations')).sort(),
+  );
+  assert.deepEqual(
+    under('packages/key-store/src/').filter((name) => /^(write|deployed)-/.test(name)),
+    [],
+  );
+  assert.deepEqual(once(confined, image, ['node', 'packages/key-store/src/command.ts']), {
+    status: 2,
+    stdout: '',
+    stderr: 'keys: give one word: roles, migrate or check\n',
+  });
+
   // Every package of others is one that the lock file gives to production, and all are.
   const installed = `
     const { readdirSync, readFileSync } = require('node:fs');
@@ -627,7 +649,7 @@ function needed(): Needed {
   const text = (value: Tree | string | undefined): string =>
     typeof value === 'string' ? value : '';
   const [importers, snapshots] = [branch(whole, 'importers'), branch(whole, 'snapshots')];
-  const folders = new Set(['apps/api', 'packages/schema']);
+  const folders = new Set(['apps/api', 'packages/schema', 'packages/key-store']);
   const keys = new Set<string>();
   // A set gives what is added to it while it is walked.
   for (const folder of folders) {
