@@ -798,5 +798,7 @@ test("stack: a command of one database is given that one's address, and no other
   for (const name of [variable, 'RCM_DATABASE_URL', 'X']) {
     assert.deepEqual(added({ environment: { [name]: address } }), [`rcm-extra: ${foreign}`]);
   }
+  // Nor something that is no address, under the name of one.
+  assert.deepEqual(added({ environment: { [variable]: 'rcm_keys' } }), [`rcm-extra: ${foreign}`]);
   assert.deepEqual(given('rcm-database', { X: address }), [`rcm-database: ${foreign}`]);
 });

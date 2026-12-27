@@ -7,15 +7,12 @@ import { deployedDatabases } from './deployed-databases.ts';
 
 const folder = resolve(import.meta.dirname, '../../../deploy/database');
 const writer = 'packages/key-store/src/write-deployment.ts';
-const committed = (name: string): string => readFileSync(join(folder, name), 'utf8');
-/** The lines of a committed file that say something. */
+const rendered = renderDeployment(deployedDatabases);
+/** The lines of a file that say something. */
 const lines = (name: string): string[] =>
-  committed(name)
-    .split('\n')
-    .filter((line) => line !== '' && !/^[#;]/.test(line));
+  (rendered[name] ?? '').split('\n').filter((line) => line !== '' && !/^[#;]/.test(line));
 
 test('deployment: the files beside the Dockerfile are what the lists of both databases give [ADR-003, ADR-031, LD-181]', () => {
-  const rendered = renderDeployment(deployedDatabases);
   assert.deepEqual(Object.keys(rendered).sort(), [
     'pg_hba.conf',
     'pg_ident.conf',
@@ -29,7 +26,8 @@ test('deployment: the files beside the Dockerfile are what the lists of both dat
     readFileSync(resolve(folder, '../../tools/structure/generated.json'), 'utf8'),
   ) as Record<string, string>;
   for (const [name, text] of Object.entries(rendered)) {
-    assert.equal(committed(name), text, `run \`node ${writer}\` and commit the result`);
+    const committed = readFileSync(join(folder, name), 'utf8');
+    assert.equal(committed, text, `run \`node ${writer}\` and commit the result`);
     assert.equal(listed[`deploy/database/${name}`], writer);
   }
 });
