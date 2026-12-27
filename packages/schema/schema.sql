@@ -1161,8 +1161,8 @@ CREATE TABLE settings.setting (
     replaced_version integer NOT NULL,
     weakens boolean NOT NULL,
     reason text NOT NULL,
-    written_by text NOT NULL,
-    set_by uuid,
+    written_by text DEFAULT 'person'::text NOT NULL,
+    set_by uuid DEFAULT platform.scope_account(),
     in_force_from timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
     CONSTRAINT setting_key CHECK (((key ~ '^[a-z][a-z0-9_.]*$'::text) AND ((length(key) >= 3) AND (length(key) <= 100)))),
     CONSTRAINT setting_reason CHECK (((length(reason) >= 1) AND (length(reason) <= 1000))),
@@ -3052,20 +3052,6 @@ GRANT INSERT(weakens) ON TABLE settings.setting TO rcm_application;
 --
 
 GRANT INSERT(reason) ON TABLE settings.setting TO rcm_application;
-
-
---
--- Name: COLUMN setting.written_by; Type: ACL; Schema: settings; Owner: rcm_owner_tables
---
-
-GRANT INSERT(written_by) ON TABLE settings.setting TO rcm_application;
-
-
---
--- Name: COLUMN setting.set_by; Type: ACL; Schema: settings; Owner: rcm_owner_tables
---
-
-GRANT INSERT(set_by) ON TABLE settings.setting TO rcm_application;
 
 
 --

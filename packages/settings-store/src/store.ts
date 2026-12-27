@@ -183,15 +183,14 @@ export function storeOf(entries: readonly SettingEntry[]): {
         replaced_version: version,
         weakens: weakens(entry, text, next.text),
       };
-      const { firmId, accountId } = tx.principal;
+      const { firmId } = tx.principal;
       try {
-        // An attempt, so that a refused insert is undone alone.
+        // An attempt, so that a refused insert is undone alone. The database writes who set it.
         await tx.attempt((inner) =>
           inner.query(
             `INSERT INTO settings.setting
-               (firm_id, key, practice_id, value, version, replaced_version, weakens, reason,
-                written_by, set_by)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'person', $9)`,
+               (firm_id, key, practice_id, value, version, replaced_version, weakens, reason)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
             [
               firmId,
               key,
@@ -201,7 +200,6 @@ export function storeOf(entries: readonly SettingEntry[]): {
               detail.replaced_version,
               detail.weakens,
               reason,
-              accountId,
             ],
           ),
         );

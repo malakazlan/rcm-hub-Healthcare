@@ -334,7 +334,8 @@ export const tables: Table[] = [
   },
   // Data file 04. A firm's own values for the settings of the catalogue: one row for each
   // value that was ever set, and the newest of a key and its target is in force. A row
-  // without a practice is of the firm. Some values and reasons name a person.
+  // without a practice is of the firm. Some values and reasons name a person. Who set a
+  // value is written by the database: the application may not state it.
   {
     ...ofAFirm,
     name: 'settings.setting',
@@ -350,8 +351,6 @@ export const tables: Table[] = [
       'replaced_version',
       'weakens',
       'reason',
-      'written_by',
-      'set_by',
     ],
     text: { key: 'code', value: 'person', reason: 'person', written_by: 'code' },
   },
