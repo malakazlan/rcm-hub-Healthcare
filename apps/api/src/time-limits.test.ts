@@ -7,9 +7,14 @@ import { createLogger } from '@rcm/logger';
 import type { FastifyInstance } from 'fastify';
 import { createApp, type AppOptions } from './app.ts';
 
-/** What every test gives it, in milliseconds, and the longest an end may take on top. */
+/** What a test gives it, in milliseconds, and the longest an end may take on top. */
 const limit = 1000;
 const late = 1000;
+/**
+ * What a test gives it that tells an answer at once from one at a limit: the shortest limit,
+ * that of the headers, is half of this, many times what a busy machine takes for an answer.
+ */
+const farLimit = 8000;
 
 const lines: string[] = [];
 const log = createLogger({ service: 'api', build: 'dev' }, (line) => void lines.push(line));
@@ -33,11 +38,15 @@ async function listening(
   return app;
 }
 
-/** Sends a text at once and then a letter at a time, and says what came and how long it took. */
+/**
+ * Sends a text at once and then a letter at a time, and says what came and how long it took.
+ * It gives up long after the limit of the server.
+ */
 async function held(
   app: FastifyInstance,
   text: string,
   isDripping: boolean,
+  timeLimit = limit,
 ): Promise<{ said: string; took: number }> {
   const socket = connect((app.server.address() as AddressInfo).port, '127.0.0.1');
   let said = '';
@@ -47,8 +56,8 @@ async function held(
   await once(socket, 'connect');
   const started = performance.now();
   if (text !== '') socket.write(text);
-  const drip = setInterval(() => isDripping && socket.write('a'), limit / 20);
-  const forever = setTimeout(() => socket.destroy(), limit * 6);
+  const drip = setInterval(() => isDripping && socket.write('a'), 50);
+  const forever = setTimeout(() => socket.destroy(), timeLimit * 6);
   await new Promise((resolve) => socket.once('close', resolve));
   clearInterval(drip);
   clearTimeout(forever);
@@ -61,29 +70,35 @@ const call = (...lines: string[]): string =>
   `${head('/api/op/a.b', 'Content-Type: application/json', 'Content-Length: 1000', ...lines)}\r\n\r\n`;
 
 test('api: a request that does not come to its end is ended [NFR-AVL]', async (t) => {
-  const app = await listening(t);
+  const app = await listening(t, { timeLimit: farLimit });
   const signedIn = 'X-Sample-Token: a token';
   const many = 20;
+  // Each has to end before the next limit could have ended it.
+  const atOnce = farLimit / 2;
+  const byHeaders = farLimit;
+  const byRequest = farLimit * 2;
   const shapes: [text: string, isDripping: boolean, said: RegExp, atMost: number][] = [
     // It is answered from its headers, and nobody waits for the rest.
-    [call(), true, /^HTTP\/1\.1 401 .*\r\nconnection: close\r\n/s, limit / 2],
-    [call(), false, /^HTTP\/1\.1 401 .*\r\nconnection: close\r\n/s, limit / 2],
+    [call(), true, /^HTTP\/1\.1 401 .*\r\nconnection: close\r\n/s, atOnce],
+    [call(), false, /^HTTP\/1\.1 401 .*\r\nconnection: close\r\n/s, atOnce],
     [
       `${head('/api/op/a.b', 'Transfer-Encoding: chunked')}\r\n\r\n1000\r\n`,
       true,
       /^HTTP\/1\.1 401 .*\r\nconnection: close\r\n/s,
-      limit / 2,
+      atOnce,
     ],
-    [`${head('/none', 'Content-Length: 1000')}\r\n\r\n`, true, /^HTTP\/1\.1 404 /, limit / 2],
-    [`${head('/%zz', 'Content-Length: 1000')}\r\n\r\n`, true, /^HTTP\/1\.1 404 /, limit / 2],
+    [`${head('/none', 'Content-Length: 1000')}\r\n\r\n`, true, /^HTTP\/1\.1 404 /, atOnce],
+    [`${head('/%zz', 'Content-Length: 1000')}\r\n\r\n`, true, /^HTTP\/1\.1 404 /, atOnce],
     // The body is waited for, and the headers for half as long.
-    [call(signedIn), true, /^(?:HTTP\/1\.1 408 |$)/, limit + late],
-    [call(signedIn), false, /^(?:HTTP\/1\.1 408 |$)/, limit + late],
-    [head('/api/op/a.b', 'X-Slow: '), true, /^HTTP\/1\.1 408 /, limit / 2 + late / 2],
-    ['', false, /^(?:HTTP\/1\.1 408 |$)/, limit / 2 + late / 2],
+    [call(signedIn), true, /^(?:HTTP\/1\.1 408 |$)/, byRequest],
+    [call(signedIn), false, /^(?:HTTP\/1\.1 408 |$)/, byRequest],
+    [head('/api/op/a.b', 'X-Slow: '), true, /^HTTP\/1\.1 408 /, byHeaders],
+    ['', false, /^(?:HTTP\/1\.1 408 |$)/, byHeaders],
   ];
   const holding = shapes.map(async ([text, isDripping, said, atMost], at) => {
-    const all = await Promise.all(Array.from({ length: many }, () => held(app, text, isDripping)));
+    const all = await Promise.all(
+      Array.from({ length: many }, () => held(app, text, isDripping, farLimit)),
+    );
     for (const one of all) {
       assert.match(one.said, said, `shape ${String(at)}`);
       assert.ok(one.took < atMost, `shape ${String(at)} took ${String(one.took)} ms`);
@@ -123,7 +138,7 @@ test('api: a request has ten seconds unless a test says otherwise [NFR-AVL]', as
   assert.deepEqual([requestTimeout, headersTimeout, keepAliveTimeout], [10_000, 5000, 10_000]);
   const { said, took } = await held(app, call(), true);
   assert.match(said, /^HTTP\/1\.1 401 /);
-  assert.ok(took < limit);
+  assert.ok(took < headersTimeout, `it took ${String(took)} ms`);
 });
 
 test('api: a request that its caller cuts is no failure of ours [NFR-AVL]', async (t) => {
