@@ -91,6 +91,8 @@ test('context: the command says how it is used and ends with a code [ADR-001]', 
   const run = (...args: string[]): { status: number | null; stderr: string } =>
     spawnSync(process.execPath, [join(import.meta.dirname, 'main.ts'), ...args], {
       encoding: 'utf8',
+      // What it writes by mistake does not get into the repository.
+      cwd: folder,
     });
   const place = join(folder, 'command');
   for (const args of [

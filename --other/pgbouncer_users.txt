@@ -1,2 +1,0 @@
-"rcm_application" ""
-"rcm_emergency" ""
