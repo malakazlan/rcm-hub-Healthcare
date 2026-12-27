@@ -169,6 +169,21 @@ export const tables: Table[] = [
     export: { not: 'a secret of the server' },
     text: { inner_pad: 'secret', outer_pad: 'secret' },
   },
+  // The two lists that a release makes equal to the catalogue are this one and
+  // `audit.action`: `release-rows.ts` writes both, acting as their owner.
+  {
+    name: 'platform.operation',
+    kind: 'key',
+    shape: {
+      by: 'platform',
+      reason: 'the operations of the product, shipped with a release; no firm has a row in it',
+    },
+    rights: { rcm_application: ['SELECT'], rcm_emergency: ['SELECT'] },
+    dataClass: 'C2',
+    erase: { kept: 'it is shipped with the release and holds nothing of a customer' },
+    export: { not: 'nothing of a firm is in it' },
+    text: { name: 'code', permissions: 'code', agent_tool_kind: 'code', release: 'code' },
+  },
   // The changes that were sent with a key: a change that is sent twice has one effect. Its
   // row and that of its outcome are added once, and nothing the application sends changes
   // or removes either.

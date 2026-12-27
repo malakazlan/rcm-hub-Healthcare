@@ -662,6 +662,7 @@ CREATE TABLE audit.action (
     code text NOT NULL,
     class text NOT NULL,
     detail_keys text[] DEFAULT '{}'::text[] NOT NULL,
+    retired boolean DEFAULT false NOT NULL,
     CONSTRAINT action_class_check CHECK ((class = ANY (ARRAY['change'::text, 'view'::text, 'list'::text, 'export'::text, 'other'::text]))),
     CONSTRAINT action_code_check CHECK ((code ~ '^[a-z][a-z0-9_.]{0,62}$'::text)),
     CONSTRAINT action_detail_keys_check CHECK (((array_position(detail_keys, NULL::text) IS NULL) AND ((cardinality(detail_keys) = 0) OR (array_to_string(detail_keys, ','::text) ~ '^[a-z][a-z0-9_]{0,62}(,[a-z][a-z0-9_]{0,62})*$'::text))))
@@ -1072,6 +1073,24 @@ ALTER TABLE ONLY identity.session FORCE ROW LEVEL SECURITY;
 ALTER TABLE identity.session OWNER TO rcm_owner_tables;
 
 --
+-- Name: operation; Type: TABLE; Schema: platform; Owner: rcm_owner_tables
+--
+
+CREATE TABLE platform.operation (
+    name text NOT NULL,
+    permissions text[] NOT NULL,
+    agent_tool_kind text,
+    release text NOT NULL,
+    CONSTRAINT operation_agent_tool_kind CHECK ((agent_tool_kind = ANY (ARRAY['read'::text, 'light_change'::text, 'work_change'::text]))),
+    CONSTRAINT operation_name CHECK (((name ~ '^[a-z][a-z0-9_]{0,31}(\.[a-z][a-z0-9_]{0,31}){1,3}$'::text) AND (name !~ '__'::text) AND (length(name) <= 80))),
+    CONSTRAINT operation_permissions CHECK (((array_position(permissions, NULL::text) IS NULL) AND (cardinality(permissions) <= 10) AND ((cardinality(permissions) = 0) OR ((array_to_string(permissions, ','::text) ~ '^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+(,[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+)*$'::text) AND (cardinality(string_to_array(array_to_string(permissions, ','::text), ','::text)) = cardinality(permissions)) AND (array_to_string(permissions, ','::text) !~ '(^|,)([^,]+),(.*,)?\2(,|$)'::text))))),
+    CONSTRAINT operation_release CHECK ((release ~ '^[0-9a-f]{7,40}$'::text))
+);
+
+
+ALTER TABLE platform.operation OWNER TO rcm_owner_tables;
+
+--
 -- Name: request_key; Type: TABLE; Schema: platform; Owner: rcm_owner_tables
 --
 
@@ -1410,6 +1429,14 @@ ALTER TABLE ONLY identity.session
 
 ALTER TABLE ONLY identity.session
     ADD CONSTRAINT session_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: operation operation_pkey; Type: CONSTRAINT; Schema: platform; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY platform.operation
+    ADD CONSTRAINT operation_pkey PRIMARY KEY (name);
 
 
 --
@@ -2907,6 +2934,14 @@ GRANT SELECT(last_authenticated_at) ON TABLE identity.session TO rcm_owner_scope
 --
 
 GRANT SELECT(state) ON TABLE identity.session TO rcm_owner_scope;
+
+
+--
+-- Name: TABLE operation; Type: ACL; Schema: platform; Owner: rcm_owner_tables
+--
+
+GRANT SELECT ON TABLE platform.operation TO rcm_application;
+GRANT SELECT ON TABLE platform.operation TO rcm_emergency;
 
 
 --

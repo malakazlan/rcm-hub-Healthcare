@@ -150,8 +150,18 @@ test('release rows: nobody but the migration login writes the two lists [ADR-003
   assert.deepEqual(await answers('rcm_migration', 'rcm_owner_audit'), refused);
   assert.deepEqual(await answers('rcm_migration', 'rcm_owner_scope'), refused);
   // It may act as the owner of tables, and only so are the lists written. The list of
-  // actions holds the one that a migration shipped.
-  assert.deepEqual(await answers('rcm_migration', 'rcm_owner_tables'), [1, 1, 1, 0, 1, 2, 2, 0]);
+  // actions holds the one that a migration shipped; events refer to it, so nobody at all
+  // empties it.
+  assert.deepEqual(await answers('rcm_migration', 'rcm_owner_tables'), [
+    1,
+    1,
+    1,
+    0,
+    1,
+    2,
+    2,
+    '0A000',
+  ]);
   for (const login of ['rcm_application', 'rcm_emergency']) {
     await connected(server.url(database, login), (client) =>
       inTransaction(client, async () => {
