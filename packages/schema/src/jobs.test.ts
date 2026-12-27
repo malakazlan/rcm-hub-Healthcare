@@ -290,7 +290,8 @@ test('jobs: the owner of the queue cannot log in, is in no role, and only the mi
 });
 
 test('jobs: the login files of the deployment do not know the owner of the queue [ADR-003]', () => {
-  for (const [name, text] of Object.entries(renderDeployment(logins))) {
+  const product = { name: 'rcm', logins, release: { map: 'release', user: 'rcm_release' } };
+  for (const [name, text] of Object.entries(renderDeployment([product]))) {
     assert.doesNotMatch(text, /queue/, name);
   }
 });
