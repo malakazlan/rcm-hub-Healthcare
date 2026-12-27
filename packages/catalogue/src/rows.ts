@@ -1,0 +1,46 @@
+import type { Action } from './actions.ts';
+import type { Refusal, Registry } from './catalogue.ts';
+import type { Operation } from './operation.ts';
+
+/** What the database holds of the catalogue: plain data, each list in the order of its names. */
+export interface Rows {
+  operations: {
+    name: string;
+    /** The codes of which a caller needs one, in the order written; none when it asks for none. */
+    permissions: string[];
+    /** No operation is a tool of the agent yet. */
+    agentToolKind: null;
+  }[];
+  actions: { code: string; class: Action['class']; detailKeys: string[]; retired: boolean }[];
+}
+
+function permissionsOf({ permission }: Operation): string[] {
+  if (typeof permission === 'string') return [permission];
+  return 'anyOf' in permission ? [...permission.anyOf] : [];
+}
+
+/** The values under their names, in the order of the code units: the same on every computer. */
+const inOrder = <Value>(held: Readonly<Record<string, Value>>): Value[] =>
+  Object.entries(held)
+    .sort(([one], [other]) => (one < other ? -1 : 1))
+    .map(([, value]) => value);
+
+/** The rows that the database must hold for this catalogue. */
+export function rows(catalogue: Registry): Rows {
+  if (!(catalogue as Registry | Refusal).ok) {
+    throw new TypeError('There are no rows of a catalogue that is refused.');
+  }
+  return {
+    operations: inOrder(catalogue.operations).map((operation) => ({
+      name: operation.name,
+      permissions: permissionsOf(operation),
+      agentToolKind: null,
+    })),
+    actions: inOrder(catalogue.actions).map((action) => ({
+      code: action.code,
+      class: action.class,
+      detailKeys: [...action.detailKeys],
+      retired: action.retired === true,
+    })),
+  };
+}

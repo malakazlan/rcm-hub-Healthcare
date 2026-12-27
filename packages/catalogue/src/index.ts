@@ -23,3 +23,4 @@ export {
   type NoAuditReason,
   type NoPermissionReason,
 } from './reasons.ts';
+export { rows, type Rows } from './rows.ts';
