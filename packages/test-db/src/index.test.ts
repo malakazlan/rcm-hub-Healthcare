@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { removeContainer, startServer } from './index.ts';
+import { runToEnd } from './removal.ts';
 
 const server = startServer();
 after(() => {
@@ -12,8 +12,7 @@ after(() => {
 });
 
 const cli = process.env.CONTAINER_CLI ?? 'docker';
-const docker = (...args: string[]): string =>
-  spawnSync(cli, args, { encoding: 'utf8' }).stdout.trim();
+const docker = (...args: string[]): string => runToEnd(cli, args).stdout.trim();
 const isThere = (container: string): boolean =>
   docker('ps', '--all', '--quiet', '--filter', `name=^${container}$`) !== '';
 
@@ -23,9 +22,7 @@ function leave(how: string): { container: string; status: number | null; stderr:
   const nameFile = join(folder, 'container');
   try {
     const script = join(import.meta.dirname, 'test-support/leave.ts');
-    const { status, stderr } = spawnSync(process.execPath, [script, how, nameFile], {
-      encoding: 'utf8',
-    });
+    const { status, stderr } = runToEnd(process.execPath, [script, how, nameFile]);
     return {
       container: existsSync(nameFile) ? readFileSync(nameFile, 'utf8') : '',
       status,

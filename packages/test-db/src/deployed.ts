@@ -1,12 +1,13 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { once as nextOf } from 'node:events';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
-  made as newlyMade,
   attempted as programAttempted,
+  made as newlyMade,
   remove,
+  runToEnd,
   type Ended,
   type Program,
 } from './removal.ts';
@@ -54,6 +55,28 @@ export async function until(
     if (Date.now() > deadline) throw new Error(`${what}: not within ${String(seconds)} s`);
     await new Promise((resolved) => setTimeout(resolved, 200));
   }
+}
+
+/** Whether a program has ended, by itself or by a signal: then no event says it again. */
+export const hasEnded = ({ exitCode, signalCode }: ChildProcess): boolean =>
+  exitCode !== null || signalCode !== null;
+
+/**
+ * Waits for the end of a program, whenever that came, and returns its status, or null after a
+ * signal. One that does not end in its time is ended by force, and that is a failure.
+ */
+export async function endOf(
+  program: ChildProcess,
+  what: string,
+  seconds: number,
+): Promise<number | null> {
+  try {
+    await until(`the end of ${what}`, seconds, () => hasEnded(program));
+  } catch (error) {
+    program.kill('SIGKILL');
+    throw error;
+  }
+  return program.exitCode;
 }
 
 /** How the pooler of the database image runs, with volumes of its certificates and of the socket. */
@@ -143,10 +166,10 @@ export function containers(prefix: string, limit = secondsToLive): Containers {
   /** Writes the build context as a deployment does, but from a tree in work, and returns its folder. */
   function buildContext(name: string): string {
     const context = makeFolder();
-    const { status, stderr } = spawnSync(
+    const { status, stderr } = runToEnd(
       process.execPath,
       [join(root, 'tools/deploy/main.ts'), name, context, '--uncommitted'],
-      { cwd: root, encoding: 'utf8' },
+      { cwd: root },
     );
     if (status !== 0) throw new Error(`the build context was not made: ${stderr.trim()}`);
     return context;
@@ -221,7 +244,7 @@ export function containers(prefix: string, limit = secondsToLive): Containers {
       stream.setEncoding('utf8').on('data', (text: string) => (log += text));
     }
     // It ends as the container does.
-    const isOver = (): boolean => program.exitCode !== null;
+    const isOver = (): boolean => hasEnded(program);
     const ended = nextOf(program, 'close').then(([status]) => {
       made.programs.delete(program);
       return Number(status ?? -1);
@@ -237,6 +260,7 @@ export function containers(prefix: string, limit = secondsToLive): Containers {
       const began = Date.now();
       run(['stop', name]);
       const seconds = (Date.now() - began) / 1000;
+      await endOf(program, what, 60);
       return { status: await ended, seconds, log };
     } finally {
       attempted(['container', 'rm', '--force', '--volumes', name]);

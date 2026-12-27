@@ -13,6 +13,12 @@ const { registry: pinned } = JSON.parse(
 ) as { registry: { image: string } };
 
 /** A registry on a port of this computer, which takes the one token made for it. */
+/** In seconds: a whole publish to the test's registry, on a busy machine, takes far less. */
+const secondsToPublish = 600;
+
+/** In seconds: one question to git or to the test's registry. */
+const secondsToAsk = 60;
+
 export interface Registry {
   container: string;
   address: string;
@@ -64,7 +70,10 @@ export async function startRegistry(suite: Containers): Promise<Registry> {
   const container = suite.madeName('registry');
   const authorization = `Basic ${Buffer.from(`${user}:${token}`).toString('base64')}`;
   const ask = (path: string): Promise<Response> =>
-    fetch(`http://${address}${path}`, { headers: { authorization } });
+    fetch(`http://${address}${path}`, {
+      headers: { authorization },
+      signal: AbortSignal.timeout(secondsToAsk * 1000),
+    });
   const answers = (): Promise<void> =>
     until('the registry answers', 30, () =>
       ask('/v2/').then(
@@ -113,7 +122,11 @@ export interface CommittedCopy {
 export function committedCopy(suite: Containers): CommittedCopy {
   const folder = suite.makeFolder();
   const listed = ['ls-files', '-z', '--cached', '--others', '--exclude-standard'];
-  for (const path of execFileSync('git', listed, { cwd: root, encoding: 'utf8' }).split('\0')) {
+  for (const path of execFileSync('git', listed, {
+    cwd: root,
+    encoding: 'utf8',
+    timeout: secondsToAsk * 1000,
+  }).split('\0')) {
     if (path === '' || !existsSync(join(root, path))) continue;
     mkdirSync(dirname(join(folder, path)), { recursive: true });
     cpSync(join(root, path), join(folder, path));
@@ -126,7 +139,12 @@ export function committedCopy(suite: Containers): CommittedCopy {
     GIT_CONFIG_NOSYSTEM: '1',
   };
   const git = (...args: string[]): string =>
-    execFileSync('git', args, { cwd: folder, env, encoding: 'utf8' }).trim();
+    execFileSync('git', args, {
+      cwd: folder,
+      env,
+      encoding: 'utf8',
+      timeout: secondsToAsk * 1000,
+    }).trim();
   git('init', '--quiet', '--initial-branch=main');
   git('add', '--all');
   git(
@@ -166,7 +184,13 @@ export async function publish(
   let stderr = '';
   program.stdout.setEncoding('utf8').on('data', (text: string) => (stdout += text));
   program.stderr.setEncoding('utf8').on('data', (text: string) => (stderr += text));
+  // A publish that does not end is ended by force, and that is a failure of the test.
+  const limit = setTimeout(() => {
+    stderr += `\npublish did not end within ${String(secondsToPublish)} s, and was ended by force`;
+    group.kill('SIGKILL');
+  }, secondsToPublish * 1000);
   const [status] = (await once(program, 'close')) as [number | null];
+  clearTimeout(limit);
   suite.programs.delete(group);
   return { status: status ?? -1, stdout, stderr };
 }
