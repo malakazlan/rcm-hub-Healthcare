@@ -137,6 +137,21 @@ test('settings table: a row stands in the firm of the scope and in a practice it
   assert.deepEqual(await seen('staff'), [ofFirm, ofFirst]);
   assert.deepEqual(await seen('elsewhere'), ['of the other firm']);
   assert.equal(server.script(name, 'rcm_application', `${read};`), '');
+  // The login that only reads sees what the scope sees.
+  const byEmergency = (who: Person): string =>
+    server.script(
+      name,
+      'postgres',
+      `BEGIN;
+       \\o /dev/null
+       SELECT * FROM platform.scope_begin('${tokenOf(who)}');
+       \\o
+       SET LOCAL ROLE rcm_emergency;
+       ${read};
+       ROLLBACK;`,
+    );
+  assert.equal(byEmergency('staff'), [ofFirm, ofFirst].join('\n'));
+  assert.equal(byEmergency('elsewhere'), 'of the other firm');
 });
 
 test('settings table: a row that says less or more than a value set by somebody is refused [GR-06, SR-P6-09]', async () => {
