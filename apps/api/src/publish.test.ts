@@ -324,6 +324,27 @@ test('publish: a registry that goes away fails the run, and the next run ends we
   assert.deepEqual(await tagsOfAll(between), [[copy.commit], [copy.commit]]);
 });
 
+test('publish: a registry that cannot answer is not taken for one without the images [LD-15/121]', async () => {
+  const prefix = 'own/silent';
+  const silent = await published({
+    prefix,
+    hook: {
+      when: 'after',
+      words: 'docker login',
+      line: `docker stop -t 5 ${registry.container} >/dev/null`,
+    },
+  });
+  await registry.start();
+  assert.deepEqual(silent.hooked, [0]);
+  assert.deepEqual([silent.status, silent.stdout], [3, '']);
+  assert.equal(
+    silent.stderr,
+    'publish: asking the registry for database failed: connection refused\n',
+  );
+  assert.ok(!dockerCalls(silent).includes('push'));
+  assert.deepEqual(silent.left, []);
+});
+
 test('publish: a digest is that of the registry, and of the image that was built [LD-15/121]', async () => {
   const prefix = 'own/changed';
   const name = `${registry.address}/${prefix}/database:${copy.commit}`;
@@ -373,8 +394,9 @@ test('publish: a tree that changes after it was looked at is not built [ADR-001]
     prefix: 'own/tree',
     of,
     hook: {
-      when: 'after',
-      words: 'git status',
+      // The files of the database are copied by now, and those of the application are not whole.
+      when: 'before',
+      words: 'pnpm install',
       line: `echo '# changed' >> '${of.folder}/deploy/database/postgresql.conf'`,
     },
   });
