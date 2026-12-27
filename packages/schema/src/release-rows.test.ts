@@ -395,7 +395,7 @@ test('release rows: nobody but the migration login takes the step [ADR-003]', as
       `${asMigration(database)}?options=-c%20role=rcm_owner_tables`,
     ]) {
       await assert.rejects(
-        applyRows(address, rows, first, { waitForRunMs: 1 }),
+        applyRows(address, rows, first, { waitForRunMs: 1, signal: AbortSignal.timeout(20_000) }),
         NotTheMigrationLogin,
         address,
       );
