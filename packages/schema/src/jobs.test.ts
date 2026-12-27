@@ -841,7 +841,7 @@ test('jobs: of two ends at once one stands and the other is refused [SR-P2-038]'
   assert.equal(server.sql(database, `SELECT state FROM identity.job WHERE id = '${jobA}'`), 'done');
 });
 
-test('jobs: rows go in their order: steps, practices, the job; none is held back by a trigger [ADR-014]', async () => {
+test('jobs: rows go in their order: practices, steps, the job; none is held back by a trigger [ADR-014]', async () => {
   await tried(async (told, client) => {
     const remove = (table: Name, rest = ''): Promise<number | string> =>
       told(`DELETE FROM ${table} ${rest}`);
@@ -854,12 +854,12 @@ test('jobs: rows go in their order: steps, practices, the job; none is held back
       await client.query(insertion(table, right[table]));
     }
     const job = `WHERE id = '${jobA}'`;
+    assert.equal(await remove('identity.job', job), '23503 job_practice_job');
+    assert.equal(await remove('identity.job_practice'), 1);
     assert.equal(await remove('identity.job', job), '23503 step_job');
     // An envelope goes at its finish, whatever its state.
     assert.equal(await told('UPDATE queue.step SET crashes = 1'), 1);
     assert.equal(await remove('queue.step'), 1);
-    assert.equal(await remove('identity.job', job), '23503 job_practice_job');
-    assert.equal(await remove('identity.job_practice'), 1);
     // A finished job goes like any other, and not before the one that took it over.
     assert.equal(
       await told(`UPDATE identity.job SET state = 'done', finished_at = '${noon}' ${job}`),
@@ -1007,13 +1007,15 @@ test('queue: the next steps of a firm are read from the index, with 100,000 wait
              SELECT id FROM ${table}
               WHERE state = 'ready' AND class = 'bulk' AND runtime ${runtime} AND firm_id = '${firm}'
                 AND due_at <= '2027-06-01' AND (lease_until IS NULL OR lease_until <= '${noon}')
-              ORDER BY priority, due_at LIMIT 20`,
+              ORDER BY runtime, priority, due_at LIMIT 20`,
           );
           const plan = rows[0]?.['QUERY PLAN'][0]?.Plan;
           assert.ok(plan);
           const all = nodes(plan);
           const what = `${table} ${firm} ${runtime}: ${JSON.stringify(plan)}`;
-          // The index gives the order too: nothing is sorted and nothing else is read.
+          // The index gives the order too, where the query names "runtime" in it: that a column
+          // is empty does not count as one value for an order. Nothing is
+          // sorted and nothing else is read.
           assert.deepEqual(
             all.map((node) => node['Node Type']),
             ['Limit', 'Index Scan'],

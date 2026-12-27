@@ -58,5 +58,10 @@
     "file": "20261227041000_shipped_tables_read.sql",
     "rule": "definer",
     "reason": "The two functions by which a firm reads the holidays: no role that logs in holds a right on a shipped table (record 049 point 6), and they answer from released versions only. Each is declared in functions.ts and its definition is pinned."
+  },
+  {
+    "file": "20261228010000_job_and_queue.sql",
+    "rule": "not-listed",
+    "reason": "The five CREATE TRIGGER statements on tables that this file creates: they refuse a change of what a job or a step is, for every role but a superuser (SR-P2-038). Each is declared in tables.ts and compared exactly, and their functions are declared in functions.ts and their definitions are pinned."
   }
 ]

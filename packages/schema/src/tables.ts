@@ -169,6 +169,55 @@ const ofTheOperator = {
   export: { not: 'nothing of a firm is in it' },
 } satisfies Partial<Table>;
 
+/** The owner of the functions of the queue (record 014). */
+const queueOwner = 'rcm_owner_queue';
+
+/**
+ * A table of the background work. A step opens a scope without a person, so no role that
+ * logs in holds a right here: the functions of one owner are the only door.
+ */
+const ofTheQueue = {
+  shape: { by: 'none' },
+  rights: {},
+  ownerReads: [{ owner: queueOwner, columns: 'all' }],
+  ownerChanges: [queueOwner],
+  dataClass: 'C3',
+  erase: { with: 'firm' },
+  export: { not: 'it is of the working of the server: the work itself is in the tables it wrote' },
+} satisfies Partial<Table>;
+
+/** A job: the scope function reads whose it is, for what and for which practices. */
+const ofAJob = {
+  ...ofTheQueue,
+  kind: 'editable',
+  ownerReads: [
+    { owner: queueOwner, columns: 'all' },
+    { owner: scopeOwner, columns: 'all' },
+  ],
+} satisfies Partial<Table>;
+
+/** A step that waits or has failed. Its subject can be of a patient. */
+const envelope = {
+  ...ofTheQueue,
+  kind: 'technical',
+  dataClass: 'C4',
+} satisfies Partial<Table>;
+const textOfAnEnvelope = {
+  class: 'code',
+  runtime: 'code',
+  step_kind: 'code',
+  subject_kind: 'code',
+  step_key: 'code',
+  lease_hash: 'secret',
+  state: 'code',
+  failed_code: 'code',
+} as const;
+
+/** The trigger that keeps what never changes of a row, and lets the row be removed. */
+const unchangedBy = (table: string, name: string, kept = name): Record<string, string> => ({
+  [name]: `CREATE TRIGGER ${name} BEFORE UPDATE ON ${table} FOR EACH ROW EXECUTE FUNCTION platform.${kept}()`,
+});
+
 /** The two triggers of a shipped table: one for its rows, one for the table as a whole. */
 const keptBy = (
   table: string,
@@ -304,7 +353,7 @@ export const tables: Table[] = [
     ownerReads: [{ owner: scopeOwner, columns: ['id', 'state', 'restricted_administration'] }],
     erase: { kept: 'the row stays when the firm is deleted, with its state alone (LD 13/3)' },
     text: { state: 'code' },
-    lockPlace: { place: 0, within: 0 },
+    lockPlace: { place: 1, within: 0 },
   },
   {
     ...ofAFirm,
@@ -315,8 +364,8 @@ export const tables: Table[] = [
     // The function of audit events asks whether a practice is of the scope's firm.
     ownerReads: [{ owner: auditOwner, columns: ['id', 'firm_id'] }],
     text: { state: 'code' },
-    // 0/1 is the place of the firm's own roles.
-    lockPlace: { place: 0, within: 2 },
+    // 1/1 is the place of the firm's own roles.
+    lockPlace: { place: 1, within: 2 },
   },
   {
     ...ofAFirm,
@@ -326,7 +375,7 @@ export const tables: Table[] = [
     rights: { rcm_application: ['SELECT'] },
     ownerReads: [{ owner: scopeOwner, columns: ['id', 'firm_id', 'kind', 'state'] }],
     text: { kind: 'code', state: 'code' },
-    lockPlace: { place: 0, within: 3 },
+    lockPlace: { place: 1, within: 3 },
   },
   {
     ...ofAFirm,
@@ -434,6 +483,45 @@ export const tables: Table[] = [
     ],
     text: { level: 'code', matter: 'code', state: 'code' },
   },
+  // Data file 01, 2.39 and 2.40, and the queue (record 014).
+  {
+    ...ofAJob,
+    name: 'identity.job',
+    text: { purpose: 'code', step: 'code', progress: 'code', state: 'code', end_cause: 'code' },
+    triggers: unchangedBy('identity.job', 'job_kept'),
+    // The last of a transaction.
+    lockPlace: { place: 8, within: 0 },
+  },
+  {
+    ...ofTheQueue,
+    name: 'identity.job_practice',
+    kind: 'editable',
+    text: {},
+    triggers: unchangedBy('identity.job_practice', 'job_practice_kept'),
+  },
+  {
+    ...ofAJob,
+    name: 'identity.platform_job',
+    text: { purpose: 'code', run_key: 'code', step: 'code', state: 'code' },
+    triggers: unchangedBy('identity.platform_job', 'platform_job_kept'),
+    lockPlace: { place: 8, within: 1 },
+  },
+  {
+    ...envelope,
+    name: 'queue.step',
+    text: { ...textOfAnEnvelope, purpose: 'code' },
+    triggers: unchangedBy('queue.step', 'step_kept'),
+    // The first of a transaction: the step's own envelope.
+    lockPlace: { place: 0, within: 0 },
+  },
+  {
+    ...envelope,
+    name: 'queue.platform_step',
+    text: textOfAnEnvelope,
+    triggers: unchangedBy('queue.platform_step', 'platform_step_kept', 'step_kept'),
+    lockPlace: { place: 0, within: 1 },
+  },
+  { ...ofTheQueue, name: 'queue.turn', kind: 'technical', text: { class: 'code' } },
   // Data file 04. A firm's own values for the settings of the catalogue: one row for each
   // value that was ever set, and the newest of a key and its target is in force. A row
   // without a practice is of the firm. Some values and reasons name a person. Who set a

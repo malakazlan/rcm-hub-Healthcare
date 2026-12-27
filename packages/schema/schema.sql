@@ -51,6 +51,15 @@ COMMENT ON SCHEMA platform IS 'Tables of the platform itself, such as the record
 
 
 --
+-- Name: queue; Type: SCHEMA; Schema: -; Owner: rcm_owner_tables
+--
+
+CREATE SCHEMA queue;
+
+
+ALTER SCHEMA queue OWNER TO rcm_owner_tables;
+
+--
 -- Name: settings; Type: SCHEMA; Schema: -; Owner: rcm_owner_tables
 --
 
@@ -437,6 +446,57 @@ $$;
 ALTER FUNCTION platform.holiday_row_kept() OWNER TO rcm_owner_tables;
 
 --
+-- Name: job_kept(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_tables
+--
+
+CREATE FUNCTION platform.job_kept() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  written constant text[] := '{practice_count,practices_resolved,step,progress,state,end_cause,finished_at}';
+BEGIN
+  IF NOT (SELECT r.rolsuper FROM pg_roles AS r WHERE r.rolname = current_user) THEN
+    IF OLD.state IN ('done', 'failed', 'stopped') THEN
+      RAISE EXCEPTION 'a finished job never changes again' USING ERRCODE = 'restrict_violation';
+    ELSIF to_jsonb(NEW) - written <> to_jsonb(OLD) - written THEN
+      RAISE EXCEPTION 'a job keeps its firm, its starter, its purpose and its practices: open a new job' USING ERRCODE = 'restrict_violation';
+    ELSIF OLD.state = 'running' AND NEW.state = 'queued' THEN
+      RAISE EXCEPTION 'a job that runs is not queued again' USING ERRCODE = 'restrict_violation';
+    ELSIF (NEW.practice_count, NEW.practices_resolved) <> (OLD.practice_count, OLD.practices_resolved)
+          AND (OLD.practices_resolved OR NOT NEW.practices_resolved) THEN
+      RAISE EXCEPTION 'the practices of a job become known once, with their number'
+        USING ERRCODE = 'restrict_violation';
+    END IF;
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+
+ALTER FUNCTION platform.job_kept() OWNER TO rcm_owner_tables;
+
+--
+-- Name: job_practice_kept(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_tables
+--
+
+CREATE FUNCTION platform.job_practice_kept() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NOT (SELECT r.rolsuper FROM pg_roles AS r WHERE r.rolname = current_user) THEN
+    RAISE EXCEPTION 'a practice of a job is never exchanged: open a new job'
+      USING ERRCODE = 'restrict_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+
+ALTER FUNCTION platform.job_practice_kept() OWNER TO rcm_owner_tables;
+
+--
 -- Name: operator_table_release(text, integer, uuid, text); Type: FUNCTION; Schema: platform; Owner: rcm_owner_tables
 --
 
@@ -556,6 +616,34 @@ $$;
 
 
 ALTER FUNCTION platform.operator_table_version_kept() OWNER TO rcm_owner_tables;
+
+--
+-- Name: platform_job_kept(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_tables
+--
+
+CREATE FUNCTION platform.platform_job_kept() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  -- The generated column is not computed yet in the new row; it follows the firm.
+  written constant text[] := '{step,state,finished_at,concerns}';
+BEGIN
+  IF NOT (SELECT r.rolsuper FROM pg_roles AS r WHERE r.rolname = current_user) THEN
+    IF OLD.state IN ('done', 'failed', 'stopped') THEN
+      RAISE EXCEPTION 'a finished job never changes again' USING ERRCODE = 'restrict_violation';
+    ELSIF to_jsonb(NEW) - written <> to_jsonb(OLD) - written THEN
+      RAISE EXCEPTION 'a platform job keeps its purpose, its key and its firm: open a new one' USING ERRCODE = 'restrict_violation';
+    ELSIF OLD.state = 'running' AND NEW.state = 'queued' THEN
+      RAISE EXCEPTION 'a job that runs is not queued again' USING ERRCODE = 'restrict_violation';
+    END IF;
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+
+ALTER FUNCTION platform.platform_job_kept() OWNER TO rcm_owner_tables;
 
 --
 -- Name: scope_checked(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
@@ -924,6 +1012,35 @@ $_$;
 ALTER FUNCTION platform.scope_write(firm uuid, account uuid, kind text, origin text, every_practice boolean, practices uuid[], permissions text[], purpose text) OWNER TO rcm_owner_scope;
 
 --
+-- Name: step_kept(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_tables
+--
+
+CREATE FUNCTION platform.step_kept() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  -- The generated column is not computed yet in the new row; it follows the firm.
+  written constant text[] :=
+    '{due_at,crashes,failures,lease_until,lease_hash,state,failed_code,failed_at,concerns}';
+BEGIN
+  IF NOT (SELECT r.rolsuper FROM pg_roles AS r WHERE r.rolname = current_user) THEN
+    IF to_jsonb(NEW) - written <> to_jsonb(OLD) - written THEN
+      RAISE EXCEPTION 'a step keeps its job, its kind, its subject and its purpose: queue a new one'
+        USING ERRCODE = 'restrict_violation';
+    ELSIF OLD.state = 'failed' AND NEW.state <> 'failed' THEN
+      RAISE EXCEPTION 'a failed step is not made ready by a change'
+        USING ERRCODE = 'restrict_violation';
+    END IF;
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+
+ALTER FUNCTION platform.step_kept() OWNER TO rcm_owner_tables;
+
+--
 -- Name: uuid7_floor(timestamp with time zone); Type: FUNCTION; Schema: platform; Owner: rcm_owner_tables
 --
 
@@ -1146,6 +1263,57 @@ ALTER TABLE ONLY identity.firm FORCE ROW LEVEL SECURITY;
 ALTER TABLE identity.firm OWNER TO rcm_owner_tables;
 
 --
+-- Name: job; Type: TABLE; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE TABLE identity.job (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    firm_id uuid NOT NULL,
+    started_by uuid NOT NULL,
+    purpose text NOT NULL,
+    all_practices boolean NOT NULL,
+    practice_count integer NOT NULL,
+    practices_resolved boolean NOT NULL,
+    step text,
+    progress jsonb,
+    state text NOT NULL,
+    end_cause text,
+    finished_at timestamp with time zone,
+    takes_over_id uuid,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT job_end_cause CHECK ((end_cause = ANY (ARRAY['user_gone'::text, 'right_gone'::text, 'practice_archived'::text, 'import_reversed'::text]))),
+    CONSTRAINT job_end_cause_of_stopped CHECK (((state = 'stopped'::text) = (end_cause IS NOT NULL))),
+    CONSTRAINT job_finished CHECK (((state = ANY (ARRAY['done'::text, 'failed'::text, 'stopped'::text])) = (finished_at IS NOT NULL))),
+    CONSTRAINT job_finished_at CHECK (((finished_at >= '2000-01-01 00:00:00+00'::timestamp with time zone) AND (finished_at < '2100-01-01 00:00:00+00'::timestamp with time zone))),
+    CONSTRAINT job_practice_count CHECK (((practice_count >= 0) AND (practice_count <= 100000))),
+    CONSTRAINT job_progress CHECK (((jsonb_typeof(progress) = 'object'::text) AND (octet_length((progress)::text) <= 4000))),
+    CONSTRAINT job_purpose CHECK (((purpose ~ '^[a-z][a-z0-9_]{0,31}(\.[a-z][a-z0-9_]{0,31}){1,3}$'::text) AND (purpose !~ '__'::text) AND (length(purpose) <= 80))),
+    CONSTRAINT job_state CHECK ((state = ANY (ARRAY['queued'::text, 'running'::text, 'done'::text, 'failed'::text, 'stopped'::text]))),
+    CONSTRAINT job_step CHECK (((length(step) >= 1) AND (length(step) <= 80))),
+    CONSTRAINT job_takes_over_itself CHECK ((takes_over_id <> id))
+);
+
+ALTER TABLE ONLY identity.job FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE identity.job OWNER TO rcm_owner_tables;
+
+--
+-- Name: job_practice; Type: TABLE; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE TABLE identity.job_practice (
+    firm_id uuid NOT NULL,
+    job_id uuid NOT NULL,
+    practice_id uuid NOT NULL
+);
+
+ALTER TABLE ONLY identity.job_practice FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE identity.job_practice OWNER TO rcm_owner_tables;
+
+--
 -- Name: location_setting; Type: TABLE; Schema: identity; Owner: rcm_owner_tables
 --
 
@@ -1211,6 +1379,34 @@ CREATE TABLE identity.permission_key (
 
 
 ALTER TABLE identity.permission_key OWNER TO rcm_owner_tables;
+
+--
+-- Name: platform_job; Type: TABLE; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE TABLE identity.platform_job (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    purpose text NOT NULL,
+    run_key bytea NOT NULL,
+    concerned_firm_id uuid,
+    step text,
+    state text NOT NULL,
+    recurring boolean NOT NULL,
+    finished_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    concerns uuid GENERATED ALWAYS AS (COALESCE(concerned_firm_id, '00000000-0000-0000-0000-000000000000'::uuid)) STORED NOT NULL,
+    CONSTRAINT platform_job_finished CHECK (((state = ANY (ARRAY['done'::text, 'failed'::text, 'stopped'::text])) = (finished_at IS NOT NULL))),
+    CONSTRAINT platform_job_finished_at CHECK (((finished_at >= '2000-01-01 00:00:00+00'::timestamp with time zone) AND (finished_at < '2100-01-01 00:00:00+00'::timestamp with time zone))),
+    CONSTRAINT platform_job_purpose CHECK ((purpose = ANY (ARRAY['find_due_jobs'::text, 'audit_sealing'::text, 'identity_expiry'::text, 'notices_and_timers'::text, 'module_expiries'::text, 'summaries_and_money_check'::text, 'count_affected_claims'::text, 'deletion'::text, 'reapply_deletions'::text, 'rescan_files'::text, 'metering'::text, 'health_check'::text]))),
+    CONSTRAINT platform_job_run_key CHECK ((octet_length(run_key) = 32)),
+    CONSTRAINT platform_job_state CHECK ((state = ANY (ARRAY['queued'::text, 'running'::text, 'done'::text, 'failed'::text, 'stopped'::text]))),
+    CONSTRAINT platform_job_step CHECK (((length(step) >= 1) AND (length(step) <= 80)))
+);
+
+ALTER TABLE ONLY identity.platform_job FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE identity.platform_job OWNER TO rcm_owner_tables;
 
 --
 -- Name: practice; Type: TABLE; Schema: identity; Owner: rcm_owner_tables
@@ -1474,6 +1670,132 @@ COMMENT ON TABLE platform.scope_key IS 'The key that signs a scope, as the two p
 
 
 --
+-- Name: platform_step; Type: TABLE; Schema: queue; Owner: rcm_owner_tables
+--
+
+CREATE TABLE queue.platform_step (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    firm_id uuid,
+    platform_job_id uuid NOT NULL,
+    class text NOT NULL,
+    runtime text,
+    step_kind text NOT NULL,
+    subject_kind text NOT NULL,
+    subject_id uuid NOT NULL,
+    step_key bytea NOT NULL,
+    priority smallint NOT NULL,
+    due_at timestamp with time zone NOT NULL,
+    enqueued_at timestamp with time zone DEFAULT now() NOT NULL,
+    crashes smallint NOT NULL,
+    failures smallint NOT NULL,
+    max_crashes smallint NOT NULL,
+    max_failures smallint NOT NULL,
+    lease_until timestamp with time zone,
+    lease_hash bytea,
+    state text NOT NULL,
+    failed_code text,
+    failed_at timestamp with time zone,
+    concerns uuid GENERATED ALWAYS AS (COALESCE(firm_id, '00000000-0000-0000-0000-000000000000'::uuid)) STORED NOT NULL,
+    CONSTRAINT platform_step_class CHECK ((class = ANY (ARRAY['interactive'::text, 'normal'::text, 'bulk'::text, 'import'::text, 'reading'::text]))),
+    CONSTRAINT platform_step_crashes CHECK (((crashes >= 0) AND (crashes <= max_crashes))),
+    CONSTRAINT platform_step_due_at CHECK (((due_at >= '2000-01-01 00:00:00+00'::timestamp with time zone) AND (due_at < '2100-01-01 00:00:00+00'::timestamp with time zone))),
+    CONSTRAINT platform_step_enqueued_at CHECK (((enqueued_at >= '2000-01-01 00:00:00+00'::timestamp with time zone) AND (enqueued_at < '2100-01-01 00:00:00+00'::timestamp with time zone))),
+    CONSTRAINT platform_step_failed_at CHECK (((failed_at >= '2000-01-01 00:00:00+00'::timestamp with time zone) AND (failed_at < '2100-01-01 00:00:00+00'::timestamp with time zone))),
+    CONSTRAINT platform_step_failed_code CHECK ((failed_code ~ '^[a-z][a-z0-9_]{0,62}$'::text)),
+    CONSTRAINT platform_step_failed_with_code CHECK (((state = 'failed'::text) = (failed_code IS NOT NULL))),
+    CONSTRAINT platform_step_failed_with_instant CHECK (((state = 'failed'::text) = (failed_at IS NOT NULL))),
+    CONSTRAINT platform_step_failures CHECK (((failures >= 0) AND (failures <= max_failures))),
+    CONSTRAINT platform_step_lease CHECK (((lease_until IS NULL) = (lease_hash IS NULL))),
+    CONSTRAINT platform_step_lease_hash CHECK ((octet_length(lease_hash) = 32)),
+    CONSTRAINT platform_step_lease_until CHECK (((lease_until >= '2000-01-01 00:00:00+00'::timestamp with time zone) AND (lease_until < '2100-01-01 00:00:00+00'::timestamp with time zone))),
+    CONSTRAINT platform_step_max_crashes CHECK (((max_crashes >= 1) AND (max_crashes <= 20))),
+    CONSTRAINT platform_step_max_failures CHECK (((max_failures >= 1) AND (max_failures <= 20))),
+    CONSTRAINT platform_step_priority CHECK (((priority >= 0) AND (priority <= 9))),
+    CONSTRAINT platform_step_runtime CHECK ((runtime = ANY (ARRAY['node'::text, 'python'::text]))),
+    CONSTRAINT platform_step_state CHECK ((state = ANY (ARRAY['ready'::text, 'failed'::text]))),
+    CONSTRAINT platform_step_step_key CHECK ((octet_length(step_key) = 32)),
+    CONSTRAINT platform_step_step_kind CHECK ((step_kind ~ '^[a-z][a-z0-9_.]{0,62}$'::text)),
+    CONSTRAINT platform_step_subject_kind CHECK ((subject_kind ~ '^[a-z][a-z0-9_.]{0,62}$'::text))
+);
+
+ALTER TABLE ONLY queue.platform_step FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE queue.platform_step OWNER TO rcm_owner_tables;
+
+--
+-- Name: step; Type: TABLE; Schema: queue; Owner: rcm_owner_tables
+--
+
+CREATE TABLE queue.step (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    firm_id uuid NOT NULL,
+    job_id uuid NOT NULL,
+    class text NOT NULL,
+    runtime text,
+    step_kind text NOT NULL,
+    purpose text,
+    subject_kind text NOT NULL,
+    subject_id uuid NOT NULL,
+    step_key bytea NOT NULL,
+    priority smallint NOT NULL,
+    due_at timestamp with time zone NOT NULL,
+    enqueued_at timestamp with time zone DEFAULT now() NOT NULL,
+    crashes smallint NOT NULL,
+    failures smallint NOT NULL,
+    max_crashes smallint NOT NULL,
+    max_failures smallint NOT NULL,
+    lease_until timestamp with time zone,
+    lease_hash bytea,
+    state text NOT NULL,
+    failed_code text,
+    failed_at timestamp with time zone,
+    CONSTRAINT step_class CHECK ((class = ANY (ARRAY['interactive'::text, 'normal'::text, 'bulk'::text, 'import'::text, 'reading'::text]))),
+    CONSTRAINT step_crashes CHECK (((crashes >= 0) AND (crashes <= max_crashes))),
+    CONSTRAINT step_due_at CHECK (((due_at >= '2000-01-01 00:00:00+00'::timestamp with time zone) AND (due_at < '2100-01-01 00:00:00+00'::timestamp with time zone))),
+    CONSTRAINT step_enqueued_at CHECK (((enqueued_at >= '2000-01-01 00:00:00+00'::timestamp with time zone) AND (enqueued_at < '2100-01-01 00:00:00+00'::timestamp with time zone))),
+    CONSTRAINT step_failed_at CHECK (((failed_at >= '2000-01-01 00:00:00+00'::timestamp with time zone) AND (failed_at < '2100-01-01 00:00:00+00'::timestamp with time zone))),
+    CONSTRAINT step_failed_code CHECK ((failed_code ~ '^[a-z][a-z0-9_]{0,62}$'::text)),
+    CONSTRAINT step_failed_with_code CHECK (((state = 'failed'::text) = (failed_code IS NOT NULL))),
+    CONSTRAINT step_failed_with_instant CHECK (((state = 'failed'::text) = (failed_at IS NOT NULL))),
+    CONSTRAINT step_failures CHECK (((failures >= 0) AND (failures <= max_failures))),
+    CONSTRAINT step_lease CHECK (((lease_until IS NULL) = (lease_hash IS NULL))),
+    CONSTRAINT step_lease_hash CHECK ((octet_length(lease_hash) = 32)),
+    CONSTRAINT step_lease_until CHECK (((lease_until >= '2000-01-01 00:00:00+00'::timestamp with time zone) AND (lease_until < '2100-01-01 00:00:00+00'::timestamp with time zone))),
+    CONSTRAINT step_max_crashes CHECK (((max_crashes >= 1) AND (max_crashes <= 20))),
+    CONSTRAINT step_max_failures CHECK (((max_failures >= 1) AND (max_failures <= 20))),
+    CONSTRAINT step_priority CHECK (((priority >= 0) AND (priority <= 9))),
+    CONSTRAINT step_purpose CHECK (((purpose ~ '^[a-z][a-z0-9_]{0,31}(\.[a-z][a-z0-9_]{0,31}){1,3}$'::text) AND (purpose !~ '__'::text) AND (length(purpose) <= 80))),
+    CONSTRAINT step_runtime CHECK ((runtime = ANY (ARRAY['node'::text, 'python'::text]))),
+    CONSTRAINT step_state CHECK ((state = ANY (ARRAY['ready'::text, 'failed'::text]))),
+    CONSTRAINT step_step_key CHECK ((octet_length(step_key) = 32)),
+    CONSTRAINT step_step_kind CHECK ((step_kind ~ '^[a-z][a-z0-9_.]{0,62}$'::text)),
+    CONSTRAINT step_subject_kind CHECK ((subject_kind ~ '^[a-z][a-z0-9_.]{0,62}$'::text))
+);
+
+ALTER TABLE ONLY queue.step FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE queue.step OWNER TO rcm_owner_tables;
+
+--
+-- Name: turn; Type: TABLE; Schema: queue; Owner: rcm_owner_tables
+--
+
+CREATE TABLE queue.turn (
+    class text NOT NULL,
+    firm_id uuid NOT NULL,
+    served_at timestamp with time zone NOT NULL,
+    CONSTRAINT turn_class CHECK ((class = ANY (ARRAY['interactive'::text, 'normal'::text, 'bulk'::text, 'import'::text, 'reading'::text]))),
+    CONSTRAINT turn_served_at CHECK (((served_at >= '2000-01-01 00:00:00+00'::timestamp with time zone) AND (served_at < '2100-01-01 00:00:00+00'::timestamp with time zone)))
+);
+
+ALTER TABLE ONLY queue.turn FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE queue.turn OWNER TO rcm_owner_tables;
+
+--
 -- Name: setting; Type: TABLE; Schema: settings; Owner: rcm_owner_tables
 --
 
@@ -1611,6 +1933,30 @@ ALTER TABLE ONLY identity.firm
 
 
 --
+-- Name: job job_firm_id_id_key; Type: CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.job
+    ADD CONSTRAINT job_firm_id_id_key UNIQUE (firm_id, id);
+
+
+--
+-- Name: job job_pkey; Type: CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.job
+    ADD CONSTRAINT job_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: job_practice job_practice_pkey; Type: CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.job_practice
+    ADD CONSTRAINT job_practice_pkey PRIMARY KEY (firm_id, job_id, practice_id);
+
+
+--
 -- Name: location_setting location_setting_pkey; Type: CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
 --
 
@@ -1648,6 +1994,30 @@ ALTER TABLE ONLY identity.permission
 
 ALTER TABLE ONLY identity.permission
     ADD CONSTRAINT permission_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: platform_job platform_job_id_concerns_key; Type: CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.platform_job
+    ADD CONSTRAINT platform_job_id_concerns_key UNIQUE (id, concerns);
+
+
+--
+-- Name: platform_job platform_job_pkey; Type: CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.platform_job
+    ADD CONSTRAINT platform_job_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: platform_job platform_job_run_key_key; Type: CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.platform_job
+    ADD CONSTRAINT platform_job_run_key_key UNIQUE (run_key);
 
 
 --
@@ -1843,6 +2213,46 @@ ALTER TABLE ONLY platform.scope_key
 
 
 --
+-- Name: platform_step platform_step_key_of_job; Type: CONSTRAINT; Schema: queue; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY queue.platform_step
+    ADD CONSTRAINT platform_step_key_of_job UNIQUE NULLS NOT DISTINCT (platform_job_id, firm_id, step_key);
+
+
+--
+-- Name: platform_step platform_step_pkey; Type: CONSTRAINT; Schema: queue; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY queue.platform_step
+    ADD CONSTRAINT platform_step_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: step step_key_of_job; Type: CONSTRAINT; Schema: queue; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY queue.step
+    ADD CONSTRAINT step_key_of_job UNIQUE (firm_id, job_id, step_key);
+
+
+--
+-- Name: step step_pkey; Type: CONSTRAINT; Schema: queue; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY queue.step
+    ADD CONSTRAINT step_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: turn turn_pkey; Type: CONSTRAINT; Schema: queue; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY queue.turn
+    ADD CONSTRAINT turn_pkey PRIMARY KEY (class, firm_id);
+
+
+--
 -- Name: setting setting_pkey; Type: CONSTRAINT; Schema: settings; Owner: rcm_owner_tables
 --
 
@@ -1922,6 +2332,20 @@ CREATE INDEX request_key_by_time ON platform.request_key USING btree (firm_id, a
 
 
 --
+-- Name: platform_step_ready; Type: INDEX; Schema: queue; Owner: rcm_owner_tables
+--
+
+CREATE INDEX platform_step_ready ON queue.platform_step USING btree (class, runtime, firm_id, priority, due_at) WHERE (state = 'ready'::text);
+
+
+--
+-- Name: step_ready; Type: INDEX; Schema: queue; Owner: rcm_owner_tables
+--
+
+CREATE INDEX step_ready ON queue.step USING btree (class, runtime, firm_id, priority, due_at) WHERE (state = 'ready'::text);
+
+
+--
 -- Name: action action_never_emptied; Type: TRIGGER; Schema: audit; Owner: rcm_owner_tables
 --
 
@@ -1933,6 +2357,27 @@ CREATE TRIGGER action_never_emptied BEFORE TRUNCATE ON audit.action FOR EACH STA
 --
 
 CREATE TRIGGER action_only_grows BEFORE DELETE OR UPDATE ON audit.action FOR EACH ROW EXECUTE FUNCTION platform.audit_action_kept();
+
+
+--
+-- Name: job job_kept; Type: TRIGGER; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE TRIGGER job_kept BEFORE UPDATE ON identity.job FOR EACH ROW EXECUTE FUNCTION platform.job_kept();
+
+
+--
+-- Name: job_practice job_practice_kept; Type: TRIGGER; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE TRIGGER job_practice_kept BEFORE UPDATE ON identity.job_practice FOR EACH ROW EXECUTE FUNCTION platform.job_practice_kept();
+
+
+--
+-- Name: platform_job platform_job_kept; Type: TRIGGER; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE TRIGGER platform_job_kept BEFORE UPDATE ON identity.platform_job FOR EACH ROW EXECUTE FUNCTION platform.platform_job_kept();
 
 
 --
@@ -1975,6 +2420,20 @@ CREATE TRIGGER version_never_emptied BEFORE TRUNCATE ON platform.operator_table_
 --
 
 CREATE TRIGGER version_only_released BEFORE INSERT OR DELETE OR UPDATE ON platform.operator_table_version FOR EACH ROW EXECUTE FUNCTION platform.operator_table_version_kept();
+
+
+--
+-- Name: platform_step platform_step_kept; Type: TRIGGER; Schema: queue; Owner: rcm_owner_tables
+--
+
+CREATE TRIGGER platform_step_kept BEFORE UPDATE ON queue.platform_step FOR EACH ROW EXECUTE FUNCTION platform.step_kept();
+
+
+--
+-- Name: step step_kept; Type: TRIGGER; Schema: queue; Owner: rcm_owner_tables
+--
+
+CREATE TRIGGER step_kept BEFORE UPDATE ON queue.step FOR EACH ROW EXECUTE FUNCTION platform.step_kept();
 
 
 --
@@ -2058,6 +2517,46 @@ ALTER TABLE ONLY identity.account
 
 
 --
+-- Name: job job_firm_id_fkey; Type: FK CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.job
+    ADD CONSTRAINT job_firm_id_fkey FOREIGN KEY (firm_id) REFERENCES identity.firm(id);
+
+
+--
+-- Name: job_practice job_practice_job; Type: FK CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.job_practice
+    ADD CONSTRAINT job_practice_job FOREIGN KEY (firm_id, job_id) REFERENCES identity.job(firm_id, id);
+
+
+--
+-- Name: job_practice job_practice_practice; Type: FK CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.job_practice
+    ADD CONSTRAINT job_practice_practice FOREIGN KEY (firm_id, practice_id) REFERENCES identity.practice(firm_id, id);
+
+
+--
+-- Name: job job_started_by; Type: FK CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.job
+    ADD CONSTRAINT job_started_by FOREIGN KEY (firm_id, started_by) REFERENCES identity.account(firm_id, id);
+
+
+--
+-- Name: job job_takes_over; Type: FK CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.job
+    ADD CONSTRAINT job_takes_over FOREIGN KEY (firm_id, takes_over_id) REFERENCES identity.job(firm_id, id);
+
+
+--
 -- Name: location_setting location_setting_firm_id_fkey; Type: FK CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
 --
 
@@ -2079,6 +2578,14 @@ ALTER TABLE ONLY identity.location_setting
 
 ALTER TABLE ONLY identity.permission
     ADD CONSTRAINT permission_name_permission_group_fkey FOREIGN KEY (name, permission_group) REFERENCES identity.permission_key(name, permission_group);
+
+
+--
+-- Name: platform_job platform_job_concerned_firm_id_fkey; Type: FK CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.platform_job
+    ADD CONSTRAINT platform_job_concerned_firm_id_fkey FOREIGN KEY (concerned_firm_id) REFERENCES identity.firm(id);
 
 
 --
@@ -2226,6 +2733,46 @@ ALTER TABLE ONLY platform.request_key_outcome
 
 
 --
+-- Name: platform_step platform_step_firm_id_fkey; Type: FK CONSTRAINT; Schema: queue; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY queue.platform_step
+    ADD CONSTRAINT platform_step_firm_id_fkey FOREIGN KEY (firm_id) REFERENCES identity.firm(id);
+
+
+--
+-- Name: platform_step platform_step_job; Type: FK CONSTRAINT; Schema: queue; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY queue.platform_step
+    ADD CONSTRAINT platform_step_job FOREIGN KEY (platform_job_id, concerns) REFERENCES identity.platform_job(id, concerns);
+
+
+--
+-- Name: step step_firm_id_fkey; Type: FK CONSTRAINT; Schema: queue; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY queue.step
+    ADD CONSTRAINT step_firm_id_fkey FOREIGN KEY (firm_id) REFERENCES identity.firm(id);
+
+
+--
+-- Name: step step_job; Type: FK CONSTRAINT; Schema: queue; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY queue.step
+    ADD CONSTRAINT step_job FOREIGN KEY (firm_id, job_id) REFERENCES identity.job(firm_id, id);
+
+
+--
+-- Name: turn turn_firm_id_fkey; Type: FK CONSTRAINT; Schema: queue; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY queue.turn
+    ADD CONSTRAINT turn_firm_id_fkey FOREIGN KEY (firm_id) REFERENCES identity.firm(id);
+
+
+--
 -- Name: setting setting_account; Type: FK CONSTRAINT; Schema: settings; Owner: rcm_owner_tables
 --
 
@@ -2329,10 +2876,28 @@ ALTER TABLE identity.account ENABLE ROW LEVEL SECURITY;
 ALTER TABLE identity.firm ENABLE ROW LEVEL SECURITY;
 
 --
+-- Name: job; Type: ROW SECURITY; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE identity.job ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: job_practice; Type: ROW SECURITY; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE identity.job_practice ENABLE ROW LEVEL SECURITY;
+
+--
 -- Name: location_setting; Type: ROW SECURITY; Schema: identity; Owner: rcm_owner_tables
 --
 
 ALTER TABLE identity.location_setting ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: platform_job; Type: ROW SECURITY; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE identity.platform_job ENABLE ROW LEVEL SECURITY;
 
 --
 -- Name: practice; Type: ROW SECURITY; Schema: identity; Owner: rcm_owner_tables
@@ -2396,6 +2961,90 @@ CREATE POLICY rcm_owner_audit_select ON identity.practice FOR SELECT TO rcm_owne
 
 
 --
+-- Name: job rcm_owner_queue_delete; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_queue_delete ON identity.job FOR DELETE TO rcm_owner_queue USING (true);
+
+
+--
+-- Name: job_practice rcm_owner_queue_delete; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_queue_delete ON identity.job_practice FOR DELETE TO rcm_owner_queue USING (true);
+
+
+--
+-- Name: platform_job rcm_owner_queue_delete; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_queue_delete ON identity.platform_job FOR DELETE TO rcm_owner_queue USING (true);
+
+
+--
+-- Name: job rcm_owner_queue_insert; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_queue_insert ON identity.job FOR INSERT TO rcm_owner_queue WITH CHECK (true);
+
+
+--
+-- Name: job_practice rcm_owner_queue_insert; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_queue_insert ON identity.job_practice FOR INSERT TO rcm_owner_queue WITH CHECK (true);
+
+
+--
+-- Name: platform_job rcm_owner_queue_insert; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_queue_insert ON identity.platform_job FOR INSERT TO rcm_owner_queue WITH CHECK (true);
+
+
+--
+-- Name: job rcm_owner_queue_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_queue_select ON identity.job FOR SELECT TO rcm_owner_queue USING (true);
+
+
+--
+-- Name: job_practice rcm_owner_queue_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_queue_select ON identity.job_practice FOR SELECT TO rcm_owner_queue USING (true);
+
+
+--
+-- Name: platform_job rcm_owner_queue_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_queue_select ON identity.platform_job FOR SELECT TO rcm_owner_queue USING (true);
+
+
+--
+-- Name: job rcm_owner_queue_update; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_queue_update ON identity.job FOR UPDATE TO rcm_owner_queue USING (true) WITH CHECK (true);
+
+
+--
+-- Name: job_practice rcm_owner_queue_update; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_queue_update ON identity.job_practice FOR UPDATE TO rcm_owner_queue USING (true) WITH CHECK (true);
+
+
+--
+-- Name: platform_job rcm_owner_queue_update; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_queue_update ON identity.platform_job FOR UPDATE TO rcm_owner_queue USING (true) WITH CHECK (true);
+
+
+--
 -- Name: account rcm_owner_scope_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
 --
 
@@ -2410,10 +3059,24 @@ CREATE POLICY rcm_owner_scope_select ON identity.firm FOR SELECT TO rcm_owner_sc
 
 
 --
+-- Name: job rcm_owner_scope_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_scope_select ON identity.job FOR SELECT TO rcm_owner_scope USING (true);
+
+
+--
 -- Name: location_setting rcm_owner_scope_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
 --
 
 CREATE POLICY rcm_owner_scope_select ON identity.location_setting FOR SELECT TO rcm_owner_scope USING (true);
+
+
+--
+-- Name: platform_job rcm_owner_scope_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_scope_select ON identity.platform_job FOR SELECT TO rcm_owner_scope USING (true);
 
 
 --
@@ -2490,6 +3153,108 @@ ALTER TABLE platform.request_key ENABLE ROW LEVEL SECURITY;
 ALTER TABLE platform.request_key_outcome ENABLE ROW LEVEL SECURITY;
 
 --
+-- Name: platform_step; Type: ROW SECURITY; Schema: queue; Owner: rcm_owner_tables
+--
+
+ALTER TABLE queue.platform_step ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: platform_step rcm_owner_queue_delete; Type: POLICY; Schema: queue; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_queue_delete ON queue.platform_step FOR DELETE TO rcm_owner_queue USING (true);
+
+
+--
+-- Name: step rcm_owner_queue_delete; Type: POLICY; Schema: queue; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_queue_delete ON queue.step FOR DELETE TO rcm_owner_queue USING (true);
+
+
+--
+-- Name: turn rcm_owner_queue_delete; Type: POLICY; Schema: queue; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_queue_delete ON queue.turn FOR DELETE TO rcm_owner_queue USING (true);
+
+
+--
+-- Name: platform_step rcm_owner_queue_insert; Type: POLICY; Schema: queue; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_queue_insert ON queue.platform_step FOR INSERT TO rcm_owner_queue WITH CHECK (true);
+
+
+--
+-- Name: step rcm_owner_queue_insert; Type: POLICY; Schema: queue; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_queue_insert ON queue.step FOR INSERT TO rcm_owner_queue WITH CHECK (true);
+
+
+--
+-- Name: turn rcm_owner_queue_insert; Type: POLICY; Schema: queue; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_queue_insert ON queue.turn FOR INSERT TO rcm_owner_queue WITH CHECK (true);
+
+
+--
+-- Name: platform_step rcm_owner_queue_select; Type: POLICY; Schema: queue; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_queue_select ON queue.platform_step FOR SELECT TO rcm_owner_queue USING (true);
+
+
+--
+-- Name: step rcm_owner_queue_select; Type: POLICY; Schema: queue; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_queue_select ON queue.step FOR SELECT TO rcm_owner_queue USING (true);
+
+
+--
+-- Name: turn rcm_owner_queue_select; Type: POLICY; Schema: queue; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_queue_select ON queue.turn FOR SELECT TO rcm_owner_queue USING (true);
+
+
+--
+-- Name: platform_step rcm_owner_queue_update; Type: POLICY; Schema: queue; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_queue_update ON queue.platform_step FOR UPDATE TO rcm_owner_queue USING (true) WITH CHECK (true);
+
+
+--
+-- Name: step rcm_owner_queue_update; Type: POLICY; Schema: queue; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_queue_update ON queue.step FOR UPDATE TO rcm_owner_queue USING (true) WITH CHECK (true);
+
+
+--
+-- Name: turn rcm_owner_queue_update; Type: POLICY; Schema: queue; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_queue_update ON queue.turn FOR UPDATE TO rcm_owner_queue USING (true) WITH CHECK (true);
+
+
+--
+-- Name: step; Type: ROW SECURITY; Schema: queue; Owner: rcm_owner_tables
+--
+
+ALTER TABLE queue.step ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: turn; Type: ROW SECURITY; Schema: queue; Owner: rcm_owner_tables
+--
+
+ALTER TABLE queue.turn ENABLE ROW LEVEL SECURITY;
+
+--
 -- Name: setting rcm_application_insert; Type: POLICY; Schema: settings; Owner: rcm_owner_tables
 --
 
@@ -2531,6 +3296,7 @@ GRANT USAGE ON SCHEMA audit TO rcm_owner_audit;
 GRANT USAGE ON SCHEMA identity TO rcm_application;
 GRANT USAGE ON SCHEMA identity TO rcm_owner_scope;
 GRANT USAGE ON SCHEMA identity TO rcm_owner_audit;
+GRANT USAGE ON SCHEMA identity TO rcm_owner_queue;
 
 
 --
@@ -2539,6 +3305,7 @@ GRANT USAGE ON SCHEMA identity TO rcm_owner_audit;
 
 GRANT ALL ON SCHEMA platform TO rcm_owner_scope;
 GRANT ALL ON SCHEMA platform TO rcm_owner_audit;
+GRANT ALL ON SCHEMA platform TO rcm_owner_queue;
 GRANT USAGE ON SCHEMA platform TO rcm_migration;
 GRANT USAGE ON SCHEMA platform TO rcm_application;
 GRANT USAGE ON SCHEMA platform TO rcm_emergency;
@@ -2549,6 +3316,13 @@ GRANT USAGE ON SCHEMA platform TO rcm_emergency;
 --
 
 REVOKE USAGE ON SCHEMA public FROM PUBLIC;
+
+
+--
+-- Name: SCHEMA queue; Type: ACL; Schema: -; Owner: rcm_owner_tables
+--
+
+GRANT USAGE ON SCHEMA queue TO rcm_owner_queue;
 
 
 --
@@ -2567,6 +3341,7 @@ REVOKE ALL ON LANGUAGE plpgsql FROM PUBLIC;
 GRANT ALL ON LANGUAGE plpgsql TO rcm_owner_tables;
 GRANT ALL ON LANGUAGE plpgsql TO rcm_owner_scope;
 GRANT ALL ON LANGUAGE plpgsql TO rcm_owner_audit;
+GRANT ALL ON LANGUAGE plpgsql TO rcm_owner_queue;
 
 
 --
@@ -2913,6 +3688,20 @@ REVOKE ALL ON FUNCTION platform.holiday_row_kept() FROM PUBLIC;
 
 
 --
+-- Name: FUNCTION job_kept(); Type: ACL; Schema: platform; Owner: rcm_owner_tables
+--
+
+REVOKE ALL ON FUNCTION platform.job_kept() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION job_practice_kept(); Type: ACL; Schema: platform; Owner: rcm_owner_tables
+--
+
+REVOKE ALL ON FUNCTION platform.job_practice_kept() FROM PUBLIC;
+
+
+--
 -- Name: FUNCTION operator_table_release(table_code text, version_number integer, second_person uuid, seen_sha256 text); Type: ACL; Schema: platform; Owner: rcm_owner_tables
 --
 
@@ -2945,6 +3734,13 @@ REVOKE ALL ON FUNCTION platform.operator_table_version_hash(version uuid) FROM P
 --
 
 REVOKE ALL ON FUNCTION platform.operator_table_version_kept() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION platform_job_kept(); Type: ACL; Schema: platform; Owner: rcm_owner_tables
+--
+
+REVOKE ALL ON FUNCTION platform.platform_job_kept() FROM PUBLIC;
 
 
 --
@@ -3059,6 +3855,13 @@ GRANT ALL ON FUNCTION platform.scope_purpose() TO rcm_emergency;
 --
 
 REVOKE ALL ON FUNCTION platform.scope_write(firm uuid, account uuid, kind text, origin text, every_practice boolean, practices uuid[], permissions text[], purpose text) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION step_kept(); Type: ACL; Schema: platform; Owner: rcm_owner_tables
+--
+
+REVOKE ALL ON FUNCTION platform.step_kept() FROM PUBLIC;
 
 
 --
@@ -3212,6 +4015,21 @@ GRANT SELECT(restricted_administration) ON TABLE identity.firm TO rcm_owner_scop
 
 
 --
+-- Name: TABLE job; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE identity.job TO rcm_owner_queue;
+GRANT SELECT ON TABLE identity.job TO rcm_owner_scope;
+
+
+--
+-- Name: TABLE job_practice; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE identity.job_practice TO rcm_owner_queue;
+
+
+--
 -- Name: TABLE location_setting; Type: ACL; Schema: identity; Owner: rcm_owner_tables
 --
 
@@ -3274,6 +4092,14 @@ GRANT SELECT ON TABLE identity.permission TO rcm_owner_scope;
 
 GRANT SELECT ON TABLE identity.permission_key TO rcm_application;
 GRANT SELECT ON TABLE identity.permission_key TO rcm_owner_scope;
+
+
+--
+-- Name: TABLE platform_job; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE identity.platform_job TO rcm_owner_queue;
+GRANT SELECT ON TABLE identity.platform_job TO rcm_owner_scope;
 
 
 --
@@ -3575,6 +4401,27 @@ GRANT SELECT,INSERT ON TABLE platform.schema_migration TO rcm_migration;
 
 
 --
+-- Name: TABLE platform_step; Type: ACL; Schema: queue; Owner: rcm_owner_tables
+--
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE queue.platform_step TO rcm_owner_queue;
+
+
+--
+-- Name: TABLE step; Type: ACL; Schema: queue; Owner: rcm_owner_tables
+--
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE queue.step TO rcm_owner_queue;
+
+
+--
+-- Name: TABLE turn; Type: ACL; Schema: queue; Owner: rcm_owner_tables
+--
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE queue.turn TO rcm_owner_queue;
+
+
+--
 -- Name: TABLE setting; Type: ACL; Schema: settings; Owner: rcm_owner_tables
 --
 
@@ -3643,6 +4490,13 @@ GRANT INSERT(reason) ON TABLE settings.setting TO rcm_application;
 --
 
 ALTER DEFAULT PRIVILEGES FOR ROLE rcm_owner_audit REVOKE ALL ON FUNCTIONS FROM PUBLIC;
+
+
+--
+-- Name: DEFAULT PRIVILEGES FOR FUNCTIONS; Type: DEFAULT ACL; Schema: -; Owner: rcm_owner_queue
+--
+
+ALTER DEFAULT PRIVILEGES FOR ROLE rcm_owner_queue REVOKE ALL ON FUNCTIONS FROM PUBLIC;
 
 
 --

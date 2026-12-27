@@ -5,9 +5,12 @@
   "platform.audit_identifier(uuid,uuid,text,uuid)": "07304baac199a57c6ee1c07053a40c2206fbff5e8ec6f7df318532ddbbca5cc6",
   "platform.holiday_day(text,date[],date)": "e40bce33fb32e34b7700a06acc9c3145f2dda11afb13b73743c5988554e37baa",
   "platform.holiday_row_kept()": "7b7a0c5cc0ac33055b90ffabbf237ea7652e4d49f03ba9765d3d8a9963038965",
+  "platform.job_kept()": "8bd7a505371b2a08ccf359ada7cc0b1f4cbe50901b868c166c171535febf9058",
+  "platform.job_practice_kept()": "9cf4d5d0c1ed25f24720a5442a24bd8e43c4eebe9d5538d79bebdacb2e43c00c",
   "platform.operator_table_release(text,integer,uuid,text)": "c016199da17a2e7c039ecab7b5410ffca9d99202685fdd01e7c2d8ea338b6176",
   "platform.operator_table_version_hash(uuid)": "bd3ad5a37cc020570ae4aed1c61bd4f7677aa403169bdca7a736bd5e3c14493e",
   "platform.operator_table_version_kept()": "3a0d2d5e0b4d62e3bdf5fea9b6f270cda6ac0933b1d80f54bf63c455dbadc8da",
+  "platform.platform_job_kept()": "8b74dd511ed76b6108e4c53f521908460f26cf9310297ed24e5467d8fb30eeb1",
   "platform.scope_account()": "6f407baef3bd6e85cb340c247d5c83f0860d86fc3769777c4dc872d41e407d24",
   "platform.scope_all()": "a1be01aaf314ceb0aa01ea0842926c5b93400934549adcd8317fc949dc567b06",
   "platform.scope_begin(text)": "9d6d9eb1066b26e64df99baacb7a701a1752427f3c4232da30db3963af9b72d2",
@@ -21,5 +24,6 @@
   "platform.scope_practices()": "3c058d4c651e06b416ebe18aaec3acccdc8186e79543d1bf0b112317c4e74918",
   "platform.scope_purpose()": "38544a8e0e1be1543b767360a90f3fab60c72ea2bb6937fe2e736813884f07dd",
   "platform.scope_write(uuid,uuid,text,text,boolean,uuid[],text[],text)": "ba2d16730fc53fa13971edb163d3e9c8a92017ec6b79f30e1a77f6dad0be8471",
+  "platform.step_kept()": "85196878199672c95d63a0fa4c8bd475a7fcff2a1d0c08d12e32c7c39992560d",
   "platform.uuid7_floor(timestamp with time zone)": "7b7156a3e806aadde7818ff79db818a13e4c3d8441384e1a5bec158c9d9a55fd"
 }
