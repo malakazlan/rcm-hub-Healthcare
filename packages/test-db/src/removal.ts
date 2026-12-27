@@ -44,6 +44,11 @@ const kinds = [
   },
 ] as const;
 
+/**
+ * What is still there this long after the first sweep stays. The first one tries all there is,
+ * and has no such limit: Docker removes one image after another, and twenty of them were seen
+ * to take longer than this on a busy machine. Each program that it runs has its own.
+ */
 const secondsToSweep = 30;
 const betweenSweeps = 250;
 /** One question of a sweep: a program that takes longer will not answer. */
@@ -150,13 +155,17 @@ export function remove(suites: Made[], quiet = 0, seconds = secondsToSweep): voi
 
 /** Sweeps until two sweeps in a row, and all of the quiet time, found nothing. */
 function sweepUntilQuiet(cli: string, ids: string[], quiet: number, seconds: number): void {
-  const deadline = Date.now() + seconds * 1000;
+  let deadline = Infinity;
   let quietSince = Date.now();
   let nothing = 0;
   let failures = 0;
   for (;;) {
+    // What a sweep found may be gone at its end: only a later one can say that it stayed.
+    const isOver = Date.now() > deadline;
     const { names, failure, wasCut } = sweep(cli, ids);
-    if (names.length === 0 && failure === undefined) {
+    if (deadline === Infinity) deadline = Date.now() + seconds * 1000;
+    const isClear = names.length === 0 && failure === undefined;
+    if (isClear) {
       nothing += 1;
       if (nothing > 1 && Date.now() - quietSince >= quiet) return;
     } else {
@@ -164,7 +173,7 @@ function sweepUntilQuiet(cli: string, ids: string[], quiet: number, seconds: num
       quietSince = Date.now();
     }
     failures = failure === undefined || wasCut ? 0 : failures + 1;
-    if (failures === failuresToGiveUp || Date.now() > deadline) {
+    if (failures === failuresToGiveUp || (isOver && !isClear)) {
       throw new Error(`not all was removed: ${failure ?? names.join(' ')}`);
     }
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, betweenSweeps);
