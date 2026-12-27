@@ -332,6 +332,29 @@ export const tables: Table[] = [
     ],
     text: { level: 'code', matter: 'code', state: 'code' },
   },
+  // Data file 04. A firm's own values for the settings of the catalogue: one row for each
+  // value that was ever set, and the newest of a key and its target is in force. A row
+  // without a practice is of the firm. Some values and reasons name a person.
+  {
+    ...ofAFirm,
+    name: 'settings.setting',
+    kind: 'fact',
+    shape: { by: 'practice', firmRows: true },
+    rights: { rcm_application: ['SELECT', 'INSERT'], rcm_emergency: ['SELECT'] },
+    writableColumns: [
+      'firm_id',
+      'key',
+      'practice_id',
+      'value',
+      'version',
+      'replaced_version',
+      'weakens',
+      'reason',
+      'written_by',
+      'set_by',
+    ],
+    text: { key: 'code', value: 'person', reason: 'person', written_by: 'code' },
+  },
   // Data file 02, the audit trail (record 005). The operator's twins come with its roles.
   {
     ...auditList,
