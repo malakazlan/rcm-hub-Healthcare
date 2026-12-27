@@ -34,6 +34,12 @@ test('structure: every pinned line has an end date; check warns within 6 months 
   const pinned = JSON.parse(readText('deploy/application/pins.json')) as {
     node: { version: string };
   };
+  // The version that this digest holds, by hand: the two change together. That the image
+  // answers with it is asked in `apps/api/src/image.test.ts`.
+  assert.deepEqual(pinned.node, {
+    version: '22.24.0',
+    image: 'node@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e',
+  });
   const [, least = '', below = ''] =
     /^>=(\d+\.\d+\.\d+) <(\d+)$/.exec(manifest.engines.node ?? '') ?? [];
   const isBefore = (one: string, other: string): boolean =>
