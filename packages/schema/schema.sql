@@ -1840,6 +1840,42 @@ ALTER TABLE ONLY queue.step FORCE ROW LEVEL SECURITY;
 ALTER TABLE queue.step OWNER TO rcm_owner_tables;
 
 --
+-- Name: step_kind; Type: TABLE; Schema: queue; Owner: rcm_owner_tables
+--
+
+CREATE TABLE queue.step_kind (
+    code text NOT NULL,
+    of text NOT NULL,
+    class text NOT NULL,
+    runtime text NOT NULL,
+    role text NOT NULL,
+    max_crashes smallint NOT NULL,
+    max_failures smallint NOT NULL,
+    purpose_from text NOT NULL,
+    owner_table text NOT NULL,
+    owner_key text NOT NULL,
+    release text NOT NULL,
+    CONSTRAINT step_kind_class CHECK ((class = ANY (ARRAY['interactive'::text, 'normal'::text, 'bulk'::text, 'import'::text, 'reading'::text]))),
+    CONSTRAINT step_kind_code CHECK ((code ~ '^[a-z][a-z0-9_.]{0,62}$'::text)),
+    CONSTRAINT step_kind_import CHECK (((class = 'import'::text) = (role = 'import'::text))),
+    CONSTRAINT step_kind_max_crashes CHECK (((max_crashes >= 1) AND (max_crashes <= 20))),
+    CONSTRAINT step_kind_max_failures CHECK (((max_failures >= 1) AND (max_failures <= 20))),
+    CONSTRAINT step_kind_of CHECK ((of = ANY (ARRAY['firm'::text, 'platform'::text]))),
+    CONSTRAINT step_kind_of_platform CHECK (((of = 'platform'::text) = (role = 'job_platform'::text))),
+    CONSTRAINT step_kind_owner_key CHECK ((owner_key ~ '^[a-z][a-z0-9_]{0,62}$'::text)),
+    CONSTRAINT step_kind_owner_table CHECK ((owner_table ~ '^[a-z][a-z0-9_]{0,62}\.[a-z][a-z0-9_]{0,62}$'::text)),
+    CONSTRAINT step_kind_purpose_from CHECK ((purpose_from = ANY (ARRAY['job'::text, 'step'::text]))),
+    CONSTRAINT step_kind_purpose_of_platform CHECK (((of = 'firm'::text) OR (purpose_from = 'job'::text))),
+    CONSTRAINT step_kind_reading CHECK (((class <> 'reading'::text) OR (runtime <> 'none'::text))),
+    CONSTRAINT step_kind_release CHECK ((release ~ '^[0-9a-f]{7,40}$'::text)),
+    CONSTRAINT step_kind_role CHECK ((role = ANY (ARRAY['job_interactive'::text, 'job_normal'::text, 'job_platform'::text, 'job_bulk'::text, 'import'::text]))),
+    CONSTRAINT step_kind_runtime CHECK ((runtime = ANY (ARRAY['none'::text, 'node'::text, 'python'::text])))
+);
+
+
+ALTER TABLE queue.step_kind OWNER TO rcm_owner_tables;
+
+--
 -- Name: turn; Type: TABLE; Schema: queue; Owner: rcm_owner_tables
 --
 
@@ -2295,6 +2331,14 @@ ALTER TABLE ONLY queue.platform_step
 
 ALTER TABLE ONLY queue.step
     ADD CONSTRAINT step_key_of_job UNIQUE (firm_id, job_id, step_key);
+
+
+--
+-- Name: step_kind step_kind_pkey; Type: CONSTRAINT; Schema: queue; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY queue.step_kind
+    ADD CONSTRAINT step_kind_pkey PRIMARY KEY (code);
 
 
 --
@@ -4515,6 +4559,13 @@ GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE queue.platform_step TO rcm_owner_queu
 --
 
 GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE queue.step TO rcm_owner_queue;
+
+
+--
+-- Name: TABLE step_kind; Type: ACL; Schema: queue; Owner: rcm_owner_tables
+--
+
+GRANT SELECT ON TABLE queue.step_kind TO rcm_owner_queue;
 
 
 --

@@ -45,6 +45,10 @@ export const samples: Samples = {
   },
   'queue.step': step,
   'queue.platform_step': step,
+  'queue.step_kind': {
+    owner_table: () => 'generated.page',
+    release: () => 'a1b2c3d',
+  },
   'settings.setting': {
     // The first value of its key: the version it replaced is always one less.
     version: () => '1',
