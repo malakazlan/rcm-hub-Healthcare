@@ -50,14 +50,38 @@ export function neededPackages(root: string): string[] {
   return [...needed].sort();
 }
 
+/** Where in the repository the files stand that go in. */
+const pathsOf = (root: string): string[] => [
+  ...['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml'],
+  ...neededPackages(root).flatMap((folder) =>
+    ['package.json', 'src', ...(besides[folder] ?? [])].map((name) => `${folder}/${name}`),
+  ),
+];
+
+/** What git prints about these paths, one for each. */
+const git = (root: string, command: string[], paths: string[]): string[] =>
+  execFileSync('git', [...command, '-z', '--', ...paths], { cwd: root, encoding: 'utf8' }).split(
+    '\0',
+  );
+
+/**
+ * Refuses a tree in work: the image is named by its commit, and is made from the files as
+ * they are. The Dockerfile and what stands beside it are held to the same.
+ */
+export function refuseUncommitted(root: string): void {
+  const [first = ''] = git(
+    root,
+    ['status', '--porcelain', '--untracked-files=all', '--no-renames'],
+    [...pathsOf(root), 'deploy/application'],
+  );
+  if (first === '') return;
+  // Two letters that say what was done, a space, and the path.
+  throw new Error(`${first.slice(3)} is not as it was committed: commit it, or take it back`);
+}
+
 /** The committed files of ours that go in, by their paths in the repository. */
 export function filesOf(root: string): string[] {
-  const wanted = neededPackages(root).flatMap((folder) =>
-    ['package.json', 'src', ...(besides[folder] ?? [])].map((name) => `${folder}/${name}`),
-  );
-  const paths = ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', ...wanted];
-  return execFileSync('git', ['ls-files', '-z', '--', ...paths], { cwd: root, encoding: 'utf8' })
-    .split('\0')
+  return git(root, ['ls-files'], pathsOf(root))
     .filter((path) => path !== '' && !ofTests.test(path))
     .sort();
 }

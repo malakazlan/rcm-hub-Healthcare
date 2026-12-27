@@ -240,11 +240,23 @@ test('context: the application is that of the commit, or its context is refused 
   assert.match(await said(), goesOn);
 
   for (const [path, change] of [
-    ['apps/api/src/main.ts', () => repo.write('apps/api/src/main.ts', 'edited')],
-    ['apps/api/src/a name "new".ts', () => repo.write('apps/api/src/a name "new".ts', '')],
+    [
+      'apps/api/src/main.ts',
+      () => {
+        repo.write('apps/api/src/main.ts', 'edited');
+      },
+    ],
+    [
+      'apps/api/src/a name "new".ts',
+      () => {
+        repo.write('apps/api/src/a name "new".ts', '');
+      },
+    ],
     [
       'packages/one/package.json',
-      () => repo.write('packages/one/package.json', manifest('one', 'data')),
+      () => {
+        repo.write('packages/one/package.json', manifest('one', 'data'));
+      },
     ],
     [
       'packages/schema/migrations/1_first.sql',
@@ -257,8 +269,18 @@ test('context: the application is that of the commit, or its context is refused 
         repo.mustGit('add', 'packages/schema/bootstrap.sql');
       },
     ],
-    ['package.json', () => repo.write('package.json', '{ "name": "edited" }')],
-    ['deploy/application/Dockerfile', () => repo.write('deploy/application/Dockerfile', 'FROM x')],
+    [
+      'package.json',
+      () => {
+        repo.write('package.json', '{ "type": "module" }');
+      },
+    ],
+    [
+      'deploy/application/Dockerfile',
+      () => {
+        repo.write('deploy/application/Dockerfile', 'FROM x');
+      },
+    ],
   ] as const) {
     change();
     assert.equal(

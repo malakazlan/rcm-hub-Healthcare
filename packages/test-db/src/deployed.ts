@@ -150,12 +150,12 @@ export function containers(prefix: string, limit = secondsToLive): Containers {
     return folder;
   }
 
-  /** Writes the build context as a deployment does, and returns its folder. */
+  /** Writes the build context as a deployment does, but from a tree in work, and returns its folder. */
   function buildContext(name: string): string {
     const context = makeFolder();
     const { status, stderr } = spawnSync(
       process.execPath,
-      [join(root, 'tools/deploy/main.ts'), name, context],
+      [join(root, 'tools/deploy/main.ts'), name, context, '--uncommitted'],
       { cwd: root, encoding: 'utf8' },
     );
     if (status !== 0) throw new Error(`the build context was not made: ${stderr.trim()}`);

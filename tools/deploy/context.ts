@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { cpSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { writeApplication } from './application.ts';
+import { refuseUncommitted, writeApplication } from './application.ts';
 
 const root = resolve(import.meta.dirname, '../..');
 
@@ -42,12 +42,14 @@ export async function fetchPinned(wanted: PinnedPackage, patience = 30_000): Pro
 /**
  * Writes what an image is built from: its folder of the repository, the packages it pins
  * and, for the application, the code and what it depends on. The folder must be empty or
- * not there, so that nothing old gets into an image.
+ * not there, so that nothing old gets into an image. A test may take the code of the
+ * application as it is in work; a deployment takes what was committed.
  */
 export async function writeContext(
   name: string,
   folder: string,
   packages = pinnedPackages(name),
+  { takesUncommitted = false } = {},
 ): Promise<void> {
   for (const { file } of packages) {
     if (!/^\w[\w.+-]*$/.test(file)) throw new Error(`"${file}" is not a plain file name`);
@@ -56,7 +58,10 @@ export async function writeContext(
   if (readdirSync(folder).length > 0) throw new Error(`${folder} is not empty: remove it first`);
   const fetched = await Promise.all(packages.map((wanted) => fetchPinned(wanted)));
   // The Dockerfile comes last: without what it copies, there is nothing to build.
-  if (name === 'application') writeApplication(root, join(folder, name));
+  if (name === 'application') {
+    if (!takesUncommitted) refuseUncommitted(root);
+    writeApplication(root, join(folder, name));
+  }
   cpSync(join(root, 'deploy', name), folder, { recursive: true });
   if (packages.length === 0) return;
   mkdirSync(join(folder, 'packages'));
