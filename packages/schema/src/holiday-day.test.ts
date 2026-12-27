@@ -52,6 +52,7 @@ interface Answer {
   day: string | null;
   version: string | null;
   is_holiday: boolean | null;
+  item_key: string | null;
 }
 const ask = async (
   client: Client,
@@ -61,7 +62,7 @@ const ask = async (
 ): Promise<Answer[]> =>
   (
     await client.query<Answer>(
-      `SELECT to_char(day, 'YYYY-MM-DD') AS day, version, is_holiday
+      `SELECT to_char(day, 'YYYY-MM-DD') AS day, version, is_holiday, item_key
          FROM platform.holiday_day($1, $2::date[], $3)`,
       [key, days, asOfDay],
     )
@@ -177,18 +178,19 @@ test('holiday day: yes, no, and unknown for a year without a list [FR-B11-072, S
         '2027-07-05',
       ]);
       assert.deepEqual(
-        answers.map(({ day, is_holiday: is }) => [day, is]),
+        answers.map(({ day, is_holiday: is, item_key: key }) => [day, is, key]),
         [
-          ['2027-07-05', true],
-          ['2027-07-04', false],
-          ['2027-12-31', true],
-          ['2027-06-18', true],
-          ['2028-02-29', false],
-          ['2029-12-25', true],
-          ['2030-07-04', null],
-          ['2026-12-25', null],
+          ['2027-07-05', true, 'year_2027'],
+          ['2027-07-04', false, 'year_2027'],
+          // The list that holds it, not that of its own year.
+          ['2027-12-31', true, 'year_2028'],
+          ['2027-06-18', true, 'year_2027'],
+          ['2028-02-29', false, 'year_2028'],
+          ['2029-12-25', true, 'year_2029'],
+          ['2030-07-04', null, null],
+          ['2026-12-25', null, null],
           // Asked twice, answered twice.
-          ['2027-07-05', true],
+          ['2027-07-05', true, 'year_2027'],
         ],
       );
       const id = server.sql(shipped, 'SELECT id FROM platform.operator_table_version');
@@ -214,10 +216,10 @@ test('holiday day: a year without a list is unknown, though the version covers i
     ],
     async (client, [id]) => {
       assert.deepEqual(await ask(client, ['2028-07-04', '2028-12-29', '2027-07-06']), [
-        { day: '2028-07-04', version: id, is_holiday: null },
+        { day: '2028-07-04', version: id, is_holiday: null, item_key: null },
         // Whatever the year of the list that holds it.
-        { day: '2028-12-29', version: id, is_holiday: true },
-        { day: '2027-07-06', version: id, is_holiday: false },
+        { day: '2028-12-29', version: id, is_holiday: true, item_key: 'year_2029' },
+        { day: '2027-07-06', version: id, is_holiday: false, item_key: 'year_2027' },
       ]);
     },
   ));
@@ -255,6 +257,33 @@ test('holiday day: the last day of a year is unknown without the list of the nex
     },
   ));
 
+test('holiday day: the item of an answer is the list that gives it, once for each day [FR-B11-072]', () =>
+  over(
+    [
+      {
+        version: 1,
+        covers: null,
+        lists: [
+          { year: 2028, key: 'next', days: ['2027-12-31', '2028-07-04'] },
+          { year: 2027, key: 'own', days: ['2027-12-31'] },
+        ],
+      },
+    ],
+    async (client) => {
+      const keys = (
+        await ask(client, ['2027-12-31', '2027-12-30', '2028-12-31', '2028-12-30'])
+      ).map(({ is_holiday: is, item_key: key }) => [is, key]);
+      assert.deepEqual(keys, [
+        // Two lists hold it: that of its own year is named.
+        [true, 'own'],
+        [false, 'own'],
+        // Its year has a list and it is unknown all the same: no item is named.
+        [null, null],
+        [false, 'next'],
+      ]);
+    },
+  ));
+
 test('holiday day: only the lists of the answering version are asked [FR-B11-072]', () =>
   over(
     [
@@ -271,9 +300,9 @@ test('holiday day: only the lists of the answering version are asked [FR-B11-072
     ],
     async (client, [, second]) => {
       assert.deepEqual(await ask(client, ['2027-07-05', '2027-07-06', '2027-07-07']), [
-        { day: '2027-07-05', version: second, is_holiday: false },
-        { day: '2027-07-06', version: second, is_holiday: true },
-        { day: '2027-07-07', version: second, is_holiday: false },
+        { day: '2027-07-05', version: second, is_holiday: false, item_key: 'year_2027' },
+        { day: '2027-07-06', version: second, is_holiday: true, item_key: 'year_2027' },
+        { day: '2027-07-07', version: second, is_holiday: false, item_key: 'year_2027' },
       ]);
       // The list of 2028 is of the other version, so it does not make this day a "no".
       assert.deepEqual(await answersOf(client, ['2027-12-31']), [null]);
@@ -287,7 +316,9 @@ test('holiday day: nothing asked, nothing there, and more than ten years at once
   await connected(server.url(shipped, 'rcm_application'), async (client) => {
     assert.deepEqual(await ask(client, []), []);
     assert.deepEqual(await ask(client, null), []);
-    assert.deepEqual(await ask(client, [null]), [{ day: null, version: null, is_holiday: null }]);
+    assert.deepEqual(await ask(client, [null]), [
+      { day: null, version: null, is_holiday: null, item_key: null },
+    ]);
     const most = await ask(client, days.slice(0, 3660));
     assert.equal(most.length, 3660);
     // Three lists of eleven days, and ten years end long after the last of them.
@@ -299,14 +330,14 @@ test('holiday day: nothing asked, nothing there, and more than ten years at once
     await assert.rejects(ask(client, days), { code: '54000' });
     // A key that is no table is told as a version that is not there is.
     assert.deepEqual(await ask(client, ['2027-07-05'], '2027-06-30', 'nowhere'), [
-      { day: '2027-07-05', version: null, is_holiday: null },
+      { day: '2027-07-05', version: null, is_holiday: null, item_key: null },
     ]);
     assert.deepEqual(await answersOf(client, ['2027-07-05'], null), [null]);
     assert.deepEqual(await answersOf(client, ['2027-07-05'], '2027-06-30', null), [null]);
   });
   await connected(server.url(empty, 'rcm_application'), async (client) => {
     assert.deepEqual(await ask(client, ['2027-07-05']), [
-      { day: '2027-07-05', version: null, is_holiday: null },
+      { day: '2027-07-05', version: null, is_holiday: null, item_key: null },
     ]);
   });
 });

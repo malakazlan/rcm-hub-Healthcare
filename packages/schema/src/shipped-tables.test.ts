@@ -13,6 +13,7 @@ import {
   addDraft,
   addReleased,
   asOwner,
+  federal,
   hashOf,
   owner,
   preparer,
@@ -288,6 +289,27 @@ test('shipped tables: a second person releases exactly what was seen, once [SR-B
     assert.equal(await release(client, 1, releaser, seen), 'not_draft');
     assert.equal(await release(client, 1, owner, seen), 'not_draft');
     assert.equal(held(database), released);
+  });
+});
+
+test('shipped tables: a version without a list, or with a list of no day, is not released [ST-B11-09]', async () => {
+  await tried(empty, async (_told, client) => {
+    const none = await addDraft(client, { version: 1, lists: [] });
+    const [first] = federal;
+    assert.ok(first);
+    const hollow = await addDraft(client, { version: 2, lists: [first, { year: 2028, days: [] }] });
+    for (const [number, id] of [
+      [1, none],
+      [2, hollow],
+    ] as const) {
+      const seen = await hashOf(client, id);
+      assert.equal(await release(client, number, releaser, seen), 'empty');
+      // Who asks is judged before the content, and the content before its hash.
+      assert.equal(await release(client, number, preparer, seen), 'same_person');
+      assert.equal(await release(client, number, releaser, null), 'empty');
+    }
+    const { rows } = await client.query(`SELECT FROM ${version} WHERE state = 'released'`);
+    assert.equal(rows.length, 0);
   });
 });
 

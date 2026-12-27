@@ -40,6 +40,20 @@ test('owner step: the work is of the owner of tables, and is kept whole or not a
   assert.equal(words(database), 'kept');
 });
 
+test('owner step: a statement that failed is told, though the work went on [ADR-049]', async () => {
+  const database = made();
+  await assert.rejects(
+    asTablesOwner(server.url(database, 'rcm_migration'), async (query) => {
+      await query("INSERT INTO platform.note VALUES ('lost')");
+      // The transaction is lost with it, whatever the work makes of the error.
+      await query('SELECT 1 / 0').catch(() => undefined);
+      return 'done';
+    }),
+    /the step was undone/,
+  );
+  assert.equal(words(database), '');
+});
+
 test('owner step: one at a time, and of the migration login only [ADR-041]', async () => {
   const database = made();
   const url = server.url(database, 'rcm_migration');

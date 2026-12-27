@@ -100,6 +100,48 @@ test('bundle: what is no JSON document of at most 3 MB is refused [FR-P6-057]', 
   assert.equal(refused(Uint8Array.of(0x22, 0xff, 0x22)), 'bundle: is not text in UTF-8');
 });
 
+test('bundle: an object that names a field twice is refused, whichever value would count [ADR-049]', () => {
+  const text = JSON.stringify(federal());
+  const encoded = (value: string): Uint8Array => new TextEncoder().encode(value);
+  const twice = 'names a field twice';
+  const said = (from: string, to: string): string => {
+    assert.ok(text.includes(from), from);
+    return refused(encoded(text.replace(from, to)));
+  };
+  assert.equal(said('"year":2028,', '"days":[],"year":2028,'), `content.lists[1]: ${twice}`);
+  assert.equal(said('"version":1,', '"version":1,"version":1,'), `manifest: ${twice}`);
+  assert.equal(said('{"manifest":', '{"manifest":{},"manifest":'), `bundle: ${twice}`);
+  assert.equal(said('{"lists":', '{"lists":[],"lists":'), `content: ${twice}`);
+  // One name in two spellings.
+  assert.equal(refused(encoded('{"a":1,"\\u0061":2}')), `bundle: ${twice}`);
+  assert.equal(said('"version":1,', '"version":1 , "\\u0076ersion" : 1,'), `manifest: ${twice}`);
+  // In an object that is not known, whose name is not repeated.
+  assert.equal(
+    refused(encoded('{"manifest":{"a word":[1,{"b":1,"b":2}]}}')),
+    `manifest.?[1]: ${twice}`,
+  );
+  assert.equal(refused(encoded('[{"b":1,"b":2}]')), `[0]: ${twice}`);
+  // Only the words of a value, with every mark that could end it too early.
+  const source = 'It says "version": 1, "version": 1, {"a": 1, "a": 1} \\" and ends with \\';
+  const file = federal();
+  const read = readBundle(bytes({ ...file, manifest: { ...file.manifest, source } }));
+  assert.ok(read.ok);
+  assert.equal(read.bundle.source, source);
+  // The names of a value and of the next object are not taken for each other's.
+  assert.equal(
+    refused(encoded('{"manifest":"manifest","content":["content","content"]}')),
+    'manifest: is not an object',
+  );
+});
+
+test('bundle: a file nested deeper than any bundle is refused [ADR-049]', () => {
+  const nested = (depth: number): Uint8Array =>
+    new TextEncoder().encode('['.repeat(depth) + ']'.repeat(depth));
+  assert.equal(refused(nested(8)), 'bundle: is not an object');
+  assert.equal(refused(nested(9)), 'bundle: is nested too deeply');
+  assert.equal(refused(nested(1_000_000)), 'bundle: is nested too deeply');
+});
+
 test('bundle: a field too many, too few or of another type is refused [FR-P6-057]', () => {
   const unknown = 'holds a field that is not known';
   const base = federal();

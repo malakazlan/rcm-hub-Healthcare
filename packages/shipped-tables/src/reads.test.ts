@@ -43,7 +43,7 @@ test('reads: a firm asks through the pooler, before a release and after it [ADR-
   const file = bytes(federal());
   const read = readBundle(file);
   assert.ok(read.ok);
-  const unknown = [{ day: '2027-07-05', version: null, isHoliday: null }];
+  const unknown = [{ day: '2027-07-05', version: null, isHoliday: null, itemKey: null }];
   assert.deepEqual(await ask(['2027-07-05']), unknown);
   assert.equal(await version('2027-07-05'), null);
   const url = server.url(name, 'rcm_migration');
@@ -63,10 +63,10 @@ test('reads: a firm asks through the pooler, before a release and after it [ADR-
   assert.ok(early.opened);
   assert.equal(early.value, null);
   assert.deepEqual(await ask(['2027-12-31', '2027-07-04', '2030-07-04', '2027-12-31']), [
-    { day: '2027-12-31', version: id, isHoliday: true },
-    { day: '2027-07-04', version: id, isHoliday: false },
-    { day: '2030-07-04', version: null, isHoliday: null },
-    { day: '2027-12-31', version: id, isHoliday: true },
+    { day: '2027-12-31', version: id, isHoliday: true, itemKey: 'federal_2028' },
+    { day: '2027-07-04', version: id, isHoliday: false, itemKey: 'federal_2027' },
+    { day: '2030-07-04', version: null, isHoliday: null, itemKey: null },
+    { day: '2027-12-31', version: id, isHoliday: true, itemKey: 'federal_2028' },
   ]);
   assert.deepEqual(await ask([]), []);
 });

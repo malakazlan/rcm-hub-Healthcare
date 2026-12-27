@@ -153,6 +153,21 @@ test('load: a version is new, and higher than every other of its table [FR-P6-05
   assert.equal((await loadDraft(url, numbered(8), accountA)).answer, 'loaded');
 });
 
+test('release: a version that says nothing stays a draft [ST-B11-09]', async () => {
+  const database = await productDatabase(server);
+  // No bundle is read as one, so it is written past the package.
+  server.sql(
+    database,
+    `INSERT INTO platform.operator_table_version (operator_table, version, owner, source, applies_from, prepared_by, state)
+     VALUES ('holiday_list', 1, '${accountA}', 'invented', '2027-01-01', '${accountA}', 'draft')`,
+  );
+  assert.equal(
+    await release(asMigration(database), { version: 1, releasedBy: accountB, sha256: '' }),
+    'empty',
+  );
+  assert.equal(states(database), '1|draft');
+});
+
 test('load: two of one version at once leave one draft, and it is whole [ADR-049]', async () => {
   const database = await productDatabase(server);
   const url = asMigration(database);
