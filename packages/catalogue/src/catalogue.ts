@@ -1,3 +1,4 @@
+import { types } from 'node:util';
 import { actionPattern, checkAction, type Action } from './actions.ts';
 import { checkEntry } from './checks.ts';
 import { nameProblems } from './names.ts';
@@ -53,13 +54,20 @@ export function defineAction(action: Action): Action {
   return action;
 }
 
-/** The items as they stand now, a hole as `undefined`; null when there is no list. */
+/** More than any list of ours holds. A list can say that it is longer than it could be read. */
+const mostItems = 10_000;
+
+/**
+ * The items as they stand now, without running anything of the list: a hole and a computed
+ * item are `undefined`. Null when there is no list, or a proxy, which can answer otherwise
+ * the next time.
+ */
 function listOf(items: unknown): unknown[] | null {
-  try {
-    return Array.isArray(items) ? Array.from(items as unknown[]) : null;
-  } catch {
-    return null;
-  }
+  if (types.isProxy(items) || !Array.isArray(items) || items.length > mostItems) return null;
+  return Array.from(
+    { length: items.length },
+    (_, index) => Object.getOwnPropertyDescriptor(items, index)?.value as unknown,
+  );
 }
 
 /** How a problem names its entry: by a right name alone, else by its place. */
