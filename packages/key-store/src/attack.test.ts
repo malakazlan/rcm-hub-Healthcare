@@ -405,6 +405,18 @@ test('key store: a leaf key whose row is lost is no key that was never made [SR-
     query("UPDATE keys.leaf_key SET wrapped = NULL, state = 'destroyed' WHERE firm = $1", [firmA]),
   );
   assert.deepEqual(await leaves(), { answer: notFound, statements: 2 });
+  // All of the firm destroyed, and no row lost.
+  const gone = await filled();
+  await as(gone.service, async ({ query }) => {
+    for (const table of ['leaf_key', 'wrapping_key']) {
+      const destroy = `UPDATE keys.${table} SET wrapped = NULL, state = 'destroyed' WHERE firm = $1`;
+      await query(destroy, [firmA]);
+    }
+  });
+  assert.deepEqual(await counted(gone, (store) => store.leafKeys(firmA)), {
+    answer: notFound,
+    statements: 2,
+  });
   own.sql(`SET session_replication_role = 'replica'; DELETE FROM keys.${leaf('hash')}`);
   assert.deepEqual(await leaves(), { answer: shut, statements: 2 });
   own.sql(`SET session_replication_role = 'replica'; DELETE FROM keys.${firmKey}`);
