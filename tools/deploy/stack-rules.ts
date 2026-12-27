@@ -34,6 +34,24 @@ const held: Partial<Record<keyof Service, unknown>> = {
 /** The one container that is root, and the one whose files are not closed. */
 const setsOwners = { name: 'rcm-certificates', capabilities: ['CHOWN', 'DAC_OVERRIDE'] };
 const writes = 'rcm-database';
+/** The one user of each: a command runs with the right of its number, and with no other. */
+const userOf: Record<string, string> = {
+  'rcm-database': 'postgres',
+  'rcm-pooler': 'pgbouncer',
+  'rcm-api': 'node',
+  'rcm-certificates': 'root',
+  'rcm-roles': '999:1100',
+  'rcm-migrate': '1102:1100',
+  'rcm-check': '999:1100',
+};
+/** Where a volume may stand in a container. */
+const targetsOf: Record<Mount['source'], string[]> = {
+  data: ['/var/lib/postgresql'],
+  socket: ['/run/rcm/socket'],
+  certificates: ['/run/rcm/certificates', '/run/rcm/certificates/pooler'],
+};
+const wordsOfMount = ['type', 'source', 'target', 'read_only', 'volume'];
+const waitsFor = ['service_healthy', 'service_completed_successfully'];
 /** Who is on a network, by its name: nobody else is. */
 const networksOf: Record<string, string[]> = {
   'rcm-pooler': ['door'],
@@ -123,6 +141,7 @@ function* faultsOfService(name: string, service: Service): Generator<string> {
   const isNobodySpecial =
     typeof user === 'string' && /^(?:(?!root$)[a-z_]+|[1-9]\d*:[1-9]\d*)$/.test(user);
   if (!isRoot && !isNobodySpecial) yield 'it runs as root, or as nobody that is named';
+  if ((userOf[name] ?? user) !== user) yield 'it runs as another user than its own';
   const own = name === setsOwners.name ? setsOwners.capabilities : undefined;
   if (!isDeepStrictEqual(capabilities, own)) {
     yield 'it has a capability that is not its own';
@@ -139,7 +158,8 @@ function* faultsOfService(name: string, service: Service): Generator<string> {
   if (!Number.isInteger(processes) || processes < 1 || processes > 200) {
     yield 'its processes have no limit from 1 to 200';
   }
-  if (!service.read_only && name !== writes) yield 'its files can be written';
+  if (typeof service.read_only !== 'boolean') yield 'it does not say whether its files are closed';
+  else if (!service.read_only && name !== writes) yield 'its files can be written';
   if (!isDeepStrictEqual(tmpfs, memoryOf[name] ?? [])) {
     yield 'its places in memory are not the ones that are written down';
   }
@@ -168,6 +188,12 @@ function* faultsOfMounts(name: string, service: Service): Generator<string> {
     const kind: string = mount.type;
     if (kind !== 'volume' || !isAllowed) {
       yield 'it mounts something else than a volume of the stack';
+    } else if (
+      !targetsOf[mount.source].includes(mount.target) ||
+      !Object.keys(mount).every((word) => wordsOfMount.includes(word)) ||
+      (mount.source !== 'certificates' && mount.volume !== undefined)
+    ) {
+      yield 'it mounts a volume at another place, or with a word that is not known';
     } else if (!isAllowed(mount)) {
       yield mount.source === 'certificates'
         ? 'it mounts certificates that are not its own, or can write them'
@@ -197,7 +223,14 @@ function* faultsOfNetworks(name: string, service: Service): Generator<string> {
 }
 
 function* faultsOfLife(name: string, service: Service): Generator<string> {
-  const { profiles, restart, stop_grace_period: period } = service;
+  const { profiles, restart, depends_on: needs = {}, stop_grace_period: period } = service;
+  if (
+    !Object.values(needs).every((need) =>
+      waitsFor.some((condition) => isDeepStrictEqual(need, { condition })),
+    )
+  ) {
+    yield 'it waits for something else than a service that is healthy, or done';
+  }
   const stays = profiles === undefined && restart === 'unless-stopped';
   const runsOnce = isDeepStrictEqual(profiles, ['release']) && restart === 'no';
   if (!stays && !runsOnce) {
@@ -227,4 +260,20 @@ function* faultsOfWords(service: Service): Generator<string> {
   if (!Object.entries(environment).every(isPlain)) {
     yield 'its settings hold a secret, or a value that is not one of the four';
   }
+  if (Object.entries(environment).some(weakens)) {
+    yield 'its settings weaken the look at a certificate, or change how a program runs';
+  }
+}
+
+/**
+ * Whether a setting is one that a program obeys before ours does, or an address that can be
+ * reached without a look at whose certificate it is. The socket has none, and is no network.
+ */
+function weakens([name, value]: [string, unknown]): boolean {
+  if (/^(?:NODE_|LD_|PG)/.test(name)) return true;
+  if (typeof value !== 'string' || !/^postgres(?:ql)?:/i.test(value)) return false;
+  const { hostname, searchParams } = new URL(value);
+  if (hostname === 'localhost' && searchParams.get('host') === targetsOf.socket[0]) return false;
+  const isSeen = isDeepStrictEqual(searchParams.getAll('sslmode'), ['verify-full']);
+  return !isSeen || searchParams.has('ssl') || searchParams.has('host');
 }
