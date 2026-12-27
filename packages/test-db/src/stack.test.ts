@@ -250,7 +250,10 @@ test(
       ...['migrate: nothing to apply\n', 'migrate: nothing to apply\n'],
       ...[clean, clean],
     ]);
-    assert.match(again[4] ?? '', /^apply: actions: 0 added.*\napply: operations: 0 added.*\n$/);
+    assert.match(
+      again[4] ?? '',
+      /^apply: actions: 0 added.*\napply: operations: 0 added.*\napply: step kinds: 0 added.*\n$/,
+    );
     assert.equal(stateOfServer(other), before);
     works(other.compose('down', '--volumes'));
   },
@@ -284,7 +287,8 @@ test(
     const brought = (what: string): RegExp =>
       new RegExp(
         `^apply: actions: ${what} added, 0 extended, 0 retired, \\d+ left\n` +
-          `apply: operations: ${what} added, 0 changed, 0 removed, \\d+ left\n$`,
+          `apply: operations: ${what} added, 0 changed, 0 removed, \\d+ left\n` +
+          `apply: step kinds: ${what} added, 0 changed, 0 removed, \\d+ left\n$`,
       );
     const operations = ['run', '--rm', 'rcm-operations'];
     const check = [...operations, 'node', 'apps/api/src/release.ts', 'check'];
