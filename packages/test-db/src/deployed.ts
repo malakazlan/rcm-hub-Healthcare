@@ -53,7 +53,8 @@ function run(args: string[], input?: string): string {
 
 /** Whether a removal ended well: it was done, or there was nothing under the names left. */
 function isGone({ status, stderr }: Ended): boolean {
-  const said = stderr.split('\n').filter((line) => line !== '');
+  // Docker adds a line of its own that says nothing: "exit status 1".
+  const said = stderr.split('\n').filter((line) => line !== '' && !line.startsWith('exit status'));
   return status === 0 || (said.length > 0 && said.every((line) => /no such|not found/i.test(line)));
 }
 
