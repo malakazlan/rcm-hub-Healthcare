@@ -1,7 +1,10 @@
 /** A registry by its host name, the name in it, and what the image is: never a tag. */
 const image =
-  /^[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d{1,5})?(?:\/[a-z0-9]+(?:[._-]+[a-z0-9]+)*)+@sha256:[0-9a-f]{64}$/;
-const isImage = (value: string): boolean => image.test(value);
+  /^[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::(?<port>[1-9]\d{0,4}))?(?:\/[a-z0-9]+(?:[._-]+[a-z0-9]+)*)+@sha256:[0-9a-f]{64}$/;
+const isImage = (value: string): boolean => {
+  const found = image.exec(value);
+  return found !== null && Number(found.groups?.port ?? 1) <= 65_535;
+};
 const imageForm = 'is not <registry>/<name>@sha256:<64 hexadecimal digits, small letters>';
 /** These are the networks that every Docker has, and they are not a proxy's own. */
 const ofDocker = ['host', 'none', 'bridge', 'default'];
