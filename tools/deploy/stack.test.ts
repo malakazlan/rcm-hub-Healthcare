@@ -55,7 +55,7 @@ test('stack: the file is what the data gives, and says nothing that the data doe
   assert.doesNotMatch(text, /latest|password|secret|token|ports|privileged|docker\.sock/i);
   // An image is named once a service, and only by a value that is given.
   const images = text.match(/^ {4}image: .*$/gm) ?? [];
-  assert.equal(images.length, 8);
+  assert.equal(images.length, 9);
   for (const image of images) {
     assert.match(
       image,
@@ -138,7 +138,7 @@ test('stack: Compose reads in the file what the data says, and nothing more [LD-
       ...more,
       image: filled(more.image),
       command: command ?? null,
-      entrypoint: null,
+      entrypoint: more.entrypoint ?? null,
       mem_limit: String(Number(more.mem_limit.replace(/m$/, '')) * 1024 ** 2),
       ...(more.shm_size !== undefined && { shm_size: String(1024 ** 2) }),
       ...(isClosed && { read_only: true }),

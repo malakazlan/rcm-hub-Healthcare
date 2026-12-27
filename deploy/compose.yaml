@@ -271,6 +271,37 @@ services:
       options:
         max-size: '10m'
         max-file: '3'
+  rcm-tables:
+    image: '${RCM_APPLICATION_IMAGE:?the application image, as <registry>/<name>@sha256:<digest>}'
+    entrypoint:
+      - node
+      - packages/shipped-tables/src/command.ts
+    stdin_open: true
+    user: '1102:1100'
+    environment:
+      RCM_DATABASE_MIGRATION_URL: 'postgres://rcm_migration@localhost/rcm?host=/run/rcm/socket'
+    volumes:
+      - type: volume
+        source: socket
+        target: /run/rcm/socket
+        read_only: true
+    mem_limit: '256m'
+    profiles:
+      - release
+    restart: 'no'
+    network_mode: none
+    read_only: true
+    cpus: 0.5
+    pids_limit: 100
+    cap_drop:
+      - ALL
+    security_opt:
+      - 'no-new-privileges:true'
+    ipc: private
+    logging:
+      options:
+        max-size: '10m'
+        max-file: '3'
 
 volumes:
   data: {}
