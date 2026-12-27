@@ -51,21 +51,28 @@ async function published({
 } = {}): Promise<Published> {
   const folder = makeFolder();
   const at = (name: string): string => join(folder, name);
-  for (const name of ['programs', 'home', 'temporary']) mkdirSync(at(name));
+  for (const name of ['programs', 'helpers', 'home', 'temporary']) mkdirSync(at(name));
   const program = (name: string, lines: string): void => {
-    writeFileSync(at(`programs/${name}`), `#!/bin/sh\n${lines}\n`);
-    chmodSync(at(`programs/${name}`), 0o755);
+    writeFileSync(at(name), `#!/bin/sh\n${lines}\n`);
+    chmodSync(at(name), 0o755);
   };
   const recorder = join(import.meta.dirname, 'test-support/recorded.ts');
   for (const name of ['docker', 'git', 'pnpm']) {
-    program(name, `exec '${process.execPath}' '${recorder}' '${at('settings')}' ${name} "$@"`);
+    program(
+      `programs/${name}`,
+      `exec '${process.execPath}' '${recorder}' '${at('settings')}' ${name} "$@"`,
+    );
   }
   // What Docker gives a password to by itself, where a computer has it.
   for (const name of ['pass', 'docker-credential-pass', 'docker-credential-secretservice']) {
-    program(name, `echo asked >> '${at('helper')}'; exit 1`);
+    program(`helpers/${name}`, `echo asked >> '${at('helper')}'; exit 1`);
   }
   const path = process.env.PATH ?? '';
-  const settings: Settings = { log: at('calls'), path, ...(hook ? { hook } : {}) };
+  const settings: Settings = {
+    log: at('calls'),
+    path: at('helpers') + delimiter + path,
+    ...(hook ? { hook } : {}),
+  };
   writeFileSync(at('settings'), JSON.stringify(settings));
   writeFileSync(at('calls'), '');
   writeFileSync(at('summary'), 'Before.\n');
@@ -164,6 +171,22 @@ test('publish: each image is pushed and can be pulled by the digest it reports [
     first.summary,
     `Before.\n## Images of ${copy.commit}\n\n- \`${database}\`\n- \`${application}\`\n`,
   );
+  // Each digest is that of one image, and not of a list of an image and what is said of it.
+  const authorization = `Basic ${Buffer.from(`${registry.user}:${registry.token}`).toString('base64')}`;
+  const manifests = [
+    'application/vnd.oci.image.manifest.v1+json',
+    'application/vnd.oci.image.index.v1+json',
+    'application/vnd.docker.distribution.manifest.v2+json',
+    'application/vnd.docker.distribution.manifest.list.v2+json',
+  ].join(', ');
+  for (const name of pulled) {
+    const path = name.replace(`${registry.address}/`, '').replace('@', '/manifests/');
+    const answer = await fetch(`http://${registry.address}/v2/${path}`, {
+      headers: { authorization, accept: manifests },
+    });
+    const { mediaType } = (await answer.json()) as { mediaType: string };
+    assert.match(mediaType, /\.(?:image|distribution)\.manifest\.v\d\+json$/, name);
+  }
   // The commit is the one tag: none that moves.
   assert.deepEqual(await tagsOfAll(), [[copy.commit], [copy.commit]]);
   assert.deepEqual(first.left, []);
@@ -219,6 +242,8 @@ test('publish: the token stands in no argument, no other program, no line and no
     assert.ok(!('RCM_REGISTRY_TOKEN' in env), what);
     assert.ok(!holdsToken(JSON.stringify([args, env])), what);
     assert.ok(running.some((line) => line.includes('tools/deploy/publish.ts')));
+    // Everything an image takes was fetched and checked before it is built.
+    if (args[0] === 'build') assert.ok(args.includes('--network=none'), what);
     assert.ok(!holdsToken(running.join('\n')), what);
   }
   assert.deepEqual(dockerCalls(first), [

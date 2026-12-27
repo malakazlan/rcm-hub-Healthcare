@@ -216,6 +216,7 @@ test("publish: the job has the registry's right and no other, on main alone [08-
       `      - run: ${install}\n`,
       `      - run: ${install}\n        env:\n          X: \${{ secrets.GITHUB_TOKEN }}\n`,
     ],
+    'no token': [token, ''],
     'another secret': ['secrets.GITHUB_TOKEN', 'secrets.DEPLOY_KEY'],
     'another registry': ['ghcr.io', 'registry.example.test'],
     'another name': ['malakazlan/rcm-hub-healthcare', 'somebody/else'],

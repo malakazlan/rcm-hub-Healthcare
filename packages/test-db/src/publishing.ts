@@ -76,7 +76,6 @@ export async function startRegistry(suite: Containers): Promise<Registry> {
   suite.run([
     ...['run', '--detach', `--name=${container}`, `--publish=${address}:5000`],
     `--volume=${users}:/users:ro`,
-    '--env=REGISTRY_AUTH=htpasswd',
     '--env=REGISTRY_AUTH_HTPASSWD_REALM=a registry of a test',
     '--env=REGISTRY_AUTH_HTPASSWD_PATH=/users/htpasswd',
     ...['--entrypoint=timeout', pinned.image, '-k', '30', String(secondsToLive)],
