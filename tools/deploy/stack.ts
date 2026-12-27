@@ -23,6 +23,7 @@ export interface Service {
   environment?: Record<string, string>;
   volumes?: Mount[];
   tmpfs?: string[];
+  shm_size?: string;
   read_only: boolean;
   mem_limit: string;
   pids_limit: number;
@@ -104,6 +105,12 @@ const held = {
  */
 const noData = [`${place.data}:size=4k,ro`];
 
+/**
+ * Every container has memory at /dev/shm where anybody in it may write: 64 MB, if nothing is
+ * said. The pooler and the server do not use it. The database does, between its processes.
+ */
+const smallShared = '1m';
+
 /** A command that is run once, by its name, and never by a plain `up`. */
 const once = {
   profiles: ['release'],
@@ -162,6 +169,7 @@ export const stack: Stack = {
         },
       ],
       tmpfs: noData,
+      shm_size: smallShared,
       read_only: true,
       mem_limit: '128m',
       pids_limit: 100,
@@ -193,6 +201,7 @@ export const stack: Stack = {
         },
       ],
       tmpfs: ['/tmp:size=16m'],
+      shm_size: smallShared,
       read_only: true,
       mem_limit: '256m',
       pids_limit: 100,

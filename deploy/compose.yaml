@@ -54,6 +54,7 @@ services:
           subpath: pooler
     tmpfs:
       - '/var/lib/postgresql:size=4k,ro'
+    shm_size: '1m'
     read_only: true
     mem_limit: '128m'
     pids_limit: 100
@@ -90,6 +91,7 @@ services:
           subpath: rcm_application
     tmpfs:
       - '/tmp:size=16m'
+    shm_size: '1m'
     read_only: true
     mem_limit: '256m'
     pids_limit: 100

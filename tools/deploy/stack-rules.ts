@@ -12,7 +12,7 @@ import {
 /** Every line that a service may have. One that opens a door, such as `ports`, is not here. */
 const lines = new Set(
   ['image', 'command', 'user', 'profiles', 'restart', 'depends_on', 'network_mode', 'networks']
-    .concat(['environment', 'volumes', 'tmpfs', 'read_only', 'mem_limit', 'pids_limit'])
+    .concat(['environment', 'volumes', 'tmpfs', 'shm_size', 'read_only', 'mem_limit', 'pids_limit'])
     .concat(['cap_drop', 'cap_add', 'security_opt', 'ipc', 'stop_grace_period', 'logging']),
 );
 /** What is the same in every service. */
@@ -36,6 +36,16 @@ const certificatesOf: Record<string, string> = {
   'rcm-api': 'rcm_application',
 };
 const knocks = ['rcm-pooler', 'rcm-roles', 'rcm-migrate', 'rcm-check'];
+/** The one place that is empty and closed over the volume that the database image declares. */
+const noData = '/var/lib/postgresql:size=4k,ro';
+/** The places in memory of a service: no other has one. */
+const memoryOf: Record<string, string[]> = {
+  'rcm-pooler': [noData],
+  'rcm-api': ['/tmp:size=16m'],
+  'rcm-certificates': [noData],
+};
+/** What a service has at /dev/shm; any other has what Docker gives. */
+const sharedOf: Record<string, string> = { 'rcm-pooler': '1m', 'rcm-api': '1m' };
 /** The longest that each program takes to stop by itself, in seconds. */
 const stopsIn: Record<string, number> = { 'rcm-database': 30, 'rcm-pooler': 10, 'rcm-api': 23 };
 /** In megabytes, for the containers that stay: the server has a neighbour. */
@@ -80,7 +90,14 @@ function* faultsOfService(name: string, service: Service): Generator<string> {
   for (const line of Object.keys(service)) {
     if (!lines.has(line)) yield `"${line}" is not a line that a service may have`;
   }
-  const { image, user, cap_add: capabilities, pids_limit: processes, tmpfs = [] } = service;
+  const {
+    image,
+    user,
+    cap_add: capabilities,
+    pids_limit: processes,
+    tmpfs = [],
+    shm_size: shared,
+  } = service;
   if (image !== databaseImage && image !== applicationImage) {
     yield 'its image is not one of the two that are given';
   }
@@ -102,9 +119,10 @@ function* faultsOfService(name: string, service: Service): Generator<string> {
     yield 'its processes have no limit from 1 to 200';
   }
   if (!service.read_only && name !== writes) yield 'its files can be written';
-  if (!tmpfs.every((place) => /^\/[a-z/]+:size=[1-9]\d*[km](?:,ro)?$/.test(place))) {
-    yield 'a place in memory has no size, or no path';
+  if (!isDeepStrictEqual(tmpfs, memoryOf[name] ?? [])) {
+    yield 'its places in memory are not the ones that are written down';
   }
+  if (shared !== sharedOf[name]) yield 'its shared memory is not the size that is written down';
   yield* faultsOfMounts(name, service);
   yield* faultsOfNetworks(name, service);
   yield* faultsOfLife(name, service);
@@ -135,9 +153,7 @@ function* faultsOfMounts(name: string, service: Service): Generator<string> {
         : `it mounts "${mount.source}", which is not for it, or can write it`;
     }
   }
-  const isCovered =
-    volumes.some(({ source }) => source === 'data') ||
-    tmpfs.some((place) => /^\/var\/lib\/postgresql:.*,ro$/.test(place));
+  const isCovered = volumes.some(({ source }) => source === 'data') || tmpfs.includes(noData);
   if (image === databaseImage && !isCovered) {
     yield 'the volume that its image declares is on the disk, and open';
   }
