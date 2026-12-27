@@ -458,7 +458,7 @@ export async function isolation(setting: Setting): Promise<string[]> {
           );
           // The same in each firm without a practice, where a row may be of the firm.
           const practice = practiceColumn(shape);
-          if (practice !== null && 'firmRows' in shape) {
+          if (practice !== null && shape.by === 'practice' && shape.firmRows === true) {
             news.push(
               ...places.map((place) => ({
                 ...seeded.rowFor(table.name, place),

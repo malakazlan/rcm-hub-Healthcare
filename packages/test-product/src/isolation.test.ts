@@ -454,8 +454,8 @@ test('isolation: a row of the firm is of everybody in it, a practice of who hold
     assert.deepEqual(await seen('staffA1'), listed(A, A1));
     assert.deepEqual(await seen('adminA'), listed(A, A1, A2));
     assert.deepEqual(await seen('adminB'), listed(B, B1));
-    // No practice at all, and still in the firm.
-    assert.deepEqual(await seen('a'), listed(A));
+    // The bystander of the other practice, by the assignment that was made for that place.
+    assert.deepEqual(await seen('b'), listed(A, A2));
 
     assert.equal(await added('staffA1', A, A1 ?? null), 'taken');
     assert.equal(await added('staffA1', A, A2 ?? null), '42501');

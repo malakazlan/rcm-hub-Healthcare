@@ -16,9 +16,10 @@ export type Shape =
   | { by: 'tenant' }
   /**
    * The firm of the scope, and a practice the scope holds. The column that holds the
-   * practice is `practice_id`, or the one named.
+   * practice is `practice_id`, or the one named. With `firmRows` a row whose practice is
+   * empty is of the firm, and everybody in it may see it.
    */
-  | { by: 'practice'; column?: string }
+  | { by: 'practice'; column?: string; firmRows?: true }
   /** The firm of the scope, for a user who holds the named permission. */
   | { by: 'firm'; permission: string }
   /** The user's own row: the named column holds the account. */
