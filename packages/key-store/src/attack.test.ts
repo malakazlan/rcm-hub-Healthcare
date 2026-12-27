@@ -100,6 +100,17 @@ test('key store: the caller of another firm finds nothing, and learns nothing fr
     );
   }
 
+  await same(
+    'a move of another object',
+    (store, about) => store.moveObjectKeyToPractice({ ...about, firm: firmA, practice: a2 }),
+    [
+      ofOperator,
+      gone,
+      { ...ofFirm, objectToken: token('01') },
+      { ...ofPractice, reference: nowhere },
+    ],
+  );
+
   // Its own object and firm with a practice of another, beside one that is nowhere.
   const moved = (practice: string) =>
     counted(bench, (store) => store.moveObjectKeyToPractice({ ...mine, firm: firmB, practice }));
@@ -131,9 +142,11 @@ test('key store: the caller of another firm finds nothing, and learns nothing fr
   }
 
   // Nor is a practice of another firm: the answer is that for a firm that is nowhere.
-  const practiceFor = (firm: string) => counted(bench, (store) => store.createPractice(firm, a1));
+  const practiceFor = (firm: string, practice = a1) =>
+    counted(bench, (store) => store.createPractice(firm, practice));
   assert.deepEqual((await practiceFor(nowhere)).answer, notFound);
   assert.deepEqual(await practiceFor(firmB), await practiceFor(nowhere));
+  assert.deepEqual(await practiceFor(firmB), await practiceFor(nowhere, nowhere));
   assert.deepEqual(await bench.store.leafKeys(nowhere), notFound);
   // And all of it left the keys of the first firm where they were.
   for (const [about, practice] of [

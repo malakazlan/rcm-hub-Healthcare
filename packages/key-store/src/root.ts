@@ -73,9 +73,9 @@ export function bytesOf(path: string, seen: Stats): Uint8Array {
   }
 }
 
-/** The number a hexadecimal character stands for, or -1. */
+/** The number a hexadecimal character stands for, or one below 0 for any other. */
 function digitOf(character: number): number {
-  if (character >= 0x30 && character <= 0x39) return character - 0x30;
+  if (character <= 0x39) return character - 0x30;
   const small = character | 0x20;
   return small >= 0x61 && small <= 0x66 ? small - 0x57 : -1;
 }

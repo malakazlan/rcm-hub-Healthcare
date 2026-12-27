@@ -486,6 +486,18 @@ test('key store: a key above that is gone, moved or changed opens nothing below 
   assert.deepEqual(await store.leafKeys(firmA), no('not_found'));
   assert.ok((await store.leafKeys(firmB)).ok);
 
+  // A newer key of a firm that is destroyed holds nothing new: the one before it does.
+  await bench.add({ kind: 'firm', firm: firmB }, 2, { level: 'root', version: 1 });
+  await as(bench.service, ({ query }) =>
+    query(
+      `UPDATE keys.wrapping_key SET wrapped = NULL, state = 'destroyed'
+        WHERE kind = 'firm' AND firm = $1 AND version = 2`,
+      [firmB],
+    ),
+  );
+  assert.deepEqual(await store.createPractice(firmB, nowhere), { ok: true });
+  assert.ok(rowsOf(bench).includes(`practice ${nowhere} 1 by 1 in_use`));
+
   // The key of the firm destroyed: everything of the firm is shut, and nothing of another.
   await as(bench.service, ({ query }) =>
     query(
@@ -498,7 +510,7 @@ test('key store: a key above that is gone, moved or changed opens nothing below 
     assert.equal(await opened(store, named), 'not_found');
   }
   assert.deepEqual(await store.leafKeys(firmA), no('not_found'));
-  assert.deepEqual(await store.createPractice(firmA, nowhere), no('not_found'));
+  assert.deepEqual(await store.createPractice(firmA, token('fe')), no('not_found'));
   assert.deepEqual(
     await store.newObjectKey({ firm: firmA, objectToken: token('09') }),
     no('not_found'),
@@ -793,6 +805,26 @@ test('key store: the bytes that held a key are nought when a function returns [A
   assert.equal(left.length, 3);
   assert.equal(new Set(hexOf(left)).size, 3);
   for (const key of await keysOf(firm, practice)) assert.ok(hexOf(left).includes(key));
+
+  // A key that was opened and whose transaction was not ended is not given out either.
+  const unanswered = bench.over({
+    database: {
+      transaction: async (work) => {
+        await bench.database.transaction(work);
+        throw new KeyDatabaseError();
+      },
+      end: () => Promise.resolve(),
+    },
+  });
+  const about = named ?? assert.fail();
+  assert.deepEqual(
+    hexOf(
+      await wiped(async () => {
+        assert.deepEqual(await unanswered.openObjectKey(about), no('unavailable'));
+      }),
+    ),
+    await keysOf(firm, practice, `object ${about.reference}`),
+  );
 });
 
 test('key store: no function gives out a wrapping key or lists keys [NFR-KEY-04]', async () => {

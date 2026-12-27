@@ -106,47 +106,51 @@ test('key store: an error of the database says nothing of a row or a statement [
   }
 });
 
-test('key store: a database that does not answer is waited for within a limit [NFR-RES-09]', async (t) => {
-  // It takes the connection and says nothing.
-  const open = new Set<Socket>();
-  const silent = createServer((socket) => {
-    open.add(socket.on('error', () => undefined));
-  });
-  await new Promise<void>((resolve) => silent.listen(0, '127.0.0.1', resolve));
-  t.after(() => {
-    for (const socket of open) socket.destroy();
-    silent.close();
-  });
-  const { port } = silent.address() as AddressInfo;
-  const nobody = opened(t, {
-    connectionString: `postgres://rcm_key_service@127.0.0.1:${String(port)}/keys`,
-    waitForConnection: 200,
-  });
-  assert.equal(await endOf(nobody.transaction((query) => query('SELECT 1'))), 'no code');
+test(
+  'key store: a database that does not answer is waited for within a limit [NFR-RES-09]',
+  { timeout: 60_000 },
+  async (t) => {
+    // It takes the connection and says nothing.
+    const open = new Set<Socket>();
+    const silent = createServer((socket) => {
+      open.add(socket.on('error', () => undefined));
+    });
+    await new Promise<void>((resolve) => silent.listen(0, '127.0.0.1', resolve));
+    t.after(() => {
+      for (const socket of open) socket.destroy();
+      silent.close();
+    });
+    const { port } = silent.address() as AddressInfo;
+    const nobody = opened(t, {
+      connectionString: `postgres://rcm_key_service@127.0.0.1:${String(port)}/keys`,
+      waitForConnection: 200,
+    });
+    assert.equal(await endOf(nobody.transaction((query) => query('SELECT 1'))), 'no code');
 
-  // It is connected and the answer does not come: the connection is not used again.
-  const slow = opened(t, { connections: 1, waitForAnswer: 200 });
-  const pid = async (): Promise<unknown> =>
-    slow.transaction(async (query) => (await query('SELECT pg_backend_pid() AS pid'))[0]);
-  const first = await pid();
-  assert.deepEqual(await pid(), first);
-  assert.equal(await endOf(slow.transaction((query) => query('SELECT pg_sleep(30)'))), 'no code');
-  assert.notDeepEqual(await pid(), first);
+    // It is connected and the answer does not come: the connection is not used again.
+    const slow = opened(t, { connections: 1, waitForAnswer: 200 });
+    const pid = async (): Promise<unknown> =>
+      slow.transaction(async (query) => (await query('SELECT pg_backend_pid() AS pid'))[0]);
+    const first = await pid();
+    assert.deepEqual(await pid(), first);
+    assert.equal(await endOf(slow.transaction((query) => query('SELECT pg_sleep(30)'))), 'no code');
+    assert.notDeepEqual(await pid(), first);
 
-  // Every connection is in use.
-  const busy = opened(t, { connections: 1, waitForConnection: 200 });
-  const release = Promise.withResolvers<undefined>();
-  const taken = Promise.withResolvers<undefined>();
-  const holder = busy.transaction(async (query) => {
-    await query('SELECT 1');
-    taken.resolve(undefined);
-    await release.promise;
-  });
-  await taken.promise;
-  assert.equal(await endOf(busy.transaction((query) => query('SELECT 1'))), 'no code');
-  release.resolve(undefined);
-  await holder;
-});
+    // Every connection is in use.
+    const busy = opened(t, { connections: 1, waitForConnection: 200 });
+    const release = Promise.withResolvers<undefined>();
+    const taken = Promise.withResolvers<undefined>();
+    const holder = busy.transaction(async (query) => {
+      await query('SELECT 1');
+      taken.resolve(undefined);
+      await release.promise;
+    });
+    await taken.promise;
+    assert.equal(await endOf(busy.transaction((query) => query('SELECT 1'))), 'no code');
+    release.resolve(undefined);
+    await holder;
+  },
+);
 
 test('key store: a connection that is lost ends its transaction and nothing else [ADR-021]', async (t) => {
   const database = opened(t, { connections: 1 });

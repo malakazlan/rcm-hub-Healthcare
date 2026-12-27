@@ -136,6 +136,18 @@ test("key store: the service's login holds these rights and no other [LD-177]", 
        LEFT JOIN pg_roles r ON r.oid = a.grantee WHERE n.nspname = 'keys' ORDER BY 1`,
   );
   assert.equal(others, 'rcm_key_service\nrcm_owner_keys');
+  // Nor does another role reach the schema they stand in.
+  const reaches = server.sql(
+    keys,
+    `SELECT coalesce(r.rolname, 'PUBLIC') || ' ' || a.privilege_type
+       FROM pg_namespace n, aclexplode(n.nspacl) a LEFT JOIN pg_roles r ON r.oid = a.grantee
+      WHERE n.nspname = 'keys' ORDER BY 1`,
+  );
+  assert.deepEqual(reaches.split('\n'), [
+    'rcm_key_service USAGE',
+    'rcm_owner_keys CREATE',
+    'rcm_owner_keys USAGE',
+  ]);
 
   await as(service(), async ({ said }) => {
     for (const statement of [
