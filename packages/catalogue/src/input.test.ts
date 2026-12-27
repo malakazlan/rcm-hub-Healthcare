@@ -298,6 +298,7 @@ test('catalogue: a keyed operation takes no input that differs between two sendi
     ['a yes or no from a text', z.stringbool(), canChange],
     ['an overwrite', text.overwrite(never), canChange],
     ['an overwrite of a number', z.number().overwrite(never), canChange],
+    ['an overwrite after a trim', text.trim().overwrite(never), canChange],
     ['a check that is given all', text.check(never), canChange],
     ['a superRefine', text.superRefine(never), canChange],
     ['a default given as a value', text.default('a'), hasDefault],

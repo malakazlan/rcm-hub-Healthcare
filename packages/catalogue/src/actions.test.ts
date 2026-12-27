@@ -201,6 +201,15 @@ test('catalogue: an action has a code, a class and the details it may say [ADR-0
     `action sample.one: ${twice}`,
   ]);
 
+  // An entry is held to the first of the two.
+  assert.deepEqual(
+    problemsIn(
+      [{ ...noteAdd, audit: { action: 'sample.one' } }],
+      [plain, { ...plain, class: 'view' }],
+    ),
+    [`action sample.one: ${twice}`],
+  );
+
   // @ts-expect-error The class is left out.
   const noClass: Action = without('class') as Omit<Action, 'class'>;
   // @ts-expect-error A field that no action has.
@@ -262,8 +271,9 @@ test('catalogue: an action is a plain object of its own written fields, and noth
     assert.deepEqual(problemsIn([], [sampleActions[0], action]), [`action 2: ${unreadable}`]);
   }
 
+  const failingList = new Proxy([plain], { get: () => assert.fail('It was asked.') });
   const noList = 'catalogue: it was given no list of actions; give it a list of them';
-  for (const actions of [undefined, null, 'text', {}, new Set([plain]), revoked()]) {
+  for (const actions of [undefined, null, 'text', {}, new Set([plain]), revoked(), failingList]) {
     assert.deepEqual(problemsIn([noteRead], actions), [noList]);
     assert.deepEqual(problemsIn(null, actions), [
       'catalogue: it was given no list; give it a list of entries',
