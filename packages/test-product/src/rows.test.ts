@@ -53,6 +53,9 @@ test('rows: every table gets a row the database accepts, for every place [SR-P2-
   assert.equal(rowsOf('identity.practice'), 3);
   assert.equal(rowsOf('identity.account'), 3);
   assert.equal(rowsOf('sample.paper'), 3);
+  // Where a row may be of the firm alone, each firm has one more.
+  assert.equal(rowsOf('sample.notice'), 5);
+  assert.equal(count(firstDatabase, 'sample.notice WHERE practice_id IS NULL'), 2);
   // A table no firm has a row in has one row; one that nobody reads is left alone.
   assert.equal(rowsOf('identity.permission'), 1);
   assert.equal(rowsOf('platform.scope_key'), 0);

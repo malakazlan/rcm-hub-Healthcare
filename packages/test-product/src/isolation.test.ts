@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { openDatabase, type Principal } from '@rcm/data';
+import { openDatabase, type Principal, type Transaction } from '@rcm/data';
 import { logins, render, tables, type Table } from '@rcm/schema';
 import { startServer, type Pooler } from '@rcm/test-db';
 import { cast, type Caller } from './cast.ts';
@@ -336,13 +336,37 @@ const weaknesses: {
       'folder_id to a row of another firm: refused 23503 paper_folder; to no row: refused 23503 paper_folder_alone',
     ],
   },
+  {
+    name: 'W23 the rows of the firm kept from who holds named practices',
+    table: 'sample.notice',
+    done: `ALTER POLICY ${policy('select')} ON sample.notice
+             USING (${firmOnly} and ((select platform.scope_all())
+                    or practice_id = any((select platform.scope_practices())::uuid[])));`,
+    by: ['P1', 'P8'],
+    as: 'staffA1',
+  },
+  {
+    name: 'W24 the rows of a practice taken for rows of the firm',
+    table: 'sample.notice',
+    done: `ALTER POLICY ${policy('select')} ON sample.notice USING (${firmOnly});`,
+    by: ['P1', 'P8'],
+    as: 'staffA1',
+  },
+  {
+    name: 'W25 a row without a practice taken for any firm',
+    table: 'sample.notice',
+    done: `ALTER POLICY ${policy('insert')} ON sample.notice
+             WITH CHECK (practice_id is null or ${firmOnly} and ((select platform.scope_all())
+                         or practice_id = any((select platform.scope_practices())::uuid[])));`,
+    by: ['P4'],
+  },
 ];
 
 /** What a finding may hold: names, counts and codes. */
 const plain = /^[a-z_.]+: (?:\w+: P[1-9]: [\w ,.':;]+|[\w ]+)$/;
 
 test('isolation: each seeded weakness of each shape is found [ADR-002]', async (t) => {
-  assert.equal(weaknesses.length, 22);
+  assert.equal(weaknesses.length, 25);
   assert.deepEqual(
     weaknesses.map(({ name }) => name.split(' ')[0]),
     Array.from({ length: weaknesses.length }, (_, index) => `W${String(index + 1)}`),
@@ -384,6 +408,64 @@ test('isolation: each seeded weakness of each shape is found [ADR-002]', async (
   }
   // Every weakness was undone: the suite finds nothing again.
   assert.deepEqual(await isolation(setting({ only: shapeTables.map(({ name }) => name) })), []);
+});
+
+test('isolation: a row of the firm is of everybody in it, a practice of who holds it [SR-P2-014, NFR-ISO]', async () => {
+  const db = openDatabase({
+    connectionString: pooler.url(database, 'rcm_application'),
+    tables: all,
+    connections: 1,
+  });
+  const [A1, A2, B1] = places.map(({ practice }) => seeded.practice(practice));
+  const [A, B] = [seeded.firm('A'), seeded.firm('B')];
+  const as = async <T>(name: string, work: (tx: Transaction) => Promise<T>): Promise<T> => {
+    const { token } = callers.find((caller) => caller.name === name) ?? assert.fail(name);
+    const answer = await db.inScope(token, work);
+    assert.ok(answer.opened, name);
+    return answer.value;
+  };
+  const seen = (name: string): Promise<unknown[]> =>
+    as(name, async (tx) =>
+      (
+        await tx.query<{ firm: string; practice: string | null }>(
+          'SELECT firm_id AS firm, practice_id AS practice FROM sample.notice ORDER BY practice_id',
+        )
+      ).map(({ firm, practice }) => `${firm} ${practice ?? 'of the firm'}`),
+    );
+  const listed = (firm: string, ...practices: (string | undefined)[]): string[] => [
+    ...practices.map((practice) => `${firm} ${practice ?? ''}`).sort(),
+    `${firm} of the firm`,
+  ];
+  const added = async (name: string, firm: string, practice: string | null): Promise<string> => {
+    const undo = new Error('undone');
+    try {
+      return await as(name, async (tx) => {
+        await tx.query(
+          "INSERT INTO sample.notice (firm_id, practice_id, label, note) VALUES ($1, $2, 'new', 'new')",
+          [firm, practice],
+        );
+        throw undo;
+      });
+    } catch (error) {
+      return error === undo ? 'taken' : String((error as { code?: unknown }).code);
+    }
+  };
+  try {
+    assert.deepEqual(await seen('staffA1'), listed(A, A1));
+    assert.deepEqual(await seen('adminA'), listed(A, A1, A2));
+    assert.deepEqual(await seen('adminB'), listed(B, B1));
+    // No practice at all, and still in the firm.
+    assert.deepEqual(await seen('a'), listed(A));
+
+    assert.equal(await added('staffA1', A, A1 ?? null), 'taken');
+    assert.equal(await added('staffA1', A, A2 ?? null), '42501');
+    // Who may change something of the firm is a question of a permission, not of practices.
+    assert.equal(await added('staffA1', A, null), 'taken');
+    assert.equal(await added('staffA1', B, null), '42501');
+    assert.equal(await added('adminA', B, B1 ?? null), '42501');
+  } finally {
+    await db.end();
+  }
 });
 
 test('isolation: a wall that keeps a caller from its own rows is found too', async () => {
