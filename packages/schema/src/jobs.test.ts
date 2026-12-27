@@ -1170,6 +1170,19 @@ test('queue: the next steps of a firm are read from the index, with 100,000 wait
       'ANALYZE queue.step; ANALYZE queue.platform_step;',
     ].join('\n'),
   );
+  // The columns in the order of the record: what is asked for by its value, then the order.
+  assert.equal(
+    server.sql(
+      database,
+      `SELECT pg_get_indexdef(i) FROM unnest('{queue.step_ready,queue.platform_step_ready}'::regclass[]) i`,
+    ),
+    ['step', 'platform_step']
+      .map(
+        (table) =>
+          `CREATE INDEX ${table}_ready ON queue.${table} USING btree (class, runtime, firm_id, priority, due_at) WHERE (state = 'ready'::text)`,
+      )
+      .join('\n'),
+  );
   await asQueue(database, async (client) => {
     for (const [table, index] of [
       ['queue.step', 'step_ready'],
