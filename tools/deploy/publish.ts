@@ -1,10 +1,10 @@
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { writeContext } from './context.ts';
-import { digestOf } from './digest.ts';
+import { digestOf, isThisBuild } from './digest.ts';
 
 /**
  * `pnpm deploy:publish` builds the two images from the commit, pushes them to the registry
@@ -31,28 +31,42 @@ const forms = {
 type Settings = Record<keyof typeof forms, string>;
 
 const stop = new AbortController();
-for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
   process.on(signal, () => {
     stop.abort();
   });
 }
 
-function told(code: number, lines: string[]): void {
-  for (const line of lines) console.error(`publish: ${line.replaceAll(/\s+/g, ' ').trim()}`);
-  process.exitCode = code;
-}
+const say = (line: string): void => {
+  console.error(`publish: ${line.replaceAll(/\s+/g, ' ').trim()}`);
+};
 
-/** What stands in the way of calling this tree the commit, if anything does. */
-function notTheCommit(commit: string): string | null {
-  const git = (...args: string[]): string =>
-    execFileSync('git', args, { cwd: root, encoding: 'utf8' });
+/** A tree that is not the commit, which is another end than a step that failed. */
+class NotTheCommit extends Error {}
+
+/** Refuses a tree that is not exactly the commit. */
+function refuseOtherTree(commit: string): void {
+  const git = (...args: string[]): string => {
+    const { status, stdout, stderr, error } = spawnSync('git', args, {
+      cwd: root,
+      encoding: 'utf8',
+      maxBuffer: 1024 ** 3,
+    });
+    // A computer that cannot say it, and not a tree that is another.
+    if (error) throw new Error('git is not on this computer', { cause: error });
+    if (status !== 0) {
+      const why = /^fatal: .*$/m.exec(stderr)?.[0] ?? 'it gave no reason';
+      throw new NotTheCommit(`git could not say what the working tree is: ${why}`);
+    }
+    return stdout;
+  };
   if (git('rev-parse', 'HEAD').trim() !== commit) {
-    return `the working tree is of another commit than ${commit}`;
+    throw new NotTheCommit(`the working tree is of another commit than ${commit}`);
   }
   const status = ['status', '--porcelain', '-z', '--untracked-files=all', '--no-renames'];
   const [first = ''] = git(...status).split('\0');
   // Two letters that say what was done, a space, and the path.
-  return first === '' ? null : `${first.slice(3)} is not as it was committed`;
+  if (first !== '') throw new NotTheCommit(`${first.slice(3)} is not as it was committed`);
 }
 
 /**
@@ -80,64 +94,92 @@ async function publish(settings: Settings, folder: string): Promise<string[]> {
   writeFileSync(join(config, 'config.json'), JSON.stringify({ auths: { [registry]: {} } }));
   const env = { ...process.env, DOCKER_CONFIG: config };
 
-  async function docker(
-    what: string,
-    reason: (printed: string) => string,
+  /** Runs Docker and returns what it printed; where it fails, what `failed` gives or throws. */
+  async function docker<T>(
     args: string[],
+    failed: (printed: string) => T,
     input = '',
-  ): Promise<string> {
+  ): Promise<string | T> {
     const running = execute('docker', args, { env, signal: stop.signal, maxBuffer: 1024 ** 3 });
     // One that ends before it has read its input is a failure of its own.
     running.child.stdin?.on('error', () => undefined).end(input);
-    const { stdout } = await running.catch((error: unknown) => {
-      // The error itself holds all that Docker printed, and goes no further than here.
-      const { stderr = '' } = error as { stderr?: string };
-      throw new Error(`${what} failed: ${reason(stderr)}`);
-    });
-    return stdout.trim();
+    return running.then(
+      ({ stdout }) => stdout.trim(),
+      // The error holds all that Docker printed, and goes no further than here.
+      (error: unknown) => failed((error as { stderr?: string }).stderr ?? ''),
+    );
   }
+  const failure =
+    (what: string, reason = reasonAtRegistry) =>
+    (printed: string): never => {
+      throw new Error(`${what} failed: ${reason(printed)}`);
+    };
+  const inspect = ['buildx', 'imagetools', 'inspect'];
+  /** What the registry holds under a tag, as JSON. This form every version of the program knows. */
+  const heldBy = <T>(tag: string, failed: (printed: string) => T): Promise<string | T> =>
+    docker([...inspect, '--format={{json .Manifest}}', tag], failed);
 
-  const built: { name: string; image: string }[] = [];
   for (const name of images) {
-    const context = join(folder, name);
     try {
-      await writeContext(name, context);
+      await writeContext(name, join(folder, name));
     } catch (error) {
       throw new Error(`the build context of ${name} was not made: ${messageOf(error)}`, {
         cause: error,
       });
     }
+  }
+  // They took a while, and are copies of the tree: it is still the commit, or they are not.
+  refuseOtherTree(commit);
+
+  const built: { name: string; image: string; tag: string; id: string }[] = [];
+  for (const name of images) {
     const image = `${registry}/${prefix}/${name}`;
-    await docker(`the build of ${name}`, reasonOfBuild, [
-      ...['build', '--quiet', '--network=none'],
-      // The digest is that of the image itself: no list with a statement beside it.
-      ...['--provenance=false', '--sbom=false'],
-      `--build-arg=BUILD=${commit}`,
-      `--label=org.opencontainers.image.revision=${commit}`,
-      `--label=org.opencontainers.image.source=https://github.com/${prefix}`,
-      `--tag=${image}:${commit}`,
-      context,
-    ]);
-    built.push({ name, image });
+    const tag = `${image}:${commit}`;
+    const id = await docker(
+      [
+        ...['build', '--quiet', '--network=none'],
+        // The digest is that of the image itself: no list with a statement beside it.
+        ...['--provenance=false', '--sbom=false'],
+        `--build-arg=BUILD=${commit}`,
+        `--label=org.opencontainers.image.revision=${commit}`,
+        `--label=org.opencontainers.image.source=https://github.com/${prefix}`,
+        `--tag=${tag}`,
+        join(folder, name),
+      ],
+      failure(`the build of ${name}`, reasonOfBuild),
+    );
+    built.push({ name, image, tag, id });
   }
 
   try {
-    const login = ['login', `--username=${settings.RCM_REGISTRY_USER}`, '--password-stdin'];
     await docker(
-      'the login at the registry',
-      reasonAtRegistry,
-      [...login, registry],
+      ['login', `--username=${settings.RCM_REGISTRY_USER}`, '--password-stdin', registry],
+      failure('the login at the registry'),
       settings.RCM_REGISTRY_TOKEN,
     );
+    // The tag of a commit is written once. Both are looked at before either is pushed.
+    const there = new Map<string, string>();
+    for (const { name, image, tag, id } of built) {
+      const what = `asking the registry for ${name}`;
+      const held = await heldBy(tag, (printed) =>
+        printed.includes(`ERROR: ${tag}: not found`) ? null : failure(what)(printed),
+      );
+      if (held === null) continue;
+      const { digest } = JSON.parse(held) as { digest: string };
+      const manifest = await docker([...inspect, '--raw', `${image}@${digest}`], failure(what));
+      if (!isThisBuild(id, digest, manifest)) {
+        throw new Error(`${name}: this commit already has images of another content`);
+      }
+      there.set(name, digest);
+    }
+
     const published: string[] = [];
-    for (const { name, image } of built) {
-      const tag = `${image}:${commit}`;
-      const pushed = await docker(`the push of ${name}`, reasonAtRegistry, ['push', tag]);
-      // This asks the registry. In this form every version of the program answers with JSON.
-      const held = await docker(`reading the digest of ${name}`, reasonAtRegistry, [
-        ...['buildx', 'imagetools', 'inspect', '--format={{json .Manifest}}', tag],
-      ]);
-      const digest = digestOf(pushed, held);
+    for (const { name, image, tag } of built) {
+      let digest = there.get(name) ?? null;
+      if (digest === null) {
+        const pushed = await docker(['push', tag], failure(`the push of ${name}`));
+        digest = digestOf(pushed, await heldBy(tag, failure(`reading the digest of ${name}`)));
+      } else say(`${name} of this commit is there already`);
       if (digest === null) {
         throw new Error(`the registry holds another image under the name of ${name}`);
       }
@@ -160,13 +202,15 @@ const wrong = Object.entries(forms)
   .filter(([name, [, form]]) => !new RegExp(`^(?:${form})$`).test(settings[name as keyof Settings]))
   .map(([name, [words]]) => `${name} must be ${words}`);
 if (process.argv.length > 2) wrong.push('it takes no words, only its variables');
-const difference = wrong.length > 0 ? null : notTheCommit(settings.RCM_COMMIT);
 
-if (wrong.length > 0) told(2, wrong);
-else if (difference !== null) told(1, [difference]);
-else {
-  const folder = mkdtempSync(join(tmpdir(), 'rcm-publish-'));
+if (wrong.length > 0) {
+  wrong.forEach(say);
+  process.exitCode = 2;
+} else {
+  let folder: string | null = null;
   try {
+    refuseOtherTree(settings.RCM_COMMIT);
+    folder = mkdtempSync(join(tmpdir(), 'rcm-publish-'));
     const published = await publish(settings, folder);
     const summary = process.env.GITHUB_STEP_SUMMARY;
     if (summary !== undefined) {
@@ -175,8 +219,9 @@ else {
     }
     console.log(published.join('\n'));
   } catch (error) {
-    told(3, [stop.signal.aborted ? 'it was told to stop' : messageOf(error)]);
+    say(stop.signal.aborted ? 'it was told to stop' : messageOf(error));
+    process.exitCode = error instanceof NotTheCommit ? 1 : 3;
   } finally {
-    rmSync(folder, { recursive: true, force: true });
+    if (folder !== null) rmSync(folder, { recursive: true, force: true });
   }
 }

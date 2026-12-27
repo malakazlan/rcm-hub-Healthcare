@@ -16,3 +16,13 @@ export function digestOf(pushed: string, held: string): string | null {
     return null;
   }
 }
+
+/**
+ * Whether what the registry holds, by its digest and its manifest, is the image that was built
+ * here. The identifier of a built image is the digest of its manifest in the image store of
+ * containerd, and of its configuration in the older one.
+ */
+export function isThisBuild(id: string, digest: string, manifest: string): boolean {
+  const { config } = JSON.parse(manifest) as { config?: { digest?: unknown } };
+  return id === digest || id === config?.digest;
+}

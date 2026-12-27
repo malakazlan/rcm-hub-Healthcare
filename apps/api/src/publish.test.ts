@@ -347,14 +347,12 @@ test('publish: a digest is that of the registry, and of the image that was built
 
 test('publish: a commit that has images of another content keeps them [LD-15/121]', async () => {
   const prefix = 'own/other';
-  const line = [
-    ...['database', 'application'].map((name) => {
-      const from = `${registry.address}/own/repository/${name}:${copy.commit}`;
-      const to = `${registry.address}/${prefix}/${name}:${copy.commit}`;
-      // The image of the database is the one that would be pushed, the other is not.
-      return `docker buildx imagetools create --prefer-index=false --tag ${to} ${name === 'database' ? from : from.replace(/application:/, 'database:')}`;
-    }),
-  ].join(' && ');
+  const [database, application] = names.map(
+    (name) => `${registry.address}/${prefix}/${name}:${copy.commit}`,
+  );
+  assert.equal((await published({ prefix })).status, 0);
+  // The image of the database stays the one that was built, and that of the application is not.
+  const line = `docker buildx imagetools create --prefer-index=false --tag ${String(application)} ${String(database)}`;
   const other = await published({
     prefix,
     hook: { when: 'after', words: 'docker login', line },
