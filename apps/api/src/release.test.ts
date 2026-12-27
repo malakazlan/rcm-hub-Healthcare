@@ -238,6 +238,20 @@ test('release rows: each wrong use has its exit code, and says no address [NFR-O
       ),
     );
   }
+  // The catalogue takes more operations than the step does: the list is at fault, and not
+  // the database.
+  const portal = sampleOperations.at(-1);
+  const many = Array.from({ length: 5001 }, (_, n) => ({
+    ...portal,
+    name: `sample.op_${String(n)}`,
+  }));
+  assert.ok(catalogue(many, productActions).ok);
+  for (const word of ['apply', 'check']) {
+    assert.deepEqual(
+      await release([word], environment, { operations: many, actions: productActions }),
+      failed(2, `${word}: the list is refused: there are more than 5000 operations`),
+    );
+  }
   // A superuser may look and may not write.
   const asSuperuser = { ...environment, [migrationAddress]: server.url(database) };
   assert.deepEqual(
@@ -322,6 +336,21 @@ test('release rows: the database takes the names that the catalogue takes, and n
   for (const name of [`${longest}n`, 'a', `a.${part(33)}`, 'a.b.c.d.e', 'a.b__c', 'a.B', 'a.1']) {
     assert.deepEqual(await isTaken(name), [false, false], name);
   }
+  // The same number of permissions, too.
+  const isTakenWith = async (count: number): Promise<[boolean, boolean]> => {
+    const codes = Array.from({ length: count }, (_, n) => `sample.may_${String(n)}`);
+    const byCatalogue = catalogue(
+      [{ ...entry, permission: { anyOf: codes } }],
+      sampleActions.slice(0, 1),
+    ).ok;
+    const row = { name: 'a.b', permissions: codes, agentToolKind: null };
+    const error: unknown = await rowDifferences(nowhere, { operations: [row], actions: [] }).catch(
+      (thrown: unknown) => thrown,
+    );
+    return [byCatalogue, !(error instanceof TypeError)];
+  };
+  assert.deepEqual(await isTakenWith(10), [true, true]);
+  assert.deepEqual(await isTakenWith(11), [false, false]);
   // And what it gives for its own lists is of the form that the step asks for.
   const registry = catalogue(samples.operations, samples.actions);
   assert.ok(registry.ok);

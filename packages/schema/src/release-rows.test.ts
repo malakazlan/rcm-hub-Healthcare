@@ -683,13 +683,39 @@ test('release rows: a row of a wrong form is told before anything is sent [ADR-0
       release,
     );
   }
-  // What the problem says holds the place of a row and nothing of it.
-  await assert.rejects(
-    rowDifferences(nowhere, operations(right, { name: 'Note' }) as ReleaseRows),
-    {
-      message: 'operation 2 is not of the right form',
-    },
+  // What the problem says holds the place of a row and the rule, and nothing of the row.
+  const told = async (rows: { operations: unknown[]; actions: unknown[] }, message: string) => {
+    await assert.rejects(rowDifferences(nowhere, rows as ReleaseRows), { message });
+  };
+  const words = 'Kept Out';
+  await told(operations(right, words), 'operation 2 is not a row');
+  await told(
+    operations(right, { ...right, name: words }),
+    'operation 2: its name is not area.verb of at most 80 characters',
   );
+  await told(
+    operations({ ...right, permissions: [words] }),
+    'operation 1: its permissions are not at most 10 codes, each named once',
+  );
+  await told(
+    operations({ ...right, agentToolKind: words }),
+    'operation 1: its agentToolKind is not null, read, light_change or work_change',
+  );
+  await told(
+    actions(fine, { ...fine, code: words }),
+    'action 2: its code is not of small letters, digits, dots and underscores, at most 63',
+  );
+  await told(
+    actions({ ...fine, class: words }),
+    'action 1: its class is not change, view, list, export or other',
+  );
+  await told(
+    actions({ ...fine, detailKeys: [words] }),
+    'action 1: its detailKeys are not keys of at most 63 characters, each named once',
+  );
+  await told(actions({ ...fine, retired: 1 }), 'action 1: its retired is not a yes or no');
+  await told(operations(...many), 'there are more than 5000 operations');
+  await told(operations(right, right), 'the list names an operation twice');
 
   // The longest that are right.
   const database = await released();
