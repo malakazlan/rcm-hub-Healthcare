@@ -473,6 +473,15 @@ test('stack: new certificates are live after one restart, and the old one is ref
   assert.match(old.stderr, /alert unknown ca/, 'the pooler refuses it, not the client');
   assert.match(logOf(project.of('rcm-pooler')), /certificate verify failed/);
 
+  // Nor is a new server alone: the pooler still holds the authority of the old set.
+  works(compose(...renewal));
+  works(compose('restart', '--no-deps', 'rcm-api'));
+  await until('the server is healthy', 30, () => isHealthy(project.of('rcm-api')));
+  await pause(3000);
+  assert.equal(readiness(), 503);
+  works(compose('restart', '--no-deps', 'rcm-pooler'));
+  await until('the server is ready', 30, () => readiness() === 200);
+
   // Asks all the time, and says when the answer is another one.
   const watch = start(
     'watch',
