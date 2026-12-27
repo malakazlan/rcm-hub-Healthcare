@@ -9,25 +9,28 @@ import { migrationsFolder } from './files.ts';
 import {
   AnotherRunIsActive,
   describe,
+  isMigrationLogin,
   migrate,
   MigrationsRefused,
+  NotTheMigrationLogin,
   recordDifferences,
 } from './migrate.ts';
+import { RowsRefused } from './release-rows.ts';
 import { logins, owners } from './roles.ts';
 
 /** What the command exits with. A release goes on after 0 only. */
-const exit = { done: 0, differs: 1, misused: 2, database: 3, busy: 4 };
+export const exit = { done: 0, differs: 1, misused: 2, database: 3, busy: 4 };
 
 interface Stream {
   write: (text: string) => unknown;
 }
 
-interface Output {
+export interface Output {
   stdout: Stream;
   stderr: Stream;
 }
 
-type Environment = Record<string, string | undefined>;
+export type Environment = Record<string, string | undefined>;
 
 /** What a test puts in the place of the product's own; the command itself gives none. */
 export interface RunOptions {
@@ -38,7 +41,7 @@ export interface RunOptions {
 }
 
 /** A word that stopped, with its exit code and what is said about it, a line each. */
-class Stopped extends Error {
+export class Stopped extends Error {
   readonly code: number;
   readonly lines: string[];
 
@@ -50,48 +53,67 @@ class Stopped extends Error {
 }
 
 const superuserAddress = 'RCM_DATABASE_SUPERUSER_URL';
-const migrationAddress = 'RCM_DATABASE_MIGRATION_URL';
+export const migrationAddress = 'RCM_DATABASE_MIGRATION_URL';
 const timeLimit = 'RCM_DATABASE_TIME_LIMIT_SECONDS';
-const migrationLogin = 'rcm_migration';
 const committedBootstrap = resolve(import.meta.dirname, '../bootstrap.sql');
 
 /** What a word is given besides the environment. */
-interface Work extends RunOptions {
+interface Limits extends ConnectionOptions {
   /** Aborted when the time of the command is over: it cuts every connection. */
   signal: AbortSignal;
   limitMs: number;
 }
+type Work = RunOptions & Limits;
 
-/** Each gives the lines of what it did. */
-const works = new Map<string, (environment: Environment, work: Work) => Promise<string[]>>([
-  ['roles', applyRoles],
-  ['migrate', applyMigrations],
-  ['check', compare],
-]);
+/** The words of a command, in their order. Each does one thing, and gives its lines. */
+export type Words = ReadonlyMap<
+  string,
+  (environment: Environment, limits: Limits) => Promise<string[]>
+>;
+
+/** Runs one word of the database command and gives its exit code. */
+export const run = (
+  words: string[],
+  environment: Environment,
+  output: Output,
+  options: RunOptions = {},
+): Promise<number> =>
+  runWord(
+    'db',
+    new Map([
+      ['roles', (given, limits) => applyRoles(given, { ...options, ...limits })],
+      ['migrate', (given, limits) => applyMigrations(given, { ...options, ...limits })],
+      ['check', (given, limits) => compare(given, { ...options, ...limits })],
+    ]) satisfies Words,
+    words,
+    environment,
+    output,
+  );
 
 /**
- * Runs one word of the database command and gives its exit code. What it did goes to the
- * standard output and why it stopped to the standard error. Neither holds an address or
- * the text of a database error: that text can name a role, a host or a value of a row.
+ * Runs one word of a command that works on the database and gives its exit code. What it
+ * did goes to the standard output and why it stopped to the standard error. Neither holds
+ * an address or the text of a database error: that text can name a role, a host or a value
+ * of a row.
  */
-export async function run(
+export async function runWord(
+  command: string,
+  known: Words,
   words: string[],
   environment: Environment,
   { stdout, stderr }: Output,
-  options: RunOptions = {},
 ): Promise<number> {
   const [word = ''] = words;
-  const work = works.get(word);
+  const work = known.get(word);
   if (words.length !== 1 || work === undefined) {
     // The word is not repeated: it could be an address in the wrong place.
-    stderr.write('db: give one word: roles, migrate or check\n');
+    const names = [...known.keys()].join(', ').replace(/, (\w+)$/, ' or $1');
+    stderr.write(`${command}: give one word: ${names}\n`);
     return exit.misused;
   }
   try {
     const limitMs = limitIn(environment);
-    const done = await within(limitMs, (signal) =>
-      work(environment, { ...options, signal, limitMs }),
-    );
+    const done = await within(limitMs, (signal) => work(environment, { signal, limitMs }));
     for (const line of done) stdout.write(`${word}: ${line}\n`);
     return exit.done;
   } catch (error) {
@@ -158,16 +180,7 @@ async function applyMigrations(
   { folder = migrationsFolder, limitMs, waitForRunMs = limitMs / 2, ...connection }: Work,
 ): Promise<string[]> {
   const url = addressIn(environment, migrationAddress);
-  // Both names: an address can make one role stand in for another from the start.
-  const isMigrationLogin = await connected(url, connection, (client) =>
-    holds(
-      client,
-      `SELECT session_user = '${migrationLogin}' AND current_user = '${migrationLogin}' AS holds`,
-    ),
-  );
-  if (!isMigrationLogin) {
-    throw new Stopped(exit.misused, `${migrationAddress} must name the role ${migrationLogin}`);
-  }
+  if (!(await connected(url, connection, isMigrationLogin))) throw new NotTheMigrationLogin();
   const applied = await migrate({ url, folder, waitForRunMs, signal: connection.signal });
   return applied.length === 0 ? ['nothing to apply'] : applied.map((name) => `applied ${name}`);
 }
@@ -204,7 +217,7 @@ async function compare(
  * The address a variable holds. It names its role and its database, because the driver
  * would put the name of the system's user in the place of either.
  */
-function addressIn(environment: Environment, variable: string): string {
+export function addressIn(environment: Environment, variable: string): string {
   const address = environment[variable] ?? '';
   const url = /^postgres(?:ql)?:\/\/[^\s#]+$/.test(address) ? URL.parse(address) : null;
   if (url !== null && url.username !== '' && url.pathname.length > 1 && isReadable(address)) {
@@ -266,6 +279,10 @@ function stoppedBy(error: unknown): Stopped {
   if (error instanceof Stopped) return error;
   if (error instanceof MigrationsRefused) {
     return new Stopped(exit.differs, ...error.findings.map(describe));
+  }
+  if (error instanceof RowsRefused) return new Stopped(exit.differs, ...error.problems);
+  if (error instanceof NotTheMigrationLogin) {
+    return new Stopped(exit.misused, `${migrationAddress} must name the role rcm_migration`);
   }
   if (error instanceof AnotherRunIsActive) {
     return new Stopped(

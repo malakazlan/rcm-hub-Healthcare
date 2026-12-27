@@ -1,6 +1,16 @@
 export { renderBootstrap } from './bootstrap.ts';
 export { catalogueDifferences } from './check-catalogue.ts';
 export { roleDifferences } from './check-roles.ts';
+export {
+  addressIn,
+  exit,
+  migrationAddress,
+  runWord,
+  Stopped,
+  type Environment,
+  type Output,
+  type Words,
+} from './command-run.ts';
 export { renderDeployment } from './deployment.ts';
 export { render } from './generate.ts';
 export { migrate, MigrationsRefused, type MigrateOptions } from './migrate.ts';

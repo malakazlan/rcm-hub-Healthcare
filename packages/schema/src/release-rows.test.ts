@@ -674,7 +674,7 @@ test('release rows: a row of a wrong form is told before anything is sent [ADR-0
     await assert.rejects(
       applyRows(nowhere, { operations: [right], actions: [fine] }, release),
       TypeError,
-      String(release),
+      release,
     );
   }
   // What the problem says holds the place of a row and nothing of it.
