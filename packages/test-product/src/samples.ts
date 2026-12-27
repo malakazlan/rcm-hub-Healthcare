@@ -10,6 +10,9 @@ export const samples: Samples = {
     name: () => 'generated.operation',
     release: () => 'a1b2c3d',
   },
+  'platform.holiday_list': {
+    year: () => '2027',
+  },
   'platform.request_key': {
     operation: () => 'generated.request',
   },

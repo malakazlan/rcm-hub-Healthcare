@@ -301,6 +301,193 @@ $$;
 ALTER FUNCTION platform.audit_identifier(firm uuid, practice uuid, kind text, subject uuid) OWNER TO rcm_owner_audit;
 
 --
+-- Name: holiday_row_kept(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_tables
+--
+
+CREATE FUNCTION platform.holiday_row_kept() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  version_of uuid;
+BEGIN
+  IF NOT (SELECT r.rolsuper FROM pg_roles AS r WHERE r.rolname = current_user) THEN
+    IF TG_OP <> 'INSERT' THEN
+      RAISE EXCEPTION 'a row of a version is never changed or removed: load a higher version'
+        USING ERRCODE = 'restrict_violation';
+    END IF;
+    IF TG_TABLE_NAME = 'holiday_list' THEN
+      version_of := NEW.operator_table_version;
+    ELSE
+      SELECT l.operator_table_version INTO version_of
+        FROM platform.holiday_list AS l WHERE l.id = NEW.holiday_list;
+    END IF;
+    IF NOT EXISTS (SELECT FROM platform.operator_table_version AS v
+                    WHERE v.id = version_of AND v.operator_table = 'holiday_list'
+                      AND v.state = 'draft') THEN
+      RAISE EXCEPTION 'a row is added under a draft of the holidays only'
+        USING ERRCODE = 'restrict_violation';
+    END IF;
+  END IF;
+  IF TG_OP = 'DELETE' THEN
+    RETURN OLD;
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+
+ALTER FUNCTION platform.holiday_row_kept() OWNER TO rcm_owner_tables;
+
+--
+-- Name: operator_table_release(text, integer, uuid, text); Type: FUNCTION; Schema: platform; Owner: rcm_owner_tables
+--
+
+CREATE FUNCTION platform.operator_table_release(table_code text, version_number integer, second_person uuid, seen_sha256 text) RETURNS text
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  found_version record;
+BEGIN
+  SELECT v.id, v.state, v.prepared_by INTO found_version
+    FROM platform.operator_table_version AS v
+   WHERE v.operator_table = table_code AND v.version = version_number;
+  IF NOT FOUND THEN
+    RETURN 'not_found';
+  ELSIF found_version.state <> 'draft' THEN
+    RETURN 'not_draft';
+  ELSIF second_person IS NULL OR second_person = found_version.prepared_by THEN
+    RETURN 'same_person';
+  ELSIF seen_sha256 IS DISTINCT FROM platform.operator_table_version_hash(found_version.id) THEN
+    RETURN 'other_content';
+  END IF;
+  UPDATE platform.operator_table_version AS v
+     SET state = 'released', released_by = second_person, released_at = clock_timestamp()
+   WHERE v.id = found_version.id;
+  RETURN 'released';
+END
+$$;
+
+
+ALTER FUNCTION platform.operator_table_release(table_code text, version_number integer, second_person uuid, seen_sha256 text) OWNER TO rcm_owner_tables;
+
+SET default_tablespace = '';
+
+SET default_table_access_method = heap;
+
+--
+-- Name: holiday_list; Type: TABLE; Schema: platform; Owner: rcm_owner_tables
+--
+
+CREATE TABLE platform.holiday_list (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    operator_table_version uuid NOT NULL,
+    item_key text NOT NULL,
+    year integer NOT NULL,
+    CONSTRAINT holiday_list_item_key CHECK ((item_key ~ '^[a-z0-9][a-z0-9_.-]{0,119}$'::text)),
+    CONSTRAINT holiday_list_year CHECK (((year >= 2000) AND (year <= 2100)))
+);
+
+
+ALTER TABLE platform.holiday_list OWNER TO rcm_owner_tables;
+
+--
+-- Name: holiday_list_day; Type: TABLE; Schema: platform; Owner: rcm_owner_tables
+--
+
+CREATE TABLE platform.holiday_list_day (
+    holiday_list uuid NOT NULL,
+    observed_on date NOT NULL,
+    CONSTRAINT holiday_list_day_observed CHECK (isfinite(observed_on))
+);
+
+
+ALTER TABLE platform.holiday_list_day OWNER TO rcm_owner_tables;
+
+--
+-- Name: operator_table_version; Type: TABLE; Schema: platform; Owner: rcm_owner_tables
+--
+
+CREATE TABLE platform.operator_table_version (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    operator_table text NOT NULL,
+    version integer NOT NULL,
+    owner uuid NOT NULL,
+    source text NOT NULL,
+    applies_from date NOT NULL,
+    covers_from date,
+    covers_to date,
+    last_reviewed_on date,
+    prepared_by uuid NOT NULL,
+    released_by uuid,
+    change_request uuid,
+    released_at timestamp with time zone,
+    state text NOT NULL,
+    CONSTRAINT operator_table_version_applies CHECK (isfinite(applies_from)),
+    CONSTRAINT operator_table_version_covers CHECK ((((covers_from IS NULL) = (covers_to IS NULL)) AND (covers_from <= covers_to) AND isfinite(covers_from) AND isfinite(covers_to))),
+    CONSTRAINT operator_table_version_number CHECK (((version >= 1) AND (version <= 1000000))),
+    CONSTRAINT operator_table_version_released CHECK ((((state = 'released'::text) = (released_by IS NOT NULL)) AND ((state = 'released'::text) = (released_at IS NOT NULL)))),
+    CONSTRAINT operator_table_version_source CHECK (((length(source) >= 1) AND (length(source) <= 1000))),
+    CONSTRAINT operator_table_version_state CHECK ((state = ANY (ARRAY['draft'::text, 'released'::text]))),
+    CONSTRAINT operator_table_version_two_people CHECK ((released_by <> prepared_by))
+);
+
+
+ALTER TABLE platform.operator_table_version OWNER TO rcm_owner_tables;
+
+--
+-- Name: operator_table_version_hash(uuid); Type: FUNCTION; Schema: platform; Owner: rcm_owner_tables
+--
+
+CREATE FUNCTION platform.operator_table_version_hash(version uuid) RETURNS text
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (SELECT encode(sha256(convert_to(((((((((((((((((((((((((('operator table version 1'::text || chr(10)) || 'table '::text) || v.operator_table) || chr(10)) || 'version '::text) || v.version) || chr(10)) || 'owner '::text) || v.owner) || chr(10)) || 'source '::text) || octet_length(convert_to(v.source, 'UTF8'::name))) || ':'::text) || v.source) || chr(10)) || 'applies_from '::text) || to_char((v.applies_from)::timestamp without time zone, 'YYYY-MM-DD'::text)) || chr(10)) || 'covers_from '::text) || COALESCE(to_char((v.covers_from)::timestamp without time zone, 'YYYY-MM-DD'::text), '-'::text)) || chr(10)) || 'covers_to '::text) || COALESCE(to_char((v.covers_to)::timestamp without time zone, 'YYYY-MM-DD'::text), '-'::text)) || chr(10)) || COALESCE((SELECT string_agg(((((('list '::text || l.year) || ' '::text) || l.item_key) || chr(10)) || COALESCE((SELECT string_agg((('day '::text || to_char((d.observed_on)::timestamp without time zone, 'YYYY-MM-DD'::text)) || chr(10)), ''::text ORDER BY d.observed_on) AS string_agg FROM platform.holiday_list_day d WHERE (d.holiday_list = l.id)), ''::text)), ''::text ORDER BY l.year) AS string_agg FROM platform.holiday_list l WHERE (l.operator_table_version = v.id)), ''::text)), 'UTF8'::name)), 'hex'::text) AS encode FROM platform.operator_table_version v WHERE (v.id = operator_table_version_hash.version));
+
+
+ALTER FUNCTION platform.operator_table_version_hash(version uuid) OWNER TO rcm_owner_tables;
+
+--
+-- Name: operator_table_version_kept(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_tables
+--
+
+CREATE FUNCTION platform.operator_table_version_kept() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  -- What a release writes. Every other column stays, those of a later release of the
+  -- product among them.
+  written constant text[] := '{state,released_by,released_at}';
+BEGIN
+  IF NOT (SELECT r.rolsuper FROM pg_roles AS r WHERE r.rolname = current_user) THEN
+    IF TG_OP = 'INSERT' THEN
+      IF NEW.state <> 'draft' THEN
+        RAISE EXCEPTION 'a version begins as a draft' USING ERRCODE = 'restrict_violation';
+      END IF;
+      RETURN NEW;
+    ELSIF TG_OP <> 'UPDATE' THEN
+      RAISE EXCEPTION 'a version is never removed: load a higher one'
+        USING ERRCODE = 'restrict_violation';
+    ELSIF OLD.state <> 'draft' OR NEW.state <> 'released'
+          OR to_jsonb(NEW) - written <> to_jsonb(OLD) - written THEN
+      RAISE EXCEPTION 'a version is released and otherwise never changed: load a higher one'
+        USING ERRCODE = 'restrict_violation';
+    END IF;
+    NEW.released_at := clock_timestamp();
+  END IF;
+  IF TG_OP = 'DELETE' THEN
+    RETURN OLD;
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+
+ALTER FUNCTION platform.operator_table_version_kept() OWNER TO rcm_owner_tables;
+
+--
 -- Name: scope_checked(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
 --
 
@@ -683,10 +870,6 @@ ALTER FUNCTION platform.uuid7_floor(instant timestamp with time zone) OWNER TO r
 
 COMMENT ON FUNCTION platform.uuid7_floor(instant timestamp with time zone) IS 'The smallest version 7 id of a millisecond: where a month of a monthly table begins';
 
-
-SET default_tablespace = '';
-
-SET default_table_access_method = heap;
 
 --
 -- Name: action; Type: TABLE; Schema: audit; Owner: rcm_owner_tables
@@ -1125,6 +1308,26 @@ CREATE TABLE platform.operation (
 ALTER TABLE platform.operation OWNER TO rcm_owner_tables;
 
 --
+-- Name: operator_table; Type: TABLE; Schema: platform; Owner: rcm_owner_tables
+--
+
+CREATE TABLE platform.operator_table (
+    code text NOT NULL,
+    milestone integer NOT NULL,
+    source text NOT NULL,
+    review_months integer NOT NULL,
+    used_by text NOT NULL,
+    CONSTRAINT operator_table_code CHECK ((code ~ '^[a-z][a-z0-9_]{0,62}$'::text)),
+    CONSTRAINT operator_table_milestone CHECK (((milestone >= 1) AND (milestone <= 9))),
+    CONSTRAINT operator_table_review CHECK (((review_months >= 1) AND (review_months <= 60))),
+    CONSTRAINT operator_table_source CHECK (((length(source) >= 1) AND (length(source) <= 200))),
+    CONSTRAINT operator_table_used_by CHECK (((length(used_by) >= 1) AND (length(used_by) <= 200)))
+);
+
+
+ALTER TABLE platform.operator_table OWNER TO rcm_owner_tables;
+
+--
 -- Name: request_key; Type: TABLE; Schema: platform; Owner: rcm_owner_tables
 --
 
@@ -1466,11 +1669,75 @@ ALTER TABLE ONLY identity.session
 
 
 --
+-- Name: holiday_list_day holiday_list_day_pkey; Type: CONSTRAINT; Schema: platform; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY platform.holiday_list_day
+    ADD CONSTRAINT holiday_list_day_pkey PRIMARY KEY (holiday_list, observed_on);
+
+
+--
+-- Name: holiday_list holiday_list_operator_table_version_item_key_key; Type: CONSTRAINT; Schema: platform; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY platform.holiday_list
+    ADD CONSTRAINT holiday_list_operator_table_version_item_key_key UNIQUE (operator_table_version, item_key);
+
+
+--
+-- Name: holiday_list holiday_list_operator_table_version_year_key; Type: CONSTRAINT; Schema: platform; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY platform.holiday_list
+    ADD CONSTRAINT holiday_list_operator_table_version_year_key UNIQUE (operator_table_version, year);
+
+
+--
+-- Name: holiday_list holiday_list_pkey; Type: CONSTRAINT; Schema: platform; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY platform.holiday_list
+    ADD CONSTRAINT holiday_list_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: operation operation_pkey; Type: CONSTRAINT; Schema: platform; Owner: rcm_owner_tables
 --
 
 ALTER TABLE ONLY platform.operation
     ADD CONSTRAINT operation_pkey PRIMARY KEY (name);
+
+
+--
+-- Name: operator_table operator_table_pkey; Type: CONSTRAINT; Schema: platform; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY platform.operator_table
+    ADD CONSTRAINT operator_table_pkey PRIMARY KEY (code);
+
+
+--
+-- Name: operator_table_version operator_table_version_id_operator_table_key; Type: CONSTRAINT; Schema: platform; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY platform.operator_table_version
+    ADD CONSTRAINT operator_table_version_id_operator_table_key UNIQUE (id, operator_table);
+
+
+--
+-- Name: operator_table_version operator_table_version_operator_table_version_key; Type: CONSTRAINT; Schema: platform; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY platform.operator_table_version
+    ADD CONSTRAINT operator_table_version_operator_table_version_key UNIQUE (operator_table, version);
+
+
+--
+-- Name: operator_table_version operator_table_version_pkey; Type: CONSTRAINT; Schema: platform; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY platform.operator_table_version
+    ADD CONSTRAINT operator_table_version_pkey PRIMARY KEY (id);
 
 
 --
@@ -1571,6 +1838,13 @@ CREATE INDEX session_active ON identity.session USING btree (firm_id, account_id
 
 
 --
+-- Name: operator_table_version_answers; Type: INDEX; Schema: platform; Owner: rcm_owner_tables
+--
+
+CREATE INDEX operator_table_version_answers ON platform.operator_table_version USING btree (operator_table, covers_from DESC NULLS LAST, version DESC) WHERE (state = 'released'::text);
+
+
+--
 -- Name: request_key_by_time; Type: INDEX; Schema: platform; Owner: rcm_owner_tables
 --
 
@@ -1589,6 +1863,48 @@ CREATE TRIGGER action_never_emptied BEFORE TRUNCATE ON audit.action FOR EACH STA
 --
 
 CREATE TRIGGER action_only_grows BEFORE DELETE OR UPDATE ON audit.action FOR EACH ROW EXECUTE FUNCTION platform.audit_action_kept();
+
+
+--
+-- Name: holiday_list_day day_kept; Type: TRIGGER; Schema: platform; Owner: rcm_owner_tables
+--
+
+CREATE TRIGGER day_kept BEFORE INSERT OR DELETE OR UPDATE ON platform.holiday_list_day FOR EACH ROW EXECUTE FUNCTION platform.holiday_row_kept();
+
+
+--
+-- Name: holiday_list_day day_never_emptied; Type: TRIGGER; Schema: platform; Owner: rcm_owner_tables
+--
+
+CREATE TRIGGER day_never_emptied BEFORE TRUNCATE ON platform.holiday_list_day FOR EACH STATEMENT EXECUTE FUNCTION platform.holiday_row_kept();
+
+
+--
+-- Name: holiday_list list_kept; Type: TRIGGER; Schema: platform; Owner: rcm_owner_tables
+--
+
+CREATE TRIGGER list_kept BEFORE INSERT OR DELETE OR UPDATE ON platform.holiday_list FOR EACH ROW EXECUTE FUNCTION platform.holiday_row_kept();
+
+
+--
+-- Name: holiday_list list_never_emptied; Type: TRIGGER; Schema: platform; Owner: rcm_owner_tables
+--
+
+CREATE TRIGGER list_never_emptied BEFORE TRUNCATE ON platform.holiday_list FOR EACH STATEMENT EXECUTE FUNCTION platform.holiday_row_kept();
+
+
+--
+-- Name: operator_table_version version_never_emptied; Type: TRIGGER; Schema: platform; Owner: rcm_owner_tables
+--
+
+CREATE TRIGGER version_never_emptied BEFORE TRUNCATE ON platform.operator_table_version FOR EACH STATEMENT EXECUTE FUNCTION platform.operator_table_version_kept();
+
+
+--
+-- Name: operator_table_version version_only_released; Type: TRIGGER; Schema: platform; Owner: rcm_owner_tables
+--
+
+CREATE TRIGGER version_only_released BEFORE INSERT OR DELETE OR UPDATE ON platform.operator_table_version FOR EACH ROW EXECUTE FUNCTION platform.operator_table_version_kept();
 
 
 --
@@ -1789,6 +2105,30 @@ ALTER TABLE ONLY identity.session
 
 ALTER TABLE ONLY identity.session
     ADD CONSTRAINT session_firm_id_fkey FOREIGN KEY (firm_id) REFERENCES identity.firm(id);
+
+
+--
+-- Name: holiday_list_day holiday_list_day_holiday_list_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY platform.holiday_list_day
+    ADD CONSTRAINT holiday_list_day_holiday_list_fkey FOREIGN KEY (holiday_list) REFERENCES platform.holiday_list(id);
+
+
+--
+-- Name: holiday_list holiday_list_operator_table_version_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY platform.holiday_list
+    ADD CONSTRAINT holiday_list_operator_table_version_fkey FOREIGN KEY (operator_table_version) REFERENCES platform.operator_table_version(id);
+
+
+--
+-- Name: operator_table_version operator_table_version_operator_table_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY platform.operator_table_version
+    ADD CONSTRAINT operator_table_version_operator_table_fkey FOREIGN KEY (operator_table) REFERENCES platform.operator_table(code);
 
 
 --
@@ -2471,6 +2811,55 @@ REVOKE ALL ON FUNCTION platform.audit_identifier(firm uuid, practice uuid, kind 
 
 
 --
+-- Name: FUNCTION holiday_row_kept(); Type: ACL; Schema: platform; Owner: rcm_owner_tables
+--
+
+REVOKE ALL ON FUNCTION platform.holiday_row_kept() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION operator_table_release(table_code text, version_number integer, second_person uuid, seen_sha256 text); Type: ACL; Schema: platform; Owner: rcm_owner_tables
+--
+
+REVOKE ALL ON FUNCTION platform.operator_table_release(table_code text, version_number integer, second_person uuid, seen_sha256 text) FROM PUBLIC;
+
+
+--
+-- Name: TABLE holiday_list; Type: ACL; Schema: platform; Owner: rcm_owner_tables
+--
+
+GRANT SELECT ON TABLE platform.holiday_list TO rcm_owner_scope;
+
+
+--
+-- Name: TABLE holiday_list_day; Type: ACL; Schema: platform; Owner: rcm_owner_tables
+--
+
+GRANT SELECT ON TABLE platform.holiday_list_day TO rcm_owner_scope;
+
+
+--
+-- Name: TABLE operator_table_version; Type: ACL; Schema: platform; Owner: rcm_owner_tables
+--
+
+GRANT SELECT ON TABLE platform.operator_table_version TO rcm_owner_scope;
+
+
+--
+-- Name: FUNCTION operator_table_version_hash(version uuid); Type: ACL; Schema: platform; Owner: rcm_owner_tables
+--
+
+REVOKE ALL ON FUNCTION platform.operator_table_version_hash(version uuid) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION operator_table_version_kept(); Type: ACL; Schema: platform; Owner: rcm_owner_tables
+--
+
+REVOKE ALL ON FUNCTION platform.operator_table_version_kept() FROM PUBLIC;
+
+
+--
 -- Name: FUNCTION scope_checked(); Type: ACL; Schema: platform; Owner: rcm_owner_scope
 --
 
@@ -2997,6 +3386,13 @@ GRANT SELECT(state) ON TABLE identity.session TO rcm_owner_scope;
 
 GRANT SELECT ON TABLE platform.operation TO rcm_application;
 GRANT SELECT ON TABLE platform.operation TO rcm_emergency;
+
+
+--
+-- Name: TABLE operator_table; Type: ACL; Schema: platform; Owner: rcm_owner_tables
+--
+
+GRANT SELECT ON TABLE platform.operator_table TO rcm_owner_scope;
 
 
 --

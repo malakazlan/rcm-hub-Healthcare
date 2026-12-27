@@ -73,6 +73,22 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     definer: false,
     execute: [],
   },
+  // Shipped tables (record 049): the triggers that keep a released version, the hash of what
+  // is stored, and the release. The owner of tables runs them, and no role that logs in.
+  ...(
+    [
+      ['operator_table_version_kept'],
+      ['holiday_row_kept'],
+      ['operator_table_version_hash', 'uuid'],
+      ['operator_table_release', 'text', 'integer', 'uuid', 'text'],
+    ] as const
+  ).map(([name, ...types]) => ({
+    name: `platform.${name}`,
+    arguments: [...types],
+    owner: 'rcm_owner_tables',
+    definer: false,
+    execute: [],
+  })),
   // The function of audit events reads who acts and where from these (LD 159).
   reader('scope_firm', [], [audit]),
   reader('scope_account', [], [audit]),

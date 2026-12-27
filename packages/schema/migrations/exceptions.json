@@ -43,5 +43,15 @@
     "file": "20261227020000_operation.sql",
     "rule": "not-listed",
     "reason": "The two CREATE TRIGGER statements on audit.action: they refuse a change of what old events mean, for every role but a superuser (record 005). Both are declared in tables.ts and compared exactly, and their function is declared in functions.ts and its definition is pinned."
+  },
+  {
+    "file": "20261227040000_shipped_tables.sql",
+    "rule": "rows",
+    "reason": "The one table that the operator ships in milestone 1 is a row of a list that this file creates: no old row is changed."
+  },
+  {
+    "file": "20261227040000_shipped_tables.sql",
+    "rule": "not-listed",
+    "reason": "The six CREATE TRIGGER statements on tables that this file creates: they refuse a change of a released version and of its rows, for every role but a superuser (record 049). Each is declared in tables.ts and compared exactly, and their functions are declared in functions.ts and their definitions are pinned."
   }
 ]
