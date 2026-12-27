@@ -12,10 +12,12 @@ export {
 export {
   keyStore,
   type Answer,
+  type Cause,
   type KeyStore,
   type LeafKeys,
   type NewObjectKey,
   type ObjectName,
   type ObjectReference,
   type Reason,
+  type Refusal,
 } from './store.ts';

@@ -51,7 +51,14 @@ before(async () => {
   shared = await filled();
 });
 
-const no = (reason: string): { ok: false; reason: string } => ({ ok: false, reason });
+/** The answer of a call that did nothing. A key that is not found is one that is not there. */
+const no = (reason: string): { ok: false; reason: string; cause?: string } => ({
+  ok: false,
+  reason,
+  ...(reason === 'not_found' ? { cause: 'absent' } : {}),
+});
+/** The answer for a key that is there and does not open. */
+const shut = { ok: false, reason: 'not_found', cause: 'unopenable' };
 const hex = (key: Uint8Array): string => Buffer.from(key).toString('hex');
 
 interface Named {
@@ -503,7 +510,7 @@ test('key store: a key above that is gone, moved or changed opens nothing below 
   write(
     `UPDATE keys.leaf_key SET wrapped = ${bytesOf('leaf_key', data ?? '')} WHERE ${hash ?? ''}`,
   );
-  assert.deepEqual(await store.leafKeys(firmA), no('not_found'));
+  assert.deepEqual(await store.leafKeys(firmA), shut);
   assert.ok((await store.leafKeys(firmB)).ok);
 
   // A newer key of a firm that is destroyed holds nothing new: the one before it does.
@@ -537,7 +544,7 @@ test('key store: a key above that is gone, moved or changed opens nothing below 
   for (const { named } of [ofFirm, ofPractice, elsewhere]) {
     assert.equal(await opened(store, named), 'not_found');
   }
-  assert.deepEqual(await store.leafKeys(firmA), no('not_found'));
+  assert.deepEqual(await store.leafKeys(firmA), shut);
   assert.deepEqual(await store.createPractice(firmA, token('fe')), no('not_found'));
   assert.deepEqual(
     await store.newObjectKey({ firm: firmA, objectToken: token('09') }),
@@ -545,7 +552,7 @@ test('key store: a key above that is gone, moved or changed opens nothing below 
   );
   assert.deepEqual(
     await store.moveObjectKeyToPractice({ ...ofFirm.named, firm: firmA, practice: a1 }),
-    no('not_found'),
+    shut,
   );
   assert.deepEqual(await store.createFirm(firmA), no('exists'), 'it is made no second time');
   assert.equal(await opened(store, others.named), others.key);

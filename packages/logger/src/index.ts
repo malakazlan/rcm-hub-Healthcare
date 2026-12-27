@@ -9,8 +9,17 @@ export { processOutput, type Output } from './output.ts';
 export interface Fields {
   op?: string;
   firm?: string;
+  practice?: string;
+  /** The reference of an object's key, never the token of the object. */
+  object?: string;
   request?: string;
+  /** The process that asks, by its name in our own table. */
+  identity?: string;
+  /** The person, or the job that asks for nobody. */
   actor?: string;
+  job?: string;
+  /** The part of the product that asks: one word of our own list. */
+  component?: string;
   count?: number;
   ms?: number;
   bytes?: number;
@@ -28,6 +37,9 @@ export interface Logger {
   warn: (code: Code, fields?: Fields) => void;
   error: (code: Code, error: unknown, fields?: Fields) => void;
 }
+
+/** Writes one line, or throws. */
+export type Recorder = (level: Level, code: Code, fields?: Fields) => void;
 
 type Level = keyof Logger;
 
@@ -64,8 +76,13 @@ const isCode = (value: unknown): boolean => codes.some((code) => code === value)
 const accepts: Record<keyof Fields, (value: unknown) => boolean> = {
   op: isDottedName,
   firm: isId,
+  practice: isId,
+  object: isId,
   request: isId,
+  identity: isWord,
   actor: isId,
+  job: isId,
+  component: isWord,
   count: Number.isFinite,
   ms: Number.isFinite,
   bytes: Number.isFinite,
@@ -76,53 +93,68 @@ const accepts: Record<keyof Fields, (value: unknown) => boolean> = {
   why: isReasonOfReach,
 };
 
+interface Program {
+  service: string;
+  build: string;
+}
+
+/** One line of the log, and how many of its parts were dropped. */
+function lineOf(
+  { service, build }: Program,
+  level: Level,
+  code: unknown,
+  fields: unknown,
+  thrown?: { error: unknown },
+): { text: string; dropped: number } {
+  let dropped = 0;
+  const checked = (value: unknown, isAccepted: (value: unknown) => boolean): unknown => {
+    if (isAccepted(value)) return value;
+    dropped += 1;
+    return '[dropped]';
+  };
+
+  const line: Record<string, unknown> = {
+    time: new Date().toISOString(),
+    level,
+    service: checked(service, isService),
+    build: checked(build, isBuild),
+    code: checked(code, isCode),
+  };
+  const given = Object(fields) as Record<string, unknown>;
+  const keys = safely(() => Object.keys(given)) ?? [];
+  for (const [key, isAccepted] of Object.entries(accepts)) {
+    if (keys.includes(key))
+      line[key] = checked(
+        safely(() => given[key]),
+        isAccepted,
+      );
+  }
+  dropped += keys.filter((key) => !Object.hasOwn(accepts, key)).length;
+
+  if (thrown) {
+    const failure = describeFailure(thrown.error);
+    const name = String(checked(failure.class, isClassName));
+    line.error = {
+      class: name,
+      // Only a code of our own lists is written; another's is known by class and frames.
+      ...(isDottedName(failure.code) ? { code: failure.code } : {}),
+      frames: failure.frames,
+      fingerprint: fingerprintOf(name, failure.frames),
+    };
+  }
+  if (dropped > 0) line.dropped = dropped;
+  return { text: `${JSON.stringify(line)}\n`, dropped };
+}
+
+const toOutput = (line: string): unknown => process.stdout.write(line);
+
 /**
  * The only writer of log lines. Types keep free text out; the same rules hold at run time,
  * for callers that the types do not reach.
  */
-export function createLogger(
-  { service, build }: { service: string; build: string },
-  write: (line: string) => void = (line) => process.stdout.write(line),
-): Logger {
+export function createLogger(program: Program, write: (line: string) => void = toOutput): Logger {
   function put(level: Level, code: unknown, fields: unknown, thrown?: { error: unknown }): void {
-    let dropped = 0;
-    const checked = (value: unknown, isAccepted: (value: unknown) => boolean): unknown => {
-      if (isAccepted(value)) return value;
-      dropped += 1;
-      return '[dropped]';
-    };
-
-    const line: Record<string, unknown> = {
-      time: new Date().toISOString(),
-      level,
-      service: checked(service, isService),
-      build: checked(build, isBuild),
-      code: checked(code, isCode),
-    };
-    const given = Object(fields) as Record<string, unknown>;
-    const keys = safely(() => Object.keys(given)) ?? [];
-    for (const [key, isAccepted] of Object.entries(accepts)) {
-      if (keys.includes(key))
-        line[key] = checked(
-          safely(() => given[key]),
-          isAccepted,
-        );
-    }
-    dropped += keys.filter((key) => !Object.hasOwn(accepts, key)).length;
-
-    if (thrown) {
-      const failure = describeFailure(thrown.error);
-      const name = String(checked(failure.class, isClassName));
-      line.error = {
-        class: name,
-        // Only a code of our own lists is written; another's is known by class and frames.
-        ...(isDottedName(failure.code) ? { code: failure.code } : {}),
-        frames: failure.frames,
-        fingerprint: fingerprintOf(name, failure.frames),
-      };
-    }
-    if (dropped > 0) line.dropped = dropped;
-    write(`${JSON.stringify(line)}\n`);
+    write(lineOf(program, level, code, fields, thrown).text);
   }
 
   return {
@@ -138,5 +170,17 @@ export function createLogger(
       safely(() => {
         put('error', code, fields, { error });
       }),
+  };
+}
+
+/**
+ * For an act that may not be done without its line. It writes what the logger would, and
+ * throws when `write` does or when a part of the line had to be dropped.
+ */
+export function createRecorder(program: Program, write: (line: string) => void): Recorder {
+  return (level, code, fields) => {
+    const { text, dropped } = lineOf(program, level, code, fields);
+    write(text);
+    if (dropped > 0) throw new Error('a part of the line was dropped');
   };
 }
