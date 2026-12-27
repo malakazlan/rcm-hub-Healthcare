@@ -314,6 +314,56 @@ test('release rows: what does not end is ended, and leaves nothing [NFR-OPS]', a
   assert.deepEqual(await release(['check'], environment, samples), same);
 });
 
+test('release rows: a check that waits for a lock is cut when its time is over [NFR-OPS]', async (t) => {
+  const database = await productDatabase(server);
+  const sql = (text: string): string => server.sql(database, text);
+  const comes = async (condition: string): Promise<void> => {
+    const deadline = Date.now() + 30_000;
+    while (sql(`SELECT ${condition}`) !== 't') {
+      assert.ok(Date.now() < deadline, `it did not come: ${condition}`);
+      await pause(50);
+    }
+  };
+  // Holds the table until its input ends.
+  const holder = spawn(
+    process.env.CONTAINER_CLI ?? 'docker',
+    [
+      'exec',
+      '--interactive',
+      server.container,
+      'psql',
+      '--host=127.0.0.1',
+      '--username=postgres',
+    ].concat([`--dbname=${database}`, '--no-psqlrc', '--quiet']),
+    { stdio: ['pipe', 'ignore', 'ignore'], timeout: 120_000 },
+  );
+  t.after(() => holder.kill());
+  holder.stdin.write('BEGIN;\nLOCK TABLE platform.operation IN ACCESS EXCLUSIVE MODE;\n');
+  const lockOf = "FROM pg_locks WHERE relation = 'platform.operation'::regclass";
+  await comes(`EXISTS (SELECT ${lockOf} AND granted)`);
+
+  // The login waits two seconds for a lock, and this one for longer than the test waits for it.
+  const address = new URL(server.url(database, 'rcm_migration'));
+  address.searchParams.set('options', '-c lock_timeout=60000');
+  const answer = await release(['check'], {
+    [migrationAddress]: address.href.replaceAll('+', '%20'),
+    [timeLimit]: '3',
+  });
+  assert.deepEqual(
+    answer,
+    failed(
+      3,
+      `check: stopped, because its 3 seconds are over (${timeLimit}): see what the database waits for, then run again`,
+    ),
+  );
+  // Nothing of it goes on waiting: its connection was cut.
+  await comes("NOT EXISTS (SELECT FROM pg_stat_activity WHERE usename = 'rcm_migration')");
+  assert.equal(sql(`SELECT count(*) ${lockOf} AND granted`), '1');
+  holder.stdin.end();
+  await once(holder, 'close');
+  assert.deepEqual(await release(['check'], environmentOf(database)), same);
+});
+
 test('release rows: the database takes the names that the catalogue takes, and no longer one [ADR-006]', async () => {
   // Nobody is there: a name that is taken is told only that the database was not reached.
   const nowhere = 'postgres://rcm_migration@127.0.0.1:1/nothing';

@@ -758,3 +758,38 @@ test('release rows: an event takes a new action right after the step, and a reti
   await applyRows(url, { operations: [], actions: [shipped, retired] }, second);
   assert.equal(await write('note.viewed'), 1);
 });
+
+test('release rows: the check sees both lists as of one moment, and cannot write [NFR-OPS]', async () => {
+  const database = await released();
+  const rows: ReleaseRows = { operations: [operation('sample.note_read')], actions: [shipped] };
+  await applyRows(asMigration(database), rows, first);
+  const url = server.url(database);
+  // Something else commits between the two reads: the second read waits until it has.
+  await connected(url, async (other) => {
+    await other.query('BEGIN');
+    await other.query('LOCK TABLE audit.action IN ACCESS EXCLUSIVE MODE');
+    await other.query("INSERT INTO audit.action (code, class) VALUES ('note.new', 'view')");
+    const check = rowDifferences(url, rows);
+    await until(
+      database,
+      `EXISTS (SELECT FROM pg_locks WHERE relation = 'audit.action'::regclass AND NOT granted)`,
+    );
+    await other.query('COMMIT');
+    assert.deepEqual(await check, []);
+  });
+  assert.deepEqual(await rowDifferences(url, rows), [
+    { kind: 'action not in the list', name: 'note.new' },
+  ]);
+
+  // The database refuses whatever would write while the check reads: here the list tries to.
+  server.sql(
+    database,
+    `ALTER TABLE platform.operation RENAME TO operation_kept;
+     CREATE FUNCTION public.writes() RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER
+       AS $$ BEGIN UPDATE platform.operation_kept SET release = 'fffffff'; RETURN true; END $$;
+     CREATE VIEW platform.operation AS SELECT * FROM platform.operation_kept WHERE public.writes();
+     GRANT SELECT ON platform.operation TO rcm_owner_tables`,
+  );
+  await assert.rejects(rowDifferences(url, rows), { code: '25006' });
+  assert.equal(server.sql(database, 'SELECT release FROM platform.operation_kept'), first);
+});
