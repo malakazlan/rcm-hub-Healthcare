@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { after, before, test } from 'node:test';
+import { setTimeout as pause } from 'node:timers/promises';
 import { startServer } from '@rcm/test-db';
 import type { Client } from 'pg';
 import { renderBootstrap } from './bootstrap.ts';
@@ -332,6 +333,57 @@ test('shipped tables: a release is of one version of one table [SR-B11-09]', asy
     );
     assert.deepEqual(rows, [{ id }]);
   });
+});
+
+test('shipped tables: a release and a row that is added wait for each other [ADR-049]', async () => {
+  const database = await made();
+  const url = asMigration(database);
+  /** Until the other connection waits for a lock: what it then answers, it answers after it. */
+  const waiting = async (): Promise<void> => {
+    const deadline = Date.now() + 1500;
+    const asked =
+      "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'";
+    while (server.sql(database, asked) !== '1') {
+      assert.ok(Date.now() < deadline, 'nothing waits');
+      await pause(10);
+    }
+  };
+  await asOwner(url, (one) =>
+    asOwner(url, async (other) => {
+      const id = await addDraft(one, { version: 1 });
+      const seen = await hashOf(one, id);
+      const add = `INSERT INTO ${day} SELECT l.id, '2027-07-06' FROM ${list} AS l
+                    WHERE l.year = 2027 AND l.operator_table_version = '${id}'`;
+      const began = async (client: Client, sql: string): Promise<void> => {
+        await client.query('BEGIN');
+        await client.query(sql);
+      };
+      // The row first: the release waits, and judges what is there after it.
+      await began(one, add);
+      const late = release(other, 1, releaser, seen);
+      await waiting();
+      await one.query('COMMIT');
+      assert.equal(await late, 'other_content');
+
+      const next = await addDraft(one, { version: 2 });
+      const nextSeen = await hashOf(one, next);
+      await began(one, add.replace(id, next));
+      const after = release(other, 2, releaser, nextSeen);
+      await waiting();
+      await one.query('ROLLBACK');
+      assert.equal(await after, 'released');
+
+      // The release first: the row waits, and is of a released version.
+      await one.query('BEGIN');
+      assert.equal(await release(one, 1, releaser, await hashOf(one, id)), 'released');
+      const refused = assert.rejects(other.query(add.replace('07-06', '07-07')), {
+        code: neverTaken,
+      });
+      await waiting();
+      await one.query('COMMIT');
+      await refused;
+    }),
+  );
 });
 
 test('shipped tables: of a version only its release can change [ADR-049, FR-P6-057]', async () => {
