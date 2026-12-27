@@ -1,0 +1,20 @@
+{
+  "name": "@rcm/shipped-tables",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The tables that the operator ships by version: a bundle read, loaded as a draft and released, and what a firm asks of it",
+  "license": "UNLICENSED",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "rcm": {
+    "kind": "context"
+  },
+  "dependencies": {
+    "@rcm/data": "workspace:*",
+    "@rcm/schema": "workspace:*"
+  },
+  "devDependencies": {
+    "@rcm/test-db": "workspace:*",
+    "@rcm/test-product": "workspace:*"
+  }
+}
