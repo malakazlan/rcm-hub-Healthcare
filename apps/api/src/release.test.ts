@@ -183,6 +183,8 @@ test('release rows: each wrong use has its exit code, and says no address [NFR-O
   for (const words of [[], [''], ['up'], ['toString'], ['apply', 'check'], ['check', '']]) {
     assert.deepEqual(await release(words, environment), usage);
   }
+  // The program ends with the code of its word.
+  assert.deepEqual(await asProcess(['up'], environment), usage);
 
   // Only a commit is a release. The check needs none.
   const noCommit = failed(2, 'apply: BUILD must hold the hash of the commit that is released');
