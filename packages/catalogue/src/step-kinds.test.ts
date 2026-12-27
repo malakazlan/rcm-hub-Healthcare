@@ -124,9 +124,8 @@ test('step kinds: what does not go together is refused [ADR-014]', () => {
 });
 
 test('step kinds: a kind without a durable row of its owner does not build [ADR-014]', () => {
-  const { owner: _, ...rest } = reading;
   // @ts-expect-error The owner is left out.
-  const none: StepKind = rest;
+  const none: StepKind = { ...reading, owner: undefined };
   assert.deepEqual(problemsIn([none]), [
     'step kind sample.page_reading: owner is left out; write it',
   ]);
@@ -237,7 +236,8 @@ test('step kinds: the rows for the database are plain, in order, and of a checke
     code: `sample.k${String(n)}`,
   }));
   assert.equal(stepKindRows(stepKindList(many, tables)).length, 200);
-  for (const other of [[reading], [], null, [...stepKindList([reading], tables)]]) {
+  const others: unknown[] = [[reading], [], null, [...stepKindList([reading], tables)]];
+  for (const other of others) {
     assert.throws(() => stepKindRows(other as StepKind[]), {
       name: 'TypeError',
       message: 'There are rows only of a list that `stepKindList` made.',

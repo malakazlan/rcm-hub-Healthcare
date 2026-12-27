@@ -640,6 +640,7 @@ test('catalogue: a problem is one short line, whatever the entry holds', () => {
 
 test('structure: the package exports the catalogue, the names and the closed lists [ADR-006]', () => {
   assert.deepEqual(Object.keys(exported).sort(), [
+    'StepKindsRefused',
     'callers',
     'catalogue',
     'defineAction',
@@ -649,6 +650,9 @@ test('structure: the package exports the catalogue, the names and the closed lis
     'noPermissionReasons',
     'operationName',
     'rows',
+    'stepKindList',
+    'stepKindRows',
+    'stepKinds',
     'toolName',
   ]);
   assert.deepEqual(Object.keys(noPermissionReasons), ['own_session', 'public_status']);
