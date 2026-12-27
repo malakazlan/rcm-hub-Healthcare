@@ -42,6 +42,7 @@ const userOf: Record<string, string> = {
   'rcm-certificates': 'root',
   'rcm-roles': '999:1100',
   'rcm-migrate': '1102:1100',
+  'rcm-operations': '1102:1100',
   'rcm-check': '999:1100',
 };
 /** Where a volume may stand in a container. */
@@ -62,7 +63,7 @@ const certificatesOf: Record<string, string> = {
   'rcm-pooler': 'pooler',
   'rcm-api': 'rcm_application',
 };
-const knocks = ['rcm-pooler', 'rcm-roles', 'rcm-migrate', 'rcm-check'];
+const knocks = ['rcm-pooler', 'rcm-roles', 'rcm-migrate', 'rcm-operations', 'rcm-check'];
 /** The one place that is empty and closed over the volume that the database image declares. */
 const noData = '/var/lib/postgresql:size=4k,ro';
 /** The places in memory of a service: no other has one. */

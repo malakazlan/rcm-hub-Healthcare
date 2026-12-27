@@ -38,5 +38,10 @@
     "file": "20261227010000_setting.sql",
     "rule": "rows",
     "reason": "The action of a change of a setting is one new row of the list that ships with a release (audit.action): no old row is changed."
+  },
+  {
+    "file": "20261227020000_operation.sql",
+    "rule": "not-listed",
+    "reason": "The two CREATE TRIGGER statements on audit.action: they refuse a change of what old events mean, for every role but a superuser (record 005). Both are declared in tables.ts and compared exactly, and their function is declared in functions.ts and its definition is pinned."
   }
 ]

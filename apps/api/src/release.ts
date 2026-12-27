@@ -1,0 +1,7 @@
+import { runRelease } from './release-run.ts';
+
+// `node apps/api/src/release.ts <apply|check>`: a release runs `apply` after the `migrate`
+// of the database command, and goes on after 0 only.
+// eslint-disable-next-line rcm/log-calls -- a command for a person or a release: its lines are its answer, and `runWord` keeps addresses and database texts out of them
+const output = { stdout: process.stdout, stderr: process.stderr };
+process.exitCode = await runRelease(process.argv.slice(2), process.env, output);

@@ -6,8 +6,9 @@ import { connect } from 'node:net';
 import { join } from 'node:path';
 import { after, before, test, type TestContext } from 'node:test';
 import { startServer, type Pooler } from '@rcm/test-db';
-import { productDatabase, productPooler } from '@rcm/test-product';
+import { bringRows, productDatabase, productPooler } from '@rcm/test-product';
 import { defaultStopLimit } from './serve.ts';
+import { mentionsPort } from './test-support/mentions-port.ts';
 import { relayTo } from './test-support/relay.ts';
 import {
   freePort,
@@ -16,7 +17,7 @@ import {
   type LaunchedServer,
   type RunningServer,
 } from './test-support/run-server.ts';
-import { a1, fixture, noteOfA1, tokenOf } from './test-support/samples.ts';
+import { a1, fixture, noteOfA1, sampleRows, tokenOf } from './test-support/samples.ts';
 
 /** A server that does not stop fails its test, which then ends it. */
 const patience = { timeout: 60_000 };
@@ -115,6 +116,7 @@ before(async () => {
        clock_timestamp(), clock_timestamp(), clock_timestamp(), 'active');
      ${fixture}`,
   );
+  await bringRows(server, name, sampleRows());
   pooler = await productPooler(server);
 });
 after(() => {
@@ -639,7 +641,6 @@ test("server: the database's address is never written [NFR-SEC-03]", async (t) =
     ]) {
       assert.equal(all.includes(secret), false, 'a part of the address, or a secret, was written');
     }
-    // As a number of its own: five digits can also stand inside an identifier.
-    assert.doesNotMatch(all, new RegExp(`\\b${port}\\b`));
+    assert.equal(mentionsPort(all, port), false, 'the port of an address was written');
   }
 });

@@ -65,6 +65,14 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     definer: false,
     execute: [],
   },
+  // The trigger that keeps the list of actions (record 005). It needs no right of its own.
+  {
+    name: 'platform.audit_action_kept',
+    arguments: [],
+    owner: 'rcm_owner_tables',
+    definer: false,
+    execute: [],
+  },
   // The function of audit events reads who acts and where from these (LD 159).
   reader('scope_firm', [], [audit]),
   reader('scope_account', [], [audit]),
