@@ -29,7 +29,7 @@ const {
   makeNetwork,
   makeVolume,
   once,
-  owns,
+  madeName,
   portOf,
   removeAll,
   run,
@@ -541,21 +541,20 @@ test('image: roles, migrate and check run from it over the socket [LD-171]', () 
 test('publish: the built server refuses an operation call without a session, by the list [LD-169]', async () => {
   const registry = await startRegistry(suite);
   const copy = committedCopy(suite);
-  const names = ['database', 'application'].map(
-    (name) => `${registry.address}/own/repository/${name}:${copy.commit}`,
-  );
-  names.forEach((name) => owns('image', name));
-  const ended = await publish(copy, {
+  const prefix = `own/${madeName('repository')}`;
+  const ended = await publish(suite, copy, {
     RCM_REGISTRY: registry.address,
-    RCM_IMAGE_PREFIX: 'own/repository',
+    RCM_IMAGE_PREFIX: prefix,
     RCM_COMMIT: copy.commit,
     RCM_REGISTRY_USER: registry.user,
     RCM_REGISTRY_TOKEN: registry.token,
   });
   assert.deepEqual([ended.status, ended.stderr], [0, '']);
   // As a server gets it: from the registry, by its digest.
-  const application = owns('image', ended.stdout.split('\n')[1] ?? '');
-  run(['image', 'rm', '--force', ...names]);
+  const application = ended.stdout.split('\n')[1] ?? '';
+  for (const name of ['database', 'application']) {
+    run(['image', 'rm', '--force', `${registry.address}/${prefix}/${name}:${copy.commit}`]);
+  }
   const login = ['--config', makeFolder()];
   run(
     [...login, 'login', `--username=${registry.user}`, '--password-stdin', registry.address],

@@ -46,15 +46,30 @@ test('db: the registry of a test takes one token, comes back where it was, and g
   }
 });
 
-test('db: an image that a command under test built goes with the suite', () => {
+test('db: an image that a command under test built goes with the suite, by its tag or its digest', async () => {
   const own = containers('rcm-pub');
+  const registry = await startRegistry(own);
   const folder = own.makeFolder();
   writeFileSync(join(folder, 'Dockerfile'), 'FROM scratch\nLABEL built=here\n');
-  const name = `rcm-pub-built-elsewhere:${process.pid.toString()}`;
-  own.owns('image', name);
-  suite.run(['build', '--quiet', `--tag=${name}`, folder]);
+  const name = `${registry.address}/own/${own.madeName('built')}`;
+  suite.run(['build', '--quiet', '--provenance=false', `--tag=${name}:one`, folder]);
+  const login = ['--config', own.makeFolder()];
+  const user = `--username=${registry.user}`;
+  suite.run([...login, 'login', user, '--password-stdin', registry.address], registry.token);
+  suite.run([...login, 'push', '--quiet', `${name}:one`]);
+  const digests = suite.run(['inspect', '--format={{index .RepoDigests 0}}', `${name}:one`]);
+  const pulled = digests.trim();
+  assert.match(pulled, /@sha256:[0-9a-f]{64}$/);
+  const isThere = (image: string): boolean =>
+    suite.attempted(['image', 'inspect', image]).status === 0;
+  suite.run(['image', 'rm', '--force', `${name}:one`]);
+  assert.ok(!isThere(pulled));
+  suite.run([...login, 'pull', '--quiet', pulled]);
+  suite.run(['build', '--quiet', '--label=other=one', `--tag=${name}:two`, folder]);
+  assert.ok(isThere(pulled) && isThere(`${name}:two`));
   own.removeAll();
-  assert.notEqual(suite.attempted(['image', 'inspect', name]).status, 0);
+  assert.ok(!isThere(pulled), 'the one with a digest alone is left');
+  assert.ok(!isThere(`${name}:two`), 'the one with a tag is left');
 });
 
 test('db: the copy of the repository is one commit of the tree in work [ADR-001]', () => {

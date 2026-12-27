@@ -1,0 +1,148 @@
+import { spawnSync, type ChildProcess } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { rmSync } from 'node:fs';
+
+/** How a program of the containers ended. */
+export interface Ended {
+  status: number;
+  stdout: string;
+  stderr: string;
+}
+
+/**
+ * What one suite makes. The name of each object ends in its own random part, and by that it
+ * is found and removed: a program that is cut off leaves no other trace of what it asked for.
+ */
+export interface Made {
+  cli: string;
+  /** The random part, which no other suite has, in this process or in another. */
+  id: string;
+  /** Whether something was made since the last removal. */
+  isOpen: boolean;
+  /** The programs that run beside this process and can still ask for a container. */
+  programs: Set<ChildProcess>;
+  folders: string[];
+}
+
+/** Containers first: what is in use cannot be removed. */
+const kinds = [
+  { kind: 'container', all: ['--all'], format: '{{.Names}}', how: ['--force', '--volumes'] },
+  { kind: 'volume', all: [], format: '{{.Name}}', how: ['--force'] },
+  { kind: 'network', all: [], format: '{{.Name}}', how: [] },
+  {
+    kind: 'image',
+    all: ['--digests'],
+    // One that was pulled by its digest has no tag.
+    format: '{{.Repository}}{{if eq .Tag "<none>"}}@{{.Digest}}{{else}}:{{.Tag}}{{end}}',
+    how: ['--force'],
+  },
+] as const;
+
+const secondsToSweep = 30;
+const betweenSweeps = 250;
+/**
+ * A container was seen to appear up to a second after the program that asked for it had
+ * been cut off, on a machine with five times the work it can do. After an interruption
+ * nothing may have appeared for this long, in milliseconds.
+ */
+const quietAfterInterruption = 5000;
+/** A program that is cut off waits for nothing; one that fails this often will not answer. */
+const failuresToGiveUp = 3;
+
+/** All that this process made, kept after its removal: some of it can appear after that. */
+const all = new Set<Made>();
+
+export function made(cli: string): Made {
+  const one: Made = {
+    cli,
+    id: randomBytes(6).toString('hex'),
+    isOpen: false,
+    programs: new Set(),
+    folders: [],
+  };
+  all.add(one);
+  return one;
+}
+
+/** Takes back `made`, for a program that did not start and was not cut off. */
+export function forget(one: Made): void {
+  all.delete(one);
+}
+
+// A stop signal and a runner that is gone end in this event too: see `index.ts`.
+process.once('exit', (code) => {
+  const wasInterrupted = code !== 0;
+  const mine = [...all].filter((one) => one.isOpen || wasInterrupted);
+  for (const { programs } of mine) for (const program of programs) program.kill('SIGKILL');
+  remove(mine, wasInterrupted ? quietAfterInterruption : 0);
+});
+
+/** Runs a program of the containers and returns how it ended, whatever that was. */
+export function attempted(cli: string, args: string[], input?: string): Ended {
+  const { status, stdout, stderr, error } = spawnSync(cli, args, {
+    encoding: 'utf8',
+    input,
+    maxBuffer: 1024 ** 3,
+  });
+  if (error) throw new Error('this test needs containers: start Docker', { cause: error });
+  return { status: status ?? -1, stdout, stderr };
+}
+
+/** Whether a program was ended by a signal: by the system, or by itself when it heard one. */
+export const wasCutOff = (status: number | null): boolean =>
+  status === null || status < 0 || status > 128;
+
+/** Removes all that these suites made, and all that appears of it until it has been quiet. */
+export function remove(suites: Made[], quiet = 0): void {
+  try {
+    for (const cli of new Set(suites.map((one) => one.cli))) {
+      const ids = suites.filter((one) => one.cli === cli).map(({ id }) => id);
+      sweepUntilQuiet(cli, ids, quiet);
+    }
+    for (const one of suites) one.isOpen = false;
+  } finally {
+    for (const { folders } of suites) {
+      for (const folder of folders.splice(0)) rmSync(folder, { recursive: true, force: true });
+    }
+  }
+}
+
+/** Sweeps until two sweeps in a row, and all of the quiet time, found nothing. */
+function sweepUntilQuiet(cli: string, ids: string[], quiet: number): void {
+  const deadline = Date.now() + secondsToSweep * 1000;
+  let quietSince = Date.now();
+  let nothing = 0;
+  let failures = 0;
+  for (;;) {
+    const { names, failure, wasCut } = sweep(cli, ids);
+    if (names.length === 0 && failure === undefined) {
+      nothing += 1;
+      if (nothing > 1 && Date.now() - quietSince >= quiet) return;
+    } else {
+      nothing = 0;
+      quietSince = Date.now();
+    }
+    failures = failure === undefined || wasCut ? 0 : failures + 1;
+    if (failures === failuresToGiveUp || Date.now() > deadline) {
+      throw new Error(`not all was removed: ${failure ?? names.join(' ')}`);
+    }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, betweenSweeps);
+  }
+}
+
+/** Removes what is there now. What is in use for a moment longer is there at the next sweep. */
+function sweep(
+  cli: string,
+  ids: string[],
+): { names: string[]; failure?: string; wasCut?: boolean } {
+  const names: string[] = [];
+  for (const { kind, all: every, format, how } of kinds) {
+    const { status, stdout, stderr } = attempted(cli, [kind, 'ls', ...every, `--format=${format}`]);
+    // A signal that comes to every process of this run cuts this program off as well.
+    if (status !== 0) return { names, failure: stderr.trim(), wasCut: wasCutOff(status) };
+    const found = stdout.split('\n').filter((name) => ids.some((id) => name.includes(`-${id}`)));
+    if (found.length > 0) attempted(cli, [kind, 'rm', ...how, ...found]);
+    names.push(...found);
+  }
+  return { names };
+}

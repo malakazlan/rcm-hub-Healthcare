@@ -22,8 +22,11 @@ import {
 import type { Call, Settings } from './test-support/recorded.ts';
 
 const suite = containers('rcm-pub');
-const { attempted, makeFolder, once, owns, portOf, removeAll, run, start } = suite;
+const { attempted, madeName, makeFolder, once, portOf, removeAll, run, start } = suite;
 const names = ['database', 'application'] as const;
+/** The start of the names of some images, which go with the suite. */
+const newPrefix = (): string => `own/${madeName('repository')}`;
+const mainPrefix = newPrefix();
 
 let registry: Registry;
 let copy: CommittedCopy;
@@ -41,7 +44,7 @@ interface Published extends Ended {
 }
 
 async function published({
-  prefix = 'own/repository',
+  prefix = mainPrefix,
   of = copy,
   hook,
   token = registry.token,
@@ -83,10 +86,7 @@ async function published({
       .split('\n')
       .filter((line) => line !== '');
   writeFileSync(at('summary'), 'Before.\n');
-  for (const name of names) {
-    owns('image', `${registry.address}/${prefix}/${name}:${of.commit}`);
-  }
-  const ended = await publish(of, {
+  const ended = await publish(suite, of, {
     PATH: at('programs') + delimiter + path,
     HOME: at('home'),
     TMPDIR: at('temporary'),
@@ -117,7 +117,7 @@ const dockerCalls = ({ calls }: Published): string[] =>
   calls.filter(({ program }) => program === 'docker').map(({ args }) => args[0] ?? '');
 
 /** The names by digest that a run reported, of which there are two and nothing else. */
-function reported({ stdout }: Published, prefix = 'own/repository'): string[] {
+function reported({ stdout }: Published, prefix = mainPrefix): string[] {
   const lines = stdout.split('\n');
   assert.equal(lines.pop(), '');
   assert.equal(lines.length, 2, stdout);
@@ -137,7 +137,7 @@ const formsOf = (token: string): string[] => [
 const holdsToken = (text: string, token = registry.token): boolean =>
   formsOf(token).some((form) => text.includes(form));
 
-const tagsOfAll = (prefix = 'own/repository'): Promise<string[][]> =>
+const tagsOfAll = (prefix = mainPrefix): Promise<string[][]> =>
   Promise.all(names.map((name) => registry.tagsOf(`${prefix}/${name}`)));
 
 let first: Published;
@@ -148,11 +148,11 @@ before(async () => {
   copy = committedCopy(suite);
   first = await published();
   assert.deepEqual([first.status, first.stderr], [0, '']);
-  pulled = reported(first).map((name) => owns('image', name));
+  pulled = reported(first);
 
   // The local ones go first, so that nothing but the registry can answer.
   for (const name of names) {
-    run(['image', 'rm', '--force', `${registry.address}/own/repository/${name}:${copy.commit}`]);
+    run(['image', 'rm', '--force', `${registry.address}/${mainPrefix}/${name}:${copy.commit}`]);
   }
   const login = ['--config', makeFolder()];
   run(
@@ -217,7 +217,7 @@ test('publish: an image carries its commit, and the server answers with it [ADR-
     assert.equal(labels['org.opencontainers.image.revision'], copy.commit, name);
     assert.equal(
       labels['org.opencontainers.image.source'],
-      'https://github.com/own/repository',
+      `https://github.com/${mainPrefix}`,
       name,
     );
   }
@@ -275,11 +275,12 @@ test('publish: the token stands in no argument, no other program, no line and no
 });
 
 test('publish: a token the registry does not take publishes nothing and is told to nobody [08-3]', async () => {
+  const prefix = newPrefix();
   const token = registry.token.split('').reverse().join('');
   // A registry may say again what it was sent, and Docker prints what it says.
   const says = formsOf(token).join(' and ');
   const refused = await published({
-    prefix: 'own/refused',
+    prefix,
     token,
     hook: { when: 'before', words: 'docker login', line: `echo '${says}' >&2` },
   });
@@ -289,11 +290,11 @@ test('publish: a token the registry does not take publishes nothing and is told 
   assert.equal(refused.summary, 'Before.\n');
   assert.deepEqual(refused.left, []);
   assert.ok(!dockerCalls(refused).includes('push'));
-  assert.deepEqual(await tagsOfAll('own/refused'), [[], []]);
+  assert.deepEqual(await tagsOfAll(prefix), [[], []]);
 });
 
 test('publish: a registry that goes away fails the run, and the next run ends well [LD-15/121]', async () => {
-  const between = 'own/between';
+  const between = newPrefix();
   const stopped = await published({
     prefix: between,
     hook: {
@@ -325,7 +326,7 @@ test('publish: a registry that goes away fails the run, and the next run ends we
 });
 
 test('publish: a registry that cannot answer is not taken for one without the images [LD-15/121]', async () => {
-  const prefix = 'own/silent';
+  const prefix = newPrefix();
   const silent = await published({
     prefix,
     hook: {
@@ -346,7 +347,7 @@ test('publish: a registry that cannot answer is not taken for one without the im
 });
 
 test('publish: a digest is that of the registry, and of the image that was built [LD-15/121]', async () => {
-  const prefix = 'own/changed';
+  const prefix = newPrefix();
   const name = `${registry.address}/${prefix}/database:${copy.commit}`;
   // Somebody else puts another manifest under the name before it is read back.
   const changed = await published({
@@ -367,7 +368,7 @@ test('publish: a digest is that of the registry, and of the image that was built
 });
 
 test('publish: a commit that has images of another content keeps them [LD-15/121]', async () => {
-  const prefix = 'own/other';
+  const prefix = newPrefix();
   const [database, application] = names.map(
     (name) => `${registry.address}/${prefix}/${name}:${copy.commit}`,
   );
@@ -391,7 +392,7 @@ test('publish: a commit that has images of another content keeps them [LD-15/121
 test('publish: a tree that changes after it was looked at is not built [ADR-001]', async () => {
   const of = committedCopy(suite);
   const changed = await published({
-    prefix: 'own/tree',
+    prefix: newPrefix(),
     of,
     hook: {
       // The files of the database are copied by now, and those of the application are not whole.
@@ -412,15 +413,16 @@ test('publish: a tree that changes after it was looked at is not built [ADR-001]
 
 test('publish: told to stop, it stops what it runs and leaves no login behind [08-3]', async () => {
   for (const signal of ['TERM', 'INT', 'HUP']) {
+    const prefix = newPrefix();
     const stopped = await published({
-      prefix: 'own/stopped',
+      prefix,
       hook: { when: 'before', words: 'docker push', line: `kill -${signal} "$CALLER"; sleep 2` },
     });
     assert.deepEqual([stopped.status, stopped.stdout], [3, ''], signal);
     assert.equal(stopped.stderr, 'publish: it was told to stop\n');
     assert.deepEqual(stopped.left, []);
     assert.equal(dockerCalls(stopped).at(-1), 'logout');
-    assert.deepEqual(await tagsOfAll('own/stopped'), [[], []]);
+    assert.deepEqual(await tagsOfAll(prefix), [[], []]);
   }
 });
 
@@ -436,7 +438,8 @@ test('publish: an image that cannot be built is not published, nor is the other 
     ...['commit', '--quiet', '--message', 'Break the build'],
   );
   const of = { ...broken, commit: broken.git('rev-parse', 'HEAD') };
-  const failed = await published({ prefix: 'own/broken', of });
+  const prefix = newPrefix();
+  const failed = await published({ prefix, of });
   assert.deepEqual([failed.status, failed.stdout], [3, '']);
   assert.match(
     failed.stderr,
@@ -444,5 +447,5 @@ test('publish: an image that cannot be built is not published, nor is the other 
   );
   assert.deepEqual(failed.left, []);
   assert.deepEqual(dockerCalls(failed), ['build', 'build']);
-  assert.deepEqual(await tagsOfAll('own/broken'), [[], []]);
+  assert.deepEqual(await tagsOfAll(prefix), [[], []]);
 });

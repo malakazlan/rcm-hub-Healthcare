@@ -61,7 +61,7 @@ export async function startRegistry(suite: Containers): Promise<Registry> {
   const users = suite.makeFolder();
   writeFileSync(join(users, 'htpasswd'), userLine(suite, user, token));
   const address = `127.0.0.1:${String(await freePort())}`;
-  const container = suite.owns('container', `rcm-pub-registry-${randomBytes(6).toString('hex')}`);
+  const container = suite.madeName('registry');
   const authorization = `Basic ${Buffer.from(`${user}:${token}`).toString('base64')}`;
   const ask = (path: string): Promise<Response> =>
     fetch(`http://${address}${path}`, { headers: { authorization } });
@@ -136,11 +136,18 @@ export function committedCopy(suite: Containers): CommittedCopy {
   return { folder, commit: git('rev-parse', 'HEAD'), git };
 }
 
-/** Runs the publishing command of a copy, as the pipeline does, and returns how it ended. */
-export async function publish(copy: CommittedCopy, settings: NodeJS.ProcessEnv): Promise<Ended> {
+/**
+ * Runs the publishing command of a copy, as the pipeline does, and returns how it ended. The
+ * images it leaves go with the suite when the prefix of their names holds one of its own.
+ */
+export async function publish(
+  suite: Containers,
+  copy: CommittedCopy,
+  settings: NodeJS.ProcessEnv,
+): Promise<Ended> {
   const program = spawn(process.execPath, ['tools/deploy/publish.ts'], {
     cwd: copy.folder,
-    env: { ...process.env, ...settings },
+    env: { ...process.env, TMPDIR: suite.makeFolder(), ...settings },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let stdout = '';

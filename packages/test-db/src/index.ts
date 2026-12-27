@@ -1,8 +1,8 @@
 import { spawnSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
 import { secondsToLive } from './deployed.ts';
 import { image } from './image.ts';
 import { fetchPackage, poolerPackages, poolerPlace, poolerVersion } from './pooler.ts';
+import { forget, made, wasCutOff, type Made } from './removal.ts';
 
 export {
   containers,
@@ -60,14 +60,12 @@ const superuser = 'postgres';
 const secondsToWait = 60;
 const needsRuntime =
   'this test needs a database in a container: start Docker (or set CONTAINER_CLI), then run the test again';
-/** The containers this process started, with the program that started each. Nothing else is ever stopped. */
-const started = new Map<string, string>();
+/** The containers this process started, by their names. Nothing else is ever stopped. */
+const started = new Map<string, Made>();
 
-process.once('exit', () => {
-  for (const [name, cli] of started) removeContainer(cli, name);
-});
-// A stop signal ends the process without the exit event unless something asks for it. It is
-// heard to the end: a second one would end the process while it removes what it made.
+// What this process made is removed in its exit event: see `removal.ts`. A stop signal ends
+// the process without that event unless something asks for it. It is heard to the end:
+// a second one would end the process while it removes what it made.
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => process.exit(1));
 }
@@ -84,7 +82,10 @@ for (const stream of [process.stdout, process.stderr]) {
  * only, and is removed with the test run, so no password exists.
  */
 export function startServer({ cli = process.env.CONTAINER_CLI ?? 'docker' } = {}): Server {
-  const name = `rcm-test-${randomBytes(6).toString('hex')}`;
+  const server = made(cli);
+  const name = `rcm-test-${server.id}`;
+  // Before it is there: a start that is cut off can bring it all the same.
+  server.isOpen = true;
   try {
     run(cli, [
       'run',
@@ -105,10 +106,11 @@ export function startServer({ cli = process.env.CONTAINER_CLI ?? 'docker' } = {}
       ]),
     ]);
   } catch (error) {
+    if (!(error instanceof CutOff)) forget(server);
     // The program is there and could not start a container: most often it is not running.
     throw new Error(`${needsRuntime} (${(error as Error).message})`, { cause: error });
   }
-  started.set(name, cli);
+  started.set(name, server);
 
   const inContainer = (args: string[], input?: string | Buffer, user = 'root'): string =>
     run(cli, ['exec', '--interactive', `--user=${user}`, name, ...args], input);
@@ -200,9 +202,11 @@ export function startServer({ cli = process.env.CONTAINER_CLI ?? 'docker' } = {}
 
 /** Removes a container that this process started, and refuses any other. */
 export function removeContainer(cli: string, name: string): void {
-  if (!started.has(name)) throw new Error(`${name} was not started by this run`);
+  const server = started.get(name);
+  if (server === undefined) throw new Error(`${name} was not started by this run`);
   started.delete(name);
   run(cli, ['rm', '--force', '--volumes', name]);
+  server.isOpen = false;
 }
 
 function waitUntilReady(probe: () => unknown, name: string): void {
@@ -222,6 +226,9 @@ function waitUntilReady(probe: () => unknown, name: string): void {
   }
 }
 
+/** A program of the containers that was ended by a signal: what it asked for can still come. */
+class CutOff extends Error {}
+
 function run(cli: string, args: string[], input?: string | Buffer): string {
   const { status, stdout, stderr, error } = spawnSync(cli, args, {
     encoding: 'utf8',
@@ -229,6 +236,7 @@ function run(cli: string, args: string[], input?: string | Buffer): string {
     maxBuffer: 1024 ** 3,
   });
   if (error) throw new Error(needsRuntime, { cause: error });
+  if (wasCutOff(status)) throw new CutOff(`${cli} ${args[0] ?? ''} was cut off`);
   if (status !== 0) throw new Error(`${cli} ${args[0] ?? ''} failed: ${stderr.trim()}`);
   return stdout;
 }
