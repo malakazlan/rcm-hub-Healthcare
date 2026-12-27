@@ -310,6 +310,9 @@ test('shipped tables: a version without a list, or with a list of no day, is not
     }
     const { rows } = await client.query(`SELECT FROM ${version} WHERE state = 'released'`);
     assert.equal(rows.length, 0);
+    // What another version lacks is not held against a whole one.
+    const whole = await addDraft(client, { version: 3 });
+    assert.equal(await release(client, 3, releaser, await hashOf(client, whole)), 'released');
   });
 });
 
