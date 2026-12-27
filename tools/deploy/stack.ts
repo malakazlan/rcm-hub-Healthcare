@@ -13,7 +13,10 @@ export interface Mount {
 /** The lines of a service, by the names that the Compose file gives them. */
 export interface Service {
   image: string;
+  /** What runs, when the line that runs it gives the words. */
+  entrypoint?: string[];
   command?: string[];
+  stdin_open?: true;
   user: string;
   profiles?: ['release'];
   restart: 'unless-stopped' | 'no';
@@ -126,12 +129,12 @@ const once = {
 
 /** A program run over the socket, as the user that its role knocks as. */
 const overSocket = (
-  command: string[],
+  program: Pick<Service, 'entrypoint' | 'command' | 'stdin_open'>,
   [user, variable, role, database = 'rcm']: readonly [number, string, string, string?],
   environment: Record<string, string> = {},
 ): Service => ({
   image: applicationImage,
-  command: ['node', ...command],
+  ...program,
   user: `${String(user)}:${String(groups.rcm_socket)}`,
   environment: {
     ...environment,
@@ -141,11 +144,15 @@ const overSocket = (
   mem_limit: '256m',
   ...once,
 });
-const databaseCommand = 'packages/schema/src/command.ts';
+const databaseCommand = (word: string): Pick<Service, 'command'> => ({
+  command: ['node', 'packages/schema/src/command.ts', word],
+});
 const asSuperuser = [users.postgres, 'RCM_DATABASE_SUPERUSER_URL', 'postgres'] as const;
 const asRelease = [users.rcm_release, 'RCM_DATABASE_MIGRATION_URL', 'rcm_migration'] as const;
+const keysCommand = (word: string): Pick<Service, 'command'> => ({
+  command: ['node', 'packages/key-store/src/command.ts', word],
+});
 /** The database of the keys is made from the one that every server has, then named itself. */
-const keysCommand = 'packages/key-store/src/command.ts';
 const asSuperuserOf = (database: string) =>
   [users.postgres, 'RCM_KEYS_DATABASE_SUPERUSER_URL', 'postgres', database] as const;
 const asKeysRelease = [
@@ -251,15 +258,26 @@ export const stack: Stack = {
       ...once,
     },
     // A release runs them in this order.
-    'rcm-roles': overSocket([databaseCommand, 'roles'], asSuperuser),
-    'rcm-migrate': overSocket([databaseCommand, 'migrate'], asRelease),
-    'rcm-operations': overSocket(['apps/api/src/release.ts', 'apply'], asRelease, { BUILD: build }),
-    'rcm-check': overSocket([databaseCommand, 'check'], asSuperuser),
+    'rcm-roles': overSocket(databaseCommand('roles'), asSuperuser),
+    'rcm-migrate': overSocket(databaseCommand('migrate'), asRelease),
+    'rcm-operations': overSocket(
+      { command: ['node', 'apps/api/src/release.ts', 'apply'] },
+      asRelease,
+      { BUILD: build },
+    ),
+    'rcm-check': overSocket(databaseCommand('check'), asSuperuser),
+    // `docker compose run --rm -T rcm-tables load --by <uuid> < bundle.json`, then `show` and
+    // `release`: no part of a release of the product. The file comes in on standard input, so
+    // that nothing of the server is mounted.
+    'rcm-tables': overSocket(
+      { entrypoint: ['node', 'packages/shipped-tables/src/command.ts'], stdin_open: true },
+      asRelease,
+    ),
     // Those of the database of the keys: each after the one of the same word above, and never
     // side by side with it, because both change the roles of the whole server.
-    'rcm-keyroles': overSocket([keysCommand, 'roles'], asSuperuserOf('postgres')),
-    'rcm-keymigrate': overSocket([keysCommand, 'migrate'], asKeysRelease),
-    'rcm-keycheck': overSocket([keysCommand, 'check'], asSuperuserOf('rcm_keys')),
+    'rcm-keyroles': overSocket(keysCommand('roles'), asSuperuserOf('postgres')),
+    'rcm-keymigrate': overSocket(keysCommand('migrate'), asKeysRelease),
+    'rcm-keycheck': overSocket(keysCommand('check'), asSuperuserOf('rcm_keys')),
   },
   volumes: { data: {}, socket: {}, certificates: {} },
   networks: { door: { internal: true }, proxy: { external: true, name: proxyNetwork } },

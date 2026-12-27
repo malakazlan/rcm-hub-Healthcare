@@ -51,6 +51,7 @@ test('stack: it breaks none of its rules, and a service that is right may be add
     'rcm-migrate',
     'rcm-operations',
     'rcm-check',
+    'rcm-tables',
     'rcm-keyroles',
     'rcm-keymigrate',
     'rcm-keycheck',
@@ -81,6 +82,7 @@ test('stack: every image is named by a digest that is given, and by nothing else
     'rcm-roles': applicationImage,
     'rcm-migrate': applicationImage,
     'rcm-operations': applicationImage,
+    'rcm-tables': applicationImage,
     'rcm-check': applicationImage,
     'rcm-keyroles': applicationImage,
     'rcm-keymigrate': applicationImage,
@@ -138,6 +140,7 @@ test('stack: each container is held as the rules ask [NFR-SEC]', () => {
     'rcm-roles': '999:1100',
     'rcm-migrate': '1102:1100',
     'rcm-operations': '1102:1100',
+    'rcm-tables': '1102:1100',
     'rcm-check': '999:1100',
     'rcm-keyroles': '999:1100',
     'rcm-keymigrate': '1104:1100',
@@ -212,6 +215,7 @@ test('stack: each container is held as the rules ask [NFR-SEC]', () => {
     'rcm-roles': [[], 'as Docker has it'],
     'rcm-migrate': [[], 'as Docker has it'],
     'rcm-operations': [[], 'as Docker has it'],
+    'rcm-tables': [[], 'as Docker has it'],
     'rcm-check': [[], 'as Docker has it'],
     'rcm-keyroles': [[], 'as Docker has it'],
     'rcm-keymigrate': [[], 'as Docker has it'],
@@ -255,7 +259,7 @@ test('stack: each container is held as the rules ask [NFR-SEC]', () => {
 
   // No port, no host, no way to more: whatever is not on the list of lines is refused.
   for (const key of ['ports', 'expose', 'privileged', 'devices', 'pid', 'userns_mode', 'cgroup']
-    .concat(['entrypoint', 'env_file', 'extends', 'group_add', 'sysctls', 'secrets', 'configs'])
+    .concat(['tty', 'env_file', 'extends', 'group_add', 'sysctls', 'secrets', 'configs'])
     .concat(['deploy', 'container_name', 'extra_hosts', 'links', 'volumes_from', 'pre_start'])) {
     everyService(key, ['4100:4100'], line(key));
   }
@@ -386,6 +390,7 @@ test("stack: a process sees its own keys and no other's [LD-171]", () => {
     'rcm-roles': [socket],
     'rcm-migrate': [socket],
     'rcm-operations': [socket],
+    'rcm-tables': [socket],
     'rcm-check': [socket],
     'rcm-keyroles': [socket],
     'rcm-keymigrate': [socket],
@@ -475,8 +480,17 @@ test("stack: a process sees its own keys and no other's [LD-171]", () => {
       }
     });
   }
-  const knocks = ['rcm-pooler', 'rcm-roles', 'rcm-migrate', 'rcm-operations', 'rcm-check'];
-  for (const name of knocks.concat('rcm-keyroles', 'rcm-keymigrate', 'rcm-keycheck')) {
+  for (const name of [
+    'rcm-pooler',
+    'rcm-roles',
+    'rcm-migrate',
+    'rcm-operations',
+    'rcm-tables',
+    'rcm-check',
+    'rcm-keyroles',
+    'rcm-keymigrate',
+    'rcm-keycheck',
+  ]) {
     assert.deepEqual(
       changed((services) => {
         for (const mount of services[name]?.volumes ?? []) {
@@ -503,6 +517,7 @@ test('stack: the limits add up to what the plan allows [08-5]', () => {
     'rcm-roles': ['256m', 100, 'release'],
     'rcm-migrate': ['256m', 100, 'release'],
     'rcm-operations': ['256m', 100, 'release'],
+    'rcm-tables': ['256m', 100, 'release'],
     'rcm-check': ['256m', 100, 'release'],
     'rcm-keyroles': ['256m', 100, 'release'],
     'rcm-keymigrate': ['256m', 100, 'release'],
@@ -529,6 +544,7 @@ test('stack: each has a share of the processors, and leaves one to the neighbour
     'rcm-roles': 0.5,
     'rcm-migrate': 0.5,
     'rcm-operations': 0.5,
+    'rcm-tables': 0.5,
     'rcm-check': 0.5,
     'rcm-keyroles': 0.5,
     'rcm-keymigrate': 0.5,
@@ -592,6 +608,7 @@ test('stack: a plain `up` starts none of the commands, and nothing before what i
     'rcm-roles': command,
     'rcm-migrate': command,
     'rcm-operations': command,
+    'rcm-tables': command,
     'rcm-check': command,
     'rcm-keyroles': command,
     'rcm-keymigrate': command,
@@ -603,6 +620,7 @@ test('stack: a plain `up` starts none of the commands, and nothing before what i
     'rcm-roles',
     'rcm-migrate',
     'rcm-operations',
+    'rcm-tables',
     'rcm-check',
     'rcm-keyroles',
     'rcm-keymigrate',
@@ -712,6 +730,8 @@ test('stack: each runs the program that it is named for, as the user that the pi
     'rcm-roles': [socketOf('postgres'), command('roles')],
     'rcm-migrate': [socketOf('rcm_release'), command('migrate')],
     'rcm-operations': [socketOf('rcm_release'), 'node apps/api/src/release.ts apply'],
+    // Its words are given on the line that runs it.
+    'rcm-tables': [socketOf('rcm_release'), undefined],
     'rcm-check': [socketOf('postgres'), command('check')],
     'rcm-keyroles': [socketOf('postgres'), ofKeys('roles')],
     'rcm-keymigrate': [socketOf('rcm_keys_release'), ofKeys('migrate')],
@@ -737,11 +757,63 @@ test('stack: each runs the program that it is named for, as the user that the pi
     RCM_DATABASE_MIGRATION_URL: `postgres://rcm_migration@localhost/rcm?host=${socket}`,
   };
   assert.deepEqual(stack.services['rcm-migrate']?.environment, migration);
+  assert.deepEqual(stack.services['rcm-tables']?.environment, migration);
   // What it writes names the commit that it is from: the one that the server names.
   assert.deepEqual(stack.services['rcm-operations']?.environment, {
     BUILD: stack.services['rcm-api']?.environment?.BUILD,
     ...migration,
   });
+});
+
+test('stack: one command is given its words and its input, and no other takes either [LD-182]', () => {
+  const program = ['node', 'packages/shipped-tables/src/command.ts'];
+  const given = Object.fromEntries(
+    Object.entries(stack.services).flatMap(([name, { entrypoint, stdin_open: isOpen }]) =>
+      entrypoint === undefined && isOpen === undefined ? [] : [[name, [entrypoint, isOpen]]],
+    ),
+  );
+  assert.deepEqual(given, { 'rcm-tables': [program, true] });
+
+  // Whatever words are given to it, it is this program that reads them.
+  const entry = 'its entry is not the one that is written down';
+  for (const other of [
+    ['node'],
+    ['sh', '-c'],
+    [...program, 'load'],
+    ['node', '--import=/tmp/x.mjs', program[1]],
+    ['node', 'packages/schema/src/command.ts'],
+    program.join(' '),
+    [],
+    null,
+  ]) {
+    everyService('entrypoint', other, entry);
+  }
+  const input = 'its input is open, or is closed to what it reads there';
+  for (const other of [false, 'true', 1, null]) everyService('stdin_open', other, input);
+  for (const name of Object.keys(stack.services)) {
+    const isOwn = name === 'rcm-tables';
+    assert.deepEqual(
+      changed((services) => (at(services, name).entrypoint = [...program])),
+      isOwn ? [] : [`${name}: ${entry}`],
+    );
+    assert.deepEqual(
+      changed((services) => (at(services, name).stdin_open = true)),
+      isOwn ? [] : [`${name}: ${input}`],
+    );
+  }
+  for (const [line, reason] of [
+    ['entrypoint', entry],
+    ['stdin_open', input],
+  ] as const) {
+    assert.deepEqual(
+      changed((services) => Reflect.deleteProperty(at(services, 'rcm-tables'), line)),
+      [`rcm-tables: ${reason}`],
+    );
+  }
+  assert.deepEqual(added({ entrypoint: program, stdin_open: true }), [
+    `rcm-extra: ${entry}`,
+    `rcm-extra: ${input}`,
+  ]);
 });
 
 test("stack: a command of one database is given that one's address, and no other [LD-181]", () => {
@@ -763,7 +835,7 @@ test("stack: a command of one database is given that one's address, and no other
   const addressed = Object.entries(stack.services).filter(([, { environment = {} }]) =>
     Object.keys(environment).some((name) => name.endsWith('_URL')),
   );
-  assert.equal(addressed.length, 8);
+  assert.equal(addressed.length, 9);
   const addressesOf = (name: string): Record<string, string> =>
     Object.fromEntries(
       Object.entries(stack.services[name]?.environment ?? {}).filter(([key]) =>
