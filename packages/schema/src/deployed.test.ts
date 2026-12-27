@@ -17,6 +17,7 @@ import { Client, Pool, type ClientConfig, type DatabaseError, type QueryConfig }
 import { logins, owners } from './roles.ts';
 
 const {
+  asDeployed,
   attempted,
   buildContext,
   buildImage,
@@ -74,13 +75,14 @@ const pairIn = (folder: string): Pair => ({
   cert: read(`${folder}/client.crt`),
   key: read(`${folder}/client.key`),
 });
-const sql = (text: string): string =>
+const sqlIn = (container: string, text: string): string =>
   run(
-    ['exec', '--interactive', database, 'psql', `--host=${inside.socket}`, '--dbname=rcm']
+    ['exec', '--interactive', container, 'psql', `--host=${inside.socket}`, '--dbname=rcm']
       .concat(['--no-psqlrc', '--quiet', '--tuples-only', '--no-align'])
       .concat(['--set=ON_ERROR_STOP=1']),
     text,
   ).trim();
+const sql = (text: string): string => sqlIn(database, text);
 
 const poolerOptions = (certificates: string, socket: string): string[] =>
   optionsOfPooler(network, certificates, socket);
@@ -859,6 +861,60 @@ test('deployed: each stops when told, and what was there is there again [ADR-001
     [strange.status, strange.stderr],
     [1, 'rcm-database: the data folder holds something else than a database of version 18\n'],
   );
+});
+
+test('deployed: each stops when told as the first process of its container too [ADR-001]', async () => {
+  const first = (container: string): string =>
+    run(['exec', container, 'cat', '/proc/1/cmdline']).replaceAll('\0', ' ').trim();
+
+  // The database, on data of its own: its first start, and one on what that left.
+  const options = databaseOptions(makeVolume('data'), makeVolume('socket'));
+  const made = await asDeployed('database', options, image, ['rcm-database'], async (server) => {
+    await until('the database is healthy', 60, () => isHealthy(server));
+    assert.equal(first(server), '/bin/sh /usr/local/bin/rcm-database');
+    sqlIn(server, 'CREATE TABLE public.kept (n integer); INSERT INTO public.kept VALUES (7)');
+    // A caller that is at work for longer than the stop may last does not hold it up.
+    const works = 'SELECT pg_sleep(120)';
+    const socket = `--host=${inside.socket}`;
+    run(['exec', '--detach', server, 'psql', socket, '--dbname=rcm', `--command=${works}`]);
+    const atWork = `SELECT count(*) FROM pg_stat_activity WHERE query = '${works}'`;
+    await until('a caller is at work', 10, () => sqlIn(server, atWork) === '1');
+  });
+  assert.equal(made.status, 0, made.log);
+  assert.ok(made.seconds < 25, `it took ${String(made.seconds)} s`);
+  assert.match(made.log, /received fast shutdown request/);
+
+  const again = await asDeployed('database', options, image, ['rcm-database'], async (server) => {
+    await until('the database is healthy', 60, () => isHealthy(server));
+    assert.equal(sqlIn(server, 'SELECT n FROM public.kept'), '7');
+  });
+  assert.equal(again.status, 0, again.log);
+  assert.match(again.log, /database system was shut down at/, 'it had ended cleanly');
+  assert.doesNotMatch(again.log, /recovery|not properly shut down|interrupted/);
+
+  // The pooler, before the database of the other tests, while a transaction stays open.
+  let holder: Client | undefined;
+  try {
+    const { status, seconds, log } = await asDeployed(
+      'pooler',
+      poolerOptions(volumes.certificates, volumes.socket),
+      image,
+      ['rcm-pooler'],
+      async (door) => {
+        await until('the pooler is healthy', 60, () => isHealthy(door));
+        assert.equal(first(door), '/bin/sh /usr/local/bin/rcm-pooler');
+        holder = new Client(at(door, 'rcm_application', application));
+        holder.on('error', () => undefined);
+        await holder.connect();
+        await ask(holder, 'BEGIN');
+        await ask(holder, 'SELECT 1');
+      },
+    );
+    assert.equal(status, 0, log);
+    assert.ok(seconds < 25, `it took ${String(seconds)} s`);
+  } finally {
+    await holder?.end().catch(() => undefined);
+  }
 });
 
 test("deployed: the certificates are made once, last 90 days, and the authority's key is gone [LD-171]", async () => {

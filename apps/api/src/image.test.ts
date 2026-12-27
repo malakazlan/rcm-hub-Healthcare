@@ -14,6 +14,7 @@ import {
 } from '@rcm/test-db';
 
 const {
+  asDeployed,
   attempted,
   buildContext,
   buildImage,
@@ -469,6 +470,32 @@ test("image: the server is ready through the pooler's door, and a scoped read wo
   run(['start', pooler]);
   await until('the server is ready again', 60, async () => (await isReady(server)) === 200);
   await stopped(server);
+});
+
+test('image: as the first process of its container it answers, and stops when told [ADR-001]', async () => {
+  const { status, seconds, log } = await asDeployed(
+    'deployed',
+    [...connectedAs('rcm_application'), published],
+    image,
+    [],
+    async (server) => {
+      await until('the server is ready', 30, async () => (await isReady(server)) === 200);
+      assert.deepEqual(await ask(server, '/healthz'), {
+        status: 200,
+        body: { status: 'ok', build },
+      });
+      assert.equal(
+        run(['exec', server, 'cat', '/proc/1/cmdline']),
+        'node\0apps/api/src/main.ts\0',
+        'nothing stands before it',
+      );
+    },
+  );
+  assert.equal(status, 0, log);
+  // The longest a stop of the server lasts is 23 seconds, and it is ended by force after 30.
+  assert.ok(seconds < 25, `it took ${String(seconds)} s`);
+  const last = JSON.parse(log.trimEnd().split('\n').at(-1) ?? '') as { code: unknown };
+  assert.equal(last.code, 'service.stop');
 });
 
 test('image: roles, migrate and check run from it over the socket [LD-171]', () => {

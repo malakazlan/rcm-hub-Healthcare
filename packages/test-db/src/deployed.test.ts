@@ -158,6 +158,47 @@ test('db: a container of a suite ends by itself after a time, for a suite that w
   assert.equal(one.logOf(told), 'waits\ntold\n');
 });
 
+test('db: a container runs as it is deployed for one piece of work, and is gone after it', async () => {
+  const isThere = (name: string): boolean => one.attempted(['inspect', name]).status === 0;
+  // The first process of a container, which hears a stop signal only if it listens for it.
+  const listens = "trap 'echo told; exit 7' TERM; echo $$; while :; do sleep 0.1; done";
+  let name = '';
+  const { status, seconds, log } = await one.asDeployed(
+    'deployed',
+    [],
+    image,
+    ['sh', '-c', listens],
+    async (container) => {
+      name = container;
+      await until('it listens', 10, () => one.logOf(container).includes('1'));
+    },
+  );
+  assert.deepEqual([status, log], [7, '1\ntold\n']);
+  assert.ok(seconds < 10);
+  assert.ok(!isThere(name));
+
+  // Work that fails takes it away at once, though it hears nothing.
+  const failed = one.asDeployed('deaf', [], image, ['sleep', '300'], (container) => {
+    name = container;
+    assert.ok(isThere(container));
+    return Promise.reject(new Error('the work failed'));
+  });
+  await assert.rejects(failed, /the work failed/);
+  assert.ok(!isThere(name));
+
+  // One that ends by itself has not been stopped, and what it said is told.
+  await assert.rejects(
+    one.asDeployed(
+      'brief',
+      [],
+      image,
+      ['sh', '-c', 'echo why; exit 3'],
+      () => new Promise(() => undefined),
+    ),
+    /ended by itself with 3: why/,
+  );
+});
+
 /** For a test that failed: what it left goes, by the names that this file gave. */
 function removeAll(prefix: string): void {
   for (const [kind, format] of [
