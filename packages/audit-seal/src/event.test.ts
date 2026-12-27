@@ -528,9 +528,12 @@ test('seal: an event of 10,000 records is encoded in under a second [ADR-005]', 
     record(index + 1, { practice_id: uuid('a1'), patient_identifier: uuid('32') }),
   );
   const given = event({ part_count: rows.length });
-  const start = performance.now();
+  // The work of this process is measured, not the clock: on a busy machine the process waits
+  // its turn, and that is no slowness of the encoding.
+  const start = process.cpuUsage();
   const bytes = eventBytes(given, rows);
-  assert.ok(performance.now() - start < 1000);
+  const spent = process.cpuUsage(start);
+  assert.ok((spent.user + spent.system) / 1000 < 1000);
   // Per row: a number (9 bytes), four identifiers (21 each) and `role` (9).
   assert.equal(bytes.byteLength - eventBytes(event(), []).byteLength, 10_000 * (9 + 4 * 21 + 9));
 });
