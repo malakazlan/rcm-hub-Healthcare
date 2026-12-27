@@ -91,6 +91,8 @@ export const databaseOptions = (network: string, data: string, socket: string): 
 export interface Containers {
   attempted: (args: string[], input?: string) => Ended;
   run: (args: string[], input?: string) => string;
+  /** Takes a name that something else makes, so that it goes with the suite, and returns it. */
+  owns: (kind: 'container' | 'image', name: string) => string;
   makeVolume: (what: string) => string;
   makeNetwork: () => string;
   makeFolder: () => string;
@@ -116,11 +118,12 @@ export function containers(prefix: string, limit = secondsToLive): Containers {
   /** What this process made: only this is ever removed. */
   const made: { kind: 'container' | 'volume' | 'network' | 'image'; name: string }[] = [];
   const folders: string[] = [];
-  const madeName = (kind: (typeof made)[number]['kind'], what: string): string => {
-    const name = `${prefix}-${what}-${randomBytes(6).toString('hex')}`;
+  const owns = (kind: (typeof made)[number]['kind'], name: string): string => {
     made.push({ kind, name });
     return name;
   };
+  const madeName = (kind: (typeof made)[number]['kind'], what: string): string =>
+    owns(kind, `${prefix}-${what}-${randomBytes(6).toString('hex')}`);
 
   /** Containers first: what is in use cannot be removed. */
   function removeAll(): void {
@@ -281,6 +284,7 @@ export function containers(prefix: string, limit = secondsToLive): Containers {
   return {
     attempted,
     run,
+    owns,
     makeVolume,
     makeNetwork,
     makeFolder,
