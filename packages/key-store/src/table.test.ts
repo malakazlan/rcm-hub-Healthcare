@@ -130,10 +130,12 @@ test("key store: the service's login holds these rights and no other [LD-177]", 
     'wrapping_key UPDATE wrapped_by_version',
   ]);
   // And they are the ones that the declaration states.
-  const declared = keyTables.flatMap(({ name, rights, updatableColumns }) => {
+  const declared = keyTables.flatMap(({ name, rights, updatableColumns = [] }) => {
     const table = name.replace('keys.', '');
     return [
-      ...(rights.rcm_key_service ?? []).map((right) => `${table} ${right}`),
+      ...(rights.rcm_key_service ?? [])
+        .filter((right) => right !== 'UPDATE')
+        .map((right) => `${table} ${right}`),
       ...updatableColumns.map((column) => `${table} UPDATE ${column}`),
     ];
   });

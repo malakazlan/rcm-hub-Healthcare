@@ -22,6 +22,7 @@ const allowed: Record<string, string[]> = {
     'FOR SHARE',
   ],
   'packages/schema/schema.sql': ['FOR NO KEY UPDATE', 'FOR SHARE', 'pg_advisory'],
+  'packages/key-store/bootstrap.sql': ['pg_advisory'],
   // The scanner names what it looks for.
   'tools/structure/locks.ts': ['LOCK TABLE', 'pg_advisory'],
 };

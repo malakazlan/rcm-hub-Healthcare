@@ -1,6 +1,6 @@
 import { setTimeout as pause } from 'node:timers/promises';
 import type { Client, DatabaseError } from 'pg';
-import { openClient } from './connection.ts';
+import { askDatabase, openClient } from './connection.ts';
 import { readExceptions, readMigrations, type Migration } from './files.ts';
 import { declarationProblems } from './generate.ts';
 import { countOfMonths, makeMonths, startProfile } from './months.ts';
@@ -16,6 +16,8 @@ import { tables as declaredTables, type Table } from './tables.ts';
 export interface MigrateOptions {
   /** The address of the database, for the migration login. */
   url: string;
+  /** The name that database must have, asked before anything is done. Default: any. */
+  database?: string;
   /** The folder of the migration files. */
   folder: string;
   /** How often one file is tried when it could not get a lock in time. */
@@ -56,10 +58,11 @@ export class NotTheMigrationLogin extends Error {
 }
 
 /** Whether the connection is of the migration login, and acts as it. */
-export async function isMigrationLogin(client: Client): Promise<boolean> {
+export async function isMigrationLogin(client: Client, login = 'rcm_migration'): Promise<boolean> {
   // Both names: an address can make one role stand in for another from the start.
   const { rows } = await client.query<{ holds: boolean }>(
-    "SELECT session_user = 'rcm_migration' AND current_user = 'rcm_migration' AS holds",
+    'SELECT session_user = $1 AND current_user = $1 AS holds',
+    [login],
   );
   return rows[0]?.holds === true;
 }
@@ -98,6 +101,7 @@ const reasons = {
  */
 export async function migrate({
   url,
+  database,
   folder,
   attempts = 5,
   pauseMs = 1000,
@@ -125,6 +129,7 @@ export async function migrate({
 
   const client = await openClient(url, { signal });
   try {
+    if (database !== undefined) await askDatabase(client, database);
     await waitForOtherRun(client, waitForRunMs);
     const { pending, refused } = againstRecord(files, await readRecord(client));
     refuseIfAny(refused);

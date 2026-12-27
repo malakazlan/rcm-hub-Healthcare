@@ -12,3 +12,6 @@
 /packages/schema/migrations/exceptions.json @malakazlan
 /packages/schema/src/roles.ts @malakazlan
 /packages/schema/src/rules.ts @malakazlan
+# The same for the database of the keys, whose every migration is the owner's to read.
+/packages/key-store/migrations/ @malakazlan
+/packages/key-store/src/roles.ts @malakazlan

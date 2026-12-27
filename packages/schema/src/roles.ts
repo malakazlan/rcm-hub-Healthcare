@@ -65,6 +65,13 @@ export const owners: Owner[] = [
   { name: 'rcm_owner_audit' },
 ];
 
+/**
+ * The roles of the database of the keys, which stands on the same server. Its own package
+ * declares them, and a test there holds this list to its roles. Here they are known, so
+ * that the check can say that none of them reaches anything of the product.
+ */
+export const neighbours: string[] = ['rcm_owner_keys', 'rcm_keys_migration', 'rcm_key_service'];
+
 export const logins: Login[] = [
   {
     name: 'rcm_migration',
