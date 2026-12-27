@@ -97,7 +97,7 @@ test('context: the command says how it is used and ends with a code [ADR-001]', 
     [],
     ['nothing', place],
     ['database', place, 'more'],
-    ['database', '--other', place],
+    ['database', '--other'],
   ]) {
     const { status, stderr } = run(...args);
     assert.equal(status, 2);

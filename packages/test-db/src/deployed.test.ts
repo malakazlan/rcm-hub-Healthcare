@@ -57,11 +57,17 @@ test('db: a suite that is interrupted leaves nothing of its deployment', async (
     ['SIGINT to all', (runner: number) => process.kill(-runner, 'SIGINT')],
     ['SIGTERM to all', (runner: number) => process.kill(-runner, 'SIGTERM')],
     [
-      'SIGINT and then SIGTERM to all',
+      'both, again and again, to all',
       async (runner: number) => {
-        process.kill(-runner, 'SIGINT');
-        await new Promise((resolve) => setTimeout(resolve, 300));
-        process.kill(-runner, 'SIGTERM');
+        // They come while it removes what it made, and cut off the programs that do it.
+        for (const signal of ['SIGINT', 'SIGTERM', 'SIGINT', 'SIGTERM', 'SIGINT', 'SIGTERM']) {
+          try {
+            process.kill(-runner, signal);
+          } catch {
+            return; // All of them have ended.
+          }
+          await new Promise((resolve) => setTimeout(resolve, 200));
+        }
       },
     ],
     ['the runner alone, by force', (runner: number) => process.kill(runner, 'SIGKILL')],
@@ -101,9 +107,19 @@ test('db: a suite that is interrupted leaves nothing of its deployment', async (
   assert.deepEqual(left, {
     'SIGINT to all': [],
     'SIGTERM to all': [],
-    'SIGINT and then SIGTERM to all': [],
+    'both, again and again, to all': [],
     'the runner alone, by force': [],
   });
+});
+
+test('db: what is in use for a moment longer is removed all the same', () => {
+  const suite = containers('rcm-app');
+  const volume = suite.makeVolume('used');
+  // Not of the suite that ends, and gone by itself after two seconds.
+  one.run(['run', '--detach', '--rm', `--volume=${volume}:/data`, image, 'sleep', '2']);
+  assert.notEqual(one.attempted(['volume', 'rm', volume]).status, 0);
+  suite.removeAll();
+  assert.notEqual(one.attempted(['volume', 'inspect', volume]).status, 0);
 });
 
 test('db: a container of a suite ends by itself after a time, for a suite that was ended by force', async () => {
