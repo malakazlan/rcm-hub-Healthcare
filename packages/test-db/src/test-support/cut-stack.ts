@@ -6,5 +6,6 @@ const { SAMPLE_IMAGE = '', SAMPLE_NETWORK = '' } = process.env;
 const project = composeProject(prefix, file, { SAMPLE_IMAGE, SAMPLE_NETWORK });
 const up = project.compose('up', '--detach');
 if (up.status !== 0) throw new Error(up.stderr);
+// eslint-disable-next-line rcm/log-calls -- the name of an invented stack, for the test that started this
 console.log(project.name);
 setInterval(() => undefined, 1000);

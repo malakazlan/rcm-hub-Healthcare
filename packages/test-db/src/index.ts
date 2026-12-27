@@ -13,6 +13,7 @@ export {
   type Containers,
   type Ended,
 } from './deployed.ts';
+export { composeProject, leftOfProject, type Project } from './stack-project.ts';
 export { pins } from './pins.ts';
 export { poolerPlace } from './pooler.ts';
 

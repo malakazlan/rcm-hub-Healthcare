@@ -35,7 +35,7 @@ export interface Stopped {
 }
 
 /** Runs the program of the containers and returns how it ended, whatever that was. */
-function attempted(args: string[], input?: string): Ended {
+export function attempted(args: string[], input?: string): Ended {
   const { status, stdout, stderr, error } = spawnSync(cli, args, {
     encoding: 'utf8',
     input,
