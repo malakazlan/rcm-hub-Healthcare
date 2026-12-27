@@ -119,6 +119,8 @@ services:
       - 'rcm_application=1000'
       - '--owner'
       - 'rcm_emergency=1103'
+      - '--owner'
+      - 'rcm_key_service=1105'
     user: root
     cap_add:
       - CHOWN
@@ -249,6 +251,99 @@ services:
     user: '999:1100'
     environment:
       RCM_DATABASE_SUPERUSER_URL: 'postgres://postgres@localhost/rcm?host=/run/rcm/socket'
+    volumes:
+      - type: volume
+        source: socket
+        target: /run/rcm/socket
+        read_only: true
+    mem_limit: '256m'
+    profiles:
+      - release
+    restart: 'no'
+    network_mode: none
+    read_only: true
+    cpus: 0.5
+    pids_limit: 100
+    cap_drop:
+      - ALL
+    security_opt:
+      - 'no-new-privileges:true'
+    ipc: private
+    logging:
+      options:
+        max-size: '10m'
+        max-file: '3'
+  rcm-keyroles:
+    image: '${RCM_APPLICATION_IMAGE:?the application image, as <registry>/<name>@sha256:<digest>}'
+    command:
+      - node
+      - packages/key-store/src/command.ts
+      - roles
+    user: '999:1100'
+    environment:
+      RCM_KEYS_DATABASE_SUPERUSER_URL: 'postgres://postgres@localhost/postgres?host=/run/rcm/socket'
+    volumes:
+      - type: volume
+        source: socket
+        target: /run/rcm/socket
+        read_only: true
+    mem_limit: '256m'
+    profiles:
+      - release
+    restart: 'no'
+    network_mode: none
+    read_only: true
+    cpus: 0.5
+    pids_limit: 100
+    cap_drop:
+      - ALL
+    security_opt:
+      - 'no-new-privileges:true'
+    ipc: private
+    logging:
+      options:
+        max-size: '10m'
+        max-file: '3'
+  rcm-keymigrate:
+    image: '${RCM_APPLICATION_IMAGE:?the application image, as <registry>/<name>@sha256:<digest>}'
+    command:
+      - node
+      - packages/key-store/src/command.ts
+      - migrate
+    user: '1104:1100'
+    environment:
+      RCM_KEYS_DATABASE_MIGRATION_URL: 'postgres://rcm_keys_migration@localhost/rcm_keys?host=/run/rcm/socket'
+    volumes:
+      - type: volume
+        source: socket
+        target: /run/rcm/socket
+        read_only: true
+    mem_limit: '256m'
+    profiles:
+      - release
+    restart: 'no'
+    network_mode: none
+    read_only: true
+    cpus: 0.5
+    pids_limit: 100
+    cap_drop:
+      - ALL
+    security_opt:
+      - 'no-new-privileges:true'
+    ipc: private
+    logging:
+      options:
+        max-size: '10m'
+        max-file: '3'
+  rcm-keycheck:
+    image: '${RCM_APPLICATION_IMAGE:?the application image, as <registry>/<name>@sha256:<digest>}'
+    command:
+      - node
+      - packages/key-store/src/command.ts
+      - check
+    user: '999:1100'
+    environment:
+      RCM_KEYS_DATABASE_SUPERUSER_URL: 'postgres://postgres@localhost/rcm_keys?host=/run/rcm/socket'
     volumes:
       - type: volume
         source: socket

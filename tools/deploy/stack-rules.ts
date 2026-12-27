@@ -44,6 +44,9 @@ const userOf: Record<string, string> = {
   'rcm-migrate': '1102:1100',
   'rcm-operations': '1102:1100',
   'rcm-check': '999:1100',
+  'rcm-keyroles': '999:1100',
+  'rcm-keymigrate': '1104:1100',
+  'rcm-keycheck': '999:1100',
 };
 /** Where a volume may stand in a container. */
 const targetsOf: Record<Mount['source'], string[]> = {
@@ -63,7 +66,32 @@ const certificatesOf: Record<string, string> = {
   'rcm-pooler': 'pooler',
   'rcm-api': 'rcm_application',
 };
-const knocks = ['rcm-pooler', 'rcm-roles', 'rcm-migrate', 'rcm-operations', 'rcm-check'];
+const knocks = ['rcm-pooler', 'rcm-roles', 'rcm-migrate', 'rcm-operations', 'rcm-check'].concat([
+  'rcm-keyroles',
+  'rcm-keymigrate',
+  'rcm-keycheck',
+]);
+const onSocket = (role: string, database: string): string =>
+  `postgres://${role}@localhost/${database}?host=/run/rcm/socket`;
+/**
+ * The one address of a database that a service is given, with its variable: nobody else has
+ * one, and no command of the product reaches the database of the keys, or the reverse.
+ */
+const addressOf: Record<string, [variable: string, address: string]> = {
+  'rcm-api': [
+    'RCM_DATABASE_URL',
+    'postgres://rcm_application@rcm-pooler:6432/rcm?sslmode=verify-full' +
+      '&sslrootcert=/run/rcm/certificates/authority.crt' +
+      '&sslcert=/run/rcm/certificates/client.crt&sslkey=/run/rcm/certificates/client.key',
+  ],
+  'rcm-roles': ['RCM_DATABASE_SUPERUSER_URL', onSocket('postgres', 'rcm')],
+  'rcm-migrate': ['RCM_DATABASE_MIGRATION_URL', onSocket('rcm_migration', 'rcm')],
+  'rcm-operations': ['RCM_DATABASE_MIGRATION_URL', onSocket('rcm_migration', 'rcm')],
+  'rcm-check': ['RCM_DATABASE_SUPERUSER_URL', onSocket('postgres', 'rcm')],
+  'rcm-keyroles': ['RCM_KEYS_DATABASE_SUPERUSER_URL', onSocket('postgres', 'postgres')],
+  'rcm-keymigrate': ['RCM_KEYS_DATABASE_MIGRATION_URL', onSocket('rcm_keys_migration', 'rcm_keys')],
+  'rcm-keycheck': ['RCM_KEYS_DATABASE_SUPERUSER_URL', onSocket('postgres', 'rcm_keys')],
+};
 /** The one place that is empty and closed over the volume that the database image declares. */
 const noData = '/var/lib/postgresql:size=4k,ro';
 /** The places in memory of a service: no other has one. */
@@ -169,6 +197,7 @@ function* faultsOfService(name: string, service: Service): Generator<string> {
   yield* faultsOfNetworks(name, service);
   yield* faultsOfLife(name, service);
   yield* faultsOfWords(service);
+  yield* faultsOfAddresses(name, service);
 }
 
 function* faultsOfMounts(name: string, service: Service): Generator<string> {
@@ -263,6 +292,16 @@ function* faultsOfWords(service: Service): Generator<string> {
   }
   if (Object.entries(environment).some(weakens)) {
     yield 'its settings weaken the look at a certificate, or change how a program runs';
+  }
+}
+
+function* faultsOfAddresses(name: string, { environment = {} }: Service): Generator<string> {
+  const addresses = Object.entries(environment).filter(
+    ([variable, value]) => variable.endsWith('_URL') || /^postgres(?:ql)?:/i.test(value),
+  );
+  const own = addressOf[name];
+  if (!isDeepStrictEqual(addresses, own === undefined ? [] : [own])) {
+    yield 'it has another address of a database than its own';
   }
 }
 

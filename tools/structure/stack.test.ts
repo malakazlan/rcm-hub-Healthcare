@@ -63,7 +63,7 @@ test('stack: each has a name that no neighbour has [ADR-031]', () => {
   for (const name of ['api', 'pooler', 'rcm', 'rcm-', 'rcm_api', 'x-rcm-api', 'RCM-api']) {
     const found = changed((services) => {
       services[name] = structuredClone(at(services, 'rcm-check')) as unknown as Service;
-      Object.assign(services[name], { volumes: undefined });
+      Object.assign(services[name], { volumes: undefined, environment: undefined });
     });
     assert.deepEqual(found, [`${name}: its name does not start with rcm-`]);
   }

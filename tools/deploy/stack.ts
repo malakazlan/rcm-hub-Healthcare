@@ -47,7 +47,7 @@ const root = resolve(import.meta.dirname, '../..');
 const { users, groups } = JSON.parse(
   readFileSync(join(root, 'deploy/database/pins.json'), 'utf8'),
 ) as {
-  users: { postgres: number; rcm_release: number };
+  users: { postgres: number; rcm_release: number; rcm_keys_release: number };
   groups: { rcm_socket: number };
 };
 
@@ -75,9 +75,10 @@ export const proxyNetwork = given(
 const poolerName = 'rcm-pooler';
 /**
  * The number of the process that holds the certificate of each role. The first is `node` of
- * the application image. Nothing runs as the second: its certificate waits for its day.
+ * the application image. Nothing runs as the second or the third: their certificates wait for
+ * their day.
  */
-const owners = { rcm_application: 1000, rcm_emergency: 1103 };
+const owners = { rcm_application: 1000, rcm_emergency: 1103, rcm_key_service: 1105 };
 
 const place = {
   data: '/var/lib/postgresql',
@@ -126,7 +127,7 @@ const once = {
 /** A program run over the socket, as the user that its role knocks as. */
 const overSocket = (
   command: string[],
-  [user, variable, role]: readonly [number, string, string],
+  [user, variable, role, database = 'rcm']: readonly [number, string, string, string?],
   environment: Record<string, string> = {},
 ): Service => ({
   image: applicationImage,
@@ -134,7 +135,7 @@ const overSocket = (
   user: `${String(user)}:${String(groups.rcm_socket)}`,
   environment: {
     ...environment,
-    [variable]: `postgres://${role}@localhost/rcm?host=${place.socket}`,
+    [variable]: `postgres://${role}@localhost/${database}?host=${place.socket}`,
   },
   volumes: [socket()],
   mem_limit: '256m',
@@ -143,6 +144,16 @@ const overSocket = (
 const databaseCommand = 'packages/schema/src/command.ts';
 const asSuperuser = [users.postgres, 'RCM_DATABASE_SUPERUSER_URL', 'postgres'] as const;
 const asRelease = [users.rcm_release, 'RCM_DATABASE_MIGRATION_URL', 'rcm_migration'] as const;
+/** The database of the keys is made from the one that every server has, then named itself. */
+const keysCommand = 'packages/key-store/src/command.ts';
+const asSuperuserOf = (database: string) =>
+  [users.postgres, 'RCM_KEYS_DATABASE_SUPERUSER_URL', 'postgres', database] as const;
+const asKeysRelease = [
+  users.rcm_keys_release,
+  'RCM_KEYS_DATABASE_MIGRATION_URL',
+  'rcm_keys_migration',
+  'rcm_keys',
+] as const;
 
 export const stack: Stack = {
   services: {
@@ -244,6 +255,11 @@ export const stack: Stack = {
     'rcm-migrate': overSocket([databaseCommand, 'migrate'], asRelease),
     'rcm-operations': overSocket(['apps/api/src/release.ts', 'apply'], asRelease, { BUILD: build }),
     'rcm-check': overSocket([databaseCommand, 'check'], asSuperuser),
+    // Those of the database of the keys: each after the one of the same word above, and never
+    // side by side with it, because both change the roles of the whole server.
+    'rcm-keyroles': overSocket([keysCommand, 'roles'], asSuperuserOf('postgres')),
+    'rcm-keymigrate': overSocket([keysCommand, 'migrate'], asKeysRelease),
+    'rcm-keycheck': overSocket([keysCommand, 'check'], asSuperuserOf('rcm_keys')),
   },
   volumes: { data: {}, socket: {}, certificates: {} },
   networks: { door: { internal: true }, proxy: { external: true, name: proxyNetwork } },
