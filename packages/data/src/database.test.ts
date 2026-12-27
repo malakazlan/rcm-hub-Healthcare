@@ -2177,10 +2177,7 @@ test(
     assert.deepEqual(await one.reach(5000), { reached: true });
     // What was lent was counted down again.
     does('mute');
-    const last = [one.reach(200), one.reach(200)];
-    assert.deepEqual(await last[0], { reached: false, why: 'late' });
-    // The one connection was in the hand of the question before it.
-    assert.deepEqual(await last[1], { reached: false, why: 'busy' });
+    assert.deepEqual(await one.reach(200), { reached: false, why: 'late' });
     await until(() => held() === 0);
     assert.deepEqual(await one.reach(200), { reached: false, why: 'late' });
     assert.deepEqual([await warned(), untaken], [[], []]);

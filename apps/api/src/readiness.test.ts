@@ -83,7 +83,7 @@ test('readiness: probes at once that see one change write one line, in whatever 
   const probes = Array.from({ length: 50 }, () => ask());
   // Each is answered as the database was when it was asked: before it went, or after.
   for (const [at, { answer, ready }] of probes.entries()) {
-    const reach = at % 3 === 0 ? there : away('ECONNRESET');
+    const reach: Reach = at % 3 === 0 ? there : away('ECONNRESET');
     answer(reach);
     assert.equal(await ready, reach.reached);
   }
