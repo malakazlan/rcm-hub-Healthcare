@@ -104,17 +104,27 @@ test('catalogue: the rows for the database are derived from the list, and from n
   assert.deepEqual(rows(registry), expected);
 });
 
-test('catalogue: no rows without a catalogue that is right [ADR-006]', () => {
-  for (const refused of [
-    catalogue([null], []),
-    catalogue([], [null]),
-    catalogue([], null as unknown as []),
-  ]) {
-    assert.ok(!refused.ok);
-    assert.throws(() => rows(refused as unknown as Registry), {
-      name: 'TypeError',
-      message: 'There are no rows of a catalogue that is refused.',
-    });
+test('catalogue: no rows but of a registry that the catalogue made [ADR-006]', () => {
+  const made = registryOf([noteRead], [viewed]);
+  assert.equal(rows(made).operations.length, 1);
+  const others: [string, unknown][] = [
+    ['one refused for an entry', catalogue([null], [])],
+    ['one refused for an action', catalogue([], [null])],
+    ['one refused for no list', catalogue([], null as unknown as [])],
+    ['one made by hand', { ok: true }],
+    ['a whole one made by hand', { ...made }],
+    ['one that inherits', Object.create(made)],
+    ['a proxy of one', new Proxy(made, {})],
+    ['a list', [made]],
+    ['nothing', undefined],
+    ['null', null],
+  ];
+  for (const [what, other] of others) {
+    assert.throws(
+      () => rows(other as Registry),
+      { name: 'TypeError', message: 'There are rows only of a registry that `catalogue` made.' },
+      what,
+    );
   }
   // @ts-expect-error Whether it is refused has to be asked first.
   assert.throws(() => rows(catalogue([null], [])), TypeError);
