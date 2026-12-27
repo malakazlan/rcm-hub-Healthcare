@@ -247,7 +247,8 @@ const checks: Readonly<Record<keyof Operation, Check>> = {
   ],
   target: isFunction,
   idempotency: idempotencyProblems,
-  input: (held, _entry, _field, { schemas }) => inputProblems(held, schemas),
+  input: (held, entry, _field, { schemas }) =>
+    inputProblems(held, schemas, entry.idempotency === 'client_key'),
   output: (held) =>
     isObjectSchema(held) ? [] : ['its output is not a Zod object; make it with z.object'],
   audit: auditProblems,
