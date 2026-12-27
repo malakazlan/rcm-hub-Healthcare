@@ -2,19 +2,11 @@ import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { setTimeout as pause } from 'node:timers/promises';
-import {
-  composeProject,
-  containers,
-  inside,
-  leftOfProject,
-  until,
-  type Ended,
-  type Project,
-} from './index.ts';
+import { inside, leftOf, stackSuite, until, type Ended, type Project } from './index.ts';
 
 const file = resolve(import.meta.dirname, '../../../deploy/compose.yaml');
 const build = 'a1b2c3d4e5f6';
-const suite = containers('rcm-stk');
+const suite = stackSuite('rcm-stk');
 const { attempted, isHealthy, logOf, makeNetwork, makeVolume, once, run, start } = suite;
 
 let images: { database: string; application: string };
@@ -33,7 +25,7 @@ before(() => {
     ),
   };
   shared = makeNetwork();
-  project = composeProject('rcm-stk', file, {
+  project = suite.project(file, {
     // By their identifiers: a digest of a registry needs one, and its form is held by `check`.
     RCM_DATABASE_IMAGE: images.database,
     RCM_APPLICATION_IMAGE: images.application,
@@ -42,13 +34,7 @@ before(() => {
   });
   ({ compose } = project);
 });
-after(() => {
-  try {
-    project.remove();
-  } finally {
-    suite.removeAll();
-  }
-});
+after(suite.removeAll);
 
 const works = ({ status, stdout, stderr }: Ended): string => {
   assert.equal(status, 0, stderr);
@@ -548,9 +534,9 @@ test('stack: each stops by itself inside its time, and what was there is there a
 });
 
 test('stack: taken down, nothing of it is left [LD-169]', () => {
-  assert.ok(leftOfProject(project.name).length > 0);
+  assert.ok(leftOf(project.name).length > 0);
   works(compose('down', '--volumes'));
-  assert.deepEqual(leftOfProject(project.name), []);
+  assert.deepEqual(leftOf(project.name), []);
   // The network of the proxy is not of the stack, and stays.
   assert.equal(attempted(['network', 'inspect', shared]).status, 0);
 });

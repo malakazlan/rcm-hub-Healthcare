@@ -1,11 +1,9 @@
-import { composeProject } from '../stack-project.ts';
+import { stackSuite } from '../stack-project.ts';
+import { sampleStack } from './sample-stack.ts';
 
 // A suite that brings up a stack, says its name, and is then ended by force.
-const [prefix = '', file = ''] = process.argv.slice(2);
-const { SAMPLE_IMAGE = '', SAMPLE_NETWORK = '' } = process.env;
-const project = composeProject(prefix, file, { SAMPLE_IMAGE, SAMPLE_NETWORK });
-const up = project.compose('up', '--detach');
-if (up.status !== 0) throw new Error(up.stderr);
+const suite = stackSuite('rcm-stk-cut');
+sampleStack(suite);
 // eslint-disable-next-line rcm/log-calls -- the name of an invented stack, for the test that started this
-console.log(project.name);
+console.log(suite.name);
 setInterval(() => undefined, 1000);
