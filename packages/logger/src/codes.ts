@@ -12,6 +12,12 @@ export const codes = [
   'catalogue.refused',
   'database.unreachable',
   'database.reachable',
+  'keys.fetch',
+  'keys.open',
+  'keys.make',
+  'keys.refused',
+  'keys.unopenable',
+  'keys.zero',
 ] as const;
 
 export type Code = (typeof codes)[number];

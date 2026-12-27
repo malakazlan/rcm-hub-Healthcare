@@ -90,7 +90,7 @@ test('logger: a recorder throws when its line is not written, or not whole [NFR-
       const { record, lines } = recorded();
       assert.throws(
         () => {
-          record('warn', 'keys.refused', { [key]: value } as Fields);
+          record('warn', 'keys.refused', { [key]: value });
         },
         notWhole,
         key,
