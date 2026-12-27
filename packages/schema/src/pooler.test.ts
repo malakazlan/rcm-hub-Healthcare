@@ -242,11 +242,11 @@ rcm_emergency = pool_size=2 max_user_client_connections=4 query_wait_timeout=2 q
 test('pooler: each database that is named has the limit of its own roles, and none is shared [ADR-031, LD-181]', () => {
   const [, application, emergency] = logins;
   assert.ok(application && emergency);
-  const other: Login = { ...emergency, name: 'other_service', connections: 7 };
+  const other: Login = { ...emergency, name: 'other_service', connections: 3 };
   const text = renderPooler({ rcm: logins, other: [other] }, place);
   assert.match(
     text,
-    /^\[databases\]\nrcm = host=127\.0\.0\.1 port=5432 max_db_connections=62\nother = host=127\.0\.0\.1 port=5432 max_db_connections=7\n\n/m,
+    /^\[databases\]\nrcm = host=127\.0\.0\.1 port=5432 max_db_connections=62\nother = host=127\.0\.0\.1 port=5432 max_db_connections=3\n\n/m,
   );
   // The one for all databases would be the smaller of the two for one of them.
   assert.equal(text.match(/max_db_connections/g)?.length, 2);
