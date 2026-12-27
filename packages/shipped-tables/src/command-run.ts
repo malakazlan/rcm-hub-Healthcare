@@ -32,6 +32,7 @@ const usage = `usage: load --by <uuid>, with the bundle on standard input
        show [<version>]
        release <version> --by <uuid> --sha256 <64 small hex letters>
 A draft is never replaced or removed: after a wrong one, load one with a higher version.
+\`exists, the same content\` does not compare who prepared it: \`show\` tells.
 After an end with ${String(exit.database)}, \`show\` tells what is stored.
 `;
 
@@ -106,10 +107,15 @@ function askedIn(words: string[]): Asked {
 async function bytesOf(input: Readable, signal: AbortSignal): Promise<Uint8Array> {
   const chunks: Uint8Array[] = [];
   let size = 0;
-  for await (const chunk of addAbortSignal(signal, input) as AsyncIterable<Uint8Array>) {
-    chunks.push(chunk);
-    size += chunk.byteLength;
-    if (size > mostBytes) break;
+  try {
+    for await (const chunk of addAbortSignal(signal, input) as AsyncIterable<Uint8Array>) {
+      chunks.push(chunk);
+      size += chunk.byteLength;
+      if (size > mostBytes) break;
+    }
+  } catch {
+    // When the time is over this comes too late to be told: `runWord` has said so.
+    throw new Stopped(exit.database, 'the standard input could not be read');
   }
   return Buffer.concat(chunks);
 }
