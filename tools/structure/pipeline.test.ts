@@ -219,7 +219,7 @@ test('pipeline: nothing runs by itself beside a word of the pipeline [08-3]', ()
   assert.deepEqual(runByThemselves(scripts), []);
   assert.equal(manifest.pnpm, undefined, 'the settings of pnpm stand in pnpm-workspace.yaml');
   for (const name of [
-    ...['install', 'check', 'deploy:publish', 'prepare'].flatMap((word) => [
+    ...['install', 'check', 'deploy:publish', 'deploy:stack', 'prepare'].flatMap((word) => [
       `pre${word}`,
       `post${word}`,
     ]),
