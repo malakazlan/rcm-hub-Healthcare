@@ -372,3 +372,41 @@ test('key store: a key that does not open is told from one that is not there [SR
   benches.push(bare);
   assert.deepEqual(await platform(bare), { answer: notFound, statements: 2 });
 });
+
+test('key store: a leaf key whose row is lost is no key that was never made [SR-P4-047]', async () => {
+  /** What is answered after rows were removed past the triggers, as a superuser can. */
+  const after = async (...lost: string[]): Promise<unknown[]> => {
+    const own = await filled();
+    for (const where of lost) {
+      own.sql(`SET session_replication_role = 'replica'; DELETE FROM keys.${where}`);
+    }
+    const [firm, platform] = [
+      await counted(own, (store) => store.leafKeys(firmA)),
+      await counted(own, (store) => store.platformHashKeys()),
+    ];
+    assert.deepEqual([firm.statements, platform.statements], [2, 2]);
+    assert.ok((await own.store.leafKeys(firmB)).ok);
+    return [firm.answer, platform.answer].map((answer) => (answer.ok ? 'ok' : answer));
+  };
+  const leaf = (kind: string): string => `leaf_key WHERE firm = '${firmA}' AND kind = '${kind}'`;
+  const firmKey = `wrapping_key WHERE kind = 'firm' AND firm = '${firmA}'`;
+  assert.deepEqual(await after(leaf('hash')), [shut, 'ok']);
+  assert.deepEqual(await after(leaf('data')), [shut, 'ok']);
+  assert.deepEqual(await after(leaf('data'), leaf('hash')), [shut, 'ok']);
+  assert.deepEqual(await after("leaf_key WHERE kind = 'platform_hash'"), ['ok', shut]);
+  // Nothing of it is left, as of a firm that was never made.
+  assert.deepEqual(await after(leaf('data'), leaf('hash'), firmKey), [notFound, 'ok']);
+
+  // One kind destroyed as it should be. With the row of the other lost it is no such firm,
+  // whether the key of the firm is there or not.
+  const own = await filled();
+  const leaves = () => counted(own, (store) => store.leafKeys(firmA));
+  await as(own.service, ({ query }) =>
+    query("UPDATE keys.leaf_key SET wrapped = NULL, state = 'destroyed' WHERE firm = $1", [firmA]),
+  );
+  assert.deepEqual(await leaves(), { answer: notFound, statements: 2 });
+  own.sql(`SET session_replication_role = 'replica'; DELETE FROM keys.${leaf('hash')}`);
+  assert.deepEqual(await leaves(), { answer: shut, statements: 2 });
+  own.sql(`SET session_replication_role = 'replica'; DELETE FROM keys.${firmKey}`);
+  assert.deepEqual(await leaves(), { answer: shut, statements: 2 });
+});

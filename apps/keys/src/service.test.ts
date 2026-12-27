@@ -704,6 +704,103 @@ test('key service: a key that does not open is told in the log, and not to the c
   ]);
 });
 
+test('key service: a leaf key whose row is lost raises the alarm, and a firm never made does not [SR-P4-047]', async () => {
+  const own = await newBench();
+  const { service, lines } = serviceOver(own.store);
+  const fetch = async (firm: string): Promise<unknown[]> => {
+    const answer = await service.serve('api', { operation: 'leaf.fetch', firm });
+    assert.deepEqual(answer, no('not_found'));
+    const line = lines().at(-1);
+    return [line?.level, line?.code];
+  };
+  await service.serve('api', { operation: 'firm.create', firm: firmA });
+  const lose = (kind: string): string =>
+    own.sql(`SET session_replication_role = 'replica';
+      DELETE FROM keys.leaf_key WHERE firm = '${firmA}' AND kind = '${kind}'`);
+  lose('hash');
+  assert.deepEqual(await fetch(firmA), ['error', 'keys.unopenable']);
+  lose('data');
+  assert.deepEqual(await fetch(firmA), ['error', 'keys.unopenable']);
+  assert.deepEqual(await fetch(firmB), ['warn', 'keys.fetch']);
+});
+
+test('key service: a root that is missing is told from a lost database in the log alone [ADR-021]', async () => {
+  for (const [reason, level, code] of [
+    ['no_root', 'error', 'keys.no_root'],
+    ['unavailable', 'warn', 'keys.fetch'],
+  ] as const) {
+    const { service, lines } = serviceOver(
+      storeOf({ leafKeys: () => Promise.resolve({ ok: false, reason }) }),
+    );
+    const answer = await service.serve('api', { operation: 'leaf.fetch', firm: firmA });
+    assert.deepEqual(answer, no('unavailable'));
+    const [{ time, ...line } = {}] = lines();
+    assert.equal(typeof time, 'string');
+    assert.deepEqual(line, {
+      ...{ level, service: 'keys', build: 'dev', code, op: 'leaf.fetch', firm: firmA },
+      ...{ identity: 'api', ms: 0, answer: 'unavailable' },
+    });
+  }
+});
+
+test("key service: the store's own error comes out when its line cannot be written either [NFR-KEY-09]", async () => {
+  const { held, leaf } = holding();
+  const mistake = new RangeError('a mistake of ours');
+  const broken: LeafKeys = {
+    newest: 1,
+    keys: () => {
+      throw mistake;
+    },
+  };
+  let tries = 0;
+  const service = keyService({
+    store: storeOf({
+      leafKeys: () => Promise.resolve({ ok: true, data: leaf('data'), hash: broken }),
+    }),
+    identities,
+    now: () => 0,
+    log: () => {
+      tries += 1;
+      throw new Error('the disk is full');
+    },
+  });
+  await assert.rejects(
+    service.serve('api', { operation: 'leaf.fetch', firm: firmA }),
+    (error) => error === mistake,
+  );
+  assert.equal(tries, 1);
+  assert.ok(isNought(held.get('data')));
+});
+
+test('key service: what is granted cannot be changed while it runs [ADR-021, NFR-KEY-04]', async () => {
+  const { api } = identities;
+  assert.ok(api);
+  for (const change of [
+    () => (api.operations as Operation[]).push('object.open'),
+    () => (api.leaf as string[]).push('data'),
+    () => ((api as { leaf: object }).leaf = []),
+    () => ((identities as Record<string, Grant>).other = api),
+  ]) {
+    assert.throws(change, TypeError);
+  }
+
+  // A table that is passed in is read once, when the service is made.
+  const operations: Operation[] = ['leaf.fetch'];
+  const leaf: ('data' | 'hash')[] = ['data'];
+  const table: Record<string, Grant> = { one: { operations, leaf } };
+  const { service } = serviceOver(bench.store, { identities: table });
+  operations.push('platform_hash.fetch');
+  leaf.push('hash');
+  table.two = { operations, leaf };
+  const fetch = { operation: 'leaf.fetch', firm: firmA };
+  assert.deepEqual(Object.keys(await service.serve('one', fetch)).sort(), ['data', 'ok']);
+  assert.deepEqual(await service.serve('two', fetch), no('not_allowed'));
+  const platform = { operation: 'platform_hash.fetch' };
+  assert.deepEqual(await service.serve('one', platform), no('not_allowed'));
+  table.one = { operations: [], leaf: [] };
+  assert.ok((await service.serve('one', fetch)).ok);
+});
+
 test('key service: a firm is made once, and a practice only for a firm that is there [SR-P4-045]', async () => {
   const own = await newBench();
   const { service } = serviceOver(own.store);

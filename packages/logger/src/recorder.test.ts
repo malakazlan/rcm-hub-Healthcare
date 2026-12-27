@@ -56,7 +56,7 @@ test('logger: a recorder writes the bytes that the logger writes [NFR-KEY-05]', 
   const log = createLogger(program, (line) => (logged += line));
   const { record, lines } = recorded();
   for (const level of ['info', 'warn'] as const) {
-    for (const code of ['keys.fetch', 'keys.refused', 'service.start'] as const) {
+    for (const code of ['keys.fetch', 'keys.no_root', 'service.start'] as const) {
       for (const fields of [every, {}, undefined, { op: 'leaf.fetch', count: 2 }]) {
         log[level](code, fields);
         record(level, code, fields);
