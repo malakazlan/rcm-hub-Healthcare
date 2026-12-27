@@ -3,7 +3,7 @@ import { Client, type DatabaseError, type QueryResult } from 'pg';
 import { keyLogins, keyMigrations, keyOwners, keyTables } from '../index.ts';
 
 /** What this needs of the test server. */
-interface Server {
+export interface Server {
   createDatabase: () => string;
   url: (database: string, role?: string) => string;
   sql: (database: string, text: string) => string;
