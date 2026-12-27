@@ -39,7 +39,8 @@ CREATE TABLE keys.wrapping_key (
       ELSE false
     END),
   CONSTRAINT wrapping_key_version UNIQUE NULLS NOT DISTINCT (kind, firm, practice, version),
-  -- A practice is of one firm: another firm cannot make a key for it.
+  -- The first version of a practice's key says whose practice it is, and there is one. A
+  -- later version is held to the firm of the first by the trigger wrapping_key_of_one_firm.
   CONSTRAINT wrapping_key_practice UNIQUE (practice, version)
 );
 
@@ -116,6 +117,26 @@ BEGIN
   END IF;
   NEW.made_at := clock_timestamp();
   NEW.destroyed_at := NULL;
+  RETURN NEW;
+END
+$$;
+
+-- A practice is of one firm: a later version of its key is taken only where the firm has the
+-- first one. Of the first there is one for a practice, by a unique key, and no row changes
+-- its firm or is removed. So an answer that was true stays true, whatever runs beside it.
+-- The first version of another transaction that is not committed is not seen, and then the
+-- later one is refused, never let through.
+CREATE FUNCTION keys.key_of_one_firm() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT FROM keys.wrapping_key k
+     WHERE k.firm = NEW.firm AND k.practice = NEW.practice AND k.version = 1
+  ) THEN
+    RAISE EXCEPTION 'the first key of the practice is not of this firm'
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'key_of_one_firm';
+  END IF;
   RETURN NEW;
 END
 $$;
@@ -203,6 +224,9 @@ $$;
 
 CREATE TRIGGER wrapping_key_begins BEFORE INSERT ON keys.wrapping_key
   FOR EACH ROW EXECUTE FUNCTION keys.key_begins();
+CREATE TRIGGER wrapping_key_of_one_firm BEFORE INSERT ON keys.wrapping_key
+  FOR EACH ROW WHEN (NEW.kind = 'practice' AND NEW.version > 1)
+  EXECUTE FUNCTION keys.key_of_one_firm();
 CREATE TRIGGER wrapping_key_changes BEFORE UPDATE ON keys.wrapping_key
   FOR EACH ROW EXECUTE FUNCTION keys.key_changes();
 CREATE TRIGGER wrapping_key_stays BEFORE DELETE OR TRUNCATE ON keys.wrapping_key
