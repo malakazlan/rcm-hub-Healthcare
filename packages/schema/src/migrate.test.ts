@@ -9,6 +9,7 @@ import { Client } from 'pg';
 import { renderBootstrap } from './bootstrap.ts';
 import { AnotherRunIsActive, migrate, MigrationsRefused, runLock } from './migrate.ts';
 import { logins, owners } from './roles.ts';
+import type { Table } from './tables.ts';
 
 const server = startServer();
 after(() => {
@@ -265,4 +266,57 @@ test('migrations: an index that is whole and not recorded is recorded, not built
   write(second, 'CREATE INDEX CONCURRENTLY a_id ON platform.a (id);', outside);
   assert.deepEqual(await run(), [second]);
   assert.equal(server.sql(database, 'SELECT count(*) FROM platform.schema_migration'), '2');
+});
+
+test('migrations: a database of its own is migrated by the roles it names, and by no other [LD-177]', async (t) => {
+  const [migrationLogin] = logins;
+  assert.ok(migrationLogin);
+  const own = {
+    owners: [{ name: 'other_owner' }],
+    logins: [{ ...migrationLogin, name: 'other_migration' }],
+  };
+  const { database, folder, write, run } = fixture(t);
+  server.sql(database, renderBootstrap(own.owners, own.logins));
+  const asOwn = {
+    url: server.url(database, 'other_migration'),
+    folder,
+    scopeKey: false,
+    monthsAhead: null,
+  };
+  write(first, 'CREATE TABLE platform.a (id integer);', { owner: 'other_owner' });
+
+  // The product does not know the owner, nor the other database that of the product.
+  assert.deepEqual(await rulesRefused(run()), [`${first}: owner`]);
+  assert.deepEqual(await migrate({ ...asOwn, ...own, tables: [] }), [first]);
+  write(second, 'CREATE TABLE platform.b (id integer);');
+  const refused = await migrate({ ...asOwn, ...own, tables: [] }).then(
+    () => null,
+    (thrown: unknown) => thrown,
+  );
+  assert.ok(refused instanceof MigrationsRefused);
+  assert.deepEqual(
+    refused.findings.map(({ file, rule, reason }) => `${file}: ${rule}: ${reason}`),
+    [`${second}: owner: start the file with "-- owner: <role>", one of other_owner`],
+  );
+  rmSync(join(folder, second));
+
+  // Its tables are declared for its own roles.
+  const declared: Table = {
+    name: 'platform.a',
+    owner: 'other_owner',
+    kind: 'technical',
+    shape: { by: 'platform', reason: 'a table of this test' },
+    rights: { other_migration: ['SELECT'] },
+    dataClass: 'C1',
+    erase: { kept: 'a table of this test' },
+    export: { not: 'a table of this test' },
+    text: {},
+  };
+  assert.deepEqual(await migrate({ ...asOwn, ...own, tables: [declared] }), []);
+  await assert.rejects(migrate({ ...asOwn, owners: own.owners, tables: [declared] }), {
+    message: 'tables.ts:\n  platform.a: other_migration is not a login of roles.ts',
+  });
+  await assert.rejects(migrate({ ...asOwn, logins: own.logins, tables: [declared] }), {
+    message: 'tables.ts:\n  platform.a: other_owner is not an owner of roles.ts',
+  });
 });
