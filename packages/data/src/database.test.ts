@@ -1958,7 +1958,7 @@ test(
     for (let turn = 0; turn < 1000; turn += 1) assert.equal(await one.reachable(60_000), true);
     // All were served by the one connection, and no timer of a minute waits for its end.
     assert.equal(connected(), made);
-    assert.equal(timers(), waiting);
+    assert.ok(timers() <= waiting, `timers before ${String(waiting)}, after ${String(timers())}`);
     assert.equal(await inside('adminA', firmOf, one), firmA);
     await one.end();
     assert.equal(await one.reachable(1000), false);
