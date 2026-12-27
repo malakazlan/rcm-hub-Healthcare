@@ -5,8 +5,6 @@ interface Told {
   data: { name: string; file?: string; details?: { error?: unknown } };
 }
 
-const perLine = 20;
-
 /** A file fails when one of its tests does: that says nothing new. */
 const isOnlyItsTests = (error: unknown): boolean =>
   typeof error === 'object' &&
@@ -21,33 +19,22 @@ const shown = (error: unknown): string =>
   });
 
 /**
- * A reporter for `node --test`: a dot for each test, and at the end every failed test with
- * its file and its error, said when it fails and again at the end. Node's own dot reporter
- * names the failed tests only from 22.24.
+ * A reporter for `node --test`: each failed test with its file and its error, said when it
+ * fails, and one line of counts at the end. A passed test writes nothing: the check shows
+ * only the first lines of a failed step, and they must not be dots.
  */
 export default async function* failedTests(source: AsyncIterable<Told>): AsyncGenerator<string> {
-  const failures: string[] = [];
-  let inLine = 0;
+  let tests = 0;
+  let failed = 0;
   for await (const { type, data } of source) {
     if (type !== 'test:pass' && type !== 'test:fail') continue;
     const error = data.details?.error;
     if (type === 'test:fail' && isOnlyItsTests(error)) continue;
-    if (type === 'test:fail') {
-      const text = shown(error).replaceAll('\n', '\n  ');
-      failures.push(`failed: ${data.name}\n  file: ${data.file ?? 'unknown'}\n  ${text}\n`);
-    }
-    yield type === 'test:pass' ? '.' : 'X';
-    inLine += 1;
-    // Said at once as well: on the pipeline's Node the end of the output was lost.
-    if (type === 'test:fail') {
-      yield `\n${failures.at(-1) ?? ''}`;
-      inLine = 0;
-    } else if (inLine === perLine) {
-      yield '\n';
-      inLine = 0;
-    }
+    tests += 1;
+    if (type === 'test:pass') continue;
+    failed += 1;
+    const text = shown(error).replaceAll('\n', '\n  ');
+    yield `failed: ${data.name}\n  file: ${data.file ?? 'unknown'}\n  ${text}\n\n`;
   }
-  if (inLine > 0) yield '\n';
-  if (failures.length > 0)
-    yield `\nfailed tests: ${String(failures.length)}\n${failures.join('\n')}`;
+  yield `tests: ${String(tests)}, failed: ${String(failed)}\n`;
 }
