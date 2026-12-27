@@ -144,10 +144,12 @@ test('stack: each container is held as the rules ask [NFR-SEC]', () => {
   everyService('tmpfs', ['/tmp'], 'a place in memory has no size, or no path');
   everyService('tmpfs', ['/tmp:size=16m,exec'], 'a place in memory has no size, or no path');
   for (const name of ['pooler', 'certificates']) {
-    assert.deepEqual(
-      changed((services) => (at(services, name).tmpfs = undefined)),
-      [`${name}: the volume that its image declares is on the disk, and open`],
-    );
+    for (const places of [undefined, ['/var/lib/postgresql:size=4k'], ['/tmp:size=4k,ro']]) {
+      assert.deepEqual(
+        changed((services) => (at(services, name).tmpfs = places)),
+        [`${name}: the volume that its image declares is on the disk, and open`],
+      );
+    }
   }
 
   // No port, no host, no way to more: whatever is not on the list of lines is refused.
@@ -160,6 +162,7 @@ test('stack: each container is held as the rules ask [NFR-SEC]', () => {
   for (const mount of [
     { type: 'bind', source: '/', target: '/host' },
     { type: 'bind', source: '/var/run/docker.sock', target: '/var/run/docker.sock' },
+    { type: 'bind', source: 'data', target: '/var/lib/postgresql', read_only: true },
     { type: 'volume', source: '/srv', target: '/srv' },
     { type: 'volume', source: 'other', target: '/other' },
     { type: 'volume', target: '/nameless' },
@@ -298,7 +301,8 @@ test("stack: a process sees its own keys and no other's [LD-171]", () => {
       JSON.stringify(mount),
     );
   }
-  for (const mount of [folder(own), folder('pooler'), whole]) {
+  const nameless = { ...whole, read_only: true, volume: { subpath: undefined } };
+  for (const mount of [folder(own), folder('pooler'), whole, nameless]) {
     assert.deepEqual(added({ volumes: [mount] }), [`extra: ${foreign}`]);
   }
   assert.deepEqual(
@@ -451,6 +455,7 @@ test('stack: it holds no secret, and asks for four values that are none [NFR-SEC
     { SIGNING_KEY: 'x' },
     { X: `postgres://someone:${word}@rcm-pooler/rcm` },
     { X: `postgres://someone@rcm-pooler/rcm?${word}=x` },
+    { X: 'postgres://someone:else@rcm-pooler/rcm' },
     { X: 1 },
   ]) {
     everyService('environment', environment, reason);

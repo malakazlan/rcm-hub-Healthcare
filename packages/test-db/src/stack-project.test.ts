@@ -12,6 +12,18 @@ import { composeProject, leftOfProject } from './stack-project.ts';
 const { attempted, makeFolder, makeNetwork, removeAll, run } = containers('rcm-stk');
 after(removeAll);
 
+/** All that is there under the name of a project, asked for without the code that removes it. */
+const leftOf = (name: string): string[] =>
+  [
+    ['ps', '--all', '--format={{.Names}}'],
+    ['volume', 'ls', '--format={{.Name}}'],
+    ['network', 'ls', '--format={{.Name}}'],
+  ].flatMap((list) =>
+    run(list)
+      .split('\n')
+      .filter((found) => found.startsWith(name)),
+  );
+
 /** One service that stays, one that runs once, a volume and a network. */
 function writtenFile(): string {
   const file = join(makeFolder(), 'compose.yaml');
@@ -51,11 +63,13 @@ test('db: a stack of a suite is brought up, and all of it is removed', () => {
     // ordinary `down` leaves it and what it holds.
     const lying = project.compose('run', '--detach', 'once');
     assert.equal(lying.status, 0, lying.stderr);
-    assert.ok(leftOfProject(project.name).length > 4);
+    // Two containers, the volume, and the two networks that Compose made.
+    assert.equal(leftOf(project.name).length, 5);
+    assert.equal(leftOfProject(project.name).length, 5);
   } finally {
     project.remove();
   }
-  assert.deepEqual(leftOfProject(project.name), []);
+  assert.deepEqual(leftOf(project.name), []);
   assert.equal(attempted(['network', 'inspect', network]).status, 0, 'this one is not of it');
 });
 
@@ -75,11 +89,11 @@ test('db: a stack whose suite is ended by force is removed all the same', async 
   await until('the stack is up', 60, () => said.includes('\n'));
   const name = said.trim();
   assert.ok(name.startsWith(prefix));
-  assert.notDeepEqual(leftOfProject(name), []);
+  assert.notDeepEqual(leftOf(name), []);
   const ended = once(suite, 'exit');
   suite.kill('SIGKILL');
   await ended;
-  await until('nothing is left', 30, () => leftOfProject(name).length === 0);
+  await until('nothing is left', 30, () => leftOf(name).length === 0);
 });
 
 test('db: a stack does not outlive the time that a suite has', async () => {
@@ -96,7 +110,7 @@ test('db: a stack does not outlive the time that a suite has', async () => {
   );
   try {
     assert.deepEqual(await once(watch, 'exit'), [0, null]);
-    assert.deepEqual(leftOfProject(project.name), []);
+    assert.deepEqual(leftOf(project.name), []);
   } finally {
     project.remove();
   }
