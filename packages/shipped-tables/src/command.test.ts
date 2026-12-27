@@ -621,9 +621,9 @@ test('tables command: an answer that cannot be written is a failure, and what wa
   alone.child.stdout.destroy();
   alone.child.stderr.destroy();
   assert.deepEqual(await alone.ended, failed(3));
-  const refusal = started(['show', '2'], environment);
-  refusal.child.stderr.destroy();
-  assert.deepEqual(await refusal.ended, failed(1));
+  const misuse = started(['up'], environment);
+  misuse.child.stderr.destroy();
+  assert.deepEqual(await misuse.ended, failed(2));
 
   // A device that is full.
   const full = openSync('/dev/full', 'w');
