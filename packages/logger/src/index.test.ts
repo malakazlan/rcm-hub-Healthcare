@@ -58,6 +58,7 @@ test('logger: a seeded value in any position never reaches the output [ADR-044]'
       'status',
       'answer',
       'reason',
+      'why',
     ]) {
       for (const value of [seed, [seed], { seed }]) {
         log.info('service.start', untyped({ [key]: value }));
@@ -83,7 +84,7 @@ test('logger: a seeded value in any position never reaches the output [ADR-044]'
     log.error('error.unhandled', { [seed]: seed, message: seed });
 
     const lines = text().trimEnd().split('\n');
-    assert.equal(lines.length, 11 * 3 + 9);
+    assert.equal(lines.length, 12 * 3 + 9);
     for (const line of lines) {
       assert.doesNotThrow(() => JSON.parse(line) as unknown);
       assert.equal(line.includes(seed), false, `the ${kind} is in the output`);
@@ -206,6 +207,23 @@ test('logger: a field that is not on the list is a type error and is dropped at 
       assert.deepEqual([line[field], line.dropped], ['[dropped]', 1], JSON.stringify(word));
     }
   }
+  const whyOf = (why: string): Line =>
+    lineOf((log) => {
+      log.warn('database.unreachable', { why });
+    });
+  for (const why of [
+    ...['late', 'busy', 'unknown', '28000', '08P01', 'ECONNREFUSED', 'EAI_AGAIN', 'E2BIG'],
+    ...['DEPTH_ZERO_SELF_SIGNED_CERT', 'ERR_TLS_CERT_ALTNAME_INVALID', `E${'A'.repeat(39)}`],
+  ]) {
+    assert.equal(whyOf(why).why, why);
+  }
+  for (const why of [
+    ...['', 'refused', 'E', '2800', '28000\n', 'ECONNREFUSED 127.0.0.1:6432', '/etc/ssl/ca.crt'],
+    ...['econnrefused', 'EXAMPLE_', 'late ', 'NOBODY', 'RCM1234', `E${'A'.repeat(40)}`],
+  ]) {
+    const line = whyOf(why);
+    assert.deepEqual([line.why, line.dropped], ['[dropped]', 1], JSON.stringify(why));
+  }
   const startOf = (service: string, build: string): unknown[] => {
     const { log, text } = captured(service, build);
     log.info('service.start');
@@ -228,12 +246,15 @@ test('logger: the codes are these, and no others [ADR-044]', () => {
     'operation.deadlock',
     'operation.unrecorded',
     'catalogue.refused',
+    'database.unreachable',
+    'database.reachable',
   ]);
 });
 
 test('logger: a line is JSON with its keys in a fixed order and the time in UTC', () => {
   const line = lineOf((log) => {
     log.warn('service.stop', {
+      why: 'ECONNREFUSED',
       reason: 'firm_state',
       answer: 'refused',
       status: 1,
@@ -254,7 +275,8 @@ test('logger: a line is JSON with its keys in a fixed order and the time in UTC'
     JSON.stringify(rest),
     '{"level":"warn","service":"server","build":"dev","code":"service.stop","op":"a.b",' +
       `"firm":"${ids.firm}","request":"${ids.request}","actor":"${ids.actor}",` +
-      '"count":5,"ms":4.5,"bytes":3,"length":2,"status":1,"answer":"refused","reason":"firm_state"}',
+      '"count":5,"ms":4.5,"bytes":3,"length":2,"status":1,"answer":"refused","reason":"firm_state",' +
+      '"why":"ECONNREFUSED"}',
   );
 });
 

@@ -9,6 +9,7 @@ import { startServer, type Pooler } from '@rcm/test-db';
 import { productDatabase, productPooler, tables } from '@rcm/test-product';
 import { Client, type QueryResult } from 'pg';
 import { DatabaseError, mapped } from './errors.ts';
+import { whyOf } from './database.ts';
 import { openDatabase, type Database, type Lockable, type Transaction } from './index.ts';
 
 const server = startServer();
@@ -2031,6 +2032,157 @@ test(
     does('pass');
     assert.equal(await inside('adminA', firmOf, one), firmA);
     await one.end();
+    assert.deepEqual([await warned(), untaken], [[], []]);
+  },
+);
+
+/** A database that is asked by this address alone, with no other work on it. */
+function databaseAt(connectionString: string): Database {
+  const made = openDatabase({ connectionString, tables: declared, connections: 1 });
+  opened.push(made);
+  return made;
+}
+
+/** The address of a port where nobody listens any more. */
+async function abandoned(): Promise<string> {
+  const gone = createServer();
+  await new Promise<void>((resolve) => gone.listen(0, '127.0.0.1', resolve));
+  const address = gone.address();
+  assert.ok(address !== null && typeof address === 'object');
+  await new Promise((resolve) => gone.close(resolve));
+  return `postgres://nobody@127.0.0.1:${String(address.port)}/none`;
+}
+
+/** Listens, and answers whoever connects with one refusal: a code and a message. */
+async function refusing(t: TestContext, code: string, message: string): Promise<string> {
+  const near = new Set<Socket>();
+  const refuser = createServer((socket) => {
+    near.add(socket);
+    socket.on('error', () => undefined);
+    socket.once('data', () => {
+      const said = Buffer.from(`SFATAL\0C${code}\0M${message}\0\0`);
+      const head = Buffer.alloc(5);
+      head.write('E');
+      head.writeInt32BE(said.length + 4, 1);
+      socket.end(Buffer.concat([head, said]));
+    });
+  });
+  await new Promise<void>((resolve) => refuser.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    for (const socket of near) socket.destroy();
+    refuser.close();
+  });
+  const address = refuser.address();
+  assert.ok(address !== null && typeof address === 'object');
+  return `postgres://nobody@127.0.0.1:${String(address.port)}/none`;
+}
+
+test('reach: the code of an error is passed on, and anything else is unknown [NFR-SEC-09]', () => {
+  for (const code of [
+    ...['ECONNREFUSED', 'ENOTFOUND', 'ENOENT', 'ETIMEDOUT', 'EAI_AGAIN', '28000', '08P01'],
+    ...['DEPTH_ZERO_SELF_SIGNED_CERT', 'ERR_TLS_CERT_ALTNAME_INVALID', 'E2', 'A'.repeat(40)],
+  ]) {
+    assert.equal(whyOf(Object.assign(new Error('of the host'), { code })), code);
+  }
+  for (const code of [
+    'no user "somebody" at 192.0.2.7, port 5432',
+    ...['', 'E', 'A'.repeat(41), 'econnrefused', 'ECONNREFUSED\n', 'ECONN REFUSED', '/etc/ca.crt'],
+    ...[42, 28000, { code: 'ENOENT' }, ['ENOENT'], null, undefined, true],
+  ]) {
+    assert.equal(whyOf(Object.assign(new Error('ENOENT'), { code })), 'unknown', inspect(code));
+  }
+  for (const thrown of [new Error('ECONNREFUSED'), 'ENOENT', null, undefined, 7, {}]) {
+    assert.equal(whyOf(thrown), 'unknown', inspect(thrown));
+  }
+});
+
+test(
+  'reach: it says that the database answers, or why it does not [NFR-AVL, NFR-OPS]',
+  patience,
+  async (t) => {
+    const there = databaseAt(pooler.url(name, 'rcm_application'));
+    assert.deepEqual(await there.reach(5000), { reached: true });
+
+    const away = databaseAt(await abandoned());
+    assert.deepEqual(await away.reach(5000), { reached: false, why: 'ECONNREFUSED' });
+
+    // A role the pooler lets in nowhere.
+    const stranger = databaseAt(pooler.url(name, 'rcm_migration'));
+    assert.deepEqual(await stranger.reach(5000), { reached: false, why: '08P01' });
+
+    const file = join(import.meta.dirname, 'no-such-folder', 'no-such.crt');
+    const query = `?sslmode=verify-full&sslrootcert=${encodeURIComponent(file)}`;
+    const uncertified = databaseAt(`${pooler.url(name, 'rcm_application')}${query}`);
+    assert.deepEqual(await uncertified.reach(5000), { reached: false, why: 'ENOENT' });
+
+    // A label longer than any name can have, so that no other computer is asked for it.
+    const nowhere = databaseAt(`postgres://nobody@${'a'.repeat(64)}.invalid:5432/none`);
+    const answer = await nowhere.reach(5000);
+    assert.ok(!answer.reached);
+    assert.match(answer.why, /^[A-Z0-9_]{2,40}$/);
+
+    for (const [code, why] of [
+      ['28000', '28000'],
+      ['a long text, of 192.0.2.7', 'unknown'],
+      ['', 'unknown'],
+    ] as const) {
+      const refused = databaseAt(await refusing(t, code, 'ENOENT of "somebody" at 192.0.2.7'));
+      assert.deepEqual(await refused.reach(5000), { reached: false, why }, code);
+    }
+
+    await there.end();
+    assert.deepEqual(await there.reach(5000), { reached: false, why: 'unknown' });
+    assert.deepEqual([await warned(), untaken], [[], []]);
+  },
+);
+
+test(
+  'reach: late when the limit passed, busy when no connection could be taken [NFR-AVL, NFR-OPS]',
+  patience,
+  async (t) => {
+    const { to, does, held } = await relay(t);
+    const one = databaseAt(to);
+    does('mute');
+    // Its one place is taken by a connection that is never let in, and nobody has that one:
+    // the second waits for the database as the first does.
+    const both = [one.reach(200), one.reach(200)];
+    for (const answer of both) assert.deepEqual(await answer, { reached: false, why: 'late' });
+    await until(() => held() === 0);
+    // At the pool's own wait, which here comes before the limit.
+    assert.deepEqual(await one.reach(30_000), { reached: false, why: 'late' });
+    does('pass');
+    assert.deepEqual(await one.reach(5000), { reached: true });
+    // A connection that is there and does not answer.
+    does('mute');
+    assert.deepEqual(await one.reach(200), { reached: false, why: 'late' });
+    does('pass');
+
+    const go = Promise.withResolvers<undefined>();
+    const begun = Promise.withResolvers<undefined>();
+    const work = inside(
+      'adminA',
+      async (tx) => {
+        begun.resolve(undefined);
+        await go.promise;
+        return firmOf(tx);
+      },
+      one,
+    );
+    await begun.promise;
+    // Again at both limits.
+    assert.deepEqual(await one.reach(200), { reached: false, why: 'busy' });
+    assert.deepEqual(await one.reach(30_000), { reached: false, why: 'busy' });
+    go.resolve(undefined);
+    assert.equal(await work, firmA);
+    assert.deepEqual(await one.reach(5000), { reached: true });
+    // What was lent was counted down again.
+    does('mute');
+    const last = [one.reach(200), one.reach(200)];
+    assert.deepEqual(await last[0], { reached: false, why: 'late' });
+    // The one connection was in the hand of the question before it.
+    assert.deepEqual(await last[1], { reached: false, why: 'busy' });
+    await until(() => held() === 0);
+    assert.deepEqual(await one.reach(200), { reached: false, why: 'late' });
     assert.deepEqual([await warned(), untaken], [[], []]);
   },
 );
