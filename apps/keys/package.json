@@ -1,0 +1,21 @@
+{
+  "name": "@rcm/keys",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The key service: who may have which key, and the line for each that is given",
+  "license": "UNLICENSED",
+  "type": "module",
+  "dependencies": {
+    "@rcm/key-store": "workspace:*",
+    "@rcm/logger": "workspace:*"
+  },
+  "devDependencies": {
+    "@rcm/keyed-hash": "workspace:*",
+    "@rcm/protected-field": "workspace:*",
+    "@rcm/schema": "workspace:*",
+    "@rcm/test-db": "workspace:*"
+  },
+  "rcm": {
+    "kind": "server"
+  }
+}

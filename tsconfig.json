@@ -5,6 +5,7 @@
   },
   "include": [
     "apps/api/**/*.ts",
+    "apps/keys/**/*.ts",
     "apps/web/*.ts",
     "apps/web/**/*.test.ts",
     "packages/**/*.ts",
