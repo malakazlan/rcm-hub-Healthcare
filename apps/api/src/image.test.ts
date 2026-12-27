@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, readlinkSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -548,7 +548,7 @@ test('image: roles, migrate and check run from it over the socket [LD-171]', () 
   assert.deepEqual(command(postgres, 'check', ...superuser), clean);
 });
 
-test('image: the stack loads a shipped table from standard input, shows it and releases it [FR-P6-057, SR-B11-09, LD-182]', () => {
+test('image: the stack loads a shipped table from standard input, shows it and releases it [FR-P6-057, SR-B11-09, LD-182]', async () => {
   const file = join(root, 'deploy/compose.yaml');
   const values = {
     RCM_DATABASE_IMAGE: databaseImage,
@@ -563,16 +563,21 @@ test('image: the stack loads a shipped table from standard input, shows it and r
     return stdout;
   };
   /** As an operator runs it on the server, a file on its input: `... rcm-tables load < file`. */
+  const cli = process.env.CONTAINER_CLI ?? 'docker';
+  const env = { ...process.env, ...values };
+  const line = (words: string[], ...options: string[]): string[] => [
+    ...['compose', `--project-name=${project.name}`, `--file=${file}`, 'run', '--rm', '-T'],
+    ...options,
+    'rcm-tables',
+    ...words,
+  ];
   const command = (words: string[], input = '', ...options: string[]): Ended => {
-    const { status, stdout, stderr } = spawnSync(
-      process.env.CONTAINER_CLI ?? 'docker',
-      ['compose', `--project-name=${project.name}`, `--file=${file}`, 'run', '--rm', '-T'].concat(
-        options,
-        'rcm-tables',
-        words,
-      ),
-      { encoding: 'utf8', env: { ...process.env, ...values }, input, timeout: 120_000 },
-    );
+    const { status, stdout, stderr } = spawnSync(cli, line(words, ...options), {
+      encoding: 'utf8',
+      env,
+      input,
+      timeout: 120_000,
+    });
     return { status: status ?? -1, stdout, stderr };
   };
   works('up', '--detach', '--wait', 'rcm-database');
@@ -614,6 +619,29 @@ test('image: the stack loads a shipped table from standard input, shows it and r
   const large = command(['load', ...by], ' '.repeat(3_000_001));
   assert.deepEqual([large.status, large.stdout], [1, '']);
   assert.match(large.stderr, /^load: not_a_bundle bundle: is larger than 3 MB$/m);
+
+  // One that is told to stop ends, as the first process of its container too: nothing is
+  // stored, whatever its input still brings.
+  const name = stacks.madeName('stopped');
+  const stopped = spawn(cli, line(['load', ...by], `--name=${name}`), {
+    env,
+    stdio: ['pipe', 'ignore', 'ignore'],
+  });
+  stacks.programs.add(stopped);
+  stopped.stdin.on('error', () => undefined);
+  stopped.stdin.write(bundle);
+  try {
+    // Told again until it hears: a signal that comes before the program listens is lost.
+    await until('the load ends', 30, () => {
+      stacks.attempted(['kill', '--signal=TERM', name]);
+      return stopped.exitCode !== null;
+    });
+  } finally {
+    stopped.stdin.end();
+  }
+  assert.equal(stopped.exitCode, 143);
+  const none = command(['show']);
+  assert.deepEqual([none.status, none.stdout], [0, ''], none.stderr);
 
   for (const [words, input, answer] of [
     [['load', ...by], bundle, `loaded holiday_list version 1 sha256 ${hash}\n`],

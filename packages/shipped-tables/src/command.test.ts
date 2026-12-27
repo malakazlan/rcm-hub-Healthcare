@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
+import { closeSync, openSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -29,7 +30,7 @@ const uuid = (tail: string): string => `0193a000-0000-7000-8000-0000000000${tail
 const [accountA, accountB] = [uuid('0a'), uuid('0b')];
 
 interface Answer {
-  code: number | string | null;
+  code: number | null;
   out: string[];
   err: string[];
 }
@@ -38,7 +39,7 @@ const port = new URL(server.url('any')).port;
 const hidden = `kept${randomBytes(9).toString('hex')}`;
 
 /** Every case goes through here, so the whole output of every case is searched. */
-function searched(code: number | string | null, out: string, err: string): Answer {
+function searched(code: number | null, out: string, err: string): Answer {
   const all = `${out}${err}`;
   for (const told of [/postgres(?:ql)?:/i, /127\.0\.0\.1|localhost/, /@/, new RegExp(hidden)]) {
     assert.doesNotMatch(all, told);
@@ -69,9 +70,9 @@ async function run(
   return searched(code, out, err);
 }
 
+const entry = join(import.meta.dirname, 'command.ts');
 /** The program itself, with these variables and no other. Without a file its input stays open. */
 function started(words: string[], environment: Record<string, string>, file?: Uint8Array) {
-  const entry = join(import.meta.dirname, 'command.ts');
   const child = spawn(process.execPath, [entry, ...words], { env: environment, timeout: 60_000 });
   let [out, err] = ['', ''];
   child.stdout.on('data', (chunk: Buffer) => (out += chunk.toString()));
@@ -79,9 +80,7 @@ function started(words: string[], environment: Record<string, string>, file?: Ui
   // It may end before it has read all that it is given.
   child.stdin.on('error', () => undefined);
   if (file !== undefined) child.stdin.end(file);
-  const ended = once(child, 'close').then(() =>
-    searched(child.exitCode ?? child.signalCode, out, err),
-  );
+  const ended = once(child, 'close').then(() => searched(child.exitCode, out, err));
   return { child, ended };
 }
 
@@ -376,6 +375,9 @@ test('tables command: a wrong use ends with 2 before a connection is opened, and
     assert.equal(err[0], `shipped-tables: ${reason}`, words.join(' '));
     for (const line of usage) assert.ok(err.some((one) => one.includes(line)));
     assert.ok(err.some((one) => one.includes('load one with a higher version')));
+    assert.ok(
+      err.includes('`exists, the same content` does not compare who prepared it: `show` tells.'),
+    );
   }
 
   const terminal = Object.assign(holding(first), { isTTY: true });
@@ -598,6 +600,70 @@ test('tables command: an input that never comes is not waited for without an end
   );
 });
 
+test('tables command: an answer that cannot be written is a failure, and what was done stays [NFR-OPS, LD-182]', async () => {
+  const database = await productDatabase(server);
+  const environment = environmentOf(database);
+  const unwritten = failed(
+    3,
+    'shipped-tables: the answer could not be written: run `show` to see what is stored',
+  );
+  // Nobody reads the answer any more.
+  const { child, ended } = started(load, environment);
+  child.stdout.destroy();
+  child.stdin.end(first);
+  assert.deepEqual(await ended, unwritten);
+  assert.deepEqual(counts(database), [1, 3, 33]);
+  // Many lines are one failure. Where nothing can be told, the code still tells it.
+  const shows = started(['show', '1'], environment);
+  shows.child.stdout.destroy();
+  assert.deepEqual(await shows.ended, unwritten);
+  const alone = started(show, environment);
+  alone.child.stdout.destroy();
+  alone.child.stderr.destroy();
+  assert.deepEqual(await alone.ended, failed(3));
+  const refusal = started(['show', '2'], environment);
+  refusal.child.stderr.destroy();
+  assert.deepEqual(await refusal.ended, failed(1));
+
+  // A device that is full.
+  const full = openSync('/dev/full', 'w');
+  try {
+    const { status, stderr } = spawnSync(process.execPath, [entry, 'show'], {
+      env: environment,
+      encoding: 'utf8',
+      stdio: ['ignore', full, 'pipe'],
+      timeout: 60_000,
+    });
+    assert.deepEqual(searched(status, '', stderr), unwritten);
+  } finally {
+    closeSync(full);
+  }
+});
+
+test('tables command: an input that cannot be read is told as such [NFR-OPS, LD-182]', async () => {
+  const nowhere = { [migrationAddress]: 'postgres://rcm_migration@127.0.0.1:1/rcm' };
+  const unread = failed(3, 'load: the standard input could not be read');
+  const broken = new Readable({
+    read() {
+      this.destroy(new Error(`a disk of ${hidden}`));
+    },
+  });
+  assert.deepEqual(await run(load, nowhere, broken), unread);
+  // Open for writing alone.
+  const closed = openSync('/dev/null', 'w');
+  try {
+    const { status, stdout, stderr } = spawnSync(process.execPath, [entry, ...load], {
+      env: nowhere,
+      encoding: 'utf8',
+      stdio: [closed, 'pipe', 'pipe'],
+      timeout: 60_000,
+    });
+    assert.deepEqual(searched(status, stdout, stderr), unread);
+  } finally {
+    closeSync(closed);
+  }
+});
+
 test('tables command: `show` cannot write, whatever the functions of the database do [LD-182]', async () => {
   const database = await productDatabase(server);
   const environment = environmentOf(database);
@@ -679,16 +745,16 @@ test('tables command: a stop signal ends it while it waits or works, and nothing
   const environment = environmentOf(database);
   // While it reads, while it waits for another run, and while it writes.
   const reads = started(load, environment);
-  reads.child.stdin.write('{');
-  await pause(500);
+  // More than a pipe holds: it is written when the program has begun to read.
+  await new Promise((written) => reads.child.stdin.write(Buffer.alloc(1_000_000, ' '), written));
   reads.child.kill('SIGTERM');
-  assert.deepEqual(await reads.ended, { code: 'SIGTERM', out: [], err: [] });
+  assert.deepEqual(await reads.ended, failed(143));
 
   await besideRun(database, async () => {
     const waits = started(load, environment, first);
     await comes(database, waitsForRun);
     waits.child.kill('SIGINT');
-    assert.deepEqual(await waits.ended, { code: 'SIGINT', out: [], err: [] });
+    assert.deepEqual(await waits.ended, failed(130));
   });
   await comes(database, nobody);
 
@@ -696,7 +762,7 @@ test('tables command: a stop signal ends it while it waits or works, and nothing
   const works = started(load, environment, first);
   await comes(database, rests);
   works.child.kill('SIGTERM');
-  assert.deepEqual(await works.ended, { code: 'SIGTERM', out: [], err: [] });
+  assert.deepEqual(await works.ended, failed(143));
   await comes(database, nobody);
   assert.deepEqual(counts(database), [0, 0, 0]);
 });
