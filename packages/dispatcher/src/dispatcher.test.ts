@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
-import { defineAction, type Operation, type Registry } from '@rcm/catalogue';
+import { defineAction, rows, type Operation, type Registry } from '@rcm/catalogue';
 import {
   DatabaseError,
   openDatabase,
@@ -13,7 +13,7 @@ import {
 } from '@rcm/data';
 import { createLogger, type Logger } from '@rcm/logger';
 import { startServer, type Pooler } from '@rcm/test-db';
-import { productDatabase, productPooler, tables } from '@rcm/test-product';
+import { bringRows, productDatabase, productPooler, tables } from '@rcm/test-product';
 import * as z from 'zod';
 import {
   dispatcher,
@@ -30,7 +30,6 @@ import {
   a1,
   a2,
   b1,
-  actionsInto,
   c1,
   fixture,
   noNote,
@@ -80,6 +79,7 @@ before(async () => {
      ALTER ROLE rcm_application IN DATABASE ${name} SET deadlock_timeout = '50ms';
      ALTER ROLE rcm_application IN DATABASE ${name} SET lock_timeout = '3s';`,
   );
+  await bringRows(server, name, rows(registryOf(noteRead, noteAdd, noteList)));
   pooler = await productPooler(server);
   db = database(3);
 });
@@ -136,6 +136,11 @@ interface Sample {
   said: () => Record<string, unknown>[];
 }
 
+/** One release after the other: the migration login has two connections. */
+let releases = Promise.resolve();
+const bringNext = (registry: Registry): Promise<void> =>
+  (releases = releases.then(() => bringRows(server, name, rows(registry))));
+
 let made = 0;
 /** A dispatcher of one operation: a sample, changed, with an audit action of its own. */
 function sample(
@@ -173,14 +178,18 @@ function sample(
     },
   });
   // An action that a test gives instead is one that the database does not know.
-  if (audit === own) server.sql(name, actionsInto(registry));
+  // The others are brought in as a release does, before the first call.
+  let brings: Promise<void> | null = null;
+  const isThere = (): Promise<void> =>
+    (brings ??= audit === own ? bringNext(registry) : Promise.resolve());
   const { on: database, counts } = watched(on);
   const { dispatch } = dispatcher({ registry, database, logger });
   let from = 0;
   return {
-    dispatch: (call) => {
+    dispatch: async (call) => {
       from = lines.length;
       noted(call);
+      await isThere();
       return dispatch(call);
     },
     ran: () => runs,

@@ -1,4 +1,5 @@
 import {
+  applyRows,
   logins,
   migrate,
   migrationsFolder,
@@ -7,7 +8,9 @@ import {
   renderPooler,
   renderPoolerUsers,
   tables,
+  type ActionRow,
   type Login,
+  type ReleaseRows,
 } from '@rcm/schema';
 import { poolerPlace, type Pooler, type Server } from '@rcm/test-db';
 
@@ -30,6 +33,35 @@ export async function productDatabase(server: Server, now?: Date): Promise<strin
     ...(now === undefined ? {} : { now }),
   });
   return name;
+}
+
+/** The commit of an invented release. */
+const release = 'a1b2c3d';
+
+/**
+ * Brings operations and actions into the database as a release does. The actions that are
+ * there already, of a migration or of an earlier call, stay in the list: a test names its
+ * own alone.
+ */
+export async function bringRows(
+  server: Server,
+  database: string,
+  { operations, actions }: ReleaseRows,
+): Promise<void> {
+  const there = JSON.parse(
+    server.sql(
+      database,
+      `SELECT coalesce(json_agg(json_build_object(
+                'code', code, 'class', class, 'detailKeys', detail_keys, 'retired', retired)), '[]')
+         FROM audit.action`,
+    ),
+  ) as ActionRow[];
+  const named = new Set(actions.map(({ code }) => code));
+  await applyRows(
+    server.url(database, 'rcm_migration'),
+    { operations, actions: [...actions, ...there.filter(({ code }) => !named.has(code))] },
+    release,
+  );
 }
 
 /**

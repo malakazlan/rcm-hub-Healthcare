@@ -10,7 +10,7 @@ import { openDatabase, type Database } from '@rcm/data';
 import { dispatcher, unrecordedTo, type Call, type Result } from '@rcm/dispatcher';
 import { createLogger } from '@rcm/logger';
 import { startServer } from '@rcm/test-db';
-import { productDatabase, productPooler, tables } from '@rcm/test-product';
+import { bringRows, productDatabase, productPooler, tables } from '@rcm/test-product';
 import type { FastifyInstance } from 'fastify';
 import { createApp } from './app.ts';
 import {
@@ -24,6 +24,7 @@ import {
   noteOfB1,
   sampleActions,
   sampleOperations,
+  sampleRows,
   sampleTokenOf,
   tokenOf,
   type Person,
@@ -45,6 +46,7 @@ const log = createLogger({ service: 'api', build: 'dev' }, (line) => void lines.
 before(async () => {
   name = await productDatabase(server);
   server.sql(name, fixture);
+  await bringRows(server, name, sampleRows());
   const pooler = await productPooler(server);
   database = openDatabase({
     connectionString: pooler.url(name, 'rcm_application'),
