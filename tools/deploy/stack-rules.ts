@@ -12,7 +12,16 @@ import {
 /** Every line that a service may have. One that opens a door, such as `ports`, is not here. */
 const lines = new Set(
   ['image', 'command', 'user', 'profiles', 'restart', 'depends_on', 'network_mode', 'networks']
-    .concat(['environment', 'volumes', 'tmpfs', 'shm_size', 'read_only', 'mem_limit', 'pids_limit'])
+    .concat([
+      'environment',
+      'volumes',
+      'tmpfs',
+      'shm_size',
+      'read_only',
+      'mem_limit',
+      'cpus',
+      'pids_limit',
+    ])
     .concat(['cap_drop', 'cap_add', 'security_opt', 'ipc', 'stop_grace_period', 'logging']),
 );
 /** What is the same in every service. */
@@ -50,6 +59,8 @@ const sharedOf: Record<string, string> = { 'rcm-pooler': '1m', 'rcm-api': '1m' }
 const stopsIn: Record<string, number> = { 'rcm-database': 30, 'rcm-pooler': 10, 'rcm-api': 23 };
 /** In megabytes, for the containers that stay: the server has a neighbour. */
 const memoryInAll = 1600;
+/** Of the two processors of the server. */
+const processorsInAll = 1.75;
 
 const number = (form: RegExp, value: unknown): number | null => {
   const found = typeof value === 'string' ? form.exec(value)?.[1] : undefined;
@@ -75,11 +86,18 @@ export function faultsOf(stack: Stack): string[] {
   if (!isDeepStrictEqual(stack.networks, networks)) {
     faults.push('the networks are not the closed door and the one of the proxy');
   }
-  const inAll = services
-    .filter(([, { profiles }]) => profiles === undefined)
-    .reduce((sum, [, service]) => sum + (megabytes(service) ?? 0), 0);
-  if (inAll > memoryInAll) {
+  const stays = services
+    .map(([, service]) => service)
+    .filter(({ profiles }) => profiles === undefined);
+  const inAll = (used: (service: Service) => number): number =>
+    stays.reduce((sum, service) => sum + used(service), 0);
+  if (inAll((service) => megabytes(service) ?? 0) > memoryInAll) {
     faults.push(`the containers that stay may use more than ${String(memoryInAll)} MB together`);
+  }
+  if (inAll(({ cpus }) => cpus) > processorsInAll) {
+    faults.push(
+      `the containers that stay may use more than ${String(processorsInAll)} processors together`,
+    );
   }
   return faults;
 }
@@ -115,6 +133,9 @@ function* faultsOfService(name: string, service: Service): Generator<string> {
     }
   }
   if (megabytes(service) === null) yield 'its memory has no limit in megabytes';
+  if (!Number.isFinite(service.cpus) || service.cpus <= 0) {
+    yield 'it has no share of the processors';
+  }
   if (!Number.isInteger(processes) || processes < 1 || processes > 200) {
     yield 'its processes have no limit from 1 to 200';
   }

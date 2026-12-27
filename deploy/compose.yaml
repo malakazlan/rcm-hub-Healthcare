@@ -19,6 +19,7 @@ services:
         target: /run/rcm/socket
     read_only: false
     mem_limit: '1200m'
+    cpus: 1
     pids_limit: 200
     cap_drop:
       - ALL
@@ -57,6 +58,7 @@ services:
     shm_size: '1m'
     read_only: true
     mem_limit: '128m'
+    cpus: 0.25
     pids_limit: 100
     cap_drop:
       - ALL
@@ -94,6 +96,7 @@ services:
     shm_size: '1m'
     read_only: true
     mem_limit: '256m'
+    cpus: 0.5
     pids_limit: 100
     cap_drop:
       - ALL
@@ -132,6 +135,7 @@ services:
     restart: 'no'
     network_mode: none
     read_only: true
+    cpus: 0.5
     pids_limit: 100
     cap_drop:
       - ALL
@@ -162,6 +166,7 @@ services:
     restart: 'no'
     network_mode: none
     read_only: true
+    cpus: 0.5
     pids_limit: 100
     cap_drop:
       - ALL
@@ -192,6 +197,7 @@ services:
     restart: 'no'
     network_mode: none
     read_only: true
+    cpus: 0.5
     pids_limit: 100
     cap_drop:
       - ALL
@@ -222,6 +228,7 @@ services:
     restart: 'no'
     network_mode: none
     read_only: true
+    cpus: 0.5
     pids_limit: 100
     cap_drop:
       - ALL

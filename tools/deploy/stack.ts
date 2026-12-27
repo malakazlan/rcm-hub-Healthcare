@@ -26,6 +26,7 @@ export interface Service {
   shm_size?: string;
   read_only: boolean;
   mem_limit: string;
+  cpus: number;
   pids_limit: number;
   cap_drop: ['ALL'];
   cap_add?: string[];
@@ -117,6 +118,7 @@ const once = {
   restart: 'no',
   network_mode: 'none',
   read_only: true,
+  cpus: 0.5,
   pids_limit: 100,
   ...held,
 } satisfies Partial<Service>;
@@ -147,6 +149,7 @@ export const stack: Stack = {
       ],
       read_only: false,
       mem_limit: '1200m',
+      cpus: 1,
       pids_limit: 200,
       ...held,
       stop_grace_period: '60s',
@@ -172,6 +175,7 @@ export const stack: Stack = {
       shm_size: smallShared,
       read_only: true,
       mem_limit: '128m',
+      cpus: 0.25,
       pids_limit: 100,
       ...held,
       stop_grace_period: '15s',
@@ -204,6 +208,7 @@ export const stack: Stack = {
       shm_size: smallShared,
       read_only: true,
       mem_limit: '256m',
+      cpus: 0.5,
       pids_limit: 100,
       ...held,
       stop_grace_period: '30s',

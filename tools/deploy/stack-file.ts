@@ -31,7 +31,7 @@ function linesOf(value: Value): string[] {
   });
 }
 
-/** Enough of YAML for names, texts, whole numbers, and lists and names of these. */
+/** Enough of YAML for names, texts, numbers, and lists and names of these. */
 export const toYaml = (value: Record<string, Value>): string => `${linesOf(value).join('\n')}\n`;
 
 const parts = ['services', 'volumes', 'networks'] as const;
