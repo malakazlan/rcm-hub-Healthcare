@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { endOf, hasEnded, until } from './deployed.ts';
-import { attempted } from './removal.ts';
+import { attempted, forget, made, remove } from './removal.ts';
 
 const folder = mkdtempSync(join(tmpdir(), 'rcm-limits-'));
 const children: ChildProcess[] = [];
@@ -69,6 +69,63 @@ test(
     }
   },
 );
+
+/**
+ * Removes one container and one image, within one second, with a program that keeps each as a
+ * file and does this when it is asked to remove one. Returns whether each is still there.
+ */
+function removed(name: string, script: string): { container: boolean; image: boolean } {
+  const kept = join(folder, `${name}-kept`);
+  mkdirSync(kept);
+  const cli = program(
+    name,
+    `cd '${kept}'; case $2 in ls) if [ -e $1 ]; then cat $1; fi ;; rm) ${script} ;; esac`,
+  );
+  const suite = made(cli);
+  // What a test leaves here is no container: the end of this process has nothing to remove.
+  forget(suite);
+  for (const kind of ['container', 'image']) {
+    writeFileSync(join(kept, kind), `own-${kind}-${suite.id}-1\n`);
+  }
+  remove([suite], 0, 1);
+  return {
+    container: existsSync(join(kept, 'container')),
+    image: existsSync(join(kept, 'image')),
+  };
+}
+const nothing = { container: false, image: false };
+
+test('db: a removal that is slow and takes all with it is no failure', { timeout: 60_000 }, () => {
+  // Docker needed longer than all of the time for twenty images, and removed each of them.
+  assert.deepEqual(removed('slow', 'if [ $1 = image ]; then sleep 2; fi; rm $1'), nothing);
+});
+
+test(
+  'db: what is in use for a moment longer has its time after a slow removal as well',
+  { timeout: 60_000 },
+  () => {
+    // Each try takes longer than all of the time, and only the second one removes it.
+    const script =
+      'if [ $1 = image ]; then sleep 2; if [ ! -e tried ]; then >tried; exit 1; fi; fi; rm $1';
+    assert.deepEqual(removed('slow-in-use', script), nothing);
+  },
+);
+
+test('db: what cannot be removed is a failure that names it', { timeout: 60_000 }, () => {
+  const began = Date.now();
+  assert.throws(
+    () => removed('stays', 'if [ $1 = container ]; then rm $1; fi'),
+    /^Error: not all was removed: own-image-[0-9a-f]{12}-1$/,
+  );
+  const took = Date.now() - began;
+  assert.ok(took >= 1000 && took < 20_000, `it took ${String(took)} ms`);
+});
+
+test('db: a quiet time longer than the time to remove is no failure', { timeout: 60_000 }, () => {
+  const suite = made(program('empty', 'exit 0'));
+  forget(suite);
+  remove([suite], 2000, 1);
+});
 
 test('db: a suite that forgets its stack ends all the same', { timeout: 60_000 }, async () => {
   const { child, heard } = started('stays.ts', ['forgotten'], {});
