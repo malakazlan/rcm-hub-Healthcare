@@ -10,12 +10,11 @@ CREATE TABLE platform.operation (
     AND name !~ '__' AND pg_catalog.length(name) <= 80),
   -- A caller needs one of them; empty when the operation asks for none.
   permissions text[] NOT NULL CONSTRAINT operation_permissions CHECK (
-    pg_catalog.array_position(permissions, NULL) IS NULL
-    AND pg_catalog.cardinality(permissions) <= 10
+    pg_catalog.cardinality(permissions) <= 10
     AND (pg_catalog.cardinality(permissions) = 0
          OR (pg_catalog.array_to_string(permissions, ',')
                ~ '^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+(,[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+)*$'
-             -- Each element is one code, and none is there twice.
+             -- Each element is one code, none is empty, and none is there twice.
              AND pg_catalog.cardinality(pg_catalog.string_to_array(
                    pg_catalog.array_to_string(permissions, ','), ','))
                  = pg_catalog.cardinality(permissions)

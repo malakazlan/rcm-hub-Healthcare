@@ -1083,7 +1083,7 @@ CREATE TABLE platform.operation (
     release text NOT NULL,
     CONSTRAINT operation_agent_tool_kind CHECK ((agent_tool_kind = ANY (ARRAY['read'::text, 'light_change'::text, 'work_change'::text]))),
     CONSTRAINT operation_name CHECK (((name ~ '^[a-z][a-z0-9_]{0,31}(\.[a-z][a-z0-9_]{0,31}){1,3}$'::text) AND (name !~ '__'::text) AND (length(name) <= 80))),
-    CONSTRAINT operation_permissions CHECK (((array_position(permissions, NULL::text) IS NULL) AND (cardinality(permissions) <= 10) AND ((cardinality(permissions) = 0) OR ((array_to_string(permissions, ','::text) ~ '^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+(,[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+)*$'::text) AND (cardinality(string_to_array(array_to_string(permissions, ','::text), ','::text)) = cardinality(permissions)) AND (array_to_string(permissions, ','::text) !~ '(^|,)([^,]+),(.*,)?\2(,|$)'::text))))),
+    CONSTRAINT operation_permissions CHECK (((cardinality(permissions) <= 10) AND ((cardinality(permissions) = 0) OR ((array_to_string(permissions, ','::text) ~ '^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+(,[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+)*$'::text) AND (cardinality(string_to_array(array_to_string(permissions, ','::text), ','::text)) = cardinality(permissions)) AND (array_to_string(permissions, ','::text) !~ '(^|,)([^,]+),(.*,)?\2(,|$)'::text))))),
     CONSTRAINT operation_release CHECK ((release ~ '^[0-9a-f]{7,40}$'::text))
 );
 
