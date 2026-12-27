@@ -4,7 +4,7 @@ import { after, before, test } from 'node:test';
 import type { HashKeys } from '@rcm/keyed-hash';
 import { protectText, revealText, type DataKeys, type Place } from '@rcm/protected-field';
 import { startServer } from '@rcm/test-db';
-import { keyStore, type KeyStore, type Root } from './index.ts';
+import { KeyDatabaseError, keyStore, type KeyStore, type Root } from './index.ts';
 import {
   benchOf,
   between,
@@ -53,7 +53,11 @@ before(async () => {
 const no = (reason: string): { ok: false; reason: string } => ({ ok: false, reason });
 const hex = (key: Uint8Array): string => Buffer.from(key).toString('hex');
 
-type Named = { firm?: string; practice?: string; objectToken: string };
+interface Named {
+  firm?: string;
+  practice?: string;
+  objectToken: string;
+}
 type Reference = Named & { reference: string };
 /** A new key for an object, which has to be made. */
 async function made(store: KeyStore, named: Named): Promise<{ named: Reference; key: string }> {
@@ -459,8 +463,8 @@ test('key store: a key above that is gone, moved or changed opens nothing below 
     assert.equal(await opened(store, ofPractice.named), 'not_found');
   }
   for (const bit of [40, 300, 647]) {
-    write(`UPDATE keys.object_key SET wrapped_key = set_bit(${kept}, ${String(bit)},
-             1 - get_bit(${kept}, ${String(bit)})) WHERE ${mine}`);
+    write(`UPDATE keys.object_key SET wrapped_key = set_bit(${kept}::bytea, ${String(bit)},
+             1 - get_bit(${kept}::bytea, ${String(bit)})) WHERE ${mine}`);
     assert.equal(await opened(store, ofPractice.named), 'not_found');
   }
   write(`UPDATE keys.object_key SET wrapped_key = ${kept} WHERE ${mine}`);
@@ -596,6 +600,20 @@ test('key store: a firm is made whole or not at all, and once [SR-P4-045]', asyn
     'ok',
   ]);
 
+  // A clash that a second look does not explain is no reason to go on for ever.
+  let tries = 0;
+  const clashing = bench.over({
+    database: {
+      transaction: () => {
+        tries += 1;
+        return Promise.reject(new KeyDatabaseError('23505', 'wrapping_key_version'));
+      },
+      end: () => Promise.resolve(),
+    },
+  });
+  assert.deepEqual(await clashing.createFirm(nowhere), no('unavailable'));
+  assert.equal(tries, 2);
+
   await bench.database.end();
   assert.deepEqual(await store.createFirm(nowhere), no('unavailable'));
   assert.deepEqual(await store.leafKeys(firmA), no('unavailable'));
@@ -658,7 +676,10 @@ test('key store: what is not a name is refused before the database is asked [SR-
     [
       // What it inherits would be passed over.
       'the call: not a plain object',
-      () => unasked.newObjectKey(Object.assign(Object.create({ practice: a1 }), { objectToken })),
+      () => {
+        const inheriting = Object.create({ practice: a1 }) as Named;
+        return unasked.newObjectKey(Object.assign(inheriting, { objectToken }));
+      },
     ],
     ['the call: not a plain object', () => unasked.newObjectKey(null as unknown as Named)],
     ['the call: not a plain object', () => unasked.newObjectKey(firmA as unknown as Named)],

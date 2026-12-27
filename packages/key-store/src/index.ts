@@ -8,3 +8,12 @@ export {
   type KeyDatabaseOptions,
   type Query,
 } from './database.ts';
+export {
+  keyStore,
+  type Answer,
+  type KeyStore,
+  type LeafKeys,
+  type ObjectName,
+  type ObjectReference,
+  type Reason,
+} from './store.ts';

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createSecretKey, randomBytes } from 'node:crypto';
 import { inspect } from 'node:util';
-import { unwrap, wrap, type About, type Level } from '@rcm/key-wrap';
+import { KeyWrapError, unwrap, wrap, type About, type Level } from '@rcm/key-wrap';
 import {
   keyStore,
   openKeyDatabase,
@@ -71,7 +71,7 @@ export interface Bench {
   database: KeyDatabase;
   /** The store over another connection source or root, whose answers are listened to as well. */
   over: (options: { database?: KeyDatabase; root?: Root }) => KeyStore;
-  /** Every key in use, by what it is, such as `firm <uuid> - 1`, or `object <reference>`. */
+  /** Every key in use that opens, by what it is, as `firm <uuid> 1` or `object <reference>`. */
   open: () => Promise<Opened[]>;
   /** The one key with these words. */
   keyOf: (what: string) => Promise<Buffer>;
@@ -104,7 +104,7 @@ function heard(store: KeyStore, said: string[], given: Buffer[]): KeyStore {
         const answer = await (call as (...input: unknown[]) => Promise<object>)(...input);
         const { key, ...rest } = answer as { key?: Uint8Array };
         if (key !== undefined) given.push(Buffer.from(key));
-        for (const leaf of Object.values(rest) as { keys?: Root['keys']; newest?: number }[]) {
+        for (const leaf of Object.values<{ keys?: Root['keys']; newest?: number }>(rest)) {
           for (let version = 1; version <= (leaf.newest ?? 0); version += 1) {
             const one = leaf.keys?.(version);
             if (one !== undefined) given.push(one.export());
@@ -166,13 +166,17 @@ export async function benchOf(server: Server, root = rootsOf(1)): Promise<Bench>
         if (row.kind !== 'object') found.set(whose(row, row.version), key);
         return key;
       };
-      return rows.map((row) => ({
-        what:
-          row.kind === 'object'
-            ? `object ${row.name.split('/')[2] ?? ''}`
-            : whose(row, row.version),
-        key: keyOf(row),
-      }));
+      return rows.flatMap((row) => {
+        const isObject = row.kind === 'object';
+        const what = isObject ? `object ${row.name.split('/')[2] ?? ''}` : whose(row, row.version);
+        try {
+          return [{ what, key: keyOf(row) }];
+        } catch (error) {
+          // A test that changed the bytes of a row: it is no key any more.
+          if (error instanceof KeyWrapError) return [];
+          throw error;
+        }
+      });
     });
   const keyOf: Bench['keyOf'] = async (what) => {
     const found = (await open()).filter((one) => one.what === what);
@@ -269,20 +273,25 @@ export async function counted<T>(
  */
 export async function wiped(work: () => Promise<unknown>): Promise<Buffer[]> {
   const contents: Buffer[] = [];
-  const prototype = Uint8Array.prototype;
-  const fill = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(prototype), 'fill');
-  assert.ok(fill);
-  Object.defineProperty(prototype, 'fill', {
-    configurable: true,
-    value(this: Uint8Array, ...given: [number]) {
-      if (this.length === 32 && given[0] === 0) contents.push(Buffer.from(this));
-      return Reflect.apply(fill.value as () => unknown, this, given);
-    },
+  // A buffer has a `fill` of its own, before that of every array of bytes.
+  const places = [Buffer.prototype, Object.getPrototypeOf(Uint8Array.prototype) as object];
+  const before = places.map((place) => Object.getOwnPropertyDescriptor(place, 'fill'));
+  places.forEach((place, index) => {
+    const fill = before[index]?.value as (...given: unknown[]) => unknown;
+    Object.defineProperty(place, 'fill', {
+      ...before[index],
+      value(this: Uint8Array, ...given: unknown[]) {
+        if (this.length === 32 && given[0] === 0) contents.push(Buffer.from(this));
+        return Reflect.apply(fill, this, given);
+      },
+    });
   });
   try {
     await work();
   } finally {
-    Reflect.deleteProperty(prototype, 'fill');
+    places.forEach((place, index) => {
+      Object.defineProperty(place, 'fill', before[index] ?? {});
+    });
   }
   return contents;
 }
