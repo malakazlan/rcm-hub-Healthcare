@@ -67,13 +67,11 @@ async function newest(
   practice: string | null,
 ): Promise<Row | undefined> {
   const { firmId } = tx.principal;
-  // Ordered by the practice too, which is one: without it the index does not give the order
-  // where the practice is empty, and the whole history would be read.
   const [row] = await tx.query<Row>(
     `SELECT value, version FROM settings.setting
-      WHERE firm_id = $1 AND key = $2 AND practice_id ${practice === null ? 'IS NULL' : '= $3'}
-      ORDER BY practice_id DESC, version DESC LIMIT 1`,
-    practice === null ? [firmId, key] : [firmId, key, practice],
+      WHERE firm_id = $1 AND key = $2 AND target = $3
+      ORDER BY version DESC LIMIT 1`,
+    [firmId, key, practice ?? firmId],
   );
   return row;
 }
@@ -181,6 +179,8 @@ export function storeOf(entries: readonly SettingEntry[]): {
         key,
         version: version + 1,
         replaced_version: version,
+        // Always false today: the catalogue gives every direction a second person, so a change
+        // that weakens stopped above. It can be true once change requests exist.
         weakens: weakens(entry, text, next.text),
       };
       const { firmId } = tx.principal;

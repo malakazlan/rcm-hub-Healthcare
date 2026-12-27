@@ -1164,12 +1164,14 @@ CREATE TABLE settings.setting (
     written_by text DEFAULT 'person'::text NOT NULL,
     set_by uuid DEFAULT platform.scope_account(),
     in_force_from timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
+    target uuid GENERATED ALWAYS AS (COALESCE(practice_id, firm_id)) STORED NOT NULL,
+    previous integer GENERATED ALWAYS AS (NULLIF((version - 1), 0)) STORED,
     CONSTRAINT setting_key CHECK (((key ~ '^[a-z][a-z0-9_.]*$'::text) AND ((length(key) >= 3) AND (length(key) <= 100)))),
     CONSTRAINT setting_reason CHECK (((length(reason) >= 1) AND (length(reason) <= 1000))),
     CONSTRAINT setting_replaced_version CHECK ((replaced_version = (version - 1))),
     CONSTRAINT setting_set_by CHECK (((written_by = 'person'::text) = (set_by IS NOT NULL))),
     CONSTRAINT setting_value CHECK (((length(value) >= 1) AND (length(value) <= 2000))),
-    CONSTRAINT setting_version_number CHECK ((version > 0)),
+    CONSTRAINT setting_version_number CHECK (((version >= 1) AND (version <= 1000000))),
     CONSTRAINT setting_written_by CHECK ((written_by = ANY (ARRAY['person'::text, 'release'::text])))
 );
 
@@ -1455,7 +1457,7 @@ ALTER TABLE ONLY settings.setting
 --
 
 ALTER TABLE ONLY settings.setting
-    ADD CONSTRAINT setting_version UNIQUE NULLS NOT DISTINCT (firm_id, key, practice_id, version);
+    ADD CONSTRAINT setting_version UNIQUE (firm_id, key, target, version);
 
 
 --
@@ -1760,6 +1762,14 @@ ALTER TABLE ONLY settings.setting
 
 ALTER TABLE ONLY settings.setting
     ADD CONSTRAINT setting_practice FOREIGN KEY (firm_id, practice_id) REFERENCES identity.practice(firm_id, id);
+
+
+--
+-- Name: setting setting_previous; Type: FK CONSTRAINT; Schema: settings; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY settings.setting
+    ADD CONSTRAINT setting_previous FOREIGN KEY (firm_id, key, target, previous) REFERENCES settings.setting(firm_id, key, target, version);
 
 
 --

@@ -17,7 +17,8 @@ export type Shape =
   /**
    * The firm of the scope, and a practice the scope holds. The column that holds the
    * practice is `practice_id`, or the one named. With `firmRows` a row whose practice is
-   * empty is of the firm, and everybody in it may see it.
+   * empty is of the firm, and everybody in it may see and write it as far as the table's
+   * rights go.
    */
   | { by: 'practice'; column?: string; firmRows?: true }
   /** The firm of the scope, for a user who holds the named permission. */
@@ -335,7 +336,9 @@ export const tables: Table[] = [
   // Data file 04. A firm's own values for the settings of the catalogue: one row for each
   // value that was ever set, and the newest of a key and its target is in force. A row
   // without a practice is of the firm. Some values and reasons name a person. Who set a
-  // value is written by the database: the application may not state it.
+  // value is written by the database: the application may not state it. Erased with the
+  // firm, the one answer that is right for every row: no login can remove a practice, and
+  // the foreign key refuses to while a row of it is here.
   {
     ...ofAFirm,
     name: 'settings.setting',
