@@ -89,6 +89,21 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     definer: false,
     execute: [],
   })),
+  // What a firm asks of them, with the rights of an owner that only reads them.
+  {
+    name: 'platform.answering_version',
+    arguments: ['text', 'date', 'date'],
+    owner: scope,
+    definer: true,
+    execute: runtime,
+  },
+  {
+    name: 'platform.holiday_day',
+    arguments: ['text', 'date[]', 'date'],
+    owner: scope,
+    definer: true,
+    execute: runtime,
+  },
   // The function of audit events reads who acts and where from these (LD 159).
   reader('scope_firm', [], [audit]),
   reader('scope_account', [], [audit]),

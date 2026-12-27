@@ -53,5 +53,10 @@
     "file": "20261227040000_shipped_tables.sql",
     "rule": "not-listed",
     "reason": "The six CREATE TRIGGER statements on tables that this file creates: they refuse a change of a released version and of its rows, for every role but a superuser (record 049). Each is declared in tables.ts and compared exactly, and their functions are declared in functions.ts and their definitions are pinned."
+  },
+  {
+    "file": "20261227041000_shipped_tables_read.sql",
+    "rule": "definer",
+    "reason": "The two functions by which a firm reads the holidays: no role that logs in holds a right on a shipped table (record 049 point 6), and they answer from released versions only. Each is declared in functions.ts and its definition is pinned."
   }
 ]

@@ -59,6 +59,53 @@ CREATE SCHEMA settings;
 
 ALTER SCHEMA settings OWNER TO rcm_owner_tables;
 
+SET default_tablespace = '';
+
+SET default_table_access_method = heap;
+
+--
+-- Name: operator_table_version; Type: TABLE; Schema: platform; Owner: rcm_owner_tables
+--
+
+CREATE TABLE platform.operator_table_version (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    operator_table text NOT NULL,
+    version integer NOT NULL,
+    owner uuid NOT NULL,
+    source text NOT NULL,
+    applies_from date NOT NULL,
+    covers_from date,
+    covers_to date,
+    last_reviewed_on date,
+    prepared_by uuid NOT NULL,
+    released_by uuid,
+    change_request uuid,
+    released_at timestamp with time zone,
+    state text NOT NULL,
+    CONSTRAINT operator_table_version_applies CHECK (isfinite(applies_from)),
+    CONSTRAINT operator_table_version_covers CHECK ((((covers_from IS NULL) = (covers_to IS NULL)) AND (covers_from <= covers_to) AND isfinite(covers_from) AND isfinite(covers_to))),
+    CONSTRAINT operator_table_version_number CHECK (((version >= 1) AND (version <= 1000000))),
+    CONSTRAINT operator_table_version_released CHECK ((((state = 'released'::text) = (released_by IS NOT NULL)) AND ((state = 'released'::text) = (released_at IS NOT NULL)))),
+    CONSTRAINT operator_table_version_source CHECK (((length(source) >= 1) AND (length(source) <= 1000))),
+    CONSTRAINT operator_table_version_state CHECK ((state = ANY (ARRAY['draft'::text, 'released'::text]))),
+    CONSTRAINT operator_table_version_two_people CHECK ((released_by <> prepared_by))
+);
+
+
+ALTER TABLE platform.operator_table_version OWNER TO rcm_owner_tables;
+
+--
+-- Name: answering_version(text, date, date); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
+--
+
+CREATE FUNCTION platform.answering_version(list_key text, fact_day date, as_of_day date) RETURNS uuid
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (SELECT v.id FROM platform.operator_table_version v WHERE ((v.operator_table = answering_version.list_key) AND (v.state = 'released'::text) AND (v.applies_from <= answering_version.as_of_day) AND (answering_version.fact_day IS NOT NULL) AND ((v.covers_from IS NULL) OR ((answering_version.fact_day >= v.covers_from) AND (answering_version.fact_day <= v.covers_to)))) ORDER BY v.covers_from DESC NULLS LAST, v.version DESC LIMIT 1);
+
+
+ALTER FUNCTION platform.answering_version(list_key text, fact_day date, as_of_day date) OWNER TO rcm_owner_scope;
+
 --
 -- Name: audit_action_kept(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_tables
 --
@@ -301,6 +348,46 @@ $$;
 ALTER FUNCTION platform.audit_identifier(firm uuid, practice uuid, kind text, subject uuid) OWNER TO rcm_owner_audit;
 
 --
+-- Name: holiday_day(text, date[], date); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
+--
+
+CREATE FUNCTION platform.holiday_day(list_key text, days date[], as_of_day date) RETURNS TABLE(day date, version uuid, is_holiday boolean)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+#variable_conflict use_column
+BEGIN
+  IF cardinality(holiday_day.days) > 3660 THEN
+    RAISE EXCEPTION 'more than 3660 days in one call' USING ERRCODE = 'program_limit_exceeded';
+  END IF;
+  RETURN QUERY
+    SELECT asked.day, answers.version,
+           CASE
+             WHEN EXISTS (SELECT FROM platform.holiday_list AS l
+                            JOIN platform.holiday_list_day AS d ON d.holiday_list = l.id
+                           WHERE l.operator_table_version = answers.version
+                             AND d.observed_on = asked.day) THEN true
+             WHEN NOT EXISTS (SELECT FROM platform.holiday_list AS l
+                               WHERE l.operator_table_version = answers.version
+                                 AND l.year = extract(year FROM asked.day)) THEN NULL
+             WHEN extract(month FROM asked.day) = 12 AND extract(day FROM asked.day) = 31
+                  AND NOT EXISTS (SELECT FROM platform.holiday_list AS l
+                                   WHERE l.operator_table_version = answers.version
+                                     AND l.year = extract(year FROM asked.day) + 1) THEN NULL
+             ELSE false
+           END
+      FROM unnest(holiday_day.days) WITH ORDINALITY AS asked (day, place)
+     CROSS JOIN LATERAL (
+           SELECT platform.answering_version(holiday_day.list_key, asked.day,
+                                             holiday_day.as_of_day) AS version) AS answers
+     ORDER BY asked.place;
+END
+$$;
+
+
+ALTER FUNCTION platform.holiday_day(list_key text, days date[], as_of_day date) OWNER TO rcm_owner_scope;
+
+--
 -- Name: holiday_row_kept(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_tables
 --
 
@@ -372,10 +459,6 @@ $$;
 
 ALTER FUNCTION platform.operator_table_release(table_code text, version_number integer, second_person uuid, seen_sha256 text) OWNER TO rcm_owner_tables;
 
-SET default_tablespace = '';
-
-SET default_table_access_method = heap;
-
 --
 -- Name: holiday_list; Type: TABLE; Schema: platform; Owner: rcm_owner_tables
 --
@@ -404,37 +487,6 @@ CREATE TABLE platform.holiday_list_day (
 
 
 ALTER TABLE platform.holiday_list_day OWNER TO rcm_owner_tables;
-
---
--- Name: operator_table_version; Type: TABLE; Schema: platform; Owner: rcm_owner_tables
---
-
-CREATE TABLE platform.operator_table_version (
-    id uuid DEFAULT uuidv7() NOT NULL,
-    operator_table text NOT NULL,
-    version integer NOT NULL,
-    owner uuid NOT NULL,
-    source text NOT NULL,
-    applies_from date NOT NULL,
-    covers_from date,
-    covers_to date,
-    last_reviewed_on date,
-    prepared_by uuid NOT NULL,
-    released_by uuid,
-    change_request uuid,
-    released_at timestamp with time zone,
-    state text NOT NULL,
-    CONSTRAINT operator_table_version_applies CHECK (isfinite(applies_from)),
-    CONSTRAINT operator_table_version_covers CHECK ((((covers_from IS NULL) = (covers_to IS NULL)) AND (covers_from <= covers_to) AND isfinite(covers_from) AND isfinite(covers_to))),
-    CONSTRAINT operator_table_version_number CHECK (((version >= 1) AND (version <= 1000000))),
-    CONSTRAINT operator_table_version_released CHECK ((((state = 'released'::text) = (released_by IS NOT NULL)) AND ((state = 'released'::text) = (released_at IS NOT NULL)))),
-    CONSTRAINT operator_table_version_source CHECK (((length(source) >= 1) AND (length(source) <= 1000))),
-    CONSTRAINT operator_table_version_state CHECK ((state = ANY (ARRAY['draft'::text, 'released'::text]))),
-    CONSTRAINT operator_table_version_two_people CHECK ((released_by <> prepared_by))
-);
-
-
-ALTER TABLE platform.operator_table_version OWNER TO rcm_owner_tables;
 
 --
 -- Name: operator_table_version_hash(uuid); Type: FUNCTION; Schema: platform; Owner: rcm_owner_tables
@@ -2789,6 +2841,22 @@ REVOKE ALL ON FUNCTION pg_catalog.pg_try_advisory_xact_lock_shared(integer, inte
 
 
 --
+-- Name: TABLE operator_table_version; Type: ACL; Schema: platform; Owner: rcm_owner_tables
+--
+
+GRANT SELECT ON TABLE platform.operator_table_version TO rcm_owner_scope;
+
+
+--
+-- Name: FUNCTION answering_version(list_key text, fact_day date, as_of_day date); Type: ACL; Schema: platform; Owner: rcm_owner_scope
+--
+
+REVOKE ALL ON FUNCTION platform.answering_version(list_key text, fact_day date, as_of_day date) FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.answering_version(list_key text, fact_day date, as_of_day date) TO rcm_application;
+GRANT ALL ON FUNCTION platform.answering_version(list_key text, fact_day date, as_of_day date) TO rcm_emergency;
+
+
+--
 -- Name: FUNCTION audit_action_kept(); Type: ACL; Schema: platform; Owner: rcm_owner_tables
 --
 
@@ -2808,6 +2876,15 @@ GRANT ALL ON FUNCTION platform.audit_append(action text, outcome text, practice 
 --
 
 REVOKE ALL ON FUNCTION platform.audit_identifier(firm uuid, practice uuid, kind text, subject uuid) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION holiday_day(list_key text, days date[], as_of_day date); Type: ACL; Schema: platform; Owner: rcm_owner_scope
+--
+
+REVOKE ALL ON FUNCTION platform.holiday_day(list_key text, days date[], as_of_day date) FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.holiday_day(list_key text, days date[], as_of_day date) TO rcm_application;
+GRANT ALL ON FUNCTION platform.holiday_day(list_key text, days date[], as_of_day date) TO rcm_emergency;
 
 
 --
@@ -2836,13 +2913,6 @@ GRANT SELECT ON TABLE platform.holiday_list TO rcm_owner_scope;
 --
 
 GRANT SELECT ON TABLE platform.holiday_list_day TO rcm_owner_scope;
-
-
---
--- Name: TABLE operator_table_version; Type: ACL; Schema: platform; Owner: rcm_owner_tables
---
-
-GRANT SELECT ON TABLE platform.operator_table_version TO rcm_owner_scope;
 
 
 --
