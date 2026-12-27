@@ -1,5 +1,5 @@
 import type { Action } from './actions.ts';
-import type { Refusal, Registry } from './catalogue.ts';
+import { isMade, type Registry } from './catalogue.ts';
 import type { Operation } from './operation.ts';
 
 /** What the database holds of the catalogue: plain data, each list in the order of its names. */
@@ -25,10 +25,10 @@ const inOrder = <Value>(held: Readonly<Record<string, Value>>): Value[] =>
     .sort(([one], [other]) => (one < other ? -1 : 1))
     .map(([, value]) => value);
 
-/** The rows that the database must hold for this catalogue. */
+/** The rows that the database must hold for this catalogue. Throws for one made by hand. */
 export function rows(catalogue: Registry): Rows {
-  if (!(catalogue as Registry | Refusal).ok) {
-    throw new TypeError('There are no rows of a catalogue that is refused.');
+  if (!isMade(catalogue)) {
+    throw new TypeError('There are rows only of a registry that `catalogue` made.');
   }
   return {
     operations: inOrder(catalogue.operations).map((operation) => ({

@@ -16,6 +16,10 @@ export interface Registry {
   actions: Readonly<Record<string, Action>>;
 }
 
+/** Every registry that `catalogue` made, and nothing that only looks like one. */
+const made = new WeakSet();
+export const isMade = (registry: Registry): boolean => made.has(registry);
+
 export interface Refusal {
   ok: false;
   /** Every problem of both lists, sorted: `<name>: <what is wrong>; <what to do>`. */
@@ -170,10 +174,12 @@ export function catalogue(
     if (action !== null) byCode[action.code] = defineAction(action);
   }
   Object.freeze(byCode);
-  return Object.freeze({
+  const registry: Registry = Object.freeze({
     ok: true,
     operations,
     find: (name: string) => operations[name],
     actions: byCode,
   });
+  made.add(registry);
+  return registry;
 }
