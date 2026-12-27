@@ -13,8 +13,8 @@ import { namesOf, uuidOf, type Whose } from './input.ts';
 import type { Root } from './root.ts';
 
 /**
- * Why nothing was done. `not_found` is all that is said of a key that is another's, that
- * is destroyed, or that does not open. After `unavailable` nobody here knows whether a
+ * Why nothing was done. `not_found` is the reason for a key that is another's, that is
+ * destroyed, or that does not open. After `unavailable` nobody here knows whether a
  * change was kept: the connection can have been lost before the answer.
  */
 export type Reason =
@@ -27,7 +27,19 @@ export type Reason =
   /** The database did not do it. */
   | 'unavailable';
 
-export type Answer<T = object> = Promise<({ ok: true } & T) | { ok: false; reason: Reason }>;
+/**
+ * What `not_found` was: no such key, or one that is there and does not open. It is for the
+ * log of whoever calls the store, and never for the one who asked. After `leafKeys` and
+ * `platformHashKeys` the number of statements does not tell it either. An object's key that
+ * does not open takes more statements than one that is not there: that is a limit.
+ */
+export type Cause = 'absent' | 'unopenable';
+
+export type Refusal =
+  | { ok: false; reason: 'not_found'; cause: Cause }
+  | { ok: false; reason: Exclude<Reason, 'not_found'> };
+
+export type Answer<T = object> = Promise<({ ok: true } & T) | Refusal>;
 
 /** Whose object it is, and which: a practice's, a firm's, or an operator's without both. */
 export interface ObjectName {
@@ -45,8 +57,7 @@ export interface ObjectReference extends ObjectName {
  * object has, never with the key: a caller whose first call was not answered finds it so.
  */
 export type NewObjectKey =
-  | { ok: true; reference: string; key: Uint8Array }
-  | { ok: false; reason: Reason; reference?: string };
+  { ok: true; reference: string; key: Uint8Array } | (Refusal & { reference?: string });
 
 /** The versions of a key that are in use. */
 export interface LeafKeys {
@@ -71,13 +82,16 @@ export interface KeyStore {
   platformHashKeys: () => Answer<{ hash: LeafKeys }>;
 }
 
-/** Ends a transaction with a reason. It does not leave this file. */
+/** Ends a transaction with an answer. It does not leave this file. */
 class Stop extends Error {
-  readonly reason: Reason;
+  readonly answer: Refusal;
 
-  constructor(reason: Reason) {
-    super(reason);
-    this.reason = reason;
+  constructor(why: Cause | Exclude<Reason, 'not_found'>) {
+    super(why);
+    this.answer =
+      why === 'absent' || why === 'unopenable'
+        ? { ok: false, reason: 'not_found', cause: why }
+        : { ok: false, reason: why };
   }
 }
 
@@ -114,12 +128,12 @@ const aboutVersion = (kind: keyof typeof names, whose: Whose, version: number): 
 const aboutObject = (whose: Whose, objectToken: string, reference: string): About =>
   aboutOf('object', whose, `object/${objectToken}/${reference}`);
 
-/** What is wrapped as something else, or by another key, is not told from what is not there. */
+/** What is wrapped as something else, or by another key, does not open. */
 function opening(work: () => Uint8Array): Uint8Array {
   try {
     return work();
   } catch (error) {
-    if (error instanceof KeyWrapError) throw new Stop('not_found');
+    if (error instanceof KeyWrapError) throw new Stop('unopenable');
     throw error;
   }
 }
@@ -152,7 +166,7 @@ export function keyStore({ database, root }: { database: KeyDatabase; root: Root
         ({ key: given } = done as { key?: Uint8Array });
         return { ok: true, ...done };
       } catch (error) {
-        if (error instanceof Stop) return { ok: false, reason: error.reason };
+        if (error instanceof Stop) return error.answer;
         if (!(error instanceof KeyDatabaseError)) throw error;
         // Another call made the same at the same time, and was kept: now it is found.
         if (error.code !== uniqueViolation || isSecond) return { ok: false, reason: 'unavailable' };
@@ -174,7 +188,10 @@ export function keyStore({ database, root }: { database: KeyDatabase; root: Root
     return { level: 'root', version, key };
   }
 
-  /** A key that wraps others, opened: this version of it, or the newest. */
+  /**
+   * A key that wraps others, opened: this version of it, or the newest. A version is asked
+   * for by what it wraps, which does not open when that version is gone.
+   */
   async function wrappingKey(call: Call, whose: Whose, version: number | null): Promise<Wrapping> {
     const level = levelOf(whose);
     const values = [whose.firm, whose.practice].filter((one) => one !== null);
@@ -185,7 +202,7 @@ export function keyStore({ database, root }: { database: KeyDatabase; root: Root
         ORDER BY version DESC LIMIT 1`,
       [...values, version],
     );
-    if (row === undefined) throw new Stop('not_found');
+    if (row === undefined) throw new Stop(version === null ? 'absent' : 'unopenable');
     const above =
       level === 'practice'
         ? await wrappingKey(call, { ...whose, practice: null }, row.by)
@@ -245,12 +262,13 @@ export function keyStore({ database, root }: { database: KeyDatabase; root: Root
         WHERE kind = ANY ($1) AND firm IS NOT DISTINCT FROM $2 AND state = 'in_use'`,
       [kinds, whose.firm],
     );
+    // As many statements for a firm that is not there as for one whose key does not open.
+    if (rows.length === 0) await wrappingKey(call, whose, null);
     const above = new Map<number, Wrapping>();
     const found = new Map(kinds.map((kind) => [kind, new Map<number, KeyObject>()]));
     for (const { kind, version, wrapped, by } of rows) {
       // One row that does not open shuts every leaf key of the firm. That is on purpose: a
-      // version that was left out would be missed by what it had made. The answer is that for
-      // an unknown firm, so whoever calls has to tell the two apart in its log.
+      // version that was left out would be missed by what it had made.
       const wrapping = above.get(by) ?? (await wrappingKey(call, whose, by));
       above.set(by, wrapping);
       const key = call.keep(opened(wrapping, aboutVersion(kind, whose, version), wrapped));
@@ -258,7 +276,7 @@ export function keyStore({ database, root }: { database: KeyDatabase; root: Root
     }
     const given = kinds.map((kind): LeafKeys => {
       const versions = found.get(kind) ?? new Map<number, KeyObject>();
-      if (versions.size === 0) throw new Stop('not_found');
+      if (versions.size === 0) throw new Stop('absent');
       return { keys: (version) => versions.get(version), newest: Math.max(...versions.keys()) };
     });
     return given as { [Index in keyof Kinds]: LeafKeys };
@@ -294,7 +312,7 @@ export function keyStore({ database, root }: { database: KeyDatabase; root: Root
         // Asked for before it is judged, so that a practice of another firm is answered
         // after as many statements as a firm that is not there.
         const by = await wrappingKey(call, { ...whose, practice: null }, null);
-        if (held !== undefined) throw new Stop(held.firm === whose.firm ? 'exists' : 'not_found');
+        if (held !== undefined) throw new Stop(held.firm === whose.firm ? 'exists' : 'absent');
         await addWrappingKey(call, whose, by);
         return {};
       });
@@ -311,7 +329,7 @@ export function keyStore({ database, root }: { database: KeyDatabase; root: Root
         )) as [Whose & { reference: string; taken: string | null }];
         if (row.taken !== null) {
           const isTheirs = row.firm === whose.firm && row.practice === whose.practice;
-          if (!isTheirs) throw new Stop('not_found');
+          if (!isTheirs) throw new Stop('absent');
           return { reference: row.taken, key: undefined };
         }
         const { reference } = row;
@@ -341,7 +359,7 @@ export function keyStore({ database, root }: { database: KeyDatabase; root: Root
             WHERE ${theObject} AND state = 'in_use'`,
           [reference, objectToken, whose.firm, whose.practice],
         );
-        if (row === undefined) throw new Stop('not_found');
+        if (row === undefined) throw new Stop('absent');
         const by = await wrappingKey(call, whose, row.by);
         const about = aboutObject(whose, objectToken, reference);
         return { key: call.keep(opened(by, about, row.wrapped)) };
@@ -362,7 +380,7 @@ export function keyStore({ database, root }: { database: KeyDatabase; root: Root
               WHERE key_reference = $1 AND object_token = $2 AND firm = $3 AND state = 'in_use'`,
             [reference, objectToken, whose.firm],
           );
-          if (row === undefined) throw new Stop('not_found');
+          if (row === undefined) throw new Stop('absent');
           if (row.level !== 'firm') throw new Stop('not_allowed');
           const from = await wrappingKey(call, ofFirm, row.by);
           const to = await wrappingKey(call, whose, null);
@@ -402,7 +420,7 @@ export function keyStore({ database, root }: { database: KeyDatabase; root: Root
         );
         if (destroyed.length > 0) return {};
         const found = await query(`SELECT FROM keys.object_key WHERE ${theObject}`, values);
-        throw new Stop(found.length > 0 ? 'destroyed' : 'not_found');
+        throw new Stop(found.length > 0 ? 'destroyed' : 'absent');
       });
     },
 
