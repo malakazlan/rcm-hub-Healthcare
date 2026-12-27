@@ -47,7 +47,7 @@ const later = '2027-01-04T13:00:00Z';
 
 const envelope = {
   class: 'normal',
-  runtime: null,
+  runtime: 'none',
   step_kind: 'sample.kind',
   subject_kind: 'sample',
   subject_id: uuid('51'),
@@ -316,6 +316,7 @@ const missing = (table: Name, optional: string[] = []): Cases =>
     .filter((column) => !optional.includes(column))
     .map((column) => [{ [column]: null }, `23502 ${column}`]);
 /** An instant that means nothing: without an end, or of another age. */
+const zero = '00000000-0000-0000-0000-000000000000';
 const strange = ['infinity', '-infinity', '1999-12-31T23:59:59Z', '2100-01-01T00:00:00Z'];
 const allowed = ['2000-01-01T00:00:00Z', '2099-12-31T23:59:59Z'];
 
@@ -330,6 +331,8 @@ const ends = (table: string): Cases => [
     [{ state, finished_at: noon }, 1],
   ]),
   [{ state: 'ended' }, `23514 ${table}_state`],
+  ...strange.map((at): [object, string] => [{ created_at: at }, `23514 ${table}_created_at`]),
+  ...allowed.map((at): [object, number] => [{ created_at: at }, 1]),
   ...strange.map((at): [object, string] => [
     { state: 'done', finished_at: at },
     `23514 ${table}_finished_at`,
@@ -375,10 +378,36 @@ test('jobs: a job takes a right row and no other [FR-P2-067, SR-P2-012]', async 
     [{ progress: '[1]' }, '23514 job_progress'],
     [{ progress: '"text"' }, '23514 job_progress'],
     [{ progress: 'null' }, '23514 job_progress'],
-    // As PostgreSQL prints it: {"a": "…"} is nine bytes and the text.
-    [{ progress: JSON.stringify({ a: 'x'.repeat(3991) }) }, 1],
-    [{ progress: JSON.stringify({ a: 'x'.repeat(3992) }) }, '23514 job_progress'],
-    [{ progress: JSON.stringify({ a: 'é'.repeat(1996) }) }, '23514 job_progress'],
+    // Counts by kind, or of what is done and to do of a kind, and no word of anything.
+    [{ progress: '{}' }, 1],
+    [{ progress: '{"done": 3}' }, 1],
+    [{ progress: '{"claims": {"done": 3, "to_do": 7}}' }, 1],
+    [{ progress: '{"claims": {"done": 3}, "lines": 12}' }, 1],
+    [{ progress: '{"claims": {}}' }, 1],
+    ...[
+      '{"note": "some words"}',
+      '{"done": 3, "note": "some words"}',
+      '{"done": true}',
+      '{"done": null}',
+      '{"done": [1]}',
+      '{"done": ["some words"]}',
+      '{"done": []}',
+      '{"claims": {"note": "some words"}}',
+      '{"claims": {"done": 3, "note": "some words"}}',
+      '{"claims": {"done": false}}',
+      '{"claims": {"done": null}}',
+      '{"claims": {"done": [1]}}',
+      '{"claims": {"lines": {"done": 3}}}',
+      '{"claims": {"lines": {}}}',
+      '7',
+      'true',
+      '[]',
+      '[{"done": 3}]',
+    ].map((progress): [object, string] => [{ progress }, '23514 job_progress']),
+    // As PostgreSQL prints it: {"a": …} is seven bytes and the number.
+    [{ progress: `{"a": ${'1'.repeat(3993)}}` }, 1],
+    [{ progress: `{"a": ${'1'.repeat(3994)}}` }, '23514 job_progress'],
+    [{ progress: `{"${'é'.repeat(2000)}": 1}` }, '23514 job_progress'],
     // A cause belongs to a job that was stopped, and such a job has one.
     ...['user_gone', 'right_gone', 'practice_archived', 'import_reversed'].map(
       (end_cause): [object, number] => [{ state: 'stopped', finished_at: noon, end_cause }, 1],
@@ -416,21 +445,23 @@ test('jobs: a practice of a job is of the firm of the job [SR-P2-012]', async ()
   });
 });
 
+/** The runs of data file 01, 2.40. */
+const twelve = [
+  'find_due_jobs',
+  'audit_sealing',
+  'identity_expiry',
+  'notices_and_timers',
+  'module_expiries',
+  'summaries_and_money_check',
+  'count_affected_claims',
+  'deletion',
+  'reapply_deletions',
+  'rescan_files',
+  'metering',
+  'health_check',
+];
+
 test('jobs: a platform job is one of twelve runs, and a run is there once [FR-P2-070, SR-P2-037]', async () => {
-  const twelve = [
-    'find_due_jobs',
-    'audit_sealing',
-    'identity_expiry',
-    'notices_and_timers',
-    'module_expiries',
-    'summaries_and_money_check',
-    'count_affected_claims',
-    'deletion',
-    'reapply_deletions',
-    'rescan_files',
-    'metering',
-    'health_check',
-  ];
   await taken('identity.platform_job', [
     ...missing('identity.platform_job'),
     ...twelve.map((purpose): [object, number] => [{ purpose }, 1]),
@@ -443,6 +474,8 @@ test('jobs: a platform job is one of twelve runs, and a run is there once [FR-P2
     [{ run_key: bytes('0a'), concerned_firm_id: firmB }, '23505 platform_job_run_key_key'],
     [{ concerned_firm_id: firmB }, 1],
     [{ concerned_firm_id: nowhere }, '23503 platform_job_concerned_firm_id_fkey'],
+    // The zeros stand for "no firm" where a step refers to its job.
+    [{ concerned_firm_id: zero }, '23514 platform_job_concerned_firm'],
     ...ends('platform_job'),
     [{ state: 'stopped', finished_at: noon }, 1],
     [{ state: 'stopped' }, '23514 platform_job_finished'],
@@ -452,12 +485,13 @@ test('jobs: a platform job is one of twelve runs, and a run is there once [FR-P2
 /** What an envelope holds, of a firm's job and of a platform job alike. */
 const envelopes = (table: 'step' | 'platform_step'): Cases => [
   [{}, 1],
-  ...missing(`queue.${table}`, ['runtime', 'firm_id']),
+  ...missing(`queue.${table}`, ['firm_id']),
   ...['interactive', 'normal', 'bulk', 'import', 'reading'].map((one): [object, number] => [
     { class: one },
     1,
   ]),
   [{ class: 'urgent' }, `23514 ${table}_class`],
+  [{ runtime: 'none' }, 1],
   [{ runtime: 'node' }, 1],
   [{ runtime: 'python' }, 1],
   [{ runtime: 'ruby' }, `23514 ${table}_runtime`],
@@ -503,6 +537,17 @@ const envelopes = (table: 'step' | 'platform_step'): Cases => [
   [{ state: 'failed', failed_code: 'no_answer' }, `23514 ${table}_failed_with_instant`],
   [{ failed_code: 'no_answer' }, `23514 ${table}_failed_with_code`],
   [{ failed_at: noon }, `23514 ${table}_failed_with_instant`],
+  // And it is in nobody's hands.
+  [
+    {
+      state: 'failed',
+      failed_code: 'no_answer',
+      failed_at: noon,
+      lease_until: noon,
+      lease_hash: bytes('02'),
+    },
+    `23514 ${table}_failed_without_lease`,
+  ],
   [{ state: 'done' }, `23514 ${table}_state`],
   ...['No_answer', 'no answer', '', `a${'b'.repeat(63)}`, 'no.answer'].map(
     (failed_code): [object, string] => [
@@ -515,6 +560,18 @@ const envelopes = (table: 'step' | 'platform_step'): Cases => [
     `23514 ${table}_failed_at`,
   ]),
 ];
+
+test('jobs: the list of the platform runs is these twelve and no thirteenth [FR-P2-070]', () => {
+  const definition = server.sql(
+    shared,
+    `SELECT pg_get_constraintdef(oid) FROM pg_constraint
+      WHERE conrelid = 'identity.platform_job'::regclass AND conname = 'platform_job_purpose'`,
+  );
+  assert.equal(
+    definition,
+    `CHECK ((purpose = ANY (ARRAY[${twelve.map((one) => `'${one}'::text`).join(', ')}])))`,
+  );
+});
 
 test('queue: a step takes a right row and no other, and is of the firm of its job [ADR-014, SR-P2-012]', async () => {
   await taken('queue.step', [
@@ -558,6 +615,8 @@ test('queue: a platform step is of the firm its job concerns, and of none where 
     [{ platform_job_id: nowhere }, '23503 platform_step_job'],
     [{ platform_job_id: jobA }, '23503 platform_step_job'],
     [{ firm_id: nowhere }, '23503 platform_step_firm_id_fkey'],
+    [{ firm_id: zero }, '23514 platform_step_firm'],
+    [{ firm_id: zero, platform_job_id: run }, '23514 platform_step_firm'],
   ]);
   await tried(async (told) => {
     const add = (more: object): Promise<number | string> =>
@@ -645,7 +704,7 @@ test('jobs: the firm, the starter, the purpose and the practices of a job never 
     [...Object.keys(other), ...Object.keys(free)].sort(),
     columnsOf('identity.job').sort(),
   );
-  await tried(async (told, client) => {
+  await tried(async (told) => {
     const change = changer(told, 'identity.job', jobA);
     for (const [column, value] of Object.entries(other)) {
       assert.equal(await change({ [column]: value }), neverChanged, column);
@@ -658,7 +717,16 @@ test('jobs: the firm, the starter, the purpose and the practices of a job never 
     assert.equal(await change({ purpose: 'sample.run', state: 'queued' }), 1);
 
     // The practices become known once, with their number.
+    const add = (practice_id: string): Promise<number | string> =>
+      told(insertion('identity.job_practice', { ...right['identity.job_practice'], practice_id }));
     assert.equal(await change({ practice_count: 1 }), neverChanged);
+    assert.equal(await add(a1), 1);
+    assert.equal(await add(a2), 1);
+    // The number is that of the rows, neither less nor more.
+    for (const practice_count of [0, 1, 3]) {
+      assert.equal(await change({ practice_count, practices_resolved: true }), neverChanged);
+    }
+    assert.equal(await change({ practices_resolved: true }), neverChanged);
     assert.equal(await change({ practice_count: 2, practices_resolved: true }), 1);
     assert.equal(await change({ practice_count: 3 }), neverChanged);
     assert.equal(await change({ practices_resolved: false }), neverChanged);
@@ -669,7 +737,6 @@ test('jobs: the firm, the starter, the purpose and the practices of a job never 
     assert.equal(await change({ state: 'stopped', end_cause: 'user_gone', finished_at: noon }), 1);
 
     // No practice of a job is exchanged for another.
-    await client.query(insertion('identity.job_practice', right['identity.job_practice']));
     for (const statement of [
       `UPDATE identity.job_practice SET practice_id = '${a2}'`,
       `UPDATE identity.job_practice SET job_id = '${laterA}'`,
@@ -678,6 +745,48 @@ test('jobs: the firm, the starter, the purpose and the practices of a job never 
     ]) {
       assert.equal(await told(statement), neverChanged, statement);
     }
+  });
+});
+
+test('jobs: a job is never widened: no practice is added once they are known, or after its end [SR-P2-038]', async () => {
+  const practice = (more: object = {}): { text: string; values: unknown[] } =>
+    insertion('identity.job_practice', { ...right['identity.job_practice'], ...more });
+  // Known, and the job runs: one is taken away, and another does not come in its place.
+  await tried(async (told, client) => {
+    const change = changer(told, 'identity.job', jobA);
+    await client.query(practice());
+    assert.equal(
+      await change({ practice_count: 1, practices_resolved: true, state: 'running' }),
+      1,
+    );
+    assert.equal(await told(practice({ practice_id: a2 })), neverChanged);
+    assert.equal(await told('DELETE FROM identity.job_practice'), 1);
+    assert.equal(await told(practice({ practice_id: a2 })), neverChanged);
+    assert.equal(await told(practice()), neverChanged);
+    // Another job of the firm, whose practices are not known yet, is not held by this one.
+    assert.equal(await told(practice({ job_id: laterA })), 1);
+  });
+  // Ended before they were known.
+  for (const state of ['done', 'failed', 'stopped']) {
+    await tried(async (told) => {
+      const end_cause = state === 'stopped' ? 'user_gone' : null;
+      const change = changer(told, 'identity.job', jobA);
+      assert.equal(await change({ state, finished_at: noon, end_cause }), 1);
+      assert.equal(await told(practice()), neverChanged, state);
+    });
+  }
+  // No practice is known as none, and that is final too.
+  await tried(async (told) => {
+    const change = changer(told, 'identity.job', jobA);
+    assert.equal(await change({ practice_count: 1, practices_resolved: true }), neverChanged);
+    assert.equal(await change({ practices_resolved: true }), 1);
+    assert.equal(await told(practice()), neverChanged);
+  });
+  // The practices of another job do not count.
+  await tried(async (told, client) => {
+    await client.query(practice({ job_id: laterA }));
+    const change = changer(told, 'identity.job', jobA);
+    assert.equal(await change({ practice_count: 1, practices_resolved: true }), neverChanged);
   });
 });
 
@@ -780,9 +889,29 @@ test('queue: a step keeps all but its due time, its counts, its lease and its fa
         assert.equal(await change({ [column]: value, crashes: 1 }), neverChanged, column);
       }
       for (const one of free) assert.equal(await change(one), 1, JSON.stringify(one));
-      // What failed waits for a person: an update never makes it ready again.
-      const back = { state: 'ready', failed_code: null, failed_at: null };
-      assert.equal(await change(back), neverChanged, table);
+      // What failed waits for a person: nothing of it changes, and it is not made ready again.
+      for (const one of [
+        { state: 'ready', failed_code: null, failed_at: null },
+        { failed_at: later },
+        { failed_code: 'other' },
+        { crashes: 1 },
+        { failures: 1 },
+        { due_at: noon },
+        { lease_until: later, lease_hash: bytes('02') },
+        { state: 'failed' },
+      ]) {
+        assert.equal(await change(one), neverChanged, `${table} ${JSON.stringify(one)}`);
+      }
+    });
+    await tried(async (told, client) => {
+      await client.query(
+        insertion(table, { ...right[table], id, lease_until: later, lease_hash: bytes('02') }),
+      );
+      const change = changer(told, table, id);
+      const failed = { state: 'failed', failed_code: 'no_answer', failed_at: noon };
+      const constraint = `${table.slice('queue.'.length)}_failed_without_lease`;
+      assert.equal(await change(failed), `23514 ${constraint}`);
+      assert.equal(await change({ ...failed, lease_until: null, lease_hash: null }), 1);
     });
   }
   // The purpose of a step of an agent's run, which its scope is derived from.
@@ -808,39 +937,83 @@ test('jobs: a superuser can repair what the triggers keep [SR-P2-038]', async ()
       }
       assert.equal(await told(`UPDATE identity.job_practice SET practice_id = '${a2}'`), 1);
       assert.equal(await told("UPDATE identity.job SET purpose = 'sample.other'"), 3);
+      assert.equal(
+        await told('UPDATE identity.job SET practices_resolved = true, practice_count = 7'),
+        3,
+      );
+      assert.equal(
+        await told(insertion('identity.job_practice', right['identity.job_practice'])),
+        1,
+      );
       assert.equal(await told("UPDATE identity.platform_job SET purpose = 'metering'"), 3);
     }),
   );
 });
 
-test('jobs: of two ends at once one stands and the other is refused [SR-P2-038]', async () => {
-  const database = await made();
-  await asQueue(database, async (one) => {
-    await asQueue(database, async (two) => {
+/**
+ * Two changes of one database by two connections: the first is not committed yet when the
+ * second is sent, and the second must wait for it. Gives what the second is told in the end.
+ */
+async function oneAfterTheOther(
+  database: string,
+  first: { text: string; values: unknown[] },
+  second: { text: string; values: unknown[] },
+): Promise<number | string | undefined> {
+  return asQueue(database, (one) =>
+    asQueue(database, async (two) => {
       await one.query('BEGIN');
-      await one.query(
-        `UPDATE identity.job SET state = 'done', finished_at = '${noon}' WHERE id = '${jobA}'`,
+      await one.query(first);
+      const told = two.query(second).then(
+        ({ rowCount }) => rowCount ?? 0,
+        (error: unknown) => (error as DatabaseError).code,
       );
-      const second = two
-        .query(
-          `UPDATE identity.job SET state = 'failed', finished_at = '${later}' WHERE id = '${jobA}'`,
-        )
-        .then(
-          () => 'taken',
-          (error: unknown) => (error as DatabaseError).code,
-        );
       const waits = `SELECT count(*) FROM pg_stat_activity
                       WHERE datname = '${database}' AND wait_event_type = 'Lock'`;
       const started = Date.now();
       while (server.sql('postgres', waits) !== '1') {
-        assert.ok(Date.now() - started < 1500, 'the second end did not wait for the first');
+        assert.ok(Date.now() - started < 1500, 'the second did not wait for the first');
         await pause(10);
       }
       await one.query('COMMIT');
-      assert.equal(await second, neverChanged);
-    });
+      return told;
+    }),
+  );
+}
+
+test('jobs: of two ends at once one stands and the other is refused [SR-P2-038]', async () => {
+  const database = await made();
+  const ends = (state: string): { text: string; values: unknown[] } => ({
+    text: 'UPDATE identity.job SET state = $1, finished_at = $2 WHERE id = $3',
+    values: [state, noon, jobA],
   });
+  assert.equal(await oneAfterTheOther(database, ends('done'), ends('failed')), neverChanged);
   assert.equal(server.sql(database, `SELECT state FROM identity.job WHERE id = '${jobA}'`), 'done');
+});
+
+test('jobs: a practice that is added while the practices become known is counted or refused [SR-P2-038]', async () => {
+  const database = await made();
+  const adds = (job_id: string): { text: string; values: unknown[] } =>
+    insertion('identity.job_practice', { ...right['identity.job_practice'], job_id });
+  const resolves = (id: string, count: number): { text: string; values: unknown[] } => ({
+    text: 'UPDATE identity.job SET practices_resolved = true, practice_count = $1 WHERE id = $2',
+    values: [count, id],
+  });
+  const held = (id: string): string =>
+    server.sql(
+      database,
+      `SELECT practices_resolved, practice_count,
+              (SELECT count(*) FROM identity.job_practice WHERE job_id = j.id)
+         FROM identity.job j WHERE id = '${id}'`,
+    );
+  // The practice first: the count waits for it and must hold it.
+  assert.equal(await oneAfterTheOther(database, adds(jobA), resolves(jobA, 0)), neverChanged);
+  assert.equal(held(jobA), 'f|0|1');
+  server.sql(database, 'DELETE FROM identity.job_practice');
+  assert.equal(await oneAfterTheOther(database, adds(jobA), resolves(jobA, 1)), 1);
+  assert.equal(held(jobA), 't|1|1');
+  // The count first: the practice waits for it and comes too late.
+  assert.equal(await oneAfterTheOther(database, resolves(laterA, 0), adds(laterA)), neverChanged);
+  assert.equal(held(laterA), 't|0|0');
 });
 
 test('jobs: rows go in their order: practices, steps, the job; none is held back by a trigger [ADR-014]', async () => {
@@ -969,11 +1142,11 @@ const nodes = (plan: Plan): Plan[] => [plan, ...(plan.Plans ?? []).flatMap(nodes
 test('queue: the next steps of a firm are read from the index, with 100,000 waiting [ADR-014]', async () => {
   const database = await made();
   // 100,000 of one firm in the class "bulk" and 3,000 of both firms in every class, a
-  // third of each class with a child program.
+  // third of each class for each runtime.
   const columns = `class, runtime, step_kind, subject_kind, subject_id, step_key, priority, due_at,
                    crashes, failures, max_crashes, max_failures, state, firm_id`;
   const values = (of: string, key: string): string =>
-    `${of}, CASE n % 3 WHEN 0 THEN 'python' END, 'sample.kind', 'sample', uuidv7(),
+    `${of}, (ARRAY['none','node','python'])[1 + n % 3], 'sample.kind', 'sample', uuidv7(),
      sha256(('${key}' || n)::bytea), n % 10, timestamptz '${noon}' + n * interval '1 second', 0, 0, 5, 3, 'ready'`;
   const classes = "(ARRAY['interactive','normal','bulk','import','reading'])[1 + n % 5]";
   server.sql(
@@ -1003,21 +1176,19 @@ test('queue: the next steps of a firm are read from the index, with 100,000 wait
       ['queue.platform_step', 'platform_step_ready'],
     ] as const) {
       for (const firm of [firmA, firmB]) {
-        for (const runtime of ['IS NULL', "= 'python'"]) {
+        for (const runtime of ['none', 'node', 'python']) {
           const { rows } = await client.query<{ 'QUERY PLAN': { Plan: Plan }[] }>(
             `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON)
              SELECT id FROM ${table}
-              WHERE state = 'ready' AND class = 'bulk' AND runtime ${runtime} AND firm_id = '${firm}'
+              WHERE state = 'ready' AND class = 'bulk' AND runtime = '${runtime}' AND firm_id = '${firm}'
                 AND due_at <= '2027-06-01' AND (lease_until IS NULL OR lease_until <= '${noon}')
-              ORDER BY runtime, priority, due_at LIMIT 20`,
+              ORDER BY priority, due_at LIMIT 20`,
           );
           const plan = rows[0]?.['QUERY PLAN'][0]?.Plan;
           assert.ok(plan);
           const all = nodes(plan);
           const what = `${table} ${firm} ${runtime}: ${JSON.stringify(plan)}`;
-          // The index gives the order too, where the query names "runtime" in it: that a column
-          // is empty does not count as one value for an order. Nothing is
-          // sorted and nothing else is read.
+          // The index gives the order too: nothing is sorted and nothing else is read.
           assert.deepEqual(
             all.map((node) => node['Node Type']),
             ['Limit', 'Index Scan'],
@@ -1034,10 +1205,62 @@ test('queue: the next steps of a firm are read from the index, with 100,000 wait
   });
 });
 
+test('jobs: what a job and a practice are removed by is found through an index [ADR-014]', async () => {
+  const database = await made();
+  // 20,000 jobs, a tenth of them each taken over from the one before; 200 of them with 200
+  // of the firm's practices.
+  server.sql(
+    database,
+    `INSERT INTO identity.practice (firm_id, state) SELECT '${firmA}', 'active' FROM generate_series(1, 200);
+     CREATE TEMP TABLE made AS SELECT n, uuidv7() AS id FROM generate_series(1, 20000) n;
+     INSERT INTO identity.job
+       (id, firm_id, started_by, purpose, all_practices, practice_count, practices_resolved, state, takes_over_id)
+     SELECT m.id, '${firmA}', '${userA}', 'sample.run', false, 0, false, 'queued', o.id
+       FROM made m LEFT JOIN made o ON o.n = m.n - 1 AND m.n % 10 = 0 ORDER BY m.n;
+     INSERT INTO identity.job_practice (firm_id, job_id, practice_id)
+     SELECT '${firmA}', m.id, p.id FROM made m, identity.practice p
+      WHERE m.n <= 200 AND p.firm_id = '${firmA}' AND p.id NOT IN ('${a1}', '${a2}');
+     ANALYZE identity.job; ANALYZE identity.job_practice;`,
+  );
+  await connected(server.url(database), async (client) => {
+    // What the reference asks when a row goes, as PostgreSQL asks it.
+    for (const [table, column, index] of [
+      ['identity.job', 'takes_over_id', 'job_taken_over'],
+      ['identity.job_practice', 'practice_id', 'job_practice_of_practice'],
+    ] as const) {
+      const { rows } = await client.query<{ 'QUERY PLAN': { Plan: Plan }[] }>(
+        `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON)
+         SELECT 1 FROM ONLY ${table} x WHERE '${firmA}' = firm_id AND '${a1}' = ${column}`,
+      );
+      const plan = rows[0]?.['QUERY PLAN'][0]?.Plan;
+      assert.ok(plan);
+      const what = `${table}: ${JSON.stringify(plan)}`;
+      assert.match(plan['Node Type'], /^Index (?:Only )?Scan$/, what);
+      assert.equal(plan['Index Name'], index, what);
+    }
+    // And the removals themselves: the index is asked, and neither table is read through.
+    for (const [removal, index] of [
+      [`DELETE FROM identity.job WHERE id = '${jobA}'`, 'identity.job_taken_over'],
+      [`DELETE FROM identity.practice WHERE id = '${a1}'`, 'identity.job_practice_of_practice'],
+    ] as const) {
+      await inTransaction(client, async () => {
+        assert.equal((await client.query(removal)).rowCount, 1);
+        const { rows } = await client.query(
+          `SELECT pg_stat_get_xact_numscans('${index}'::regclass)::integer AS asked,
+                  pg_stat_get_xact_numscans('identity.job'::regclass)::integer AS jobs,
+                  pg_stat_get_xact_numscans('identity.job_practice'::regclass)::integer AS practices`,
+        );
+        assert.deepEqual(rows, [{ asked: 1, jobs: 0, practices: 0 }], removal);
+      });
+    }
+  });
+});
+
 test('catalogue: a trigger of the jobs or the queue that is switched off, gone or changed is reported [SR-P2-038, ADR-005]', async () => {
   const kept: [Name, string][] = [
     ['identity.job', 'job_kept'],
     ['identity.job_practice', 'job_practice_kept'],
+    ['identity.job_practice', 'job_practice_added'],
     ['identity.platform_job', 'platform_job_kept'],
     ['queue.step', 'step_kept'],
     ['queue.platform_step', 'platform_step_kept'],
@@ -1046,8 +1269,8 @@ test('catalogue: a trigger of the jobs or the queue that is switched off, gone o
   assert.deepEqual(
     tables
       .filter(({ name }) => (six as readonly string[]).includes(name))
-      .map(({ name, triggers = {} }) => [name, ...Object.keys(triggers)]),
-    [...kept, ['queue.turn']],
+      .flatMap(({ name, triggers = {} }) => Object.keys(triggers).map((one) => [name, one])),
+    kept,
   );
   const database = await made();
   const asTables = (sql: string): string =>
@@ -1076,7 +1299,7 @@ test('catalogue: a trigger of the jobs or the queue that is switched off, gone o
   for (const [table, trigger] of kept) {
     const name = trigger === 'platform_step_kept' ? 'step_kept' : trigger;
     asTables(
-      `CREATE TRIGGER ${trigger} BEFORE UPDATE ON ${table} FOR EACH ROW WHEN (false)
+      `CREATE TRIGGER ${trigger} ${trigger === 'job_practice_added' ? 'BEFORE INSERT' : 'BEFORE UPDATE'} ON ${table} FOR EACH ROW WHEN (false)
          EXECUTE FUNCTION platform.${name}()`,
     );
   }
@@ -1088,7 +1311,13 @@ test('catalogue: a trigger of the jobs or the queue that is switched off, gone o
   );
   // And a function that lets everything pass, under its own name.
   const other = await made();
-  for (const name of ['job_kept', 'job_practice_kept', 'platform_job_kept', 'step_kept']) {
+  for (const name of [
+    'job_kept',
+    'job_practice_added',
+    'job_practice_kept',
+    'platform_job_kept',
+    'step_kept',
+  ]) {
     server.sql(
       other,
       `SET ROLE rcm_owner_tables;
@@ -1098,6 +1327,7 @@ test('catalogue: a trigger of the jobs or the queue that is switched off, gone o
   }
   assert.deepEqual(await catalogueDifferences(server.url(other)), [
     'platform.job_kept(): its definition is not the one in function-bodies.json',
+    'platform.job_practice_added(): its definition is not the one in function-bodies.json',
     'platform.job_practice_kept(): its definition is not the one in function-bodies.json',
     'platform.platform_job_kept(): its definition is not the one in function-bodies.json',
     'platform.step_kept(): its definition is not the one in function-bodies.json',
