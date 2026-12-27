@@ -4,7 +4,7 @@ import { after, before, test } from 'node:test';
 import type { HashKeys } from '@rcm/keyed-hash';
 import { protectText, revealText, type DataKeys, type Place } from '@rcm/protected-field';
 import { startServer } from '@rcm/test-db';
-import { KeyDatabaseError, keyStore, type KeyStore, type Root } from './index.ts';
+import { KeyDatabaseError, keyStore, type KeyDatabase, type KeyStore, type Root } from './index.ts';
 import {
   benchOf,
   between,
@@ -170,7 +170,10 @@ test('key store: what is there is not made again, and nothing is made for an unk
   // One key for one object: a second call is given none.
   const named = { firm: firmA, practice: a1, objectToken: token('01') };
   const { named: first, key } = await made(store, named);
-  assert.deepEqual(await store.newObjectKey(named), no('exists'));
+  assert.deepEqual(await store.newObjectKey(named), {
+    ...no('exists'),
+    reference: first.reference,
+  });
   assert.equal(await opened(store, first), key);
   assert.equal(bench.sql('SELECT count(*) FROM keys.object_key'), '1');
   assert.deepEqual(
@@ -327,10 +330,10 @@ test('key store: a destroyed key is gone from the row, and nothing brings it bac
     assert.deepEqual(await store.destroyObjectKey(named), no('destroyed'));
     assert.deepEqual(await store.destroyObjectKey({ ...named, firm: firmB }), no('not_found'));
     // The object had its key: it is given no second one.
-    assert.deepEqual(
-      await store.newObjectKey({ ...whose, objectToken: token(tail) }),
-      no('exists'),
-    );
+    assert.deepEqual(await store.newObjectKey({ ...whose, objectToken: token(tail) }), {
+      ...no('exists'),
+      reference: named.reference,
+    });
     // Whoever kept the old bytes and has the login of the service cannot write them back.
     await as(bench.service, async ({ said }) => {
       const back = `UPDATE keys.object_key SET wrapped_key = $1, state = 'in_use'`;
@@ -631,6 +634,29 @@ test('key store: a firm is made whole or not at all, and once [SR-P4-045]', asyn
   assert.deepEqual(await store.leafKeys(firmA), no('unavailable'));
 });
 
+test('key store: a key whose making was not answered is found again by its object [SR-P4-045]', async () => {
+  const { store } = shared;
+  // It is kept, and the connection is lost before that is said.
+  const unanswered = shared.over({ database: unansweredOf(shared) });
+  for (const [tail, whose] of [
+    ['51', { firm: firmA, practice: a1 }],
+    ['52', { firm: firmA }],
+    ['53', {}],
+  ] as const) {
+    const named = { ...whose, objectToken: token(tail) };
+    assert.deepEqual(await unanswered.newObjectKey(named), no('unavailable'));
+    const again = await store.newObjectKey(named);
+    assert.deepEqual(Object.keys(again).sort(), ['ok', 'reason', 'reference']);
+    assert.ok(!again.ok && again.reason === 'exists');
+    const reference = again.reference ?? assert.fail('it has no reference');
+    assert.equal(
+      await opened(store, { ...named, reference }),
+      hex(await shared.keyOf(`object ${reference}`)),
+    );
+    assert.deepEqual(await store.destroyObjectKey({ ...named, reference }), { ok: true });
+  }
+});
+
 test('key store: a thousand keys made at once are a thousand keys [SR-P4-024]', async () => {
   const { store } = shared;
   const names = Array.from({ length: 1000 }, (_, index) => ({
@@ -723,6 +749,15 @@ test('key store: what is not a name is refused before the database is asked [SR-
   assert.equal(asked, 0);
 });
 
+/** A database that does everything and never says that it did. */
+const unansweredOf = (bench: Bench): KeyDatabase => ({
+  transaction: async (work) => {
+    await bench.database.transaction(work);
+    throw new KeyDatabaseError();
+  },
+  end: () => Promise.resolve(),
+});
+
 /** A store whose database is never to be asked. */
 function neverAsked(bench: Bench): KeyStore {
   const refuse = (): never => assert.fail('the database was asked');
@@ -807,15 +842,7 @@ test('key store: the bytes that held a key are nought when a function returns [A
   for (const key of await keysOf(firm, practice)) assert.ok(hexOf(left).includes(key));
 
   // A key that was opened and whose transaction was not ended is not given out either.
-  const unanswered = bench.over({
-    database: {
-      transaction: async (work) => {
-        await bench.database.transaction(work);
-        throw new KeyDatabaseError();
-      },
-      end: () => Promise.resolve(),
-    },
-  });
+  const unanswered = bench.over({ database: unansweredOf(bench) });
   const about = named ?? assert.fail();
   assert.deepEqual(
     hexOf(

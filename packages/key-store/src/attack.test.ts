@@ -124,7 +124,28 @@ test('key store: the caller of another firm finds nothing, and learns nothing fr
   assert.deepEqual((await wrapped(nowhere)).answer, notFound);
   assert.deepEqual(await wrapped(a1), await wrapped(nowhere));
 
-  // The token of another's object is not said to have a key.
+  // The token of another's object is not said to have a key: an owner is told, and nobody
+  // learns from the number of statements that there was something to tell.
+  const taken = (whose: { firm: string; practice?: string }, objectToken: string) =>
+    counted(bench, (store) => store.newObjectKey({ ...whose, objectToken }));
+  const toOwner = await taken({ firm: firmA, practice: a1 }, ofPractice.objectToken);
+  assert.deepEqual(toOwner.answer, {
+    ok: false,
+    reason: 'exists',
+    reference: ofPractice.reference,
+  });
+  for (const whose of [
+    { firm: firmB },
+    { firm: firmB, practice: b1 },
+    { firm: firmB, practice: a1 },
+    { firm: firmA },
+    { firm: firmA, practice: a2 },
+  ]) {
+    assert.deepEqual(await taken(whose, ofPractice.objectToken), {
+      answer: notFound,
+      statements: toOwner.statements,
+    });
+  }
   for (const { objectToken } of theirs) {
     for (const practice of [undefined, b1]) {
       assert.deepEqual(
