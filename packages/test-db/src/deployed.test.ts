@@ -155,6 +155,7 @@ test('db: what appears only after the suite that asked for it was interrupted is
   const cases = [
     ['once', 'SIGTERM'],
     ['once', 'SIGINT'],
+    ['once, and then its own clean-up', 'SIGTERM'],
     ['start', 'SIGTERM'],
     ['volume', 'SIGTERM'],
     ['deployed', 'SIGTERM'],

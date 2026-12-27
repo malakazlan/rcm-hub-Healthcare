@@ -15,6 +15,11 @@ switch (process.argv[2]) {
   case 'once':
     suite.once([], image, ['true']);
     break;
+  case 'once, and then its own clean-up':
+    suite.once([], image, ['true']);
+    // Before this process hears the signal that cut the line above off.
+    suite.removeAll();
+    break;
   case 'start':
     suite.start('late', [], image, 'sleep', '300');
     break;
