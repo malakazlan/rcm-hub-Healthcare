@@ -38,12 +38,14 @@ ends() {
   folder=$1
   code=0
   now=$(date +%s)
-  for certificate in "$folder/authority.crt" "$folder"/*/server.crt "$folder"/*/client.crt; do
+  # By the roles, not by what is there: a set of before one of them was added is not whole.
+  for part in authority.crt pooler/server.crt $(echo "$roles" | sed 's|$|/client.crt|'); do
+    certificate=$folder/$part
     [ -e "$certificate" ] || misused "$folder does not hold a whole set of certificates"
     end=$(openssl x509 -in "$certificate" -noout -enddate -dateopt iso_8601 2>/dev/null) ||
       misused "$certificate cannot be read"
     end=$(echo "${end#notAfter=}" | tr ' ' T)
-    echo "$end ${certificate#"$folder"/}"
+    echo "$end $part"
     left=$(($(date --date="$end" +%s) - now))
     if [ "$left" -le 0 ]; then
       code=2

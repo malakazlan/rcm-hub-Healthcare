@@ -12,12 +12,13 @@ RUN set -eu; cd /tmp/packages; \
     rm -r /tmp/packages
 
 # The numbers are fixed: the socket tells PostgreSQL who knocks by number, across containers.
-# The two that knock have the group of the socket as their own, so a container of another
-# image reaches it with `--user 1101:1100` or `--user 1102:1100`. No one else does.
+# The three that knock have the group of the socket as their own, so a container of another
+# image reaches it with `--user 1101:1100`, `1102:1100` or `1104:1100`. No one else does.
 RUN set -eu; \
     groupadd --gid 1100 rcm_socket; \
     useradd --uid 1101 --gid 1100 --no-create-home --home-dir / --shell /usr/sbin/nologin pgbouncer; \
     useradd --uid 1102 --gid 1100 --no-create-home --home-dir / --shell /usr/sbin/nologin rcm_release; \
+    useradd --uid 1104 --gid 1100 --no-create-home --home-dir / --shell /usr/sbin/nologin rcm_keys_release; \
     usermod --append --groups rcm_socket postgres; \
     install --directory --owner=root --group=root --mode=0755 /run/rcm /run/rcm/certificates /etc/rcm; \
     install --directory --owner=postgres --group=rcm_socket --mode=0750 /run/rcm/socket
