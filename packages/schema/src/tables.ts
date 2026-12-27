@@ -146,6 +146,29 @@ const ofTheTrail = {
   export: { not: 'the trail leaves through the audit export, not with the data of the firm' },
 } satisfies Partial<Table>;
 
+/**
+ * A table that the operator ships by version (record 049). A release step writes it as its
+ * owner, and no role that logs in holds a right on it: firms ask the functions that read it.
+ */
+const ofTheOperator = {
+  shape: { by: 'platform', reason: 'content of the operator, the same for every firm' },
+  rights: {},
+  ownerReads: [{ owner: scopeOwner, columns: 'all' }],
+  erase: { kept: 'facts name the version they rest on, and nothing of a customer is in it' },
+  export: { not: 'nothing of a firm is in it' },
+} satisfies Partial<Table>;
+
+/** The two triggers of a shipped table: one for its rows, one for the table as a whole. */
+const keptBy = (
+  table: string,
+  kept: string,
+  row: string,
+  whole: string,
+): Record<string, string> => ({
+  [row]: `CREATE TRIGGER ${row} BEFORE INSERT OR DELETE OR UPDATE ON ${table} FOR EACH ROW EXECUTE FUNCTION platform.${kept}()`,
+  [whole]: `CREATE TRIGGER ${whole} BEFORE TRUNCATE ON ${table} FOR EACH STATEMENT EXECUTE FUNCTION platform.${kept}()`,
+});
+
 export const tables: Table[] = [
   {
     name: 'platform.schema_migration',
@@ -188,6 +211,53 @@ export const tables: Table[] = [
     erase: { kept: 'it is shipped with the release and holds nothing of a customer' },
     export: { not: 'nothing of a firm is in it' },
     text: { name: 'code', permissions: 'code', agent_tool_kind: 'code', release: 'code' },
+  },
+  // Data file 04, 2.37 and 2.38.
+  {
+    ...ofTheOperator,
+    name: 'platform.operator_table',
+    kind: 'key',
+    dataClass: 'C2',
+    text: { code: 'code', source: 'code', used_by: 'code' },
+  },
+  {
+    ...ofTheOperator,
+    name: 'platform.operator_table_version',
+    kind: 'versioned',
+    dataClass: 'C2',
+    text: { operator_table: 'code', source: 'code', state: 'code' },
+    triggers: keptBy(
+      'platform.operator_table_version',
+      'operator_table_version_kept',
+      'version_only_released',
+      'version_never_emptied',
+    ),
+  },
+  {
+    ...ofTheOperator,
+    name: 'platform.holiday_list',
+    kind: 'versioned',
+    dataClass: 'C1',
+    text: { item_key: 'code' },
+    triggers: keptBy(
+      'platform.holiday_list',
+      'holiday_row_kept',
+      'list_kept',
+      'list_never_emptied',
+    ),
+  },
+  {
+    ...ofTheOperator,
+    name: 'platform.holiday_list_day',
+    kind: 'versioned',
+    dataClass: 'C1',
+    text: {},
+    triggers: keptBy(
+      'platform.holiday_list_day',
+      'holiday_row_kept',
+      'day_kept',
+      'day_never_emptied',
+    ),
   },
   // The changes that were sent with a key: a change that is sent twice has one effect. Its
   // row and that of its outcome are added once, and nothing the application sends changes

@@ -16,6 +16,7 @@ export { render } from './generate.ts';
 export { migrate, MigrationsRefused, type MigrateOptions } from './migrate.ts';
 export { migrationsFolder } from './files.ts';
 export { startProfile } from './months.ts';
+export { asTablesOwner, type StepOptions, type StepQuery } from './owner-step.ts';
 export { renderPooler, renderPoolerUsers, type PoolerPlace } from './pooler.ts';
 export {
   applyRows,
