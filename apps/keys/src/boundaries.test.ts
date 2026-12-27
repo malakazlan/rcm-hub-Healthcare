@@ -12,10 +12,15 @@ const dependencies = new Map(
     .map((folder) => join(folder, 'package.json'))
     .filter((path) => existsSync(path))
     .map((path) => {
-      const manifest = JSON.parse(readFileSync(path, 'utf8')) as Record<string, object | undefined>;
+      const manifest = JSON.parse(readFileSync(path, 'utf8')) as {
+        name: string;
+        dependencies?: object;
+        devDependencies?: object;
+        optionalDependencies?: object;
+      };
       const { dependencies: own = {}, devDependencies = {}, optionalDependencies = {} } = manifest;
       const all = Object.keys({ ...own, ...devDependencies, ...optionalDependencies });
-      return [String(manifest.name), { own: Object.keys(own), all }];
+      return [manifest.name, { own: Object.keys(own), all }];
     }),
 );
 

@@ -5,7 +5,6 @@ import {
   openKeyDatabase,
   type KeyDatabase,
   type KeyStore,
-  type Query,
   type Root,
 } from '@rcm/key-store';
 import { createRecorder } from '@rcm/logger';
@@ -151,11 +150,11 @@ const watched = (
   transaction: (work) =>
     database.transaction((query) => {
       let number = 0;
-      return work((async (text: string, values?: readonly unknown[]) => {
+      return work(async (text: string, values?: readonly unknown[]) => {
         number += 1;
         await before(text, number);
         return query(text, values);
-      }) as Query);
+      });
     }),
 });
 

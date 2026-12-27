@@ -90,12 +90,12 @@ function holding(): Held {
       newest: 1,
       keys: (version) =>
         version === 1
-          ? ({
+          ? Object.assign(createSecretKey(bytes), {
               export: () => {
                 held.set(kind, bytes);
                 return bytes;
               },
-            } as KeyObject)
+            })
           : undefined,
     }),
   };
@@ -202,7 +202,7 @@ test("key service: a firm's keys are fetched in every version, and are the keys 
     createHmac('sha256', key ?? assert.fail())
       .update(text)
       .digest('hex');
-  assert.equal(hashed(one?.key), hashed(stored(1) as KeyObject));
+  assert.equal(hashed(one?.key), hashed(stored(1)));
   assert.notEqual(hashed(one?.key), hashed(first.key));
 
   // What is given is the caller's own: overwritten there, it is whole at the next fetch.
@@ -307,7 +307,7 @@ test('key service: a key of an object is made, opened and moved for whoever name
   assert.deepEqual(Object.keys(made).sort(), ['key', 'ok', 'reference']);
   const mine = { ...named, reference: made.reference };
   const opened = await serve('object.open', mine);
-  assert.deepEqual(opened, { ok: true, key: made.key });
+  assert.deepEqual(opened, { ok: true, key: new Uint8Array(made.key) });
   // A second making gives the reference and never the key.
   assert.deepEqual(await serve('object.new', named), {
     ok: false,
@@ -743,7 +743,7 @@ test('key service: two hundred firms at once are each answered [NFR-KEY-05]', as
     assert.deepEqual(new Set((await all(operation)).map(said)), new Set(['ok']), operation);
   }
   const keys = (await all('leaf.fetch')).map((answer) =>
-    Buffer.from((answer.ok && answer.data?.keys[0]?.key) || []).toString('hex'),
+    Buffer.from(answer.ok ? (answer.data?.keys[0]?.key ?? []) : []).toString('hex'),
   );
   assert.equal(new Set(keys).size, 200);
   assert.equal(new Set(lines().map(({ firm }) => firm)).size, 200);

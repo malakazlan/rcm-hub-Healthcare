@@ -38,7 +38,7 @@ test('key service: a request that lacks a field, has one more or one of a wrong 
     undefined,
     1,
     [firmA],
-    { user: firmA },
+    { id: firmA },
     firmA.toUpperCase(),
     `{${firmA}}`,
     `${firmA} `,
@@ -75,7 +75,7 @@ test('key service: a request that lacks a field, has one more or one of a wrong 
   for (const [operation, fields] of Object.entries(whole)) {
     const good: Record<string, unknown> = { operation, ...fields };
     const refuses = (request: unknown, what: string): void => {
-      assert.deepEqual(readRequest(request), { operation, request: undefined }, what);
+      assert.deepEqual(readRequest(request), { operation }, what);
       refused += 1;
     };
     for (const name of Object.keys(fields)) {
@@ -125,7 +125,7 @@ test('key service: what is no plain object has no operation, and nothing of it i
       (operation) => ({ ...good, operation }),
     ),
   ]) {
-    assert.deepEqual(readRequest(request), { operation: undefined, request: undefined });
+    assert.deepEqual(readRequest(request), {});
   }
   assert.deepEqual(
     readRequest(
@@ -134,7 +134,7 @@ test('key service: what is no plain object has no operation, and nothing of it i
         enumerable: true,
       }),
     ),
-    { operation: undefined, request: undefined },
+    {},
   );
   assert.equal(ran, 0);
 });
