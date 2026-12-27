@@ -248,6 +248,9 @@ export function keyStore({ database, root }: { database: KeyDatabase; root: Root
     const above = new Map<number, Wrapping>();
     const found = new Map(kinds.map((kind) => [kind, new Map<number, KeyObject>()]));
     for (const { kind, version, wrapped, by } of rows) {
+      // One row that does not open shuts every leaf key of the firm. That is on purpose: a
+      // version that was left out would be missed by what it had made. The answer is that for
+      // an unknown firm, so whoever calls has to tell the two apart in its log.
       const wrapping = above.get(by) ?? (await wrappingKey(call, whose, by));
       above.set(by, wrapping);
       const key = call.keep(opened(wrapping, aboutVersion(kind, whose, version), wrapped));
