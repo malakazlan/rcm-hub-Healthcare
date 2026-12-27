@@ -70,6 +70,10 @@ export const databaseOptions = (network: string, data: string, socket: string): 
 
 /** The containers of one suite. What they are named begins with its prefix, and all of it goes. */
 export interface Containers {
+  /** Its random part: it is in every name, and by it all of the suite is found. */
+  id: string;
+  /** A name for something that this suite makes by another way than the ones below. */
+  madeName: (what: string) => string;
   attempted: (args: string[], input?: string) => Ended;
   run: (args: string[], input?: string) => string;
   makeVolume: (what: string) => string;
@@ -119,7 +123,7 @@ export function containers(prefix: string, limit = secondsToLive): Containers {
   }
 
   function makeFolder(): string {
-    const folder = mkdtempSync(join(tmpdir(), `${prefix}-`));
+    const folder = mkdtempSync(join(tmpdir(), `${prefix}-${made.id}-`));
     made.isOpen = true;
     made.folders.push(folder);
     return folder;
@@ -243,6 +247,8 @@ export function containers(prefix: string, limit = secondsToLive): Containers {
     Number(/:(\d+)\s*$/m.exec(run(['port', container, String(port)]))?.[1]);
 
   return {
+    id: made.id,
+    madeName,
     attempted,
     run,
     makeVolume,

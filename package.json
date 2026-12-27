@@ -14,6 +14,7 @@
     "check": "node tools/check/main.ts",
     "dev": "node tools/dev/main.ts",
     "deploy:context": "node tools/deploy/main.ts",
+    "deploy:stack": "node tools/deploy/write-stack.ts",
     "screens": "node tools/screens/main.ts",
     "prepare": "git config core.hooksPath tools/hooks",
     "migration": "node packages/schema/src/new-migration.ts",

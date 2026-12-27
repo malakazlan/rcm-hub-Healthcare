@@ -50,6 +50,7 @@ pnpm dev
 | `pnpm check --fix`    | Writes the format and lint fixes, then checks                                                                         |
 | `pnpm schema`         | Builds the database from nothing and rewrites `packages/schema/schema.sql` and `function-bodies.json`                 |
 | `pnpm deploy:context` | Fetches and checks what an image pins, and writes the folder it is built from: `pnpm deploy:context <image> [folder]` |
+| `pnpm deploy:stack`   | Writes `deploy/compose.yaml`; with `check`, holds the four values of a deployment against their form                  |
 | `pnpm migration`      | Drafts a migration file: `pnpm migration <words> [schema.table ...]`                                                  |
 
 The steps are format, lint, types, tests, structure and secrets. The secrets step also reads every commit of the branch. Each failure ends with a line that says how to fix it.
@@ -61,7 +62,7 @@ The steps are format, lint, types, tests, structure and secrets. The secrets ste
 | `apps/`           | Programs that run: the interface server and the web application               |
 | `packages/`       | Libraries shared by the apps and the workers                                  |
 | `workers/`        | Processes that do background work                                             |
-| `deploy/`         | The images that are deployed: the database with its pooler, the application   |
+| `deploy/`         | What is deployed: the two images, and the Compose file that runs them         |
 | `tools/check`     | The `check` command                                                           |
 | `tools/deploy`    | The `deploy:context` command                                                  |
 | `tools/dev`       | The `dev` command                                                             |
