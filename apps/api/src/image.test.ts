@@ -465,7 +465,10 @@ test("image: the server is ready through the pooler's door, and a scoped read wo
     const earlier = logOf(pooler).length;
     assert.equal(await isReady(wrong), 503, user);
     if (user !== 'node') {
-      assert.match(logOf(pooler).slice(earlier), /certificate name mismatch/);
+      // Its log reaches the container's a moment after its answer.
+      await until('the pooler logs the certificate of another role', 20, () =>
+        logOf(pooler).slice(earlier).includes('certificate name mismatch'),
+      );
     }
     assert.equal((await ask(wrong, '/healthz'))?.status, 200, user);
     await stopped(wrong);

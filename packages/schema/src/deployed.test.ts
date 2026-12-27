@@ -320,7 +320,10 @@ test('deployed: a role comes in with its own certificate and with nothing else [
     const door = config.port === portOf(second) ? second : pooler;
     const earlier = logOf(door).length;
     assert.match(await entry(config), said, what);
-    assert.match(logOf(door).slice(earlier), logged, what);
+    // Its log reaches the container's a moment after its answer.
+    await until(`${what}: the pooler logs ${String(logged)}`, 20, () =>
+      logged.test(logOf(door).slice(earlier)),
+    );
   };
   const believes = { ca: application.ca };
   const cut = /^refused: .*(alert|reset|terminated unexpectedly|disconnected)/;
@@ -518,7 +521,9 @@ test('deployed: a crowd at the door shuts nobody out and is not remembered [ADR-
       for (const socket of silent) socket.destroy();
     }
   }
-  assert.match(logOf(pooler), /closing because: client_login_timeout/);
+  await until('the pooler logs that it sent the silent ones away', 20, () =>
+    logOf(pooler).includes('closing because: client_login_timeout'),
+  );
 });
 
 test('deployed: the database listens on no address, and its socket lets in only whom the map names [ADR-003]', () => {
@@ -733,9 +738,12 @@ test('deployed: the log names no statement and no value [NFR-SEC-03]', async () 
     }),
     /^refused: unsupported startup parameter/,
   );
-  const rejected = logOf(pooler)
-    .split('\n')
-    .filter((line) => line.includes('77MB'));
+  const refusals = (): string[] =>
+    logOf(pooler)
+      .split('\n')
+      .filter((line) => line.includes('77MB'));
+  await until('the pooler logs the option it refuses', 20, () => refusals().length > 0);
+  const rejected = refusals();
   assert.equal(rejected.length, 1);
   assert.match(rejected[0] ?? '', /unsupported startup parameter in options: work_mem=77MB$/);
   // The superuser's statements too, and one whose process dies: PostgreSQL tells of that.
@@ -802,9 +810,12 @@ test('deployed: each stops when told, and what was there is there again [ADR-001
     assert.equal(await stopped(database), 'exited 0');
     run(['start', database]);
     await until('the database is healthy again', 60, () => isHealthy(database));
-    const log = logOf(database).slice(already);
-    assert.match(log, /database system was shut down at/, 'it had ended cleanly');
-    assert.doesNotMatch(log, /not properly shut down/);
+    const log = (): string => logOf(database).slice(already);
+    await until('the database logs how it had ended', 20, () =>
+      /database system was (shut down at|not properly shut down)/.test(log()),
+    );
+    assert.match(log(), /database system was shut down at/, 'it had ended cleanly');
+    assert.doesNotMatch(log(), /not properly shut down/);
   });
   assert.equal(sql('SELECT system_identifier FROM pg_control_system()'), server);
   assert.equal(sql('SELECT count(*) FROM public.kept'), '1');
