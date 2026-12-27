@@ -203,7 +203,8 @@ test('db: what appears only after the suite that asked for it was interrupted is
           what === 'volume' ? ['volume', 'rm', made] : ['rm', '--force', '--volumes', made],
         );
       }
-      // Nor does a program go on that could still ask for one.
+      // Nor does a program go on that could still ask for one. The system takes the ended away.
+      await until('its programs end', 10, () => !isRunning(pid)).catch(() => undefined);
       if (isRunning(pid)) left.push(`${what}, ${how}: its program runs`);
     } finally {
       try {
