@@ -538,6 +538,8 @@ test('settings store: one person cannot weaken, and the judgement is made on wha
 
 test('settings store: only the version that somebody else wrote is a conflict [FR-P6-005]', async () => {
   const { db: other, name: of } = await made();
+  // The trail knows her already: no event waits for another, and only the row does.
+  await act('admin', (tx) => tx.audit({ detail: { key: own } }), other);
   // The first stays open longer than a writer waits: busy, not a conflict, and the same
   // change may be sent again.
   const [isWritten, mayEnd] = [signal(), signal()];
