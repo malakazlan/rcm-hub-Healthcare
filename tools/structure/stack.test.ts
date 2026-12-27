@@ -108,12 +108,37 @@ test('stack: each container is held as the rules ask [NFR-SEC]', () => {
   for (const name of Object.keys(stack.services)) {
     assert.deepEqual(
       changed((services) => (at(services, name).user = 'root')),
-      name === 'rcm-certificates' ? [] : [`${name}: it runs as root, or as nobody that is named`],
+      name === 'rcm-certificates'
+        ? []
+        : [
+            `${name}: it runs as root, or as nobody that is named`,
+            `${name}: it runs as another user than its own`,
+          ],
     );
   }
   assert.deepEqual(added({ user: 'root' }), [
     'rcm-extra: it runs as root, or as nobody that is named',
   ]);
+
+  // Each has one user, and a command another right with another: the superuser's number is not
+  // the migration's.
+  const own = {
+    'rcm-database': 'postgres',
+    'rcm-pooler': 'pgbouncer',
+    'rcm-api': 'node',
+    'rcm-certificates': 'root',
+    'rcm-roles': '999:1100',
+    'rcm-migrate': '1102:1100',
+    'rcm-check': '999:1100',
+  };
+  for (const [name, user] of Object.entries(own)) {
+    for (const other of ['999:1100', '1102:1100', '1000:1000', 'node', 'postgres']) {
+      assert.deepEqual(
+        changed((services) => (at(services, name).user = other)),
+        other === user ? [] : [`${name}: it runs as another user than its own`],
+      );
+    }
+  }
 
   // A limit of memory and of processes.
   const noMemory = 'its memory has no limit in megabytes';
@@ -154,6 +179,9 @@ test('stack: each container is held as the rules ask [NFR-SEC]', () => {
   for (const name of Object.keys(stack.services)) {
     const found = changed((services) => (at(services, name).read_only = false));
     assert.deepEqual(found, name === 'rcm-database' ? [] : [`${name}: its files can be written`]);
+  }
+  for (const value of ['true', 'yes', 1, null, undefined]) {
+    everyService('read_only', value, 'it does not say whether its files are closed');
   }
   const inMemory = Object.fromEntries(
     Object.entries(stack.services).map(([name, service]) => [
@@ -257,6 +285,19 @@ test("stack: the door's network has two members, and the database has none [ADR-
     },
   });
 
+  const waits = 'it waits for something else than a service that is healthy, or done';
+  for (const needs of [
+    { 'rcm-database': { condition: 'service_started' } },
+    { 'rcm-database': {} },
+    { 'rcm-database': { condition: 'service_healthy', required: false } },
+    { 'rcm-database': null },
+    ['rcm-database'],
+  ]) {
+    everyService('depends_on', needs, waits);
+  }
+  const done = { 'rcm-roles': { condition: 'service_completed_successfully' } };
+  assert.deepEqual(added({ depends_on: done }), []);
+
   const third = (name: string): string => `${name}: it is on a network that is not its own`;
   assert.deepEqual(added({ network_mode: undefined, networks: { door: {} } }), [
     third('rcm-extra'),
@@ -356,6 +397,7 @@ test("stack: a process sees its own keys and no other's [LD-171]", () => {
     { ...folder(own), read_only: undefined },
     { ...whole, read_only: true },
     { ...whole, volume: { nocopy: true } },
+    { ...folder(own), read_only: 'true' },
     { ...whole, volume: { subpath: own, nocopy: true } },
   ]) {
     assert.deepEqual(
@@ -377,7 +419,7 @@ test("stack: a process sees its own keys and no other's [LD-171]", () => {
   const mounted = (source: string): Record<string, unknown> => ({
     type: 'volume',
     source,
-    target: `/${source}`,
+    target: source === 'data' ? '/var/lib/postgresql' : `/run/rcm/${source}`,
     read_only: true,
   });
   for (const source of ['socket', 'data']) {
@@ -387,6 +429,30 @@ test("stack: a process sees its own keys and no other's [LD-171]", () => {
       changed((services) => (at(services, 'rcm-api').volumes = [folder(own), mounted(source)])),
       [`rcm-api: ${reason}`],
     );
+  }
+  // Over another folder of the image, a volume is another program or another setting.
+  const elsewhere = 'it mounts a volume at another place, or with a word that is not known';
+  for (const [name, { volumes = [] }] of Object.entries(stack.services)) {
+    volumes.forEach((mount, index) => {
+      for (const more of [
+        { target: '/usr/local/bin' },
+        { target: '/etc/rcm' },
+        { target: `${mount.target}/..` },
+        { target: undefined },
+        { bind: { propagation: 'shared' } },
+        { tmpfs: { size: 1 } },
+        { consistency: 'cached' },
+        ...(mount.source === 'certificates' ? [] : [{ volume: { nocopy: true } }]),
+      ]) {
+        assert.deepEqual(
+          changed((services) => {
+            Object.assign(services[name]?.volumes?.[index] ?? {}, more);
+          }),
+          [`${name}: ${elsewhere}`],
+          `${name} ${JSON.stringify(more)}`,
+        );
+      }
+    });
   }
   for (const name of ['rcm-pooler', 'rcm-roles', 'rcm-migrate', 'rcm-check']) {
     assert.deepEqual(
@@ -547,6 +613,25 @@ test('stack: it holds no secret, and asks for four values that are none [NFR-SEC
     { X: 1 },
   ]) {
     everyService('environment', environment, reason);
+  }
+  // Without a look at the certificate, whoever has the name of the pooler is the pooler.
+  const blind = 'its settings weaken the look at a certificate, or change how a program runs';
+  const address = 'postgres://rcm_application@rcm-pooler:6432/rcm';
+  for (const environment of [
+    ...['disable', 'allow', 'prefer', 'require', 'no-verify', 'verify-ca', 'REQUIRE', ''].map(
+      (mode) => ({ RCM_DATABASE_URL: `${address}?sslmode=${mode}` }),
+    ),
+    { RCM_DATABASE_URL: `${address}?sslmode=verify-full&sslmode=disable` },
+    { RCM_DATABASE_URL: `${address}?sslmode=verify-full&ssl=false` },
+    { RCM_DATABASE_URL: `${address}?sslmode=verify-full&%73slmode=disable` },
+    { RCM_DATABASE_URL: address },
+    { NODE_OPTIONS: '--import=/tmp/x.mjs' },
+    { NODE_TLS_REJECT_UNAUTHORIZED: '0' },
+    { NODE_EXTRA_CA_CERTS: '/tmp/x' },
+    { PGSSLMODE: 'disable' },
+    { LD_PRELOAD: '/tmp/x.so' },
+  ]) {
+    everyService('environment', environment, blind);
   }
   everyService('command', ['echo', '$HOME'], 'its command is not a list of plain words');
   everyService('command', 'rcm-database', 'its command is not a list of plain words');
