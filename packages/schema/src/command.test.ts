@@ -138,9 +138,16 @@ const outOfTime = (word: string, seconds: number): Answer =>
     `${word}: stopped, because its ${String(seconds)} seconds are over (${timeLimit}): see what the database waits for, then run again`,
   );
 
-/** A database with the roles and every migration, made by the command itself. */
+/** The one database that the command works on, empty. The one of the test before goes. */
+function empty(): string {
+  server.sql('postgres', 'DROP DATABASE IF EXISTS rcm WITH (FORCE)');
+  server.sql('postgres', 'CREATE DATABASE rcm');
+  return 'rcm';
+}
+
+/** That database with the roles and every migration, made by the command itself. */
 async function released(): Promise<{ database: string; environment: Record<string, string> }> {
-  const database = server.createDatabase();
+  const database = empty();
   const environment = addresses(database);
   assert.deepEqual(await command(['roles'], environment), done('roles: applied'));
   assert.deepEqual(await command(['migrate'], environment), done(...applied));
@@ -173,7 +180,7 @@ async function listening(onSocket: (socket: Socket) => void): Promise<[Listener,
 
 // First in the file: the roles belong to the whole server, and here they are not made yet.
 test('command: migrate applies what is not applied, and says what it did [ADR-041]', async () => {
-  const database = server.createDatabase();
+  const database = empty();
   const environment = addresses(database);
   assert.deepEqual(await command(['migrate'], environment), answered('migrate', '28000'));
 
@@ -187,7 +194,7 @@ test('command: migrate applies what is not applied, and says what it did [ADR-04
 });
 
 test('command: migrate runs as the migration login and as no other role [ADR-041]', async () => {
-  const database = server.createDatabase();
+  const database = empty();
   const environment = addresses(database);
   assert.deepEqual(await command(['roles'], environment), done('roles: applied'));
 
@@ -274,7 +281,7 @@ test('command: roles makes the roles as declared, any number of times [ADR-003]'
 });
 
 test('command: roles is refused to a role that is not a superuser, and from a stale file [ADR-003]', async (t) => {
-  const database = server.createDatabase();
+  const database = empty();
   const environment = addresses(database);
   const isUntouched = (): void => {
     assert.equal(server.sql(database, "SELECT to_regnamespace('platform') IS NULL"), 't');
@@ -375,8 +382,11 @@ test('command: check changes nothing in the database it checks [ADR-041]', async
   const sent = [...statements.values()].filter((all) => all.length > 1);
   assert.equal(sent.length, 2, 'one connection for each comparison');
   const [ofRoles = [], ofCatalogue = []] = sent;
-  assert.equal(ofRoles[0], 'BEGIN TRANSACTION READ ONLY');
-  for (const text of ofRoles.slice(1)) assert.match(text, /^SELECT\s/);
+  assert.deepEqual(ofRoles.slice(0, 2), [
+    'SELECT pg_catalog.current_database() AS name',
+    'BEGIN TRANSACTION READ ONLY',
+  ]);
+  for (const text of ofRoles.slice(2)) assert.match(text, /^SELECT\s/);
 
   // The comparison of policies makes empty copies of the tables, and takes them back.
   let isOpen = false;
@@ -387,6 +397,59 @@ test('command: check changes nothing in the database it checks [ADR-041]', async
     else assert.match(text, /^SELECT\s/);
   }
   assert.equal(isOpen, false);
+});
+
+test('command: a word on a database of another name stops before it does anything [ADR-041]', async () => {
+  await released();
+  const sql = (text: string): string => server.sql('postgres', text);
+  // One that a case-blind comparison would take, and one that holds what every word asks for.
+  sql('DROP DATABASE IF EXISTS "RCM"');
+  sql('CREATE DATABASE "RCM"');
+  sql('DROP DATABASE IF EXISTS "rcm copy"');
+  sql('CREATE DATABASE "rcm copy" TEMPLATE rcm');
+  sql('GRANT CONNECT ON DATABASE "rcm copy" TO rcm_migration');
+  sql('ALTER DATABASE "rcm copy" SET log_statement = \'all\'');
+  sql('ALTER ROLE rcm_application CONNECTION LIMIT 7');
+  const state = (name: string): string =>
+    [
+      server.sql(name, "SELECT count(*) FROM pg_namespace WHERE nspname = 'platform'"),
+      server.sql(name, 'SELECT datname, datacl FROM pg_database ORDER BY datname'),
+      server.sql(name, "SELECT rolname, rolconnlimit FROM pg_roles WHERE rolname LIKE 'rcm%'"),
+      server.dumpSchema(name).replaceAll(/^\\(?:un)?restrict .*\n/gm, ''),
+    ].join('\n');
+  try {
+    for (const name of ['RCM', 'rcm copy', 'postgres']) {
+      const before = state(name);
+      const environment = {
+        [superuserAddress]: server.url(encodeURIComponent(name)),
+        [migrationAddress]: server.url(encodeURIComponent(name)),
+      };
+      for (const word of ['roles', 'migrate', 'check']) {
+        assert.deepEqual(
+          await command([word], environment),
+          failed(2, `${word}: this is the database ${name}, and the command is for rcm`),
+        );
+      }
+      assert.equal(state(name), before);
+    }
+    // The migration login is told the same, and each word asked one question and no other.
+    server.sql('rcm copy', "SELECT 'the words begin'");
+    const copy = addresses(encodeURIComponent('rcm copy'));
+    for (const word of ['roles', 'migrate', 'check']) {
+      assert.equal((await command([word], copy)).code, 2);
+    }
+    server.sql('rcm copy', "SELECT 'the words have ended'");
+    const log = await logBetween('the words begin', 'the words have ended');
+    assert.deepEqual(
+      [...log.matchAll(/LOG: {2}(?:statement|execute [^:]+): (.*)/g)]
+        .map(([, text]) => text)
+        .slice(0, -1),
+      Array.from({ length: 3 }, () => 'SELECT pg_catalog.current_database() AS name'),
+    );
+  } finally {
+    sql('DROP DATABASE "RCM"');
+    sql('DROP DATABASE "rcm copy"');
+  }
 });
 
 /** What the server logged between two marks. Its log reaches the container a moment later. */
@@ -680,7 +743,7 @@ test('command: check fails when the record of the migrations is not the files [A
   );
 
   // Before anything was applied there is no record, and that is a difference like the others.
-  const { code, out, err } = await command(['check'], addresses(server.createDatabase()));
+  const { code, out, err } = await command(['check'], addresses(empty()));
   assert.deepEqual([code, out], [1, []]);
   assert.deepEqual(
     err.filter((line) => line.includes('.sql')),
@@ -708,8 +771,8 @@ test('command: an address is read from the environment, and never printed [NFR-S
     own.href.replace(`:${own.port}`, ':99999'),
     // Without a role or a database the driver would take the name of the system's user.
     own.href.replace('rcm_migration', ''),
-    own.href.replace(`/${database}`, ''),
-    own.href.replace(`/${database}`, '/'),
+    own.href.replace(/\/rcm$/, ''),
+    own.href.replace(/\/rcm$/, '/'),
     `${own.href}?sslrootcert=/${hidden}`,
     `${own.href}#${hidden}`,
   ];
