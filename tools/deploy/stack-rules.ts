@@ -11,7 +11,18 @@ import {
 
 /** Every line that a service may have. One that opens a door, such as `ports`, is not here. */
 const lines = new Set(
-  ['image', 'command', 'user', 'profiles', 'restart', 'depends_on', 'network_mode', 'networks']
+  [
+    'image',
+    'entrypoint',
+    'command',
+    'stdin_open',
+    'user',
+    'profiles',
+    'restart',
+    'depends_on',
+    'network_mode',
+    'networks',
+  ]
     .concat([
       'environment',
       'volumes',
@@ -43,6 +54,7 @@ const userOf: Record<string, string> = {
   'rcm-roles': '999:1100',
   'rcm-migrate': '1102:1100',
   'rcm-operations': '1102:1100',
+  'rcm-tables': '1102:1100',
   'rcm-check': '999:1100',
 };
 /** Where a volume may stand in a container. */
@@ -63,7 +75,19 @@ const certificatesOf: Record<string, string> = {
   'rcm-pooler': 'pooler',
   'rcm-api': 'rcm_application',
 };
-const knocks = ['rcm-pooler', 'rcm-roles', 'rcm-migrate', 'rcm-operations', 'rcm-check'];
+const knocks = [
+  'rcm-pooler',
+  'rcm-roles',
+  'rcm-migrate',
+  'rcm-operations',
+  'rcm-check',
+  'rcm-tables',
+];
+/** The one that is given its words and a file when it is run: they are read by this program. */
+const takesWords = {
+  name: 'rcm-tables',
+  entrypoint: ['node', 'packages/shipped-tables/src/command.ts'],
+};
 /** The one place that is empty and closed over the volume that the database image declares. */
 const noData = '/var/lib/postgresql:size=4k,ro';
 /** The places in memory of a service: no other has one. */
@@ -169,6 +193,13 @@ function* faultsOfService(name: string, service: Service): Generator<string> {
   yield* faultsOfNetworks(name, service);
   yield* faultsOfLife(name, service);
   yield* faultsOfWords(service);
+  const isGiven = name === takesWords.name;
+  if (!isDeepStrictEqual(service.entrypoint, isGiven ? takesWords.entrypoint : undefined)) {
+    yield 'its entry is not the one that is written down';
+  }
+  if (service.stdin_open !== (isGiven ? true : undefined)) {
+    yield 'its input is open, or is closed to what it reads there';
+  }
 }
 
 function* faultsOfMounts(name: string, service: Service): Generator<string> {

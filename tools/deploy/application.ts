@@ -12,8 +12,8 @@ import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { layers, supportIsForTests } from '../lint/layers.ts';
 import { packageFolders, readManifest, statedKind } from '../lint/packages.ts';
 
-/** What the image runs: the interface server and the database command. */
-const programs = ['apps/api', 'packages/schema'];
+/** What the image runs: the interface server, the database command and that of the shipped tables. */
+const programs = ['apps/api', 'packages/schema', 'packages/shipped-tables'];
 /** What a package needs at run time beside its manifest and its sources. */
 const besides: Record<string, string[]> = {
   'packages/schema': ['bootstrap.sql', 'function-bodies.json', 'migrations'],
