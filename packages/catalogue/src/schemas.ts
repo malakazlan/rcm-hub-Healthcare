@@ -293,7 +293,7 @@ export function inputProblems(input: unknown, visited: Set<$ZodTypes>, isKeyed: 
 const rewritten = ['inclusive', 'format'];
 
 /**
- * Holds a schema as the walk found it. Zod reads its definition at the first use and not
+ * Holds a schema as the walk found it, with the checks on it. Zod reads its definition at the first use and not
  * before, so a change made in between would be used and never checked. What still works on
  * it: to parse, to describe it as JSON Schema, and to make another from it with `extend`,
  * `pick`, `omit` or `partial`. On a strict object, Zod 4.6.7 cannot make a copy that keeps
@@ -312,6 +312,12 @@ export function holdSchema(schema: $ZodTypes): void {
       configurable: false,
     });
   }
+  hold(def);
+  for (const check of def.checks ?? []) hold(check._zod.def);
+}
+
+/** Holds each field of a definition, and lets no other in. */
+function hold(def: object): void {
   for (const [key, field] of Object.entries(Object.getOwnPropertyDescriptors(def))) {
     if (rewritten.includes(key)) continue;
     Object.defineProperty(def, key, {

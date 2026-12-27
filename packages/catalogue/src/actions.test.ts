@@ -287,6 +287,69 @@ test('catalogue: an action is a plain object of its own written fields, and noth
   ]);
 });
 
+test('catalogue: neither list is read by running anything of it [ADR-005, ADR-006]', () => {
+  let asked = 0;
+  const counted = (item: unknown) => () => {
+    asked += 1;
+    return item;
+  };
+  const read = (hold: (item: unknown) => unknown): [string[], string[]] => [
+    problemsIn(hold(noteRead), sampleActions),
+    problemsIn([], hold(plain)),
+  ];
+
+  // An iterator of the list's own could give the check one thing and hold another.
+  const iterating = (item: unknown): unknown =>
+    Object.assign([item], {
+      [Symbol.iterator]: counted([null].values()),
+      map: counted([]),
+    });
+  assert.deepEqual(read(iterating), [[], []]);
+  class Own extends Array<unknown> {
+    override [Symbol.iterator](): ArrayIterator<unknown> {
+      asked += 1;
+      return [null].values();
+    }
+  }
+  assert.deepEqual(
+    read((item) => {
+      const list = new Own();
+      list.push(item);
+      return list;
+    }),
+    [[], []],
+  );
+  // An item that is computed is none, wherever it stands and whatever it would give.
+  const computing = (item: unknown): unknown =>
+    Object.defineProperty([null], 0, { enumerable: true, get: counted(item) });
+  assert.deepEqual(read(computing), [
+    ['entry 1: it is not an entry; declare it with defineOperation'],
+    ['action 1: it is not an action; declare it with defineAction'],
+  ]);
+  // What a hole would inherit is not in the list.
+  const inheriting = (item: unknown): unknown =>
+    Object.setPrototypeOf(
+      new Array<unknown>(1),
+      Object.assign(Object.create(Array.prototype) as object, [item]),
+    );
+  assert.deepEqual(read(inheriting), read(computing));
+
+  // A proxy can answer otherwise the next time, and a list of more than 10,000 is none.
+  const noEntries = ['catalogue: it was given no list; give it a list of entries'];
+  const noActions = ['catalogue: it was given no list of actions; give it a list of them'];
+  const watching = (item: unknown): unknown =>
+    new Proxy([item], { get: counted(1), getOwnPropertyDescriptor: counted(undefined) as never });
+  assert.deepEqual(read(watching), [noEntries, noActions]);
+  for (const length of [10_001, 4_000_000_000]) {
+    assert.deepEqual(
+      read(() => new Array<unknown>(length)),
+      [noEntries, noActions],
+    );
+  }
+  assert.equal(problemsIn(new Array(10_000), []).length, 10_000);
+  assert.equal(asked, 0);
+});
+
 test('catalogue: an action does not change after it was declared, nor after it was registered', () => {
   const isLocked = (action: { detailKeys: readonly string[] }): void => {
     assert.throws(() => Object.assign(action, { class: 'view' }), TypeError);
