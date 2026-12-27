@@ -8,6 +8,7 @@ import { actions as productActions } from './actions.ts';
 import { createApp } from './app.ts';
 import type { Operations } from './operation-route.ts';
 import { operations as productOperations } from './operations.ts';
+import { readiness } from './readiness.ts';
 import { localAddress, settingsOf, withCode, type Settings } from './settings.ts';
 
 /** How long a stop waits for the requests that run, in milliseconds. */
@@ -97,7 +98,7 @@ export async function serve(
     database === null
       ? {}
       : {
-          isReady: () => database.reachable(readyLimit),
+          isReady: readiness(log, () => database.reach(readyLimit)),
           operations: { ...dispatcher({ registry, database, logger: log }), tokenOf },
         },
   );

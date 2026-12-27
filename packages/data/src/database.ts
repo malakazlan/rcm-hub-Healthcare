@@ -98,6 +98,9 @@ export interface ActTransaction extends Transaction {
 
 export type Opened<T> = { opened: true; value: T } | { opened: false };
 
+/** Whether the database was reached, and by a short code, never by a message, why not. */
+export type Reach = { reached: true } | { reached: false; why: string };
+
 export interface Database {
   /**
    * Runs the work in one transaction under the scope of a session token. `opened: false`
@@ -125,6 +128,12 @@ export interface Database {
    * that did not answer in time is ended; one that comes free later is left to the pool.
    */
   reachable: (limit: number) => Promise<boolean>;
+  /**
+   * The same question, with the reason when the answer is no: the code of the driver, the
+   * system or the database where the error has one; `late` when the time ran out; `busy`
+   * when it ran out while others had every connection; `unknown` for all else.
+   */
+  reach: (limit: number) => Promise<Reach>;
   /** Closes every connection. */
   end: () => Promise<void>;
 }
@@ -200,6 +209,12 @@ function start(text: string): number {
     else break;
   }
   return at;
+}
+
+/** The code of an error, which can be any text: one that has not the form of a code is not told. */
+export function whyOf(error: unknown): string {
+  const { code } = (error ?? {}) as { code?: unknown };
+  return typeof code === 'string' && /^[A-Z0-9_]{2,40}$/.test(code) ? code : 'unknown';
 }
 
 /** The reason a text is not sent, or null. */
@@ -380,6 +395,14 @@ export function openDatabase({
   // An idle client whose connection ended is removed by the pool. Without a listener its
   // error would end the process.
   pool.on('error', () => undefined);
+  /** How many connections are in somebody's hand. One that is still being made is in none. */
+  let lent = 0;
+  pool.on('acquire', () => {
+    lent += 1;
+  });
+  pool.on('release', () => {
+    lent -= 1;
+  });
   const { takeLocks } = lockHelper(tables);
   let ended: Promise<void> | undefined;
 
@@ -518,45 +541,64 @@ export function openDatabase({
     }
   }
 
-  /** Whether the database answers on a connection of the pool before `late` comes. */
-  async function answers(late: Promise<false>, isLate: () => boolean): Promise<boolean> {
-    const client = await taken();
-    if (isLate()) {
+  /** How far a question came: whether its time is over, and whether it has its connection. */
+  interface Asking {
+    isOver: boolean;
+    hasConnection: boolean;
+  }
+
+  /** Asks on a connection of the pool, and until `over` comes. */
+  async function answers(over: Promise<Reach>, asking: Asking): Promise<Reach> {
+    const client = await pool.connect();
+    if (asking.isOver) {
       // It came free after the limit, and nothing is wrong with it.
       client.release();
-      return false;
+      return over;
     }
+    asking.hasConnection = true;
     // A connection that is lost says so, and without a listener that ends the process.
     const onError = (): void => undefined;
     client.on('error', onError);
     let hasAnswered = false;
     try {
-      hasAnswered = await Promise.race([sendOn(client, 'SELECT 1').then(() => true), late]);
-      return hasAnswered;
+      const answer = sendOn(client, 'SELECT 1').then((): Reach => ({ reached: true }));
+      const first = await Promise.race([answer, over]);
+      hasAnswered = first.reached;
+      return first;
     } finally {
       client.removeListener('error', onError);
       client.release(hasAnswered ? undefined : true);
     }
   }
 
+  const reach: Database['reach'] = async (limit) => {
+    const over = Promise.withResolvers<Reach>();
+    const asking: Asking = { isOver: false, hasConnection: false };
+    const outOfTime = (): Reach => ({
+      reached: false,
+      why: !asking.hasConnection && lent >= connections ? 'busy' : 'late',
+    });
+    const timer = setTimeout(() => {
+      asking.isOver = true;
+      over.resolve(outOfTime());
+    }, limit);
+    try {
+      return await Promise.race([answers(over.promise, asking), over.promise]);
+    } catch (error) {
+      const why = whyOf(error);
+      // The pool's own wait can end before the limit, and its error has no code.
+      if (why === 'unknown' && mapped(error, true).kind === 'busy') return outOfTime();
+      return { reached: false, why };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
   return {
     end: () => (ended ??= pool.end()),
 
-    async reachable(limit) {
-      const late = Promise.withResolvers<false>();
-      let isLate = false;
-      const timer = setTimeout(() => {
-        isLate = true;
-        late.resolve(false);
-      }, limit);
-      try {
-        return await Promise.race([answers(late.promise, () => isLate), late.promise]);
-      } catch {
-        return false;
-      } finally {
-        clearTimeout(timer);
-      }
-    },
+    reach,
+    reachable: async (limit) => (await reach(limit)).reached,
 
     inScope: (token, work) => transaction(token, null, work),
 

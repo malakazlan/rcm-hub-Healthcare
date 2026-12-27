@@ -11,6 +11,7 @@ const {
 // Windows cannot send a stop signal to another process without ending it at once.
 const signal = (name: 'SIGINT' | 'SIGTERM' = 'SIGTERM'): boolean => process.emit(name);
 let begun = 0;
+const letGo = Promise.withResolvers<undefined>();
 /** By default the server has the operations of the product, and nobody is signed in. */
 const operationsOf: Record<string, ServeOptions> = {
   none: {},
@@ -61,6 +62,18 @@ await serve(process.env, {
     app.get('/scope', { config: { op: 'sample.scope' } }, async () => {
       begun += 1;
       return database?.inScope('of nobody', () => Promise.resolve(0));
+    });
+    // Has a connection of the database until it is told to let it go.
+    app.get('/hold', { config: { op: 'sample.hold' } }, async (request) =>
+      database?.inScope(String(request.headers.authorization), async () => {
+        begun += 1;
+        await letGo.promise;
+        return 0;
+      }),
+    );
+    app.post('/let-go', () => {
+      letGo.resolve(undefined);
+      return {};
     });
     // An act whose action the database does not know: no event of it can be written.
     app.post('/act', { config: { op: 'sample.act' } }, async (request) =>

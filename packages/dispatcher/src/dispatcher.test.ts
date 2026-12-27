@@ -117,6 +117,7 @@ function watched(on: Database = db): Watched {
         return on.inScope(token, work);
       },
       reachable: (limit) => on.reachable(limit),
+      reach: (limit) => on.reach(limit),
       end: () => on.end(),
     },
   };

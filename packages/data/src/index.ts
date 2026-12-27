@@ -8,6 +8,7 @@ export {
   type Opened,
   type Origin,
   type Principal,
+  type Reach,
   type Transaction,
 } from './database.ts';
 export { DatabaseError, Refused, type ErrorKind } from './errors.ts';
