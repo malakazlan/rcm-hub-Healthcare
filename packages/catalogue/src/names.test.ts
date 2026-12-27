@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { catalogue, operationName, toolName } from './index.ts';
-import { noteAdd, noteRead, problemsOf, wrongWith } from './test-support/samples.ts';
+import { noteAdd, noteRead, problemsOf, sampleActions, wrongWith } from './test-support/samples.ts';
 
 const pattern =
   'its name is not of the form area.verb; write small letters, digits and underscores, with a dot between the parts';
@@ -63,10 +63,13 @@ test('catalogue: a name is stable, unique and maps to a tool name and back [ADR-
   assert.deepEqual(problemsOf({ ...noteAdd, name: 'a.b' }, { ...noteRead, name: 'a.b' }), [
     `a.b: ${twice}`,
   ]);
-  const near = catalogue([
-    { ...noteAdd, name: 'a.b_c' },
-    { ...noteAdd, name: 'a.b.c' },
-  ]);
+  const near = catalogue(
+    [
+      { ...noteAdd, name: 'a.b_c' },
+      { ...noteAdd, name: 'a.b.c' },
+    ],
+    sampleActions,
+  );
   assert.ok(near.ok);
   assert.deepEqual(Object.keys(near.operations), ['a.b_c', 'a.b.c']);
   assert.equal(toolName('a.b_c'), 'a__b_c');

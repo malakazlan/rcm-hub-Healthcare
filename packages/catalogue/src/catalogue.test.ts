@@ -14,7 +14,14 @@ import {
   type Handler,
   type Operation,
 } from './index.ts';
-import { noteAdd, noteRead, noteSweep, problemsOf, wrongWith } from './test-support/samples.ts';
+import {
+  noteAdd,
+  noteRead,
+  noteSweep,
+  problemsOf,
+  sampleActions,
+  wrongWith,
+} from './test-support/samples.ts';
 
 const code = 'write it as area.verb, in small letters, digits and underscores';
 const nameForm =
@@ -341,7 +348,7 @@ test('catalogue: a handler may take a second argument, and its type is kept [ADR
   const without: Handler<{ practice_id: string; note_id: string }, { text: string }> =
     entry.handler;
   assert.equal(without, kept);
-  const registry = catalogue([entry]);
+  const registry = catalogue([entry], sampleActions);
   assert.ok(registry.ok);
   assert.equal(registry.find('sample.note_read')?.handler, kept);
 });
@@ -400,13 +407,13 @@ test('catalogue: every problem of every entry is told, sorted, and a wrong one g
 });
 
 test('catalogue: a registry finds each entry by its name, and nothing else', () => {
-  const nothing = catalogue([]);
+  const nothing = catalogue([], sampleActions);
   assert.ok(nothing.ok);
   assert.deepEqual(Object.keys(nothing.operations), []);
   assert.equal(nothing.find('sample.note_add'), undefined);
 
   const entries = [noteRead, noteAdd, noteSweep, noteStatus];
-  const registry = catalogue(entries);
+  const registry = catalogue(entries, sampleActions);
   assert.ok(registry.ok);
   assert.deepEqual(Object.values(registry.operations), entries);
   for (const entry of entries) {
@@ -448,7 +455,7 @@ test('catalogue: an entry does not change after it was declared, nor after it wa
   // An entry made without defineOperation is checked the same, and held from then on.
   assert.deepEqual(problemsOf({ ...plain, callers: [] }).length, 1);
   plain.callers.push('operator');
-  const registry = catalogue([plain]);
+  const registry = catalogue([plain], sampleActions);
   assert.ok(registry.ok);
   assert.equal(registry.find('sample.note_add'), plain);
   isLocked(plain);
@@ -479,7 +486,7 @@ test('catalogue: it throws for nothing it is given, and tells the entry by its p
   const holes: unknown[] = [noteAdd];
   holes.length = 3;
   assert.deepEqual(problemsOf(...holes), [`entry 2: ${no}`, `entry 3: ${no}`]);
-  const withHoles = catalogue(holes);
+  const withHoles = catalogue(holes, sampleActions);
   assert.ok(!withHoles.ok);
   assert.deepEqual(withHoles.problems, [`entry 2: ${no}`, `entry 3: ${no}`]);
 
@@ -502,7 +509,7 @@ test('catalogue: it throws for nothing it is given, and tells the entry by its p
   }
 
   for (const entries of [null, undefined, 'text', {}, new Set([noteAdd]), revoked()]) {
-    assert.deepEqual(catalogue(entries as unknown[]), {
+    assert.deepEqual(catalogue(entries as unknown[], sampleActions), {
       ok: false,
       problems: ['catalogue: it was given no list; give it a list of entries'],
     });
@@ -630,6 +637,7 @@ test('structure: the package exports the catalogue, the names and the closed lis
   assert.deepEqual(Object.keys(exported).sort(), [
     'callers',
     'catalogue',
+    'defineAction',
     'defineOperation',
     'firmStates',
     'noAuditReasons',

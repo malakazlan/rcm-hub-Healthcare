@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as z from 'zod';
 import { catalogue } from './index.ts';
-import { noteAdd, wrongWith } from './test-support/samples.ts';
+import { noteAdd, sampleActions, wrongWith } from './test-support/samples.ts';
 
 const text = z.string();
 const strict = z.strictObject;
@@ -284,7 +284,7 @@ test('catalogue: the input of a registered entry stays as it was checked [SR-P8-
     preset: text.default('p'),
   });
   // Nothing was parsed before: Zod would read a change made after the check.
-  const registry = catalogue([{ ...noteAdd, input }]);
+  const registry = catalogue([{ ...noteAdd, input }], sampleActions);
   assert.ok(registry.ok);
   const held = registry.find('sample.note_add')?.input;
   assert.equal(held, input);
@@ -341,10 +341,13 @@ test('catalogue: the input of a registered entry stays as it was checked [SR-P8-
   assert.equal(z.parse(shape.either.describe('One or the other.'), 1), 1);
   assert.equal(z.parse(shape.whole.unwrap().min(1), 1), 1);
   assert.ok(
-    catalogue([
-      { ...noteAdd, input },
-      { ...noteAdd, name: 'a.b', input: extended },
-    ]).ok,
+    catalogue(
+      [
+        { ...noteAdd, input },
+        { ...noteAdd, name: 'a.b', input: extended },
+      ],
+      sampleActions,
+    ).ok,
   );
 
   // An entry that is refused leaves its schemas as they were.
