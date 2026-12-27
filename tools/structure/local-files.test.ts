@@ -51,3 +51,20 @@ test('structure: no tracked file matches the local-only list', () => {
     ['CLAUDE.md'],
   );
 });
+
+test('structure: nothing at the root is named like an option of a command', () => {
+  const namedLikeOption = (paths: string[]): string[] => [
+    ...new Set(
+      paths.map((path) => path.split('/')[0] ?? '').filter((name) => name.startsWith('-')),
+    ),
+  ];
+  assert.deepEqual(
+    namedLikeOption(['-x', '--a name/one', '--a name/two', 'tools/-x', 'a -x', 'a-x/one']),
+    ['-x', '--a name'],
+  );
+  assert.deepEqual(
+    namedLikeOption(gitFiles('--cached')),
+    [],
+    'a command took an option for a folder and wrote it: git rm -r -- ./<name>',
+  );
+});
