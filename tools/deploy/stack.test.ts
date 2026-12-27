@@ -212,6 +212,10 @@ test('stack: `check` takes four values of the right form, and names what is wron
     [],
   );
 
+  for (const port of ['1', '443', '65535']) {
+    const image = `ghcr.io:${port}/someone/rcm${at}`;
+    assert.deepEqual(faultsOfValues({ ...right, RCM_DATABASE_IMAGE: image }), [], port);
+  }
   const images = [
     undefined,
     '',
@@ -233,6 +237,9 @@ test('stack: `check` takes four values of the right form, and names what is wron
     `ghcr.io/${at}`,
     `https://ghcr.io/someone/rcm${at}`,
     `someone/rcm${at}`,
+    ...['', '0', '00443', '65536', '99999', '123456', '-1', 'x'].map(
+      (port) => `ghcr.io:${port}/someone/rcm${at}`,
+    ),
     `rcm${at}`,
     `sha256:${digest}`,
     digest,
