@@ -264,6 +264,24 @@ test('pooler: each database that is named has the limit of its own roles, and no
   );
 });
 
+test('pooler: a database without a pooled login is refused, whose limit would be none at all [LD-181]', () => {
+  // Written as 0, which the pooler reads as "no limit".
+  const direct = logins.filter(({ pool }) => pool === null);
+  assert.equal(direct.length, 1);
+  for (const nobody of [direct, []]) {
+    assert.throws(() => renderPooler({ rcm: logins, other: nobody }, place), /other: no login/);
+    assert.throws(() => renderPooler(nobody, place), /no login of it goes through the pooler/);
+  }
+});
+
+test('pooler: a template, or a name that PostgreSQL would cut off, is not a database [LD-181]', () => {
+  const longest = 'a'.repeat(63);
+  assert.match(renderPooler({ [longest]: logins }, place), new RegExp(`^${longest} = `, 'm'));
+  for (const name of ['template0', 'template1', `${longest}a`]) {
+    assert.throws(() => renderPooler({ [name]: logins }, place), /is not the name of a/, name);
+  }
+});
+
 test('pooler: a pooled role is served; the migration login and a role that is not declared are refused [ADR-031]', async () => {
   const client = await connected('rcm_application');
   try {

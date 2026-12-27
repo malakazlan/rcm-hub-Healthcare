@@ -155,6 +155,29 @@ test('deployment: two databases with one release user, or one map, are refused [
   refusesBeside({ release: { ...other, user: 'a b' } }, /"a b" cannot stand/);
 });
 
+test('deployment: a database whose logins are none of the pooler is refused [LD-181]', () => {
+  refusesBeside(
+    { logins: beside.logins.filter(({ pool }) => pool === null) },
+    /rcm_other: no login of it goes through the pooler/,
+  );
+});
+
+test('deployment: a template, or a name that PostgreSQL would cut off, is refused [LD-181]', () => {
+  for (const name of ['template0', 'template1']) {
+    refusesBeside({ name }, new RegExp(`"${name}" is not the name of a database`));
+  }
+  const long = 'a'.repeat(64);
+  refusesBeside({ name: long }, /"a{64}" cannot stand/);
+  const [first] = logins;
+  assert.ok(first);
+  // Two that are the same in their first 63 letters would be one role.
+  refusesBeside({ logins: [...beside.logins, { ...first, name: long }] }, /"a{64}" cannot stand/);
+});
+
+test('deployment: a release that runs as root is refused [LD-181]', () => {
+  refusesBeside({ release: { ...beside.release, user: 'root' } }, /"root" cannot be the user/);
+});
+
 test('deployment: the settings open no address and log no statement and no value [ADR-003, NFR-SEC-03]', () => {
   assert.deepEqual(lines('postgresql.conf'), [
     `listen_addresses = ''`,

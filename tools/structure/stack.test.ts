@@ -874,3 +874,60 @@ test("stack: a command of one database is given that one's address, and no other
   assert.deepEqual(added({ environment: { [variable]: 'rcm_keys' } }), [`rcm-extra: ${foreign}`]);
   assert.deepEqual(given('rcm-database', { X: address }), [`rcm-database: ${foreign}`]);
 });
+
+test('stack: a command of one database runs its own program, and no word of it names an address [LD-181]', () => {
+  const socket = '/run/rcm/socket';
+  const ofProduct = `postgres://postgres@localhost/rcm?host=${socket}`;
+  const ofKeys = `postgres://postgres@localhost/rcm_keys?host=${socket}`;
+  const program = 'its program is not the one that is written down';
+  const words = 'its words name the address of a database';
+  const foreign = 'it has another address of a database than its own';
+  const given = (name: string, more: Record<string, unknown>): string[] =>
+    changed((services) => Object.assign(at(services, name), more));
+  const keysProgram = ['node', 'packages/key-store/src/command.ts'];
+  const productProgram = ['node', 'packages/schema/src/command.ts'];
+
+  // The superuser is let into both databases, so what each of its services is given counts.
+  const variable = 'RCM_KEYS_DATABASE_SUPERUSER_URL';
+  const byWord = ['env', `${variable}=${ofKeys}`, ...keysProgram, 'check'];
+  assert.deepEqual(given('rcm-check', { command: byWord }), [
+    `rcm-check: ${program}`,
+    `rcm-check: ${words}`,
+  ]);
+  assert.deepEqual(
+    given('rcm-keycheck', {
+      command: [...productProgram, 'check'],
+      environment: { RCM_DATABASE_SUPERUSER_URL: ofProduct },
+    }),
+    [`rcm-keycheck: ${program}`, `rcm-keycheck: ${foreign}`],
+  );
+  assert.deepEqual(given('rcm-keymigrate', { command: [...productProgram, 'migrate'] }), [
+    `rcm-keymigrate: ${program}`,
+  ]);
+  for (const name of ['rcm-check', 'rcm-keycheck']) {
+    const both = { RCM_DATABASE_SUPERUSER_URL: ofProduct, [variable]: ofKeys };
+    assert.deepEqual(given(name, { environment: both }), [`${name}: ${foreign}`]);
+  }
+
+  // Each with the first words of every other, and with none. What is said to the last word too.
+  const commands = Object.entries(stack.services).filter(([, { command }]) => command);
+  assert.equal(commands.length, 10);
+  for (const [name, { command: own = [] }] of commands) {
+    for (const [other, { command }] of commands) {
+      const expected = other === name ? [] : [`${name}: ${program}`];
+      assert.deepEqual(given(name, { command }), expected, `${name} as ${other}`);
+    }
+    for (const command of [undefined, [], ['sh', '-c', ...own], ['node', '--import=/tmp/x.mjs']]) {
+      assert.deepEqual(given(name, { command }), [`${name}: ${program}`], name);
+    }
+  }
+  assert.deepEqual(added({ command: [...keysProgram, 'check'] }), [`rcm-extra: ${program}`]);
+
+  // Behind its own words, and in the entry of the one whose words are given to it.
+  const own = stack.services['rcm-check']?.command ?? [];
+  for (const word of [ofKeys, 'x=POSTGRESQL://x', variable, 'RCM_DATABASE_URL=x']) {
+    assert.deepEqual(given('rcm-check', { command: [...own, word] }), [`rcm-check: ${words}`]);
+    const entrypoint = [...(stack.services['rcm-tables']?.entrypoint ?? []), word];
+    assert.ok(given('rcm-tables', { entrypoint }).includes(`rcm-tables: ${words}`), word);
+  }
+});
