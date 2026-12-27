@@ -227,6 +227,7 @@ test('logger: the codes are these, and no others [ADR-044]', () => {
     'operation.failed',
     'operation.deadlock',
     'operation.unrecorded',
+    'catalogue.refused',
   ]);
 });
 

@@ -1,9 +1,12 @@
+import { catalogue } from '@rcm/catalogue';
 import { openDatabase, type Database } from '@rcm/data';
-import { unrecordedTo } from '@rcm/dispatcher';
+import { dispatcher, unrecordedTo } from '@rcm/dispatcher';
 import { createLogger, processOutput } from '@rcm/logger';
 import { tables } from '@rcm/schema';
 import type { FastifyInstance } from 'fastify';
 import { createApp } from './app.ts';
+import type { Operations } from './operation-route.ts';
+import { operations as productOperations } from './operations.ts';
 import { localAddress, settingsOf, withCode, type Settings } from './settings.ts';
 
 /** How long a stop waits for the requests that run, in milliseconds. */
@@ -19,16 +22,28 @@ const databaseLimit = 2000;
 /** How long a stop waits for its last line to be written. */
 const flushLimit = 1000;
 
-/** For the tests, which need routes that no module has yet, and a stop that does not last. */
+/**
+ * For the tests, which need what no module has yet, and a stop that does not last. No
+ * setting of the environment reaches any of it.
+ */
 export interface ServeOptions {
   addRoutes?: (app: FastifyInstance, database: Database | null) => void;
   stopLimit?: number;
+  /** In place of the operations of the product. */
+  operations?: readonly unknown[];
+  /** Without it, whoever calls an operation is signed out. */
+  tokenOf?: Operations['tokenOf'];
 }
 
 /** Runs the server until a stop signal. A setting that is wrong ends it before it starts. */
 export async function serve(
   env: NodeJS.ProcessEnv,
-  { addRoutes = () => undefined, stopLimit = defaultStopLimit }: ServeOptions = {},
+  {
+    addRoutes = () => undefined,
+    stopLimit = defaultStopLimit,
+    operations = productOperations,
+    tokenOf,
+  }: ServeOptions = {},
 ): Promise<void> {
   const state: {
     /** The status the process ends with. */
@@ -54,6 +69,14 @@ export async function serve(
     process.exitCode = 1;
     return;
   }
+  const registry = catalogue(operations);
+  if (!registry.ok) {
+    // A problem quotes its entry, so the log is told how many there are and no more.
+    const error = withCode('catalogue.refused', 'an operation is not declared as it has to be');
+    log.error('catalogue.refused', error, { count: registry.problems.length });
+    process.exitCode = 1;
+    return;
+  }
 
   const database =
     settings.database === null
@@ -67,7 +90,12 @@ export async function serve(
   const app = createApp(
     log,
     settings.build,
-    () => database?.reachable(readyLimit) ?? Promise.resolve(false),
+    database === null
+      ? {}
+      : {
+          isReady: () => database.reachable(readyLimit),
+          operations: { ...dispatcher({ registry, database, logger: log }), tokenOf },
+        },
   );
 
   /** One stop, whoever asks for it and how often. It ends the process and never rejects. */

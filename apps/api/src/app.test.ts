@@ -94,8 +94,8 @@ test('api: whether it is ready is said in one word, and is no error when it is n
   let text = '';
   const log = createLogger({ service: 'api', build: 'dev' }, (line) => (text += line));
   for (const [app, status, said] of [
-    [createApp(log, 'dev', () => Promise.resolve(true)), 200, 'ready'],
-    [createApp(log, 'dev', () => Promise.resolve(false)), 503, 'unavailable'],
+    [createApp(log, 'dev', { isReady: () => Promise.resolve(true) }), 200, 'ready'],
+    [createApp(log, 'dev', { isReady: () => Promise.resolve(false) }), 503, 'unavailable'],
     // Nobody told it of a database.
     [createApp(log, 'dev'), 503, 'unavailable'],
   ] as const) {
