@@ -193,12 +193,20 @@ test('stack: each container runs held as the file says [NFR-SEC]', (t) => {
   const mount = (name: string, at: string, isOpen: boolean): string =>
     `${project.name}_${name} ${at}${isOpen ? ' open' : ''}`;
   const socket = mount('socket', inside.socket, false);
-  const command = { restart: 'no', stop: undefined, memory: 256, processes: 100, capabilities: [] };
+  const command = {
+    restart: 'no',
+    stop: undefined,
+    share: 0.5,
+    memory: 256,
+    processes: 100,
+    capabilities: [],
+  };
   for (const [service, expected] of Object.entries({
     'rcm-database': {
       user: 'postgres',
       restart: 'unless-stopped',
       stop: 60,
+      share: 1,
       memory: 1200,
       processes: 200,
       capabilities: [],
@@ -208,6 +216,7 @@ test('stack: each container runs held as the file says [NFR-SEC]', (t) => {
       user: 'pgbouncer',
       restart: 'unless-stopped',
       stop: 15,
+      share: 0.25,
       memory: 128,
       processes: 100,
       capabilities: [],
@@ -217,6 +226,7 @@ test('stack: each container runs held as the file says [NFR-SEC]', (t) => {
       user: 'node',
       restart: 'unless-stopped',
       stop: 30,
+      share: 0.5,
       memory: 256,
       processes: 100,
       capabilities: [],
@@ -241,6 +251,7 @@ test('stack: each container runs held as the file says [NFR-SEC]', (t) => {
         user: Config.User,
         restart: HostConfig.RestartPolicy.Name,
         stop: Config.StopTimeout,
+        share: Number(HostConfig.NanoCpus) / 1e9,
         memory: Number(HostConfig.Memory) / megabyte,
         processes: HostConfig.PidsLimit,
         capabilities: HostConfig.CapAdd ?? [],

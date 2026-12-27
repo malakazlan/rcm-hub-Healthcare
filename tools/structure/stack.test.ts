@@ -425,6 +425,31 @@ test('stack: the limits add up to what the plan allows [08-5]', () => {
   assert.ok(added({ profiles: undefined, restart: 'unless-stopped' }).includes(reason));
 });
 
+test('stack: each has a share of the processors, and leaves one to the neighbour [08-5]', () => {
+  const shares = Object.fromEntries(
+    Object.entries(stack.services).map(([name, { cpus }]) => [name, cpus]),
+  );
+  assert.deepEqual(shares, {
+    'rcm-database': 1,
+    'rcm-pooler': 0.25,
+    'rcm-api': 0.5,
+    'rcm-certificates': 0.5,
+    'rcm-roles': 0.5,
+    'rcm-migrate': 0.5,
+    'rcm-check': 0.5,
+  });
+  // Nothing, or a zero, is all of the processors.
+  for (const cpus of [undefined, 0, -1, '0.5', Number.NaN, Number.POSITIVE_INFINITY]) {
+    everyService('cpus', cpus, 'it has no share of the processors');
+  }
+  const reason = 'the containers that stay may use more than 1.75 processors together';
+  const with_ = (cpus: number): string[] =>
+    changed((services) => (at(services, 'rcm-api').cpus = cpus));
+  assert.deepEqual(with_(0.4), []);
+  assert.deepEqual(with_(0.51), [reason]);
+  assert.ok(added({ profiles: undefined, restart: 'unless-stopped' }).includes(reason));
+});
+
 test('stack: each is given longer to stop than it takes [NFR-AVL]', () => {
   const given = ['rcm-database', 'rcm-pooler', 'rcm-api'].map(
     (name) => stack.services[name]?.stop_grace_period,
