@@ -74,6 +74,12 @@ export interface Table {
    * says, it writes for no other firm. Only for a table that holds `firm_id`.
    */
   ownerWrites?: string[];
+  /**
+   * The owners whose functions add, change and remove rows of the table, of every firm: the
+   * conditions of those functions are the wall, as for a reader. Such an owner reads the
+   * whole table, no role that logs in holds a right on it, and its kind allows all three.
+   */
+  ownerChanges?: string[];
   /** The data class of `04`: C4 is health data. */
   dataClass: 'C1' | 'C2' | 'C3' | 'C4';
   /** With what its rows are erased, or why they are kept. */

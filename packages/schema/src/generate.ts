@@ -6,6 +6,9 @@ import {
 } from './roles.ts';
 import { rightsOfKind, type Right, type Table } from './tables.ts';
 
+/** What an owner that changes rows may do beside reading them. */
+const changes = ['INSERT', 'UPDATE', 'DELETE'] as const;
+
 export interface Grant {
   role: string;
   right: Right;
@@ -64,6 +67,7 @@ export function generate(table: Table): Generated {
   const entries = Object.entries(table.rights).sort(([a], [b]) => a.localeCompare(b));
   const readers = [...(table.ownerReads ?? [])].sort((a, b) => a.owner.localeCompare(b.owner));
   const writers = [...(table.ownerWrites ?? [])].sort((a, b) => a.localeCompare(b));
+  const changers = [...(table.ownerChanges ?? [])].sort((a, b) => a.localeCompare(b));
   const isWrite = (right: Right): boolean => right === 'INSERT' || right === 'UPDATE';
   const isForced = table.shape.by !== 'platform';
   const stated = Array.isArray(table.writableColumns) ? table.writableColumns : null;
@@ -87,6 +91,9 @@ export function generate(table: Table): Generated {
         columns: columns === 'all' ? null : columns,
       })),
       ...writers.map((owner) => ({ role: owner, right: 'INSERT' as const, columns: null })),
+      ...changers.flatMap((owner) =>
+        changes.map((right) => ({ role: owner, right, columns: null })),
+      ),
     ],
     policies: [
       ...(rows === null
@@ -118,6 +125,16 @@ export function generate(table: Table): Generated {
         using: null,
         check: `firm_id = (select ${scope}.scope_firm())`,
       })),
+      // Every row of every firm: here too the condition of the function is the wall.
+      ...changers.flatMap((owner) =>
+        changes.map((right) => ({
+          name: `${owner}_${right.toLowerCase()}`,
+          command: right,
+          role: owner,
+          using: right === 'INSERT' ? null : 'true',
+          check: isWrite(right) ? 'true' : null,
+        })),
+      ),
     ],
   };
 }
@@ -174,6 +191,7 @@ export function declarationProblems(
     const changed = updatableColumns ?? [];
     const ownerReads = table.ownerReads ?? [];
     const ownerWrites = table.ownerWrites ?? [];
+    const ownerChanges = table.ownerChanges ?? [];
     const names = [
       ...table.name.split('.'),
       ...columns,
@@ -230,12 +248,37 @@ export function declarationProblems(
           ? [said(`${one} owns the table and needs no writing of its own`)]
           : []),
       ]),
+      ...ownerChanges.flatMap((one, index) => [
+        ...(owners.some(({ name }) => name === one)
+          ? []
+          : [said(`${one} changes rows as an owner and is not an owner of roles.ts`)]),
+        ...(ownerChanges.indexOf(one) === index
+          ? []
+          : [said(`${one} changes rows as an owner twice`)]),
+        ...(one === (table.owner ?? owners[0]?.name)
+          ? [said(`${one} owns the table and needs no right to change rows of its own`)]
+          : []),
+        ...(ownerReads.some(({ owner, columns: read }) => owner === one && read === 'all')
+          ? []
+          : [said(`${one} changes rows as an owner and does not read the whole table`)]),
+        ...(ownerWrites.includes(one)
+          ? [said(`${one} changes rows as an owner and adds them with that`)]
+          : []),
+      ]),
+      ...(ownerChanges.length > 0 && !changes.every((right) => rightsOfKind[kind].includes(right))
+        ? [said(`no owner changes rows of a table of the kind "${kind}"`)]
+        : []),
+      // Its policies show every row, which no login may lean on.
+      ...(ownerChanges.length > 0 && shape.by !== 'none'
+        ? [said('an owner changes rows only of a table that no role reads')]
+        : []),
       // Its policy holds a row to the firm of the scope: the table has to hold the firm.
       ...(ownerWrites.length > 0 && (shape.by === 'platform' || shape.by === 'tenant')
         ? [said('an owner writes only a table that holds firm_id')]
         : []),
       // A table that was given an owner of its own is kept from every other owner.
-      ...(table.owner !== undefined && ownerReads.length + ownerWrites.length > 0
+      ...(table.owner !== undefined &&
+      ownerReads.length + ownerWrites.length + ownerChanges.length > 0
         ? [said(`a table with an owner of its own is read by no other owner`)]
         : []),
       // The firm is tested by every such policy already; as the column it would test nothing.
