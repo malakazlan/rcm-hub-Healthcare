@@ -1,8 +1,19 @@
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { secondsToLive } from './deployed.ts';
 import { image } from './image.ts';
 import { fetchPackage, poolerPackages, poolerPlace, poolerVersion } from './pooler.ts';
 
+export {
+  containers,
+  databaseOptions,
+  inside,
+  poolerOptions,
+  until,
+  type Containers,
+  type Ended,
+} from './deployed.ts';
+export { pins } from './pins.ts';
 export { poolerPlace } from './pooler.ts';
 
 /** A pooler in front of a test server. */
@@ -40,11 +51,6 @@ export interface Server {
 
 const superuser = 'postgres';
 const secondsToWait = 60;
-/**
- * A process that is ended by force cannot remove its container. The server therefore ends
- * itself after this time, which no test file comes near, and the container goes with it.
- */
-const secondsToLive = 900;
 const needsRuntime =
   'this test needs a database in a container: start Docker (or set CONTAINER_CLI), then run the test again';
 /** The containers this process started, with the program that started each. Nothing else is ever stopped. */
@@ -53,9 +59,15 @@ const started = new Map<string, string>();
 process.once('exit', () => {
   for (const [name, cli] of started) removeContainer(cli, name);
 });
-// A stop signal ends the process without the exit event unless something asks for it.
+// A stop signal ends the process without the exit event unless something asks for it. It is
+// heard to the end: a second one would end the process while it removes what it made.
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-  process.once(signal, () => process.exit(1));
+  process.on(signal, () => process.exit(1));
+}
+// So does the end of whoever reads the results: the next line that is written fails.
+// eslint-disable-next-line rcm/log-calls -- nothing is written: it hears that the stream has ended
+for (const stream of [process.stdout, process.stderr]) {
+  stream.on('error', () => process.exit(1));
 }
 
 /**

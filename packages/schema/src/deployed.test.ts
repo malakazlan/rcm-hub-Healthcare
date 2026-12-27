@@ -2,28 +2,38 @@ import assert from 'node:assert/strict';
 import { createHash, randomBytes, sign, X509Certificate } from 'node:crypto';
 import { cpSync, readFileSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { setTimeout as pause } from 'node:timers/promises';
+import {
+  containers,
+  databaseOptions as optionsOfDatabase,
+  inside,
+  poolerOptions as optionsOfPooler,
+  until,
+  type Ended,
+} from '@rcm/test-db';
 import { Client, Pool, type ClientConfig, type DatabaseError, type QueryConfig } from 'pg';
 import { logins, owners } from './roles.ts';
-import {
+
+const {
+  asDeployed,
   attempted,
   buildContext,
   buildImage,
-  inside,
+  exitOf,
+  isHealthy,
   logOf,
   makeFolder,
   makeNetwork,
   makeVolume,
   once,
   removeAll,
-  root,
   run,
   start,
-  until,
-  type Ended,
-} from './test-support/deployed.ts';
+  ...published
+} = containers('rcm-dep');
+const root = resolve(import.meta.dirname, '../../..');
 
 /** A certificate and its key, and the authority the holder believes. */
 interface Pair {
@@ -65,35 +75,20 @@ const pairIn = (folder: string): Pair => ({
   cert: read(`${folder}/client.crt`),
   key: read(`${folder}/client.key`),
 });
-const sql = (text: string): string =>
+const sqlIn = (container: string, text: string): string =>
   run(
-    ['exec', '--interactive', database, 'psql', `--host=${inside.socket}`, '--dbname=rcm']
+    ['exec', '--interactive', container, 'psql', `--host=${inside.socket}`, '--dbname=rcm']
       .concat(['--no-psqlrc', '--quiet', '--tuples-only', '--no-align'])
       .concat(['--set=ON_ERROR_STOP=1']),
     text,
   ).trim();
+const sql = (text: string): string => sqlIn(database, text);
 
-const poolerOptions = (certificates: string, socket: string): string[] => [
-  '--user=pgbouncer',
-  '--memory=128m',
-  `--network=${network}`,
-  '--publish=127.0.0.1::6432',
-  `--volume=${socket}:${inside.socket}`,
-  `--mount=type=volume,src=${certificates},dst=${inside.certificates}/pooler,volume-subpath=pooler,readonly`,
-];
-const databaseOptions = (data: string, socket: string): string[] => [
-  '--memory=1200m',
-  `--network=${network}`,
-  `--volume=${data}:${inside.data}`,
-  `--volume=${socket}:${inside.socket}`,
-];
-
-const portOf = (container: string): number =>
-  Number(/:(\d+)\s*$/m.exec(run(['port', container, '6432']))?.[1]);
-const isHealthy = (container: string): boolean =>
-  run(['inspect', '--format={{.State.Health.Status}}', container]).trim() === 'healthy';
-const exitOf = (container: string): string =>
-  run(['inspect', '--format={{.State.Status}} {{.State.ExitCode}}', container]).trim();
+const poolerOptions = (certificates: string, socket: string): string[] =>
+  optionsOfPooler(network, certificates, socket);
+const databaseOptions = (data: string, socket: string): string[] =>
+  optionsOfDatabase(network, data, socket);
+const portOf = (container: string): number => published.portOf(container, 6432);
 
 /** The settings of a client at a door: which role, with which certificate, on which database. */
 const at = (door: string, user: string, ssl: ClientConfig['ssl'], name = 'rcm'): ClientConfig => ({
@@ -203,8 +198,8 @@ chown -R pgbouncer pooler
 `;
 
 before(async () => {
-  context = buildContext();
-  image = buildImage(context);
+  context = buildContext('database');
+  image = buildImage('database', context);
   network = makeNetwork();
   volumes = {
     data: makeVolume('data'),
@@ -868,6 +863,60 @@ test('deployed: each stops when told, and what was there is there again [ADR-001
   );
 });
 
+test('deployed: each stops when told as the first process of its container too [ADR-001]', async () => {
+  const first = (container: string): string =>
+    run(['exec', container, 'cat', '/proc/1/cmdline']).replaceAll('\0', ' ').trim();
+
+  // The database, on data of its own: its first start, and one on what that left.
+  const options = databaseOptions(makeVolume('data'), makeVolume('socket'));
+  const made = await asDeployed('database', options, image, ['rcm-database'], async (server) => {
+    await until('the database is healthy', 60, () => isHealthy(server));
+    assert.equal(first(server), '/bin/sh /usr/local/bin/rcm-database');
+    sqlIn(server, 'CREATE TABLE public.kept (n integer); INSERT INTO public.kept VALUES (7)');
+    // A caller that is at work for longer than the stop may last does not hold it up.
+    const works = 'SELECT pg_sleep(120)';
+    const socket = `--host=${inside.socket}`;
+    run(['exec', '--detach', server, 'psql', socket, '--dbname=rcm', `--command=${works}`]);
+    const atWork = `SELECT count(*) FROM pg_stat_activity WHERE query = '${works}'`;
+    await until('a caller is at work', 10, () => sqlIn(server, atWork) === '1');
+  });
+  assert.equal(made.status, 0, made.log);
+  assert.ok(made.seconds < 25, `it took ${String(made.seconds)} s`);
+  assert.match(made.log, /received fast shutdown request/);
+
+  const again = await asDeployed('database', options, image, ['rcm-database'], async (server) => {
+    await until('the database is healthy', 60, () => isHealthy(server));
+    assert.equal(sqlIn(server, 'SELECT n FROM public.kept'), '7');
+  });
+  assert.equal(again.status, 0, again.log);
+  assert.match(again.log, /database system was shut down at/, 'it had ended cleanly');
+  assert.doesNotMatch(again.log, /recovery|not properly shut down|interrupted/);
+
+  // The pooler, before the database of the other tests, while a transaction stays open.
+  let holder: Client | undefined;
+  try {
+    const { status, seconds, log } = await asDeployed(
+      'pooler',
+      poolerOptions(volumes.certificates, volumes.socket),
+      image,
+      ['rcm-pooler'],
+      async (door) => {
+        await until('the pooler is healthy', 60, () => isHealthy(door));
+        assert.equal(first(door), '/bin/sh /usr/local/bin/rcm-pooler');
+        holder = new Client(at(door, 'rcm_application', application));
+        holder.on('error', () => undefined);
+        await holder.connect();
+        await ask(holder, 'BEGIN');
+        await ask(holder, 'SELECT 1');
+      },
+    );
+    assert.equal(status, 0, log);
+    assert.ok(seconds < 25, `it took ${String(seconds)} s`);
+  } finally {
+    await holder?.end().catch(() => undefined);
+  }
+});
+
 test("deployed: the certificates are made once, last 90 days, and the authority's key is gone [LD-171]", async () => {
   const files = ['authority.crt', 'pooler/server.crt'].concat(
     Object.keys(numbers).map((role) => `${role}/client.crt`),
@@ -1043,11 +1092,7 @@ test("deployed: the certificates are made once, last 90 days, and the authority'
     ['rm', 'case "$*" in */set.*) exit 1;; esac; exec /usr/bin/rm "$@"'],
     ['mv', '/usr/bin/mv "$@"; exit 1'],
   ] as const) {
-    const badly = attempted([
-      'run',
-      '--rm',
-      ...mounts,
-      image,
+    const badly = once(mounts, image, [
       'sh',
       '-c',
       `mkdir /tmp/bin && printf '#!/bin/sh\\n${does}\\n' > /tmp/bin/${program}` +
@@ -1062,7 +1107,7 @@ test("deployed: the certificates are made once, last 90 days, and the authority'
     last = now;
   }
   // Without a place in memory for the authority's key none is made.
-  const onDisk = attempted(['run', '--rm', '--ipc=none', ...mounts, image, ...makes, '--replace']);
+  const onDisk = once(['--ipc=none', ...mounts], image, [...makes, '--replace']);
   assert.deepEqual([onDisk.status, onDisk.stdout], [3, '']);
   assert.match(onDisk.stderr, /not in memory/);
   assert.deepEqual(sums(), last);
@@ -1215,7 +1260,7 @@ test('deployed: the image is built from the pinned parts and nothing fetched whi
     cpSync(context, changed, { recursive: true });
     const path = join(changed, 'packages', file);
     writeFileSync(path, Buffer.concat([readFileSync(path), Buffer.from('x')]));
-    assert.throws(() => buildImage(changed), new RegExp(`${file}: FAILED`), file);
+    assert.throws(() => buildImage('database', changed), new RegExp(`${file}: FAILED`), file);
   }
 });
 
