@@ -1,7 +1,8 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import type { Socket } from 'node:net';
 import { join } from 'node:path';
 import { containers, secondsToLive, type Containers } from './deployed.ts';
-import type { Ended } from './removal.ts';
+import { runToEnd, type Ended } from './removal.ts';
 
 /** A Compose file brought up under a name of this suite alone. */
 export interface Project {
@@ -29,6 +30,9 @@ export function stackSuite(prefix: string): StackSuite {
     [join(import.meta.dirname, 'watch-stack.ts'), suite.id, String(secondsToLive)],
     { detached: true, stdio: ['pipe', 'ignore', 'ignore'] },
   );
+  // It waits for this process, and this process does not wait for it.
+  watch.unref();
+  (watch.stdin as unknown as Pick<Socket, 'unref'>).unref();
   // This comes after the clean-up of `removal.ts`. If that fails, the watch is still there.
   process.once('exit', () => watch.kill('SIGKILL'));
 
@@ -42,10 +46,10 @@ export function stackSuite(prefix: string): StackSuite {
     return {
       name,
       compose: (...args) => {
-        const { status, stdout, stderr, error } = spawnSync(
+        const { status, stdout, stderr, error } = runToEnd(
           process.env.CONTAINER_CLI ?? 'docker',
           ['compose', `--project-name=${name}`, `--file=${file}`, ...args],
-          { encoding: 'utf8', env: { ...process.env, ...values } },
+          { env: { ...process.env, ...values } },
         );
         if (error) throw error;
         return { status: status ?? -1, stdout, stderr };

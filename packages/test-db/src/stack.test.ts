@@ -15,6 +15,8 @@ let shared: string;
 let project: Project;
 let compose: Project['compose'];
 
+/** Many times what a test here takes, so that one that is stuck is ended and named. */
+const limit = { timeout: 300_000 };
 before(() => {
   images = {
     database: suite.buildImage('database', suite.buildContext('database')),
@@ -33,8 +35,8 @@ before(() => {
     RCM_PROXY_NETWORK: shared,
   });
   ({ compose } = project);
-});
-after(suite.removeAll);
+}, limit);
+after(suite.removeAll, limit);
 
 const works = ({ status, stdout, stderr }: Ended): string => {
   assert.equal(status, 0, stderr);
@@ -68,36 +70,40 @@ const readiness = (): unknown =>
     const answer = await fetch('http://rcm-api:4100/readyz').catch(() => null);
     console.log(answer?.status ?? null);`);
 
-test('stack: brought up before its certificates it serves nobody, harms nothing, and needs no repair [LD-169]', async () => {
-  // Docker does not start the pooler: the folder that it is given is not there.
-  const { status, stderr } = compose('up', '--detach');
-  assert.equal(status, 1);
-  assert.match(stderr, /certificates\/_data\/pooler: no such file or directory/);
-  const states = (): string[] => ['rcm-database', 'rcm-pooler', 'rcm-api'].map(stateOf);
-  assert.deepEqual(states(), ['running 0', 'created 0', 'created 0']);
-  await pause(3000);
-  assert.deepEqual(states(), ['running 0', 'created 0', 'created 0'], 'nothing is tried again');
-  assert.equal(readiness(), null);
-  assert.ok(isHealthy(project.of('rcm-database')));
+test(
+  'stack: brought up before its certificates it serves nobody, harms nothing, and needs no repair [LD-169]',
+  limit,
+  async () => {
+    // Docker does not start the pooler: the folder that it is given is not there.
+    const { status, stderr } = compose('up', '--detach');
+    assert.equal(status, 1);
+    assert.match(stderr, /certificates\/_data\/pooler: no such file or directory/);
+    const states = (): string[] => ['rcm-database', 'rcm-pooler', 'rcm-api'].map(stateOf);
+    assert.deepEqual(states(), ['running 0', 'created 0', 'created 0']);
+    await pause(3000);
+    assert.deepEqual(states(), ['running 0', 'created 0', 'created 0'], 'nothing is tried again');
+    assert.equal(readiness(), null);
+    assert.ok(isHealthy(project.of('rcm-database')));
 
-  assert.equal(
-    works(compose(...certificates)),
-    `made in ${inside.certificates}, for 90 days: authority.crt pooler rcm_application rcm_emergency\n`,
-  );
-  // A second run changes nothing: only a renewal, by its own word, does.
-  const again = compose(...certificates);
-  assert.deepEqual([again.status, again.stdout], [1, '']);
-  assert.match(again.stderr, /already holds certificates/);
-  works(compose('up', '--detach', '--wait'));
-  assert.deepEqual(states(), ['running 0', 'running 0', 'running 0']);
-  // The server is alive. The database is empty, and its role is not there yet.
-  assert.equal(readiness(), 503);
+    assert.equal(
+      works(compose(...certificates)),
+      `made in ${inside.certificates}, for 90 days: authority.crt pooler rcm_application rcm_emergency\n`,
+    );
+    // A second run changes nothing: only a renewal, by its own word, does.
+    const again = compose(...certificates);
+    assert.deepEqual([again.status, again.stdout], [1, '']);
+    assert.match(again.stderr, /already holds certificates/);
+    works(compose('up', '--detach', '--wait'));
+    assert.deepEqual(states(), ['running 0', 'running 0', 'running 0']);
+    // The server is alive. The database is empty, and its role is not there yet.
+    assert.equal(readiness(), 503);
 
-  const services = works(compose('ps', '--all', '--format={{.Service}}'));
-  assert.deepEqual(services.trim().split('\n').sort(), ['rcm-api', 'rcm-database', 'rcm-pooler']);
-});
+    const services = works(compose('ps', '--all', '--format={{.Service}}'));
+    assert.deepEqual(services.trim().split('\n').sort(), ['rcm-api', 'rcm-database', 'rcm-pooler']);
+  },
+);
 
-test('stack: brought up as written, it is ready through the door [LD-169]', async () => {
+test('stack: brought up as written, it is ready through the door [LD-169]', limit, async () => {
   assert.equal(works(compose('run', '--rm', 'rcm-roles')), 'roles: applied\n');
   assert.match(
     works(compose('run', '--rm', 'rcm-migrate')),
@@ -155,7 +161,7 @@ test('stack: brought up as written, it is ready through the door [LD-169]', asyn
   });
 });
 
-test('stack: the list is brought in by a command of its own, as the release user [LD-176]', () => {
+test('stack: the list is brought in by a command of its own, as the release user [LD-176]', limit, () => {
   const brought = (what: string): RegExp =>
     new RegExp(
       `^apply: actions: ${what} added, 0 extended, 0 retired, \\d+ left\n` +
@@ -181,7 +187,7 @@ test('stack: the list is brought in by a command of its own, as the release user
   }
 });
 
-test('stack: each container runs held as the file says [NFR-SEC]', (t) => {
+test('stack: each container runs held as the file says [NFR-SEC]', limit, (t) => {
   // The commands too: made here and not started, so that they can be looked at.
   works(
     compose(
@@ -354,19 +360,22 @@ test('stack: each container runs held as the file says [NFR-SEC]', (t) => {
   }
 });
 
-test('stack: a neighbour under the name of the pooler stops the server at worst, and learns nothing [ADR-031]', async () => {
-  // It has a certificate for the right name, of an authority that is not ours.
-  const foreign = makeVolume('foreign');
-  works(
-    once(
-      ['--user=root', '--network=none', `--volume=${foreign}:/foreign`],
-      images.database,
-      ['rcm-certificates', '/foreign', '--pooler-names', 'rcm-pooler,pooler'].concat([
-        ...['--owner', 'rcm_application=1000', '--owner', 'rcm_emergency=1103'],
-      ]),
-    ),
-  );
-  const poses = `
+test(
+  'stack: a neighbour under the name of the pooler stops the server at worst, and learns nothing [ADR-031]',
+  limit,
+  async () => {
+    // It has a certificate for the right name, of an authority that is not ours.
+    const foreign = makeVolume('foreign');
+    works(
+      once(
+        ['--user=root', '--network=none', `--volume=${foreign}:/foreign`],
+        images.database,
+        ['rcm-certificates', '/foreign', '--pooler-names', 'rcm-pooler,pooler'].concat([
+          ...['--owner', 'rcm_application=1000', '--owner', 'rcm_emergency=1103'],
+        ]),
+      ),
+    );
+    const poses = `
     const { readFileSync } = require('node:fs');
     const { createServer } = require('node:tls');
     const read = (name) => readFileSync('/foreign/' + name);
@@ -381,60 +390,64 @@ test('stack: a neighbour under the name of the pooler stops the server at worst,
         behind.emit('connection', socket);
       });
     }).listen(6432, () => console.log('listening'));`;
-  const neighbour = async (
-    name: string,
-    work: (container: string) => Promise<void>,
-  ): Promise<void> => {
-    const container = start(
-      'neighbour',
-      [
-        `--network=${shared}`,
-        `--network-alias=${name}`,
-        '--user=1101',
-        `--mount=type=volume,src=${foreign},dst=/foreign,volume-subpath=pooler,readonly`,
-      ],
+    const neighbour = async (
+      name: string,
+      work: (container: string) => Promise<void>,
+    ): Promise<void> => {
+      const container = start(
+        'neighbour',
+        [
+          `--network=${shared}`,
+          `--network-alias=${name}`,
+          '--user=1101',
+          `--mount=type=volume,src=${foreign},dst=/foreign,volume-subpath=pooler,readonly`,
+        ],
+        images.application,
+        'node',
+        '--eval',
+        poses,
+      );
+      try {
+        await until('it listens', 20, () => logOf(container).includes('listening'));
+        works(compose('restart', 'rcm-api'));
+        await work(container);
+      } finally {
+        run(['rm', '--force', container]);
+      }
+    };
+
+    await neighbour('pooler', async (container) => {
+      await until('the server is ready', 30, () => readiness() === 200);
+      assert.equal(logOf(container), 'listening\n', 'nobody asks for that name');
+    });
+
+    // One that takes the very name is found first. The server ends the call when it sees whose
+    // certificate that is: it says no word of a session, and has no database while this lasts.
+    await neighbour('rcm-pooler', async (container) => {
+      await until('it is refused', 30, () => {
+        return readiness() === 503 && logOf(container) !== 'listening\n';
+      });
+      assert.match(logOf(container), /^listening\n((refused \w+|reached)\n)+$/);
+    });
+    await until('the server is ready again', 30, () => readiness() === 200);
+  },
+);
+
+test(
+  'stack: a neighbour keeps its own names, and none of its calls comes to us [ADR-031]',
+  limit,
+  async () => {
+    const other = start(
+      'other',
+      [`--network=${shared}`, '--network-alias=api', '--no-healthcheck'],
       images.application,
       'node',
       '--eval',
-      poses,
-    );
-    try {
-      await until('it listens', 20, () => logOf(container).includes('listening'));
-      works(compose('restart', 'rcm-api'));
-      await work(container);
-    } finally {
-      run(['rm', '--force', container]);
-    }
-  };
-
-  await neighbour('pooler', async (container) => {
-    await until('the server is ready', 30, () => readiness() === 200);
-    assert.equal(logOf(container), 'listening\n', 'nobody asks for that name');
-  });
-
-  // One that takes the very name is found first. The server ends the call when it sees whose
-  // certificate that is: it says no word of a session, and has no database while this lasts.
-  await neighbour('rcm-pooler', async (container) => {
-    await until('it is refused', 30, () => {
-      return readiness() === 503 && logOf(container) !== 'listening\n';
-    });
-    assert.match(logOf(container), /^listening\n((refused \w+|reached)\n)+$/);
-  });
-  await until('the server is ready again', 30, () => readiness() === 200);
-});
-
-test('stack: a neighbour keeps its own names, and none of its calls comes to us [ADR-031]', async () => {
-  const other = start(
-    'other',
-    [`--network=${shared}`, '--network-alias=api', '--no-healthcheck'],
-    images.application,
-    'node',
-    '--eval',
-    `require('node:http').createServer((_, response) => response.end('the neighbour'))
+      `require('node:http').createServer((_, response) => response.end('the neighbour'))
       .listen(4100, () => console.log('listening'));`,
-  );
-  await until('it listens', 20, () => logOf(other).includes('listening'));
-  const seen = besideProxy(`
+    );
+    await until('it listens', 20, () => logOf(other).includes('listening'));
+    const seen = besideProxy(`
     import { lookup } from 'node:dns/promises';
     const answers = {};
     for (let call = 0; call < 20; call += 1) {
@@ -448,78 +461,82 @@ test('stack: a neighbour keeps its own names, and none of its calls comes to us 
     }
     const places = (await lookup('api', { all: true })).length;
     console.log(JSON.stringify({ answers, known, places }));`);
-  assert.deepEqual(seen, { answers: { 'the neighbour': 20 }, known: [], places: 1 });
-  assert.equal(readiness(), 200);
-  run(['rm', '--force', other]);
-});
+    assert.deepEqual(seen, { answers: { 'the neighbour': 20 }, known: [], places: 1 });
+    assert.equal(readiness(), 200);
+    run(['rm', '--force', other]);
+  },
+);
 
-test('stack: new certificates are live after one restart, and the old one is refused [LD-171]', async (t) => {
-  const kept = makeVolume('kept');
-  const application = `--mount=type=volume,src=${project.name}_certificates,dst=/now,volume-subpath=rcm_application,readonly`;
-  works(
-    once(
-      ['--user=root', '--network=none', application, `--volume=${kept}:/kept`],
-      images.database,
-      ['cp', '--archive', '/now/.', '/kept/'],
-    ),
-  );
-  /** Knocks at the door with a certificate, and with the authority that is there now. */
-  const enters = (folder: string): Ended =>
-    once(
-      ['--user=1000', `--network=${project.name}_door`, application, `--volume=${kept}:/kept:ro`],
-      images.database,
-      ['psql', '--no-psqlrc', '--tuples-only', '--no-align'].concat(
-        'host=rcm-pooler port=6432 dbname=rcm user=rcm_application sslmode=verify-full ' +
-          `sslrootcert=/now/authority.crt sslcert=${folder}/client.crt sslkey=${folder}/client.key`,
+test(
+  'stack: new certificates are live after one restart, and the old one is refused [LD-171]',
+  limit,
+  async (t) => {
+    const kept = makeVolume('kept');
+    const application = `--mount=type=volume,src=${project.name}_certificates,dst=/now,volume-subpath=rcm_application,readonly`;
+    works(
+      once(
+        ['--user=root', '--network=none', application, `--volume=${kept}:/kept`],
+        images.database,
+        ['cp', '--archive', '/now/.', '/kept/'],
       ),
-      'SELECT session_user \\bind \\g\n',
     );
-  assert.deepEqual(enters('/kept'), { status: 0, stdout: 'rcm_application\n', stderr: '' });
+    /** Knocks at the door with a certificate, and with the authority that is there now. */
+    const enters = (folder: string): Ended =>
+      once(
+        ['--user=1000', `--network=${project.name}_door`, application, `--volume=${kept}:/kept:ro`],
+        images.database,
+        ['psql', '--no-psqlrc', '--tuples-only', '--no-align'].concat(
+          'host=rcm-pooler port=6432 dbname=rcm user=rcm_application sslmode=verify-full ' +
+            `sslrootcert=/now/authority.crt sslcert=${folder}/client.crt sslkey=${folder}/client.key`,
+        ),
+        'SELECT session_user \\bind \\g\n',
+      );
+    assert.deepEqual(enters('/kept'), { status: 0, stdout: 'rcm_application\n', stderr: '' });
 
-  assert.match(works(compose(...renewal)), /^made in /);
-  // What runs keeps the folder of the old set, which is gone: it is empty in both.
-  for (const [service, folder] of [
-    ['rcm-pooler', `${inside.certificates}/pooler`],
-    ['rcm-api', inside.certificates],
-  ] as const) {
-    assert.equal(run(['exec', project.of(service), 'ls', '-A', folder]), '', service);
-  }
-  // So a new pooler alone is not enough: the server has no key for a new connection.
-  works(compose('restart', '--no-deps', 'rcm-pooler'));
-  await until('the pooler is healthy', 30, () => isHealthy(project.of('rcm-pooler')));
-  await pause(3000);
-  assert.equal(readiness(), 503);
-  works(compose('restart', '--no-deps', 'rcm-api'));
-  await until('the server is ready', 30, () => readiness() === 200);
-  assert.equal(
-    run(['exec', project.of('rcm-api'), 'ls', '-A', inside.certificates]),
-    'authority.crt\nclient.crt\nclient.key\n',
-  );
+    assert.match(works(compose(...renewal)), /^made in /);
+    // What runs keeps the folder of the old set, which is gone: it is empty in both.
+    for (const [service, folder] of [
+      ['rcm-pooler', `${inside.certificates}/pooler`],
+      ['rcm-api', inside.certificates],
+    ] as const) {
+      assert.equal(run(['exec', project.of(service), 'ls', '-A', folder]), '', service);
+    }
+    // So a new pooler alone is not enough: the server has no key for a new connection.
+    works(compose('restart', '--no-deps', 'rcm-pooler'));
+    await until('the pooler is healthy', 30, () => isHealthy(project.of('rcm-pooler')));
+    await pause(3000);
+    assert.equal(readiness(), 503);
+    works(compose('restart', '--no-deps', 'rcm-api'));
+    await until('the server is ready', 30, () => readiness() === 200);
+    assert.equal(
+      run(['exec', project.of('rcm-api'), 'ls', '-A', inside.certificates]),
+      'authority.crt\nclient.crt\nclient.key\n',
+    );
 
-  assert.deepEqual(enters('/now'), { status: 0, stdout: 'rcm_application\n', stderr: '' });
-  const old = enters('/kept');
-  assert.notEqual(old.status, 0);
-  assert.match(old.stderr, /alert unknown ca/, 'the pooler refuses it, not the client');
-  assert.match(logOf(project.of('rcm-pooler')), /certificate verify failed/);
+    assert.deepEqual(enters('/now'), { status: 0, stdout: 'rcm_application\n', stderr: '' });
+    const old = enters('/kept');
+    assert.notEqual(old.status, 0);
+    assert.match(old.stderr, /alert unknown ca/, 'the pooler refuses it, not the client');
+    assert.match(logOf(project.of('rcm-pooler')), /certificate verify failed/);
 
-  // Nor is a new server alone: the pooler still holds the authority of the old set.
-  works(compose(...renewal));
-  works(compose('restart', '--no-deps', 'rcm-api'));
-  await until('the server is healthy', 30, () => isHealthy(project.of('rcm-api')));
-  await pause(3000);
-  assert.equal(readiness(), 503);
-  works(compose('restart', '--no-deps', 'rcm-pooler'));
-  await until('the server is ready', 30, () => readiness() === 200);
+    // Nor is a new server alone: the pooler still holds the authority of the old set.
+    works(compose(...renewal));
+    works(compose('restart', '--no-deps', 'rcm-api'));
+    await until('the server is healthy', 30, () => isHealthy(project.of('rcm-api')));
+    await pause(3000);
+    assert.equal(readiness(), 503);
+    works(compose('restart', '--no-deps', 'rcm-pooler'));
+    await until('the server is ready', 30, () => readiness() === 200);
 
-  // Asks all the time, and says when the answer is another one.
-  const watch = start(
-    'watch',
-    [`--network=${shared}`],
-    images.application,
-    'node',
-    '--input-type=module',
-    '--eval',
-    `let last;
+    // Asks all the time, and says when the answer is another one.
+    const watch = start(
+      'watch',
+      [`--network=${shared}`],
+      images.application,
+      'node',
+      '--input-type=module',
+      '--eval',
+      `let last;
      for (;;) {
        const options = { signal: AbortSignal.timeout(1000), headers: { connection: 'close' } };
        const answer = await fetch('http://rcm-api:4100/readyz', options).catch(() => null);
@@ -528,50 +545,58 @@ test('stack: new certificates are live after one restart, and the old one is ref
        last = now;
        await new Promise((resolve) => setTimeout(resolve, 50));
      }`,
-  );
-  const seen = (): number[][] =>
-    logOf(watch)
-      .trim()
-      .split('\n')
-      .map((line) => line.split(' ').map(Number));
-  await until('it is asked', 20, () => seen().at(-1)?.[1] === 200);
-
-  // As the runbook has it, in one breath: how long the server is away.
-  const earlier = seen().length;
-  works(compose(...renewal));
-  works(compose('restart', 'rcm-pooler', 'rcm-api'));
-  await until('the server is ready', 30, () => {
-    const last = seen().slice(earlier).at(-1);
-    return last?.[1] === 200;
-  });
-  const [away, back] = [seen()[earlier]?.[0] ?? 0, seen().at(-1)?.[0] ?? 0];
-  t.diagnostic(`renewed in one breath, the server is away for ${String((back - away) / 1000)} s`);
-  assert.ok(back - away < 20_000);
-  run(['rm', '--force', watch]);
-});
-
-test('stack: each stops by itself inside its time, and what was there is there again [NFR-AVL]', (t) => {
-  for (const [service, longest] of [
-    ['rcm-api', 30],
-    ['rcm-pooler', 15],
-    ['rcm-database', 60],
-  ] as const) {
-    const began = Date.now();
-    works(compose('stop', service));
-    const seconds = (Date.now() - began) / 1000;
-    t.diagnostic(`${service} stopped in ${String(seconds)} s`);
-    assert.equal(
-      inspected(project.of(service), '{{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}}'),
-      'exited 0 false',
     );
-    assert.ok(seconds < longest, service);
-  }
-  works(compose('up', '--detach', '--wait'));
-  assert.equal(works(compose('run', '--rm', 'rcm-migrate')), 'migrate: nothing to apply\n');
-  assert.equal(readiness(), 200);
-});
+    const seen = (): number[][] =>
+      logOf(watch)
+        .trim()
+        .split('\n')
+        .map((line) => line.split(' ').map(Number));
+    await until('it is asked', 20, () => seen().at(-1)?.[1] === 200);
 
-test('stack: taken down, nothing of it is left [LD-169]', () => {
+    // As the runbook has it, in one breath: how long the server is away.
+    const earlier = seen().length;
+    works(compose(...renewal));
+    works(compose('restart', 'rcm-pooler', 'rcm-api'));
+    await until('the server is ready', 30, () => {
+      const last = seen().slice(earlier).at(-1);
+      return last?.[1] === 200;
+    });
+    const [away, back] = [seen()[earlier]?.[0] ?? 0, seen().at(-1)?.[0] ?? 0];
+    t.diagnostic(`renewed in one breath, the server is away for ${String((back - away) / 1000)} s`);
+    assert.ok(back - away < 20_000);
+    run(['rm', '--force', watch]);
+  },
+);
+
+test(
+  'stack: each stops by itself inside its time, and what was there is there again [NFR-AVL]',
+  limit,
+  (t) => {
+    for (const [service, longest] of [
+      ['rcm-api', 30],
+      ['rcm-pooler', 15],
+      ['rcm-database', 60],
+    ] as const) {
+      const began = Date.now();
+      works(compose('stop', service));
+      const seconds = (Date.now() - began) / 1000;
+      t.diagnostic(`${service} stopped in ${String(seconds)} s`);
+      assert.equal(
+        inspected(
+          project.of(service),
+          '{{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}}',
+        ),
+        'exited 0 false',
+      );
+      assert.ok(seconds < longest, service);
+    }
+    works(compose('up', '--detach', '--wait'));
+    assert.equal(works(compose('run', '--rm', 'rcm-migrate')), 'migrate: nothing to apply\n');
+    assert.equal(readiness(), 200);
+  },
+);
+
+test('stack: taken down, nothing of it is left [LD-169]', limit, () => {
   const left = (): string[] =>
     [
       ['container', 'ls', '--all', '--format={{.Names}}'],

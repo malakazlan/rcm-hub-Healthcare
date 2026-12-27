@@ -1,8 +1,7 @@
-import { spawnSync } from 'node:child_process';
 import { secondsToLive } from './deployed.ts';
 import { image } from './image.ts';
 import { fetchPackage, poolerPackages, poolerPlace, poolerVersion } from './pooler.ts';
-import { forget, made, wasCutOff, type Made } from './removal.ts';
+import { forget, made, runToEnd, wasCutOff, type Made } from './removal.ts';
 
 export {
   containers,
@@ -224,11 +223,7 @@ function waitUntilReady(probe: () => unknown, name: string): void {
 class CutOff extends Error {}
 
 function run(cli: string, args: string[], input?: string | Buffer): string {
-  const { status, stdout, stderr, error } = spawnSync(cli, args, {
-    encoding: 'utf8',
-    input,
-    maxBuffer: 1024 ** 3,
-  });
+  const { status, stdout, stderr, error } = runToEnd(cli, args, { input });
   if (error) throw new Error(needsRuntime, { cause: error });
   if (wasCutOff(status)) throw new CutOff(`${cli} ${args[0] ?? ''} was cut off`);
   if (status !== 0) throw new Error(`${cli} ${args[0] ?? ''} failed: ${stderr.trim()}`);
