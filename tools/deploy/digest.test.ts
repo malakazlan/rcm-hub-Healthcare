@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { digestOf } from './digest.ts';
+import { digestOf, isThisBuild } from './digest.ts';
 
 /**
  * What Docker printed for one small image, word for word, by its two image stores: that of
@@ -86,4 +86,15 @@ test('publish: a digest is taken when the push and the registry say the same one
     assert.equal(digestOf(pushed, 'null'), null, store);
   }
   assert.equal(digestOf(stores.older.pushed, stores.containerd.held), null);
+});
+
+test('publish: what the registry holds is this build, by the identifier of either store of Docker [LD-15/121]', () => {
+  const digest = `sha256:${'a'.repeat(64)}`;
+  const config = `sha256:${'b'.repeat(64)}`;
+  const manifest = JSON.stringify({ schemaVersion: 2, config: { digest: config } });
+  assert.ok(isThisBuild(digest, digest, manifest), 'containerd');
+  assert.ok(isThisBuild(config, digest, manifest), 'older');
+  assert.ok(!isThisBuild(`sha256:${'c'.repeat(64)}`, digest, manifest));
+  // A list of images has no configuration, and no build of ours is one.
+  assert.ok(!isThisBuild(config, digest, JSON.stringify({ manifests: [{ digest: config }] })));
 });

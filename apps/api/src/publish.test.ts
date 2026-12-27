@@ -196,11 +196,17 @@ test('publish: each image is pushed and can be pulled by the digest it reports [
   assert.deepEqual(await tagsOfAll(), [[copy.commit], [copy.commit]]);
   assert.deepEqual(first.left, []);
 
-  // The same commit once more: its layers are there, and it ends as well.
+  // The same commit once more: it is there already, and is told by the same digests.
   const second = await published();
-  assert.deepEqual([second.status, second.stderr], [0, '']);
-  reported(second);
-  assert.deepEqual(await tagsOfAll(), [[copy.commit], [copy.commit]]);
+  assert.deepEqual(
+    [second.status, second.stdout, second.summary],
+    [0, first.stdout, first.summary],
+  );
+  assert.equal(
+    second.stderr,
+    names.map((name) => `publish: ${name} of this commit is there already\n`).join(''),
+  );
+  assert.ok(!dockerCalls(second).includes('push'));
 });
 
 test('publish: an image carries its commit, and the server answers with it [ADR-001]', async () => {
@@ -253,7 +259,8 @@ test('publish: the token stands in no argument, no other program, no line and no
   }
   assert.deepEqual(dockerCalls(first), [
     ...['build', 'build', 'login'],
-    ...['push', 'buildx', 'push', 'buildx'],
+    // Whether they are there already, and then each push with the digest it is held by.
+    ...['buildx', 'buildx', 'push', 'buildx', 'push', 'buildx'],
     'logout',
   ]);
   // What Docker writes down stands in a folder of this run, and in no store of the computer.
@@ -309,7 +316,10 @@ test('publish: a registry that goes away fails the run, and the next run ends we
   await registry.start();
   assert.deepEqual(await tagsOfAll(between), [[copy.commit], []]);
   const again = await published({ prefix: between });
-  assert.deepEqual([again.status, again.stderr], [0, '']);
+  assert.deepEqual(
+    [again.status, again.stderr],
+    [0, 'publish: database of this commit is there already\n'],
+  );
   reported(again, between);
   assert.deepEqual(await tagsOfAll(between), [[copy.commit], [copy.commit]]);
 });
@@ -335,16 +345,63 @@ test('publish: a digest is that of the registry, and of the image that was built
   );
 });
 
-test('publish: told to stop, it stops what it runs and leaves no login behind [08-3]', async () => {
-  const stopped = await published({
-    prefix: 'own/stopped',
-    hook: { when: 'before', words: 'docker push', line: 'kill -TERM "$CALLER"; sleep 2' },
+test('publish: a commit that has images of another content keeps them [LD-15/121]', async () => {
+  const prefix = 'own/other';
+  const line = [
+    ...['database', 'application'].map((name) => {
+      const from = `${registry.address}/own/repository/${name}:${copy.commit}`;
+      const to = `${registry.address}/${prefix}/${name}:${copy.commit}`;
+      // The image of the database is the one that would be pushed, the other is not.
+      return `docker buildx imagetools create --prefer-index=false --tag ${to} ${name === 'database' ? from : from.replace(/application:/, 'database:')}`;
+    }),
+  ].join(' && ');
+  const other = await published({
+    prefix,
+    hook: { when: 'after', words: 'docker login', line },
   });
-  assert.deepEqual([stopped.status, stopped.stdout], [3, '']);
-  assert.equal(stopped.stderr, 'publish: it was told to stop\n');
-  assert.deepEqual(stopped.left, []);
-  assert.equal(dockerCalls(stopped).at(-1), 'logout');
-  assert.deepEqual(await tagsOfAll('own/stopped'), [[], []]);
+  assert.deepEqual(other.hooked, [0]);
+  assert.deepEqual([other.status, other.stdout, other.summary], [3, '', 'Before.\n']);
+  assert.equal(
+    other.stderr,
+    'publish: application: this commit already has images of another content\n',
+  );
+  assert.ok(!dockerCalls(other).includes('push'));
+  assert.deepEqual(other.left, []);
+});
+
+test('publish: a tree that changes after it was looked at is not built [ADR-001]', async () => {
+  const of = committedCopy(suite);
+  const changed = await published({
+    prefix: 'own/tree',
+    of,
+    hook: {
+      when: 'after',
+      words: 'git status',
+      line: `echo '# changed' >> '${of.folder}/deploy/database/postgresql.conf'`,
+    },
+  });
+  assert.equal(changed.hooked[0], 0);
+  assert.deepEqual([changed.status, changed.stdout], [1, '']);
+  assert.equal(
+    changed.stderr,
+    'publish: deploy/database/postgresql.conf is not as it was committed\n',
+  );
+  assert.deepEqual(changed.left, []);
+  assert.deepEqual(dockerCalls(changed), []);
+});
+
+test('publish: told to stop, it stops what it runs and leaves no login behind [08-3]', async () => {
+  for (const signal of ['TERM', 'INT', 'HUP']) {
+    const stopped = await published({
+      prefix: 'own/stopped',
+      hook: { when: 'before', words: 'docker push', line: `kill -${signal} "$CALLER"; sleep 2` },
+    });
+    assert.deepEqual([stopped.status, stopped.stdout], [3, ''], signal);
+    assert.equal(stopped.stderr, 'publish: it was told to stop\n');
+    assert.deepEqual(stopped.left, []);
+    assert.equal(dockerCalls(stopped).at(-1), 'logout');
+    assert.deepEqual(await tagsOfAll('own/stopped'), [[], []]);
+  }
 });
 
 test('publish: an image that cannot be built is not published, nor is the other [ADR-001]', async () => {

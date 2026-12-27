@@ -7,6 +7,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -163,6 +164,22 @@ test('publish: a tree that is not the commit is refused, and nothing is built [A
     [other.status, other.stderr],
     [1, `publish: the working tree is of another commit than ${good.RCM_COMMIT}\n`],
   );
+  nothingWasMade();
+
+  // Git that fails is told in a line: a folder that is no repository, and no git at all.
+  const head = join(repo.dir, '.git/HEAD');
+  const kept = readFileSync(head);
+  writeFileSync(head, 'broken');
+  const lost = publish();
+  assert.deepEqual([lost.status, lost.stdout], [1, '']);
+  assert.match(lost.stderr, /^publish: git could not say what the working tree is: fatal: .*\n$/);
+  writeFileSync(head, kept);
+  const none = publish({ PATH: programs });
+  assert.deepEqual([none.status, none.stdout], [3, '']);
+  assert.equal(none.stderr, 'publish: git is not on this computer\n');
+  const nowhere = publish({ TMPDIR: join(folder, 'nowhere') });
+  assert.deepEqual([nowhere.status, nowhere.stdout], [3, '']);
+  assert.match(nowhere.stderr, /^publish: ENOENT.*\n$/);
   nothingWasMade();
 
   // What is ignored is in no image: it goes on, as far as this repository without images goes.
