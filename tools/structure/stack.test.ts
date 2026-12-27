@@ -90,8 +90,14 @@ test('stack: each container is held as the rules ask [NFR-SEC]', () => {
   const line = (key: string): string => `"${key}" is not a line that a service may have`;
 
   // Not root, but for the one that sets owners.
-  for (const user of [undefined, 'root', '0', '0:0', '0:1100', '00:1100', '1000:0', 'node:root']) {
+  for (const user of [undefined, '0', '0:0', '0:1100', '00:1100', '1000:0', 'node:root']) {
     everyService('user', user, 'it runs as root, or as nobody that is named');
+  }
+  for (const name of Object.keys(stack.services)) {
+    assert.deepEqual(
+      changed((services) => (at(services, name).user = 'root')),
+      name === 'certificates' ? [] : [`${name}: it runs as root, or as nobody that is named`],
+    );
   }
   assert.deepEqual(added({ user: 'root' }), ['extra: it runs as root, or as nobody that is named']);
 
@@ -269,7 +275,7 @@ test("stack: a process sees its own keys and no other's [LD-171]", () => {
   });
   const whole = { type: 'volume', source: 'certificates', target };
   const foreign = 'it mounts certificates that are not its own, or can write them';
-  const { subpath: own } = { subpath: 'rcm_application' };
+  const own = 'rcm_application';
   assert.deepEqual(
     changed((services) => (at(services, 'api').volumes = [folder(own)])),
     [],

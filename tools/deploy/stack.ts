@@ -1,0 +1,229 @@
+import { readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+
+/** A volume of the stack in a container: all of it, or one folder. */
+export interface Mount {
+  type: 'volume';
+  source: 'data' | 'socket' | 'certificates';
+  target: string;
+  read_only?: true;
+  volume?: { subpath: string };
+}
+
+/** The lines of a service, by the names that the Compose file gives them. */
+export interface Service {
+  image: string;
+  command?: string[];
+  user: string;
+  profiles?: ['release'];
+  restart: 'unless-stopped' | 'no';
+  depends_on?: Record<string, { condition: 'service_healthy' }>;
+  network_mode?: 'none';
+  networks?: Record<string, { aliases?: string[] }>;
+  environment?: Record<string, string>;
+  volumes?: Mount[];
+  tmpfs?: string[];
+  read_only: boolean;
+  mem_limit: string;
+  pids_limit: number;
+  cap_drop: ['ALL'];
+  cap_add?: string[];
+  security_opt: ['no-new-privileges:true'];
+  ipc: 'private';
+  stop_grace_period?: string;
+  logging: { options: Record<string, string> };
+}
+
+/** What the Compose file says, as data: `yaml.ts` writes it and `stack-rules.ts` holds it. */
+export interface Stack {
+  services: Record<string, Service>;
+  volumes: Record<string, Record<string, never>>;
+  networks: Record<string, { internal: true } | { external: true; name: string }>;
+}
+
+const root = resolve(import.meta.dirname, '../..');
+const { users, groups } = JSON.parse(
+  readFileSync(join(root, 'deploy/database/pins.json'), 'utf8'),
+) as {
+  users: { postgres: number; rcm_release: number };
+  groups: { rcm_socket: number };
+};
+
+/** A value that has no default: without it, Compose starts nothing and says these words. */
+const given = (name: string, words: string): string => `\${${name}:?${words}}`;
+export const databaseImage = given(
+  'RCM_DATABASE_IMAGE',
+  'the database image, as <registry>/<name>@sha256:<digest>',
+);
+export const applicationImage = given(
+  'RCM_APPLICATION_IMAGE',
+  'the application image, as <registry>/<name>@sha256:<digest>',
+);
+export const build = given('RCM_BUILD', 'the commit that the images are built from');
+export const proxyNetwork = given(
+  'RCM_PROXY_NETWORK',
+  'the name of the network that the proxy is on',
+);
+
+/**
+ * The pooler on the door's network, and in its certificate. The server is on the proxy's
+ * network too, where others live: whoever has the name of a service there is found before it.
+ */
+const poolerName = 'rcm-pooler';
+/**
+ * The number of the process that holds the certificate of each role. The first is `node` of
+ * the application image. Nothing runs as the second: its certificate waits for its day.
+ */
+const owners = { rcm_application: 1000, rcm_emergency: 1103 };
+
+const place = {
+  data: '/var/lib/postgresql',
+  socket: '/run/rcm/socket',
+  certificates: '/run/rcm/certificates',
+};
+/** For who knocks at the socket: only the database writes there. */
+const socket = (): Mount => ({
+  type: 'volume',
+  source: 'socket',
+  target: place.socket,
+  read_only: true,
+});
+
+/** What holds every container. */
+const held = {
+  cap_drop: ['ALL'],
+  security_opt: ['no-new-privileges:true'],
+  ipc: 'private',
+  logging: { options: { 'max-size': '10m', 'max-file': '3' } },
+} satisfies Partial<Service>;
+
+/**
+ * The database image declares a volume where its data is. A container that holds no data
+ * would get one of its own there, on the disk and open to write: this is empty and closed.
+ */
+const noData = [`${place.data}:size=4k,ro`];
+
+/** A command that is run once, by its name, and never by a plain `up`. */
+const once = {
+  profiles: ['release'],
+  restart: 'no',
+  network_mode: 'none',
+  read_only: true,
+  pids_limit: 100,
+  ...held,
+} satisfies Partial<Service>;
+
+/** A word of the database command, over the socket, as the user that its role knocks as. */
+const databaseCommand = (word: string, user: number, variable: string, role: string): Service => ({
+  image: applicationImage,
+  command: ['node', 'packages/schema/src/command.ts', word],
+  user: `${String(user)}:${String(groups.rcm_socket)}`,
+  environment: { [variable]: `postgres://${role}@localhost/rcm?host=${place.socket}` },
+  volumes: [socket()],
+  mem_limit: '256m',
+  ...once,
+});
+const asSuperuser = [users.postgres, 'RCM_DATABASE_SUPERUSER_URL', 'postgres'] as const;
+
+export const stack: Stack = {
+  services: {
+    database: {
+      image: databaseImage,
+      command: ['rcm-database'],
+      user: 'postgres',
+      restart: 'unless-stopped',
+      network_mode: 'none',
+      volumes: [
+        { type: 'volume', source: 'data', target: place.data },
+        { type: 'volume', source: 'socket', target: place.socket },
+      ],
+      read_only: false,
+      mem_limit: '1200m',
+      pids_limit: 200,
+      ...held,
+      stop_grace_period: '60s',
+    },
+    pooler: {
+      image: databaseImage,
+      command: ['rcm-pooler'],
+      user: 'pgbouncer',
+      restart: 'unless-stopped',
+      depends_on: { database: { condition: 'service_healthy' } },
+      networks: { door: { aliases: [poolerName] } },
+      volumes: [
+        socket(),
+        {
+          type: 'volume',
+          source: 'certificates',
+          target: `${place.certificates}/pooler`,
+          read_only: true,
+          volume: { subpath: 'pooler' },
+        },
+      ],
+      tmpfs: noData,
+      read_only: true,
+      mem_limit: '128m',
+      pids_limit: 100,
+      ...held,
+      stop_grace_period: '15s',
+    },
+    api: {
+      image: applicationImage,
+      user: 'node',
+      restart: 'unless-stopped',
+      depends_on: { pooler: { condition: 'service_healthy' } },
+      networks: { door: {}, proxy: {} },
+      environment: {
+        BUILD: build,
+        RCM_DATABASE_CONNECTIONS: '10',
+        RCM_DATABASE_URL:
+          `postgres://rcm_application@${poolerName}:6432/rcm?sslmode=verify-full` +
+          `&sslrootcert=${place.certificates}/authority.crt` +
+          `&sslcert=${place.certificates}/client.crt` +
+          `&sslkey=${place.certificates}/client.key`,
+      },
+      volumes: [
+        {
+          type: 'volume',
+          source: 'certificates',
+          target: place.certificates,
+          read_only: true,
+          volume: { subpath: 'rcm_application' },
+        },
+      ],
+      tmpfs: ['/tmp:size=16m'],
+      read_only: true,
+      mem_limit: '256m',
+      pids_limit: 100,
+      ...held,
+      stop_grace_period: '30s',
+    },
+    certificates: {
+      image: databaseImage,
+      command: [
+        ...['rcm-certificates', place.certificates, '--pooler-names', poolerName],
+        ...Object.entries(owners).flatMap(([role, number]) => [
+          '--owner',
+          `${role}=${String(number)}`,
+        ]),
+      ],
+      // It gives each folder to its process, and at a renewal removes those of the old set.
+      user: 'root',
+      cap_add: ['CHOWN', 'DAC_OVERRIDE'],
+      volumes: [{ type: 'volume', source: 'certificates', target: place.certificates }],
+      tmpfs: noData,
+      mem_limit: '128m',
+      ...once,
+    },
+    roles: databaseCommand('roles', ...asSuperuser),
+    migrate: databaseCommand(
+      'migrate',
+      users.rcm_release,
+      'RCM_DATABASE_MIGRATION_URL',
+      'rcm_migration',
+    ),
+    check: databaseCommand('check', ...asSuperuser),
+  },
+  volumes: { data: {}, socket: {}, certificates: {} },
+  networks: { door: { internal: true }, proxy: { external: true, name: proxyNetwork } },
+};

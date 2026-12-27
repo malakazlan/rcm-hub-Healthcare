@@ -1,0 +1,181 @@
+import { isDeepStrictEqual } from 'node:util';
+import {
+  applicationImage,
+  build,
+  databaseImage,
+  proxyNetwork,
+  type Mount,
+  type Service,
+  type Stack,
+} from './stack.ts';
+
+/** Every line that a service may have. One that opens a door, such as `ports`, is not here. */
+const lines = new Set(
+  ['image', 'command', 'user', 'profiles', 'restart', 'depends_on', 'network_mode', 'networks']
+    .concat(['environment', 'volumes', 'tmpfs', 'read_only', 'mem_limit', 'pids_limit'])
+    .concat(['cap_drop', 'cap_add', 'security_opt', 'ipc', 'stop_grace_period', 'logging']),
+);
+/** What is the same in every service. */
+const held: Partial<Record<keyof Service, unknown>> = {
+  cap_drop: ['ALL'],
+  security_opt: ['no-new-privileges:true'],
+  ipc: 'private',
+  logging: { options: { 'max-size': '10m', 'max-file': '3' } },
+};
+/** The one container that is root, and the one whose files are not closed. */
+const setsOwners = { name: 'certificates', capabilities: ['CHOWN', 'DAC_OVERRIDE'] };
+const writes = 'database';
+/** Who is on a network, by its name: nobody else is. */
+const networksOf: Record<string, string[]> = { pooler: ['door'], api: ['door', 'proxy'] };
+/** The one folder of certificates that a service sees. */
+const certificatesOf: Record<string, string> = { pooler: 'pooler', api: 'rcm_application' };
+const knocks = ['pooler', 'roles', 'migrate', 'check'];
+/** The longest that each program takes to stop by itself, in seconds. */
+const stopsIn: Record<string, number> = { database: 30, pooler: 10, api: 23 };
+/** In megabytes, for the containers that stay: the server has a neighbour. */
+const memoryInAll = 1600;
+
+const number = (form: RegExp, value: unknown): number | null => {
+  const found = typeof value === 'string' ? form.exec(value)?.[1] : undefined;
+  return found === undefined ? null : Number(found);
+};
+const megabytes = ({ mem_limit: limit }: Service): number | null => number(/^([1-9]\d*)m$/, limit);
+
+/** Every rule that a stack breaks, by the service that breaks it. None is waived by a comment. */
+export function faultsOf(stack: Stack): string[] {
+  const services = Object.entries(stack.services);
+  const faults = services.flatMap(([name, service]) =>
+    [...faultsOfService(name, service)].map((fault) => `${name}: ${fault}`),
+  );
+  for (const part of Object.keys(stack)) {
+    if (!['services', 'volumes', 'networks'].includes(part)) {
+      faults.push(`"${part}" is not a part of the file`);
+    }
+  }
+  if (!isDeepStrictEqual(stack.volumes, { data: {}, socket: {}, certificates: {} })) {
+    faults.push('the volumes are not the three that are named, each without a word more');
+  }
+  const networks = { door: { internal: true }, proxy: { external: true, name: proxyNetwork } };
+  if (!isDeepStrictEqual(stack.networks, networks)) {
+    faults.push('the networks are not the closed door and the one of the proxy');
+  }
+  const inAll = services
+    .filter(([, { profiles }]) => profiles === undefined)
+    .reduce((sum, [, service]) => sum + (megabytes(service) ?? 0), 0);
+  if (inAll > memoryInAll) {
+    faults.push(`the containers that stay may use more than ${String(memoryInAll)} MB together`);
+  }
+  return faults;
+}
+
+function* faultsOfService(name: string, service: Service): Generator<string> {
+  for (const line of Object.keys(service)) {
+    if (!lines.has(line)) yield `"${line}" is not a line that a service may have`;
+  }
+  const { image, user, cap_add: capabilities, pids_limit: processes, tmpfs = [] } = service;
+  if (image !== databaseImage && image !== applicationImage) {
+    yield 'its image is not one of the two that are given';
+  }
+  const isRoot = name === setsOwners.name && user === 'root';
+  const isNobodySpecial =
+    typeof user === 'string' && /^(?:(?!root$)[a-z_]+|[1-9]\d*:[1-9]\d*)$/.test(user);
+  if (!isRoot && !isNobodySpecial) yield 'it runs as root, or as nobody that is named';
+  const own = name === setsOwners.name ? setsOwners.capabilities : undefined;
+  if (!isDeepStrictEqual(capabilities, own)) {
+    yield 'it has a capability that is not its own';
+  }
+  for (const [line, value] of Object.entries(held)) {
+    if (!isDeepStrictEqual(service[line as keyof Service], value)) {
+      yield `it is not held as the others are: ${line}`;
+    }
+  }
+  if (megabytes(service) === null) yield 'its memory has no limit in megabytes';
+  if (!Number.isInteger(processes) || processes < 1 || processes > 200) {
+    yield 'its processes have no limit from 1 to 200';
+  }
+  if (!service.read_only && name !== writes) yield 'its files can be written';
+  if (!tmpfs.every((place) => /^\/[a-z/]+:size=[1-9]\d*[km](?:,ro)?$/.test(place))) {
+    yield 'a place in memory has no size, or no path';
+  }
+  yield* faultsOfMounts(name, service);
+  yield* faultsOfNetworks(name, service);
+  yield* faultsOfLife(name, service);
+  yield* faultsOfWords(service);
+}
+
+function* faultsOfMounts(name: string, service: Service): Generator<string> {
+  const { image, volumes = [], tmpfs = [] } = service;
+  const allowed: Record<string, (mount: Mount) => boolean> = {
+    data: () => name === 'database',
+    socket: ({ read_only: isClosed }) =>
+      name === 'database' || (knocks.includes(name) && isClosed === true),
+    certificates: ({ read_only: isClosed, volume }) =>
+      name === 'certificates'
+        ? volume === undefined
+        : isClosed === true &&
+          name in certificatesOf &&
+          isDeepStrictEqual(volume, { subpath: certificatesOf[name] }),
+  };
+  for (const mount of volumes) {
+    const isAllowed = allowed[mount.source];
+    const kind: string = mount.type;
+    if (kind !== 'volume' || !isAllowed) {
+      yield 'it mounts something else than a volume of the stack';
+    } else if (!isAllowed(mount)) {
+      yield mount.source === 'certificates'
+        ? 'it mounts certificates that are not its own, or can write them'
+        : `it mounts "${mount.source}", which is not for it, or can write it`;
+    }
+  }
+  const isCovered =
+    volumes.some(({ source }) => source === 'data') ||
+    tmpfs.some((place) => /^\/var\/lib\/postgresql:.*,ro$/.test(place));
+  if (image === databaseImage && !isCovered) {
+    yield 'the volume that its image declares is on the disk, and open';
+  }
+}
+
+function* faultsOfNetworks(name: string, service: Service): Generator<string> {
+  const { networks } = service;
+  const mode: string | undefined = service.network_mode;
+  const joined = Object.keys(networks ?? {});
+  // Without a word, Compose puts a container on a network of its own making.
+  if (mode === undefined ? joined.length === 0 : mode !== 'none' || networks !== undefined) {
+    yield 'it says neither its networks nor that it has none';
+  } else if (!isDeepStrictEqual(joined, networksOf[name] ?? [])) {
+    yield 'it is on a network that is not its own';
+  }
+}
+
+function* faultsOfLife(name: string, service: Service): Generator<string> {
+  const { profiles, restart, stop_grace_period: period } = service;
+  const stays = profiles === undefined && restart === 'unless-stopped';
+  const runsOnce = isDeepStrictEqual(profiles, ['release']) && restart === 'no';
+  if (!stays && !runsOnce) {
+    yield 'it is neither a command that runs once nor a container that stays';
+  }
+  if (profiles !== undefined) return;
+  const own = stopsIn[name];
+  if (own === undefined) yield 'how long it takes to stop is not written down';
+  else if ((number(/^(\d+)s$/, period) ?? 0) <= own) {
+    yield `it is ended by force before its own ${String(own)} s are over`;
+  }
+}
+
+function* faultsOfWords(service: Service): Generator<string> {
+  const { command = [], environment = {} } = service;
+  if (!Array.isArray(command) || command.some((word) => word.includes('$'))) {
+    yield 'its command is not a list of plain words';
+  }
+  const secret = /pass|secret|token|credential/i;
+  const isPlain = ([name, value]: [string, unknown]): boolean =>
+    typeof value === 'string' &&
+    !secret.test(name) &&
+    !name.endsWith('KEY') &&
+    !secret.test(value) &&
+    !/:\/\/[^/@]*:[^/@]*@/.test(value) &&
+    (value === build || !value.includes('$'));
+  if (!Object.entries(environment).every(isPlain)) {
+    yield 'its settings hold a secret, or a value that is not one of the four';
+  }
+}
