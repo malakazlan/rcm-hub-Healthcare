@@ -68,9 +68,11 @@ test('db: an image that a command under test built goes with the suite, by its t
   const user = `--username=${registry.user}`;
   suite.run([...login, 'login', user, '--password-stdin', registry.address], registry.token);
   suite.run([...login, 'push', '--quiet', `${name}:one`]);
-  const digests = suite.run(['inspect', '--format={{index .RepoDigests 0}}', `${name}:one`]);
-  const pulled = digests.trim();
-  assert.match(pulled, /@sha256:[0-9a-f]{64}$/);
+  const digests = suite.run(['inspect', '--format={{json .RepoDigests}}', `${name}:one`]);
+  // Another suite can have an image of the same content, which is listed here as well.
+  const pulled =
+    (JSON.parse(digests) as string[]).find((one) => one.startsWith(`${name}@sha256:`)) ?? '';
+  assert.notEqual(pulled, '', digests);
   const isThere = (image: string): boolean =>
     suite.attempted(['image', 'inspect', image]).status === 0;
   suite.run(['image', 'rm', '--force', `${name}:one`]);
