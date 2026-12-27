@@ -81,3 +81,23 @@ test('db: a stack whose suite is ended by force is removed all the same', async 
   await ended;
   await until('nothing is left', 30, () => leftOfProject(name).length === 0);
 });
+
+test('db: a stack does not outlive the time that a suite has', async () => {
+  const project = composeProject('rcm-stk', writtenFile(), {
+    SAMPLE_IMAGE: image,
+    SAMPLE_NETWORK: makeNetwork(),
+  });
+  assert.equal(project.compose('up', '--detach').status, 0);
+  // The watch of a suite that hangs: its input stays open, and its time is over.
+  const watch = spawn(
+    process.execPath,
+    [join(import.meta.dirname, 'watch-project.ts'), project.name, '1'],
+    { stdio: ['pipe', 'ignore', 'inherit'] },
+  );
+  try {
+    assert.deepEqual(await once(watch, 'exit'), [0, null]);
+    assert.deepEqual(leftOfProject(project.name), []);
+  } finally {
+    project.remove();
+  }
+});
