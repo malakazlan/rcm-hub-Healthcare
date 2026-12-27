@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import { startServer } from '@rcm/test-db';
 import { productDatabase } from '@rcm/test-product';
+import { keyTables } from './index.ts';
 import { a1, a2, as, b1, firmA, firmB, keyDatabase, token } from './test-support/keys.ts';
 
 const server = startServer();
@@ -70,7 +71,8 @@ test("key store: its tables are in a database of their own, and the product's lo
   assert.equal(
     server.sql(
       keys,
-      `SELECT string_agg(coalesce(r.rolname, 'PUBLIC') || ' ' || a.privilege_type, ', ' ORDER BY 1)
+      `SELECT string_agg(coalesce(r.rolname, 'PUBLIC') || ' ' || a.privilege_type, ', '
+                         ORDER BY r.rolname)
          FROM pg_database d, aclexplode(d.datacl) a LEFT JOIN pg_roles r ON r.oid = a.grantee
         WHERE d.datname = current_database() AND a.grantee <> d.datdba`,
     ),
@@ -117,6 +119,16 @@ test("key store: the service's login holds these rights and no other [LD-177]", 
     'wrapping_key UPDATE wrapped',
     'wrapping_key UPDATE wrapped_by_version',
   ]);
+  // And they are the ones that the declaration states.
+  const declared = keyTables.flatMap(({ name, rights, updatableColumns }) => {
+    const table = name.replace('keys.', '');
+    return [
+      ...(rights.rcm_key_service ?? []).map((right) => `${table} ${right}`),
+      ...updatableColumns.map((column) => `${table} UPDATE ${column}`),
+    ];
+  });
+  assert.deepEqual([...declared, 'schema keys USAGE'].sort(), held.split('\n'));
+
   const others = server.sql(
     keys,
     `SELECT DISTINCT coalesce(r.rolname, 'PUBLIC')
@@ -357,7 +369,7 @@ test('key store: a row is what its kind says, or it is refused [NFR-KEY-02]', as
     }
     // The versions, of the key and of what wraps it.
     for (const version of [0, 65_536]) {
-      const named = `${String(version)}`;
+      const named = String(version);
       assert.equal(
         await wrapping('firm', firmB, null, version, bytes(), 1),
         '23514 wrapping_key_versions',
@@ -509,11 +521,11 @@ test('key store: what the database refuses it refuses the owner of its tables as
   });
 });
 
-test('key store: no table here is stored in a form its triggers do not see [LD-177]', () => {
-  // Each table has its three triggers, on, before the statement, and belonging to the owner.
+test('key store: each table has its three triggers, and the owner has their functions [LD-177]', () => {
+  // The letter O says that a trigger is on for every session of a role that is no superuser.
   const found = server.sql(
     keys,
-    `SELECT c.relname || ' ' || t.tgname || ' ' || t.tgenabled || ' ' || pg_get_userbyid(p.proowner)
+    `SELECT c.relname || ' ' || t.tgname || ' ' || t.tgenabled::text || ' ' || pg_get_userbyid(p.proowner)
        FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_proc p ON p.oid = t.tgfoid
       WHERE NOT t.tgisinternal ORDER BY 1`,
   );
