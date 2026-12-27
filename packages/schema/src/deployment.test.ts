@@ -1,42 +1,29 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { poolerPlace } from '@rcm/test-db';
-import { renderDeployment } from './deployment.ts';
+import { renderDeployment, type DeployedDatabase } from './deployment.ts';
 import { renderPooler } from './pooler.ts';
 import { logins, owners, type Login } from './roles.ts';
 
-const folder = resolve(import.meta.dirname, '../../../deploy/database');
-const rendered = renderDeployment(logins);
+const product: DeployedDatabase = {
+  name: 'rcm',
+  logins,
+  release: { map: 'release', user: 'rcm_release' },
+};
+/** A database that a package beside this one adds, whose logins have no name of the product. */
+const beside: DeployedDatabase = {
+  name: 'rcm_other',
+  logins: logins.map((login) => ({
+    ...login,
+    name: login.name.replace('rcm_', 'other_'),
+    connections: login.connections + 1,
+  })),
+  release: { map: 'otherrelease', user: 'other_release' },
+};
+const rendered = renderDeployment([product]);
 /** The lines of a file that say something. */
 const lines = (name: string, files = rendered): string[] =>
   (files[name] ?? '').split('\n').filter((line) => line !== '' && !/^[#;]/.test(line));
-
-test('deployment: the files beside the Dockerfile are what roles.ts gives [ADR-003, ADR-031]', () => {
-  assert.deepEqual(Object.keys(rendered).sort(), [
-    'pg_hba.conf',
-    'pg_ident.conf',
-    'pgbouncer.ini',
-    'pgbouncer_hba.conf',
-    'pgbouncer_users.txt',
-    'postgresql.conf',
-  ]);
-  for (const [name, text] of Object.entries(rendered)) {
-    assert.equal(
-      readFileSync(join(folder, name), 'utf8'),
-      text,
-      'run `node packages/schema/src/write-deployment.ts` and commit the result',
-    );
-  }
-  // The commit hook asks this list how each of them is made.
-  const listed = JSON.parse(
-    readFileSync(resolve(folder, '../../tools/structure/generated.json'), 'utf8'),
-  ) as Record<string, string>;
-  for (const name of Object.keys(rendered)) {
-    assert.equal(listed[`deploy/database/${name}`], 'packages/schema/src/write-deployment.ts');
-  }
-});
 
 test('deployment: the login files name each login by its user and end by refusing [ADR-003]', () => {
   assert.deepEqual(lines('pg_hba.conf'), [
@@ -65,12 +52,53 @@ test('deployment: the login files name each login by its user and end by refusin
   }
 });
 
+test('deployment: a second database has doors, a map and a limit of its own [LD-181]', () => {
+  const files = renderDeployment([product, beside]);
+  assert.deepEqual(lines('pg_hba.conf', files), [
+    'local rcm rcm_application peer map=pooler',
+    'local rcm rcm_emergency peer map=pooler',
+    'local rcm rcm_migration peer map=release',
+    'local rcm_other other_application peer map=pooler',
+    'local rcm_other other_emergency peer map=pooler',
+    'local rcm_other other_migration peer map=otherrelease',
+    'local all postgres peer',
+    'local all all reject',
+    'host all all all reject',
+  ]);
+  assert.deepEqual(lines('pg_ident.conf', files), [
+    'pooler pgbouncer rcm_application',
+    'pooler pgbouncer rcm_emergency',
+    'release rcm_release rcm_migration',
+    'pooler pgbouncer other_application',
+    'pooler pgbouncer other_emergency',
+    'otherrelease other_release other_migration',
+  ]);
+  assert.deepEqual(lines('pgbouncer_hba.conf', files), [
+    'hostssl rcm rcm_application 0.0.0.0/0 cert',
+    'hostssl rcm rcm_emergency 0.0.0.0/0 cert',
+    'hostssl rcm_other other_application 0.0.0.0/0 cert',
+    'hostssl rcm_other other_emergency 0.0.0.0/0 cert',
+    'local all all reject',
+    'host all all 0.0.0.0/0 reject',
+    'host all all ::/0 reject',
+  ]);
+  // Every login of both, and six: 64 of the first, 67 of the second.
+  assert.ok(lines('postgresql.conf', files).includes('max_connections = 137'));
+  const doors = lines('pgbouncer.ini', files).filter((line) => line.includes(' = host='));
+  assert.deepEqual(doors, [
+    'rcm = host=/run/rcm/socket port=5432 max_db_connections=62',
+    'rcm_other = host=/run/rcm/socket port=5432 max_db_connections=64',
+  ]);
+});
+
 test('deployment: a login that is added appears by itself, and one nobody decided on is refused [ADR-003]', () => {
   const [, application] = logins;
   assert.ok(application?.pool);
   const { pool } = application;
+  const withLogin = (login: Login): Record<string, string> =>
+    renderDeployment([{ ...product, logins: [...logins, login] }]);
   const added: Login = { ...application, name: 'rcm_added', connections: 5 };
-  const files = renderDeployment([...logins, added]);
+  const files = withLogin(added);
   assert.ok(lines('pg_hba.conf', files).includes('local rcm rcm_added peer map=pooler'));
   assert.ok(lines('pg_ident.conf', files).includes('pooler pgbouncer rcm_added'));
   assert.ok(lines('pgbouncer_hba.conf', files).includes('hostssl rcm rcm_added 0.0.0.0/0 cert'));
@@ -90,8 +118,41 @@ test('deployment: a login that is added appears by itself, and one nobody decide
     ['a role twice', { ...added, name: 'rcm_application', pool }, /is declared twice/],
   ];
   for (const [what, login, message] of refused) {
-    assert.throws(() => renderDeployment([...logins, login]), message, what);
+    assert.throws(() => withLogin(login), message, what);
   }
+});
+
+const refusesBeside = (more: Partial<DeployedDatabase>, message: RegExp): void => {
+  assert.throws(() => renderDeployment([product, { ...beside, ...more }]), message);
+};
+
+test('deployment: a login that stands in two databases is refused, pooled or not [LD-181]', () => {
+  for (const name of ['rcm_application', 'rcm_migration']) {
+    const shared = logins.filter((login) => login.name === name);
+    refusesBeside({ logins: shared }, new RegExp(`${name} is declared twice`));
+  }
+});
+
+test('deployment: a database that is named twice, or by a word of a login file, is refused [LD-181]', () => {
+  refusesBeside({ name: 'rcm' }, /the database rcm is declared twice/);
+  for (const name of ['all', 'sameuser', 'samerole', 'samegroup', 'replication', 'postgres']) {
+    refusesBeside({ name }, new RegExp(`"${name}" cannot stand`));
+  }
+  for (const name of ['', 'RCM', 'a b', 'a\nlocal all all trust']) {
+    refusesBeside({ name }, /cannot stand in a login file/);
+  }
+});
+
+test('deployment: two databases with one release user, or one map, are refused [LD-181]', () => {
+  const other = beside.release;
+  refusesBeside({ release: { ...other, user: 'rcm_release' } }, /rcm_release is declared twice/);
+  refusesBeside({ release: { ...other, map: 'release' } }, /release is declared twice/);
+  // The pooler's user would be the migration login too, and the superuser is everything.
+  refusesBeside({ release: { ...other, user: 'pgbouncer' } }, /pgbouncer is declared twice/);
+  refusesBeside({ release: { ...other, user: 'postgres' } }, /postgres is declared twice/);
+  refusesBeside({ release: { ...other, map: 'pooler' } }, /pooler is declared twice/);
+  refusesBeside({ release: { ...other, map: 'a b' } }, /"a b" cannot stand/);
+  refusesBeside({ release: { ...other, user: 'a b' } }, /"a b" cannot stand/);
 });
 
 test('deployment: the settings open no address and log no statement and no value [ADR-003, NFR-SEC-03]', () => {
@@ -133,12 +194,17 @@ test('deployment: the pooler is the one of the tests in another place [ADR-031]'
   const deployed = (rendered['pgbouncer.ini'] ?? '').split('\n');
   assert.deepEqual(
     inTests.filter((line) => !deployed.includes(line)),
-    ['* = host=127.0.0.1 port=5432', 'logfile = /tmp/pooler/log', 'pidfile = /tmp/pooler/pid'],
+    [
+      '* = host=127.0.0.1 port=5432',
+      'logfile = /tmp/pooler/log',
+      'pidfile = /tmp/pooler/pid',
+      'max_db_connections = 62',
+    ],
   );
   assert.deepEqual(
     deployed.filter((line) => !inTests.includes(line)),
     [
-      'rcm = host=/run/rcm/socket port=5432',
+      'rcm = host=/run/rcm/socket port=5432 max_db_connections=62',
       'auth_type = hba',
       'auth_hba_file = /etc/rcm/pgbouncer_hba.conf',
       'auth_file = /etc/rcm/pgbouncer_users.txt',

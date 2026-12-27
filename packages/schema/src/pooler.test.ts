@@ -198,12 +198,8 @@ rcm_emergency = pool_size=2 max_user_client_connections=4 query_wait_timeout=2 q
   );
 
   // One database by its name, or any: anything else is not written.
-  assert.match(
-    renderPooler(logins, { ...place, database: 'rcm' }),
-    /^\[databases\]\nrcm = host=127\.0\.0\.1 port=5432\n$/m,
-  );
-  for (const name of ['', 'a b', '* = host=x\na', 'pgbouncer', 'A']) {
-    assert.throws(() => renderPooler(logins, { ...place, database: name }), /database/, name);
+  for (const name of ['', 'a b', '* = host=x\na', 'pgbouncer', 'A', '*']) {
+    assert.throws(() => renderPooler({ [name]: logins }, place), /is not the name of a/, name);
   }
 
   // Alone in its container it writes no file and opens no socket beside its port.
@@ -241,6 +237,31 @@ rcm_emergency = pool_size=2 max_user_client_connections=4 query_wait_timeout=2 q
       what,
     );
   }
+});
+
+test('pooler: each database that is named has the limit of its own roles, and none is shared [ADR-031, LD-181]', () => {
+  const [, application, emergency] = logins;
+  assert.ok(application && emergency);
+  const other: Login = { ...emergency, name: 'other_service', connections: 7 };
+  const text = renderPooler({ rcm: logins, other: [other] }, place);
+  assert.match(
+    text,
+    /^\[databases\]\nrcm = host=127\.0\.0\.1 port=5432 max_db_connections=62\nother = host=127\.0\.0\.1 port=5432 max_db_connections=7\n\n/m,
+  );
+  // The one for all databases would be the smaller of the two for one of them.
+  assert.equal(text.match(/max_db_connections/g)?.length, 2);
+  // Every caller of every role, and room for those who are still logging in.
+  const callers = 120 + 4 + (emergency.pool?.clients ?? 0) + 200;
+  assert.match(text, new RegExp(`^max_client_conn = ${String(callers)}$`, 'm'));
+  assert.match(
+    text,
+    /^\[users\]\nrcm_application = .*\nrcm_emergency = .*\nother_service = .*\n$/m,
+  );
+  // The pooler knows a role by its name alone, so one role has one pool size and one door.
+  assert.throws(
+    () => renderPooler({ rcm: logins, other: [application] }, place),
+    /rcm_application is declared twice/,
+  );
 });
 
 test('pooler: a pooled role is served; the migration login and a role that is not declared are refused [ADR-031]', async () => {
