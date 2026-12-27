@@ -1,11 +1,11 @@
 {
   "packages/schema/bootstrap.sql": "packages/schema/src/write-bootstrap.ts",
   "packages/key-store/bootstrap.sql": "packages/key-store/src/write-bootstrap.ts",
-  "deploy/database/pg_hba.conf": "packages/schema/src/write-deployment.ts",
-  "deploy/database/pg_ident.conf": "packages/schema/src/write-deployment.ts",
-  "deploy/database/postgresql.conf": "packages/schema/src/write-deployment.ts",
-  "deploy/database/pgbouncer.ini": "packages/schema/src/write-deployment.ts",
-  "deploy/database/pgbouncer_hba.conf": "packages/schema/src/write-deployment.ts",
-  "deploy/database/pgbouncer_users.txt": "packages/schema/src/write-deployment.ts",
+  "deploy/database/pg_hba.conf": "packages/key-store/src/write-deployment.ts",
+  "deploy/database/pg_ident.conf": "packages/key-store/src/write-deployment.ts",
+  "deploy/database/postgresql.conf": "packages/key-store/src/write-deployment.ts",
+  "deploy/database/pgbouncer.ini": "packages/key-store/src/write-deployment.ts",
+  "deploy/database/pgbouncer_hba.conf": "packages/key-store/src/write-deployment.ts",
+  "deploy/database/pgbouncer_users.txt": "packages/key-store/src/write-deployment.ts",
   "deploy/compose.yaml": "tools/deploy/write-stack.ts"
 }

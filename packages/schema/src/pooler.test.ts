@@ -198,12 +198,8 @@ rcm_emergency = pool_size=2 max_user_client_connections=4 query_wait_timeout=2 q
   );
 
   // One database by its name, or any: anything else is not written.
-  assert.match(
-    renderPooler(logins, { ...place, database: 'rcm' }),
-    /^\[databases\]\nrcm = host=127\.0\.0\.1 port=5432\n$/m,
-  );
-  for (const name of ['', 'a b', '* = host=x\na', 'pgbouncer', 'A']) {
-    assert.throws(() => renderPooler(logins, { ...place, database: name }), /database/, name);
+  for (const name of ['', 'a b', '* = host=x\na', 'pgbouncer', 'A', '*']) {
+    assert.throws(() => renderPooler({ [name]: logins }, place), /is not the name of a/, name);
   }
 
   // Alone in its container it writes no file and opens no socket beside its port.
@@ -240,6 +236,49 @@ rcm_emergency = pool_size=2 max_user_client_connections=4 query_wait_timeout=2 q
       message,
       what,
     );
+  }
+});
+
+test('pooler: each database that is named has the limit of its own roles, and none is shared [ADR-031, LD-181]', () => {
+  const [, application, emergency] = logins;
+  assert.ok(application && emergency);
+  const other: Login = { ...emergency, name: 'other_service', connections: 3 };
+  const text = renderPooler({ rcm: logins, other: [other] }, place);
+  assert.match(
+    text,
+    /^\[databases\]\nrcm = host=127\.0\.0\.1 port=5432 max_db_connections=62\nother = host=127\.0\.0\.1 port=5432 max_db_connections=3\n\n/m,
+  );
+  // The one for all databases would be the smaller of the two for one of them.
+  assert.equal(text.match(/max_db_connections/g)?.length, 2);
+  // Every caller of every role, and room for those who are still logging in.
+  const callers = 120 + 4 + (emergency.pool?.clients ?? 0) + 200;
+  assert.match(text, new RegExp(`^max_client_conn = ${String(callers)}$`, 'm'));
+  assert.match(
+    text,
+    /^\[users\]\nrcm_application = .*\nrcm_emergency = .*\nother_service = .*\n$/m,
+  );
+  // The pooler knows a role by its name alone, so one role has one pool size and one door.
+  assert.throws(
+    () => renderPooler({ rcm: logins, other: [application] }, place),
+    /rcm_application is declared twice/,
+  );
+});
+
+test('pooler: a database without a pooled login is refused, whose limit would be none at all [LD-181]', () => {
+  // Written as 0, which the pooler reads as "no limit".
+  const direct = logins.filter(({ pool }) => pool === null);
+  assert.equal(direct.length, 1);
+  for (const nobody of [direct, []]) {
+    assert.throws(() => renderPooler({ rcm: logins, other: nobody }, place), /other: no login/);
+    assert.throws(() => renderPooler(nobody, place), /no login of it goes through the pooler/);
+  }
+});
+
+test('pooler: a template, or a name that PostgreSQL would cut off, is not a database [LD-181]', () => {
+  const longest = 'a'.repeat(63);
+  assert.match(renderPooler({ [longest]: logins }, place), new RegExp(`^${longest} = `, 'm'));
+  for (const name of ['template0', 'template1', `${longest}a`]) {
+    assert.throws(() => renderPooler({ [name]: logins }, place), /is not the name of a/, name);
   }
 });
 

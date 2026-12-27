@@ -8,11 +8,6 @@ export interface PoolerPlace {
    * socket of its own, where its own user would be let in as the administrator.
    */
   folder: string | null;
-  /**
-   * The one database it serves, or `*` for any name, which only a test may say: the pooler
-   * remembers every name it is asked for then, whether there is such a database or not.
-   */
-  database: string;
   listen: { address: string; port: number };
   /** PostgreSQL, as the pooler reaches it. */
   server: { host: string; port: number };
@@ -21,12 +16,20 @@ export interface PoolerPlace {
 }
 
 /**
+ * The logins that the pooler serves: by the name of their database, or a list alone for a
+ * database of any name. That only a test may give: the pooler remembers every name it is
+ * asked for then, whether there is such a database or not.
+ */
+export type Served = Login[] | Record<string, Login[]>;
+
+/**
  * The pooler's limits stand this many milliseconds above the role's own, so that the
  * role's limit answers first and the pooler's is the one no client can lift.
  */
 export const margin = 2000;
 
-const plainName = /^[a-z][a-z0-9_]*$/;
+/** PostgreSQL cuts a longer name off, and two that differ behind that would be one. */
+export const plainName = /^[a-z][a-z0-9_]{0,62}$/;
 const plainValue = /^[A-Za-z0-9_./:-]+$/;
 type Pooled = Login & { pool: NonNullable<Login['pool']> };
 const pooled = (logins: Login[]): Pooled[] =>
@@ -83,14 +86,33 @@ function refuseUnsound(roles: Pooled[], place: PoolerPlace): void {
       throw new Error(`the login setting ${setting} is not a plain name with a plain value`);
     }
   }
-  // The pooler keeps the last name for its own console.
-  const { database } = place;
-  if (database !== '*' && (!plainName.test(database) || database === 'pgbouncer')) {
-    throw new Error(`"${database}" is not the name of a database`);
-  }
   // "any" lets in every name a caller states, listed or not.
   if (place.login.auth_type === 'any') throw new Error('auth_type "any" lets every role in');
 }
+
+const sum = (roles: Pooled[], count: (role: Pooled) => number, above = 0): string =>
+  String(roles.reduce((total, role) => total + count(role), above));
+
+/** As many connections as the roles of a database have together. None is written as no limit. */
+function limitOf(name: string, roles: Pooled[]): string {
+  if (roles.length === 0) throw new Error(`${name}: no login of it goes through the pooler`);
+  return sum(roles, ({ connections }) => connections);
+}
+
+/** The pooler's own console, and what PostgreSQL makes every new database from. */
+const reserved = ['pgbouncer', 'template0', 'template1'];
+
+/**
+ * A line for each database, with as many connections as its own roles have together: what
+ * the roles of one take is never missing for another.
+ */
+const databaseLines = (served: Record<string, Login[]>, address: string): string[] =>
+  Object.entries(served).map(([name, logins]) => {
+    if (!plainName.test(name) || reserved.includes(name)) {
+      throw new Error(`"${name}" is not the name of a database`);
+    }
+    return `${name} = ${address} max_db_connections=${limitOf(name, pooled(logins))}`;
+  });
 
 /**
  * The configuration of PgBouncer, from the roles. One pool a pooled role, as large as the
@@ -102,8 +124,9 @@ function refuseUnsound(roles: Pooled[], place: PoolerPlace): void {
  * What the clearing does not put back is the seed of `random()`: nothing of ours may take
  * a secret or a key from it.
  */
-export function renderPooler(logins: Login[], place: PoolerPlace): string {
-  const roles = pooled(logins);
+export function renderPooler(served: Served, place: PoolerPlace): string {
+  const isAny = Array.isArray(served);
+  const roles = pooled(isAny ? served : Object.values(served).flat());
   refuseUnsound(roles, place);
   const user = ({ name, connections, limits, pool }: Pooled): string => {
     const above = (limit: number | null, setting: string, waited = 0): string[] =>
@@ -120,12 +143,11 @@ export function renderPooler(logins: Login[], place: PoolerPlace): string {
       ...above(limits.transaction, 'transaction_timeout'),
     ].join(' ');
   };
-  const sum = (count: (role: Pooled) => number, above = 0): string =>
-    String(roles.reduce((total, role) => total + count(role), above));
+  const address = `host=${place.server.host} port=${String(place.server.port)}`;
   return [
     ';; Made from roles.ts by renderPooler: change the role there, never this text.',
     '[databases]',
-    `${place.database} = host=${place.server.host} port=${String(place.server.port)}`,
+    ...(isAny ? [`* = ${address}`] : databaseLines(served, address)),
     '',
     '[pgbouncer]',
     `listen_addr = ${place.listen.address}`,
@@ -142,11 +164,11 @@ export function renderPooler(logins: Login[], place: PoolerPlace): string {
     // PostgreSQL counts a connection whose caller went away for up to a second more and
     // refuses a new one meanwhile. The default would then answer "failing" for 15 seconds.
     'server_login_retry = 1',
-    `max_db_connections = ${sum(({ connections }) => connections)}`,
+    ...(isAny ? [`max_db_connections = ${limitOf('*', roles)}`] : []),
     // Whoever says nothing is sent away, and beside all callers of the roles there is room for
     // those who are still logging in.
     'client_login_timeout = 5',
-    `max_client_conn = ${sum(({ pool }) => pool.clients, 200)}`,
+    `max_client_conn = ${sum(roles, ({ pool }) => pool.clients, 200)}`,
     '',
     '[users]',
     ...roles.map(user),

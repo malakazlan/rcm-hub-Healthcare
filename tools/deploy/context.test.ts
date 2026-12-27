@@ -153,7 +153,17 @@ test('context: the application takes what its manifests ask for, and no test of 
     'packages/schema/src/command.ts': '',
     'packages/schema/src/new-migration.ts': '',
     'packages/schema/src/write-bootstrap.ts': '',
-    'packages/schema/src/write-deployment.ts': '',
+    'packages/key-store/package.json': manifest('key-store', 'context', '@rcm/schema'),
+    'packages/key-store/bootstrap.sql': '',
+    'packages/key-store/function-bodies.json': '',
+    'packages/key-store/notes.sql': '',
+    'packages/key-store/migrations/1_first.sql': '',
+    'packages/key-store/src/command.ts': '',
+    'packages/key-store/src/command.test.ts': '',
+    'packages/key-store/src/test-support/keys.ts': '',
+    'packages/key-store/src/deployed-databases.ts': '',
+    'packages/key-store/src/write-bootstrap.ts': '',
+    'packages/key-store/src/write-deployment.ts': '',
     'packages/one/src/write-bootstrap.ts': '',
     // A program too, which no manifest of the server asks for.
     'packages/shipped-tables/package.json': manifest('shipped-tables', 'context', '@rcm/schema'),
@@ -167,6 +177,7 @@ test('context: the application takes what its manifests ask for, and no test of 
 
   assert.deepEqual(neededPackages(repo.dir), [
     'apps/api',
+    'packages/key-store',
     'packages/one',
     'packages/schema',
     'packages/shipped-tables',
@@ -177,6 +188,11 @@ test('context: the application takes what its manifests ask for, and no test of 
     'apps/api/src/latest.ts',
     'apps/api/src/main.ts',
     'package.json',
+    'packages/key-store/bootstrap.sql',
+    'packages/key-store/function-bodies.json',
+    'packages/key-store/migrations/1_first.sql',
+    'packages/key-store/package.json',
+    'packages/key-store/src/command.ts',
     'packages/one/package.json',
     'packages/one/src/deep/part.ts',
     'packages/one/src/index.ts',
@@ -238,6 +254,7 @@ test('context: every source file in the image is one that a program of it import
     'apps/api/src/release.ts',
     'packages/schema/src/command.ts',
     'packages/shipped-tables/src/command.ts',
+    'packages/key-store/src/command.ts',
     ...sources.filter((path) => /^packages\/[^/]+\/src\/index\.ts$/.test(path)),
   ]);
   // A set gives what is added to it while it is walked.
@@ -266,6 +283,7 @@ test('context: the application is that of the commit, or its context is refused 
     'packages/schema/bootstrap.sql': '',
     'packages/schema/migrations/1_first.sql': '',
     'packages/shipped-tables/package.json': manifest('shipped-tables', 'context'),
+    'packages/key-store/package.json': manifest('key-store', 'context'),
   });
   const made = join(folder, 'of the commit');
   const said = async (...more: string[]): Promise<string> => {
