@@ -77,7 +77,8 @@ export function isOwn(shape: Shape, row: Stand, who: Principal): boolean {
     case 'practice':
       return (
         row.firm === who.firmId &&
-        (who.everyPractice || (row.practice !== null && who.practices.includes(row.practice)))
+        (who.everyPractice ||
+          (row.practice === null ? shape.firmRows === true : who.practices.includes(row.practice)))
       );
     case 'firm':
       return row.firm === who.firmId && who.permissions.some((p) => p.name === shape.permission);
@@ -452,8 +453,20 @@ export async function isolation(setting: Setting): Promise<string[]> {
         ) {
           notApplicable(table.name, 'P4');
         } else {
-          for (const place of boundariesOf(shape).length === 0 ? places.slice(0, 1) : places) {
-            const made = seeded.rowFor(table.name, place);
+          const news = (boundariesOf(shape).length === 0 ? places.slice(0, 1) : places).map(
+            (place) => seeded.rowFor(table.name, place),
+          );
+          // The same in each firm without a practice, where a row may be of the firm.
+          const practice = practiceColumn(shape);
+          if (practice !== null && shape.by === 'practice' && shape.firmRows === true) {
+            news.push(
+              ...places.map((place) => ({
+                ...seeded.rowFor(table.name, place),
+                [practice]: null,
+              })),
+            );
+          }
+          for (const made of news) {
             const values =
               isThere(made) && isKeyedByScope ? { ...made, [onlyKey]: seeded.unused() } : made;
             if (isThere(values)) {

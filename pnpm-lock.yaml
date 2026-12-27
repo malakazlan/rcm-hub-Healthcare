@@ -201,6 +201,25 @@ importers:
 
   packages/settings: {}
 
+  packages/settings-store:
+    dependencies:
+      '@rcm/contract-answers':
+        specifier: workspace:*
+        version: link:../contract-answers
+      '@rcm/data':
+        specifier: workspace:*
+        version: link:../data
+      '@rcm/settings':
+        specifier: workspace:*
+        version: link:../settings
+    devDependencies:
+      '@rcm/test-db':
+        specifier: workspace:*
+        version: link:../test-db
+      '@rcm/test-product':
+        specifier: workspace:*
+        version: link:../test-product
+
   packages/synthetic:
     dependencies:
       '@rcm/logger':

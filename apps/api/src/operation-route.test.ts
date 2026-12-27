@@ -299,6 +299,7 @@ test('route: each answer has its status and its body, and nothing more [ADR-040]
     reauthenticate: [401],
     refused: [403],
     firm_state: [403],
+    needs_second_person: [403],
     not_found: [404],
     in_progress: [409, '1'],
     conflict: [409],
