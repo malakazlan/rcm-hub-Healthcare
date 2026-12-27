@@ -78,6 +78,8 @@ test('operation: the table takes a right row and no other [ADR-006]', async () =
         [{ name: 'p.word', permissions: ['sample'] }, notAllowed],
         [{ name: 'p.capital', permissions: ['a.b', 'A.b'] }, notAllowed],
         [{ name: 'p.comma', permissions: ['a.b,c.d,'] }, notAllowed],
+        // Two codes in one element are not one code.
+        [{ name: 'p.two', permissions: ['a.b,c.d'] }, notAllowed],
         [{ name: 'p.empty', permissions: [''] }, notAllowed],
         [{ name: 'p.hole', permissions: ['a.b', null] }, notAllowed],
         [{ name: 'p.null', permissions: null }, empty],
