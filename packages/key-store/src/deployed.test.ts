@@ -290,7 +290,11 @@ test('key door: the store does all that it can through the pooler, and no log ho
       'rcm_keys',
     ).split('\n');
     assert.deepEqual(await store.destroyObjectKey(moved), { ok: true });
-    assert.deepEqual(await store.openObjectKey(moved), { ok: false, reason: 'not_found' });
+    assert.deepEqual(await store.openObjectKey(moved), {
+      ok: false,
+      reason: 'not_found',
+      cause: 'absent',
+    });
 
     const leaves = await store.leafKeys(firmA);
     assert.ok(leaves.ok);

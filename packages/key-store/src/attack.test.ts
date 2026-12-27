@@ -34,7 +34,8 @@ before(async () => {
   bench = await filled();
 });
 
-const notFound = { ok: false, reason: 'not_found' };
+const notFound = { ok: false, reason: 'not_found', cause: 'absent' };
+const shut = { ...notFound, cause: 'unopenable' };
 
 /** The reference of a new key, which has to be made. */
 async function madeFor(objectToken: string, firm?: string, practice?: string): Promise<string> {
@@ -242,10 +243,10 @@ test('key store: bytes of a key that were kept from before open nothing in anoth
   for (const named of [
     { ...about, objectToken: token('22'), reference: nowhere },
     { firm: firmB, practice: b1, objectToken: token('23'), reference: token('23') },
-    { ...about, reference },
   ]) {
-    assert.deepEqual(await bench.store.openObjectKey(named), notFound);
+    assert.deepEqual(await bench.store.openObjectKey(named), shut);
   }
+  assert.deepEqual(await bench.store.openObjectKey({ ...about, reference }), notFound);
 });
 
 test('key store: a stolen database has no key in it, and a stolen root opens nothing alone [ADR-021]', async () => {
@@ -275,7 +276,7 @@ test('key store: a stolen database has no key in it, and a stolen root opens not
     await thief.leafKeys(firmA),
     await thief.platformHashKeys(),
   ]) {
-    assert.deepEqual(answer, notFound);
+    assert.deepEqual(answer, shut);
   }
 
   // The same root over another database gives other keys: none is made from the root.
@@ -288,4 +289,86 @@ test('key store: a stolen database has no key in it, and a stolen root opens not
     assert.notEqual(ofHere.get(what), key.toString('hex'), what);
   }
   assert.deepEqual(await other.store.openObjectKey({ ...about, reference }), notFound);
+});
+
+test('key store: a key that does not open is told from one that is not there [SR-P4-045]', async () => {
+  const bench = await filled();
+  const { store } = bench;
+  const inFirm = { firm: firmB, objectToken: token('71') };
+  const inPractice = { firm: firmB, practice: b1, objectToken: token('72') };
+  const [ofFirm, ofPractice] = [
+    await store.newObjectKey(inFirm),
+    await store.newObjectKey(inPractice),
+  ];
+  assert.ok(ofFirm.ok && ofPractice.ok);
+  /** Changes one bit of a wrapped key, past the triggers as a superuser can. The same again undoes it. */
+  const turn = (table: string, column: string, where: string): void => {
+    bench.sql(`SET session_replication_role = 'replica';
+      UPDATE keys.${table} SET ${column} = set_bit(${column}, 300, 1 - get_bit(${column}, 300))
+       WHERE ${where}`);
+  };
+  const calls = {
+    leafKeys: () => store.leafKeys(firmB),
+    platformHashKeys: () => store.platformHashKeys(),
+    openOfFirm: () => store.openObjectKey({ ...inFirm, reference: ofFirm.reference }),
+    openOfPractice: () => store.openObjectKey({ ...inPractice, reference: ofPractice.reference }),
+    move: () =>
+      store.moveObjectKeyToPractice({ ...inFirm, practice: b1, reference: ofFirm.reference }),
+    createPractice: () => store.createPractice(firmB, nowhere),
+    newObjectKey: () => store.newObjectKey({ firm: firmB, objectToken: token('73') }),
+  };
+  /** The calls that answer that a key is there and does not open. */
+  const shutNow = async (names = Object.keys(calls)): Promise<string[]> => {
+    const found: string[] = [];
+    for (const name of names) {
+      const answer = await calls[name as keyof typeof calls]();
+      if (answer.ok) continue;
+      assert.deepEqual(answer, shut, name);
+      found.push(name);
+    }
+    return found;
+  };
+  const oneFirm = `kind = 'firm' AND firm = '${firmB}'`;
+  const steps = ['leafKeys', 'openOfFirm', 'openOfPractice', 'move'];
+  for (const [table, column, where, expected] of [
+    ['leaf_key', 'wrapped', `firm = '${firmB}' AND kind = 'hash'`, ['leafKeys']],
+    ['leaf_key', 'wrapped', "kind = 'platform_hash'", ['platformHashKeys']],
+    ['wrapping_key', 'wrapped', "kind = 'platform'", ['platformHashKeys']],
+    ['wrapping_key', 'wrapped', oneFirm, [...steps, 'createPractice', 'newObjectKey']],
+    ['wrapping_key', 'wrapped', `practice = '${b1}'`, ['openOfPractice', 'move']],
+    ['object_key', 'wrapped_key', `key_reference = '${ofFirm.reference}'`, ['openOfFirm', 'move']],
+    // Made under a version that is not there: the row is, and it does not open.
+    ['leaf_key', 'wrapped_by_version', `firm = '${firmB}' AND kind = 'data'`, ['leafKeys']],
+    ['wrapping_key', 'version', oneFirm, steps],
+  ] as const) {
+    const isVersion = column.endsWith('version');
+    const to = (version: number): string =>
+      bench.sql(`SET session_replication_role = 'replica';
+        UPDATE keys.${table} SET ${column} = ${String(version)} WHERE ${where}`);
+    if (isVersion) to(7);
+    else turn(table, column, where);
+    // What makes a new row is asked only where it is expected to make none.
+    const asked = Object.keys(calls).filter(
+      (name) =>
+        !['move', 'createPractice', 'newObjectKey'].includes(name) ||
+        (expected as readonly string[]).includes(name),
+    );
+    assert.deepEqual((await shutNow(asked)).sort(), [...expected].sort(), `${table} ${where}`);
+    if (isVersion) to(1);
+    else turn(table, column, where);
+  }
+  assert.deepEqual(await shutNow(), [], 'all is as it was');
+
+  // Of a firm, and of the platform, nobody learns by the number of statements which it was.
+  const leaves = (firm: string) => counted(bench, (one) => one.leafKeys(firm));
+  const nothing = await leaves(nowhere);
+  assert.deepEqual(nothing, { answer: notFound, statements: 2 });
+  turn('leaf_key', 'wrapped', `firm = '${firmB}' AND kind = 'hash'`);
+  assert.deepEqual(await leaves(firmB), { answer: shut, statements: 2 });
+  turn('leaf_key', 'wrapped', "kind = 'platform_hash'");
+  const platform = (of: Bench) => counted(of, (one) => one.platformHashKeys());
+  assert.deepEqual(await platform(bench), { answer: shut, statements: 2 });
+  const bare = await benchOf(server);
+  benches.push(bare);
+  assert.deepEqual(await platform(bare), { answer: notFound, statements: 2 });
 });
