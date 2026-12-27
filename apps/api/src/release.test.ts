@@ -459,7 +459,10 @@ test('release rows: a kind of step that is wrong or whose step waits stops the r
   // Its durable row is of a table that the product does not declare.
   const { owner, ...ownerless } = sampleKind;
   for (const wrong of [{ ...ownerless, owner: { ...owner, table: 'sample.note' } }, ownerless]) {
-    const lists = { ...samples, stepKinds: [wrong, { ...sampleKind, code: hidden, of: hidden }] };
+    const lists = {
+      ...samples,
+      stepKinds: [wrong, { ...sampleKind, code: `Not ${hidden}`, of: hidden }],
+    };
     for (const word of ['apply', 'check']) {
       assert.deepEqual(
         await release([word], environment, lists),
