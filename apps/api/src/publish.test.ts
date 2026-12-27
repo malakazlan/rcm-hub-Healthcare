@@ -76,6 +76,8 @@ async function published({
     PATH: at('programs') + delimiter + path,
     HOME: at('home'),
     TMPDIR: at('temporary'),
+    // The package manager keeps its own compiled code there.
+    NODE_DISABLE_COMPILE_CACHE: '1',
     GITHUB_STEP_SUMMARY: at('summary'),
     RCM_REGISTRY: registry.address,
     RCM_IMAGE_PREFIX: prefix,
@@ -238,7 +240,7 @@ test('publish: the token stands in no argument, no other program, no line and no
 test('publish: a token the registry does not take publishes nothing and is told to nobody [08-3]', async () => {
   const token = registry.token.split('').reverse().join('');
   // A registry may say again what it was sent, and Docker prints what it says.
-  const says = formsOf(token).join(' denied\n');
+  const says = formsOf(token).join(' and ');
   const refused = await published({
     prefix: 'own/refused',
     token,

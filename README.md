@@ -50,6 +50,7 @@ pnpm dev
 | `pnpm check --fix`    | Writes the format and lint fixes, then checks                                                                         |
 | `pnpm schema`         | Builds the database from nothing and rewrites `packages/schema/schema.sql` and `function-bodies.json`                 |
 | `pnpm deploy:context` | Fetches and checks what an image pins, and writes the folder it is built from: `pnpm deploy:context <image> [folder]` |
+| `pnpm deploy:publish` | Builds both images of a commit, pushes them to the registry and prints their digests; for the pipeline                |
 | `pnpm migration`      | Drafts a migration file: `pnpm migration <words> [schema.table ...]`                                                  |
 
 The steps are format, lint, types, tests, structure and secrets. The secrets step also reads every commit of the branch. Each failure ends with a line that says how to fix it.
@@ -63,7 +64,7 @@ The steps are format, lint, types, tests, structure and secrets. The secrets ste
 | `workers/`        | Processes that do background work                                             |
 | `deploy/`         | The images that are deployed: the database with its pooler, the application   |
 | `tools/check`     | The `check` command                                                           |
-| `tools/deploy`    | The `deploy:context` command                                                  |
+| `tools/deploy`    | The `deploy:context` and `deploy:publish` commands                            |
 | `tools/dev`       | The `dev` command                                                             |
 | `tools/hooks`     | The git hooks and the edit guards                                             |
 | `tools/lint`      | Our lint rules: what each kind of package may import, log calls               |
