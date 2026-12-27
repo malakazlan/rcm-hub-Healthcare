@@ -12,6 +12,7 @@ const expected: Record<Answer, [status: number, retry: boolean]> = {
   reauthenticate: [401, false],
   refused: [403, false],
   firm_state: [403, false],
+  needs_second_person: [403, false],
   not_found: [404, false],
   in_progress: [409, true],
   conflict: [409, false],
@@ -26,7 +27,7 @@ test('answers: the list is closed, and each has its status and its words [ADR-04
     Object.entries(answers).map(([name, { status, retry }]) => [name, [status, retry]]),
     Object.entries(expected),
   );
-  assert.equal(Object.keys(answers).length, 13);
+  assert.equal(Object.keys(answers).length, 14);
 
   assert.ok(Object.isFrozen(answers), 'no answer can be added');
   for (const [name, answer] of Object.entries(answers)) {
@@ -47,8 +48,9 @@ test('answers: the words are one plain sentence that gives no reason away [ADR-0
     assert.doesNotMatch(words, /_/, name);
   }
   assert.equal(answers.not_found.words, 'This was not found.');
+  assert.equal(answers.needs_second_person.words, 'This needs the approval of a second person.');
   const all = Object.values(answers).map(({ words }) => words);
-  assert.equal(new Set(all).size, 13, 'two answers say the same');
+  assert.equal(new Set(all).size, 14, 'two answers say the same');
 });
 
 test('answers: each kind of database error has its answer, and any other word is a defect of ours [ADR-040]', () => {
