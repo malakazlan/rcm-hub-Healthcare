@@ -175,7 +175,11 @@ test('stack: Compose reads in the file what the data says, and nothing more [LD-
 
   // Without the profile, the three that stay and nothing else.
   const plain = compose(right, 'config', '--services');
-  assert.deepEqual(plain.stdout.trim().split('\n').sort(), ['api', 'database', 'pooler']);
+  assert.deepEqual(plain.stdout.trim().split('\n').sort(), [
+    'rcm-api',
+    'rcm-database',
+    'rcm-pooler',
+  ]);
 });
 
 test('stack: without one of its four values nothing is started [LD-15/121]', () => {

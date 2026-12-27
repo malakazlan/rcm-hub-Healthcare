@@ -34,23 +34,35 @@ function everyService(key: string, value: unknown, reason: string): void {
 /** One more service, right in everything but what it is given here. */
 const added = (more: Record<string, unknown>): string[] =>
   changed((services) => {
-    const { volumes, environment, command, ...rest } = at(services, 'check');
+    const { volumes, environment, command, ...rest } = at(services, 'rcm-check');
     assert.ok(volumes && environment && command);
-    services.extra = { ...rest, ...more } as unknown as Service;
+    services['rcm-extra'] = { ...rest, ...more } as unknown as Service;
   });
 
 test('stack: it breaks none of its rules, and a service that is right may be added [NFR-SEC]', () => {
   assert.deepEqual(faultsOf(stack), []);
   assert.deepEqual(added({}), []);
   assert.deepEqual(Object.keys(stack.services), [
-    'database',
-    'pooler',
-    'api',
-    'certificates',
-    'roles',
-    'migrate',
-    'check',
+    'rcm-database',
+    'rcm-pooler',
+    'rcm-api',
+    'rcm-certificates',
+    'rcm-roles',
+    'rcm-migrate',
+    'rcm-check',
   ]);
+});
+
+test('stack: each has a name that no neighbour has [ADR-031]', () => {
+  // Compose makes the name of a service its name on every network that it joins, and one of
+  // those is shared: two that answer to one name there take each other's calls.
+  for (const name of ['api', 'pooler', 'rcm', 'rcm-', 'rcm_api', 'x-rcm-api', 'RCM-api']) {
+    const found = changed((services) => {
+      services[name] = structuredClone(at(services, 'rcm-check')) as unknown as Service;
+      Object.assign(services[name], { volumes: undefined });
+    });
+    assert.deepEqual(found, [`${name}: its name does not start with rcm-`]);
+  }
 });
 
 test('stack: every image is named by a digest that is given, and by nothing else [LD-15/121]', () => {
@@ -58,13 +70,13 @@ test('stack: every image is named by a digest that is given, and by nothing else
     Object.entries(stack.services).map(([name, { image }]) => [name, image]),
   );
   assert.deepEqual(images, {
-    database: databaseImage,
-    pooler: databaseImage,
-    api: applicationImage,
-    certificates: databaseImage,
-    roles: applicationImage,
-    migrate: applicationImage,
-    check: applicationImage,
+    'rcm-database': databaseImage,
+    'rcm-pooler': databaseImage,
+    'rcm-api': applicationImage,
+    'rcm-certificates': databaseImage,
+    'rcm-roles': applicationImage,
+    'rcm-migrate': applicationImage,
+    'rcm-check': applicationImage,
   });
   const reason = 'its image is not one of the two that are given';
   for (const image of [
@@ -96,17 +108,19 @@ test('stack: each container is held as the rules ask [NFR-SEC]', () => {
   for (const name of Object.keys(stack.services)) {
     assert.deepEqual(
       changed((services) => (at(services, name).user = 'root')),
-      name === 'certificates' ? [] : [`${name}: it runs as root, or as nobody that is named`],
+      name === 'rcm-certificates' ? [] : [`${name}: it runs as root, or as nobody that is named`],
     );
   }
-  assert.deepEqual(added({ user: 'root' }), ['extra: it runs as root, or as nobody that is named']);
+  assert.deepEqual(added({ user: 'root' }), [
+    'rcm-extra: it runs as root, or as nobody that is named',
+  ]);
 
   // A limit of memory and of processes.
   const noMemory = 'its memory has no limit in megabytes';
   for (const limit of [undefined, '0m', '', '-1', '1200', '1g', 1200]) {
     everyService('mem_limit', limit, noMemory);
   }
-  assert.deepEqual(added({ mem_limit: undefined }), [`extra: ${noMemory}`]);
+  assert.deepEqual(added({ mem_limit: undefined }), [`rcm-extra: ${noMemory}`]);
   for (const limit of [undefined, 0, -1, 201, '100', 1.5]) {
     everyService('pids_limit', limit, 'its processes have no limit from 1 to 200');
   }
@@ -128,22 +142,22 @@ test('stack: each container is held as the rules ask [NFR-SEC]', () => {
   ] as const) {
     for (const value of values) everyService(key, value, `${held}${key}`);
   }
-  assert.deepEqual(stack.services.certificates?.cap_add, ['CHOWN', 'DAC_OVERRIDE']);
+  assert.deepEqual(stack.services['rcm-certificates']?.cap_add, ['CHOWN', 'DAC_OVERRIDE']);
   for (const capabilities of [['CHOWN'], ['ALL'], ['CHOWN', 'DAC_OVERRIDE', 'FOWNER']]) {
     everyService('cap_add', capabilities, 'it has a capability that is not its own');
   }
   assert.deepEqual(added({ cap_add: ['CHOWN', 'DAC_OVERRIDE'] }), [
-    'extra: it has a capability that is not its own',
+    'rcm-extra: it has a capability that is not its own',
   ]);
 
   // Nothing written but where it is said.
   for (const name of Object.keys(stack.services)) {
     const found = changed((services) => (at(services, name).read_only = false));
-    assert.deepEqual(found, name === 'database' ? [] : [`${name}: its files can be written`]);
+    assert.deepEqual(found, name === 'rcm-database' ? [] : [`${name}: its files can be written`]);
   }
   everyService('tmpfs', ['/tmp'], 'a place in memory has no size, or no path');
   everyService('tmpfs', ['/tmp:size=16m,exec'], 'a place in memory has no size, or no path');
-  for (const name of ['pooler', 'certificates']) {
+  for (const name of ['rcm-pooler', 'rcm-certificates']) {
     for (const places of [undefined, ['/var/lib/postgresql:size=4k'], ['/tmp:size=4k,ro']]) {
       assert.deepEqual(
         changed((services) => (at(services, name).tmpfs = places)),
@@ -187,10 +201,10 @@ test('stack: each container is held as the rules ask [NFR-SEC]', () => {
 });
 
 test("stack: the door's network has two members, and the database has none [ADR-031]", () => {
-  const { database, pooler, api } = stack.services;
+  const { 'rcm-database': database, 'rcm-pooler': pooler, 'rcm-api': api } = stack.services;
   assert.equal(database?.network_mode, 'none');
   assert.equal(database.networks, undefined);
-  assert.deepEqual(pooler?.networks, { door: { aliases: ['rcm-pooler'] } });
+  assert.deepEqual(pooler?.networks, { door: {} });
   assert.deepEqual(api?.networks, { door: {}, proxy: {} });
   assert.deepEqual(stack.networks, {
     door: { internal: true },
@@ -201,33 +215,39 @@ test("stack: the door's network has two members, and the database has none [ADR-
   });
 
   const third = (name: string): string => `${name}: it is on a network that is not its own`;
-  assert.deepEqual(added({ network_mode: undefined, networks: { door: {} } }), [third('extra')]);
-  assert.deepEqual(added({ network_mode: undefined, networks: { proxy: {} } }), [third('extra')]);
+  assert.deepEqual(added({ network_mode: undefined, networks: { door: {} } }), [
+    third('rcm-extra'),
+  ]);
+  assert.deepEqual(added({ network_mode: undefined, networks: { proxy: {} } }), [
+    third('rcm-extra'),
+  ]);
   const nameless = 'it says neither its networks nor that it has none';
-  assert.deepEqual(added({ network_mode: undefined }), [`extra: ${nameless}`]);
-  assert.deepEqual(added({ network_mode: 'host' }), [`extra: ${nameless}`]);
-  assert.deepEqual(added({ network_mode: 'service:database' }), [`extra: ${nameless}`]);
-  assert.deepEqual(added({ networks: {} }), [`extra: ${nameless}`]);
+  assert.deepEqual(added({ network_mode: undefined }), [`rcm-extra: ${nameless}`]);
+  assert.deepEqual(added({ network_mode: 'host' }), [`rcm-extra: ${nameless}`]);
+  assert.deepEqual(added({ network_mode: 'service:database' }), [`rcm-extra: ${nameless}`]);
+  assert.deepEqual(added({ networks: {} }), [`rcm-extra: ${nameless}`]);
   for (const name of Object.keys(stack.services)) {
     const networks = { door: {}, proxy: {} };
     const found = changed((services) => {
       Object.assign(at(services, name), { networks });
       Reflect.deleteProperty(at(services, name), 'network_mode');
     });
-    assert.deepEqual(found, name === 'api' ? [] : [third(name)], name);
+    assert.deepEqual(found, name === 'rcm-api' ? [] : [third(name)], name);
+  }
+  // Whoever has a second name on a network answers for somebody else there.
+  for (const more of [{ aliases: ['database'] }, { aliases: [] }, { gw_priority: 1 }, null]) {
+    assert.deepEqual(
+      changed((services) => (at(services, 'rcm-api').networks = { door: {}, proxy: more })),
+      ['rcm-api: it is on a network under another name than its own'],
+    );
   }
   assert.deepEqual(
-    changed((services) => (at(services, 'pooler').networks = { door: {} })),
-    [],
-    'its other name is a matter of the address, which the start of the stack proves',
+    changed((services) => (at(services, 'rcm-api').networks = { proxy: {} })),
+    [third('rcm-api')],
   );
   assert.deepEqual(
-    changed((services) => (at(services, 'api').networks = { proxy: {} })),
-    [third('api')],
-  );
-  assert.deepEqual(
-    changed((services) => (at(services, 'database').network_mode = 'bridge')),
-    [`database: ${nameless}`],
+    changed((services) => (at(services, 'rcm-database').network_mode = 'bridge')),
+    [`rcm-database: ${nameless}`],
   );
 
   const open = 'the networks are not the closed door and the one of the proxy';
@@ -259,13 +279,13 @@ test("stack: a process sees its own keys and no other's [LD-171]", () => {
   );
   const socket = 'socket /run/rcm/socket closed';
   assert.deepEqual(mounts, {
-    database: ['data /var/lib/postgresql', 'socket /run/rcm/socket'],
-    pooler: [socket, 'certificates/pooler /run/rcm/certificates/pooler closed'],
-    api: ['certificates/rcm_application /run/rcm/certificates closed'],
-    certificates: ['certificates /run/rcm/certificates'],
-    roles: [socket],
-    migrate: [socket],
-    check: [socket],
+    'rcm-database': ['data /var/lib/postgresql', 'socket /run/rcm/socket'],
+    'rcm-pooler': [socket, 'certificates/pooler /run/rcm/certificates/pooler closed'],
+    'rcm-api': ['certificates/rcm_application /run/rcm/certificates closed'],
+    'rcm-certificates': ['certificates /run/rcm/certificates'],
+    'rcm-roles': [socket],
+    'rcm-migrate': [socket],
+    'rcm-check': [socket],
   });
 
   const target = '/run/rcm/certificates';
@@ -280,7 +300,7 @@ test("stack: a process sees its own keys and no other's [LD-171]", () => {
   const foreign = 'it mounts certificates that are not its own, or can write them';
   const own = 'rcm_application';
   assert.deepEqual(
-    changed((services) => (at(services, 'api').volumes = [folder(own)])),
+    changed((services) => (at(services, 'rcm-api').volumes = [folder(own)])),
     [],
   );
   for (const mount of [
@@ -296,18 +316,18 @@ test("stack: a process sees its own keys and no other's [LD-171]", () => {
     { ...whole, volume: { subpath: own, nocopy: true } },
   ]) {
     assert.deepEqual(
-      changed((services) => (at(services, 'api').volumes = [mount])),
-      [`api: ${foreign}`],
+      changed((services) => (at(services, 'rcm-api').volumes = [mount])),
+      [`rcm-api: ${foreign}`],
       JSON.stringify(mount),
     );
   }
   const nameless = { ...whole, read_only: true, volume: { subpath: undefined } };
   for (const mount of [folder(own), folder('pooler'), whole, nameless]) {
-    assert.deepEqual(added({ volumes: [mount] }), [`extra: ${foreign}`]);
+    assert.deepEqual(added({ volumes: [mount] }), [`rcm-extra: ${foreign}`]);
   }
   assert.deepEqual(
-    changed((services) => (at(services, 'certificates').volumes = [folder('pooler', false)])),
-    [`certificates: ${foreign}`],
+    changed((services) => (at(services, 'rcm-certificates').volumes = [folder('pooler', false)])),
+    [`rcm-certificates: ${foreign}`],
   );
 
   // The socket and the data are the way to the database: only who knocks there has them.
@@ -319,13 +339,13 @@ test("stack: a process sees its own keys and no other's [LD-171]", () => {
   });
   for (const source of ['socket', 'data']) {
     const reason = `it mounts "${source}", which is not for it, or can write it`;
-    assert.deepEqual(added({ volumes: [mounted(source)] }), [`extra: ${reason}`]);
+    assert.deepEqual(added({ volumes: [mounted(source)] }), [`rcm-extra: ${reason}`]);
     assert.deepEqual(
-      changed((services) => (at(services, 'api').volumes = [folder(own), mounted(source)])),
-      [`api: ${reason}`],
+      changed((services) => (at(services, 'rcm-api').volumes = [folder(own), mounted(source)])),
+      [`rcm-api: ${reason}`],
     );
   }
-  for (const name of ['pooler', 'roles', 'migrate', 'check']) {
+  for (const name of ['rcm-pooler', 'rcm-roles', 'rcm-migrate', 'rcm-check']) {
     assert.deepEqual(
       changed((services) => {
         for (const mount of services[name]?.volumes ?? []) {
@@ -345,17 +365,17 @@ test('stack: the limits add up to what the plan allows [08-5]', () => {
     ]),
   );
   assert.deepEqual(limits, {
-    database: ['1200m', 200, 'always'],
-    pooler: ['128m', 100, 'always'],
-    api: ['256m', 100, 'always'],
-    certificates: ['128m', 100, 'release'],
-    roles: ['256m', 100, 'release'],
-    migrate: ['256m', 100, 'release'],
-    check: ['256m', 100, 'release'],
+    'rcm-database': ['1200m', 200, 'always'],
+    'rcm-pooler': ['128m', 100, 'always'],
+    'rcm-api': ['256m', 100, 'always'],
+    'rcm-certificates': ['128m', 100, 'release'],
+    'rcm-roles': ['256m', 100, 'release'],
+    'rcm-migrate': ['256m', 100, 'release'],
+    'rcm-check': ['256m', 100, 'release'],
   });
   const reason = 'the containers that stay may use more than 1600 MB together';
   const with_ = (limit: string): string[] =>
-    changed((services) => (at(services, 'database').mem_limit = limit));
+    changed((services) => (at(services, 'rcm-database').mem_limit = limit));
   assert.deepEqual(with_('1216m'), []);
   assert.deepEqual(with_('1217m'), [reason]);
   // A service that is started by a plain `up` counts, whatever it is called.
@@ -363,14 +383,14 @@ test('stack: the limits add up to what the plan allows [08-5]', () => {
 });
 
 test('stack: each is given longer to stop than it takes [NFR-AVL]', () => {
-  const given = ['database', 'pooler', 'api'].map(
+  const given = ['rcm-database', 'rcm-pooler', 'rcm-api'].map(
     (name) => stack.services[name]?.stop_grace_period,
   );
   assert.deepEqual(given, ['60s', '15s', '30s']);
   for (const [name, own] of [
-    ['database', 30],
-    ['pooler', 10],
-    ['api', 23],
+    ['rcm-database', 30],
+    ['rcm-pooler', 10],
+    ['rcm-api', 23],
   ] as const) {
     const reason = `${name}: it is ended by force before its own ${String(own)} s are over`;
     for (const period of [`${String(own)}s`, '1s', undefined, '1m', 60, '']) {
@@ -387,7 +407,7 @@ test('stack: each is given longer to stop than it takes [NFR-AVL]', () => {
   }
   assert.ok(
     added({ profiles: undefined, restart: 'unless-stopped', stop_grace_period: '60s' }).includes(
-      'extra: how long it takes to stop is not written down',
+      'rcm-extra: how long it takes to stop is not written down',
     ),
   );
 });
@@ -401,30 +421,30 @@ test('stack: a plain `up` starts none of the commands, and nothing before what i
   );
   const command = [['release'], 'no', {}];
   assert.deepEqual(started, {
-    database: [[], 'unless-stopped', {}],
-    pooler: [[], 'unless-stopped', { database: { condition: 'service_healthy' } }],
-    api: [[], 'unless-stopped', { pooler: { condition: 'service_healthy' } }],
-    certificates: command,
-    roles: command,
-    migrate: command,
-    check: command,
+    'rcm-database': [[], 'unless-stopped', {}],
+    'rcm-pooler': [[], 'unless-stopped', { 'rcm-database': { condition: 'service_healthy' } }],
+    'rcm-api': [[], 'unless-stopped', { 'rcm-pooler': { condition: 'service_healthy' } }],
+    'rcm-certificates': command,
+    'rcm-roles': command,
+    'rcm-migrate': command,
+    'rcm-check': command,
   });
   const reason = 'it is neither a command that runs once nor a container that stays';
-  for (const name of ['certificates', 'roles', 'migrate', 'check']) {
+  for (const name of ['rcm-certificates', 'rcm-roles', 'rcm-migrate', 'rcm-check']) {
     for (const profiles of [undefined, [], ['other'], ['release', 'other']]) {
       const found = changed((services) => (at(services, name).profiles = profiles));
       assert.ok(found.includes(`${name}: ${reason}`), `${name}: ${found.join('; ')}`);
     }
   }
   for (const restart of [undefined, 'no', 'always', 'on-failure']) {
-    for (const name of ['database', 'pooler', 'api']) {
+    for (const name of ['rcm-database', 'rcm-pooler', 'rcm-api']) {
       assert.deepEqual(
         changed((services) => (at(services, name).restart = restart)),
         [`${name}: ${reason}`],
       );
     }
   }
-  assert.deepEqual(added({ restart: 'unless-stopped' }), [`extra: ${reason}`]);
+  assert.deepEqual(added({ restart: 'unless-stopped' }), [`rcm-extra: ${reason}`]);
 });
 
 test('stack: it holds no secret, and asks for four values that are none [NFR-SEC]', () => {
@@ -435,7 +455,7 @@ test('stack: it holds no secret, and asks for four values that are none [NFR-SEC
     'RCM_DATABASE_IMAGE',
     'RCM_PROXY_NETWORK',
   ]);
-  assert.deepEqual(stack.services.api?.environment, {
+  assert.deepEqual(stack.services['rcm-api']?.environment, {
     BUILD: '${RCM_BUILD:?the commit that the images are built from}',
     RCM_DATABASE_CONNECTIONS: '10',
     RCM_DATABASE_URL:
@@ -479,17 +499,17 @@ test('stack: each runs the program that it is named for, as the user that the pi
   );
   assert.deepEqual([users.postgres, users.rcm_release, groups.rcm_socket], [999, 1102, 1100]);
   assert.deepEqual(who, {
-    database: ['postgres', 'rcm-database'],
-    pooler: ['pgbouncer', 'rcm-pooler'],
-    api: ['node', undefined],
-    certificates: [
+    'rcm-database': ['postgres', 'rcm-database'],
+    'rcm-pooler': ['pgbouncer', 'rcm-pooler'],
+    'rcm-api': ['node', undefined],
+    'rcm-certificates': [
       'root',
       'rcm-certificates /run/rcm/certificates --pooler-names rcm-pooler' +
         ' --owner rcm_application=1000 --owner rcm_emergency=1103',
     ],
-    roles: [socketOf('postgres'), command('roles')],
-    migrate: [socketOf('rcm_release'), command('migrate')],
-    check: [socketOf('postgres'), command('check')],
+    'rcm-roles': [socketOf('postgres'), command('roles')],
+    'rcm-migrate': [socketOf('rcm_release'), command('migrate')],
+    'rcm-check': [socketOf('postgres'), command('check')],
   });
   // Every role of the pooler has an owner, and nobody of the images is the second one.
   const roles = [...readText('deploy/database/pgbouncer_users.txt').matchAll(/^"(\w+)"/gm)];
@@ -503,9 +523,9 @@ test('stack: each runs the program that it is named for, as the user that the pi
   const superuser = {
     RCM_DATABASE_SUPERUSER_URL: `postgres://postgres@localhost/rcm?host=${socket}`,
   };
-  assert.deepEqual(stack.services.roles?.environment, superuser);
-  assert.deepEqual(stack.services.check?.environment, superuser);
-  assert.deepEqual(stack.services.migrate?.environment, {
+  assert.deepEqual(stack.services['rcm-roles']?.environment, superuser);
+  assert.deepEqual(stack.services['rcm-check']?.environment, superuser);
+  assert.deepEqual(stack.services['rcm-migrate']?.environment, {
     RCM_DATABASE_MIGRATION_URL: `postgres://rcm_migration@localhost/rcm?host=${socket}`,
   });
 });
