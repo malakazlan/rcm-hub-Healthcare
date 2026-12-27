@@ -51,7 +51,8 @@ test('key service: an answer is the JSON of the core, with each key as base64 [L
   );
 });
 
-test('key service: an answer with a key of another length is none, and nothing of it is left [NFR-KEY-09]', () => {
+test('key service: an answer with a key of another length is none, and nothing of it is left [NFR-KEY-09]', (t) => {
+  const alloc = t.mock.method(Buffer, 'alloc');
   for (const length of [0, 31, 33]) {
     const [whole, other] = [randomBytes(32), randomBytes(length)];
     assert.throws(
@@ -63,5 +64,8 @@ test('key service: an answer with a key of another length is none, and nothing o
       { message: 'a key is not of 32 bytes' },
     );
     assert.ok(isNought(whole) && isNought(other));
+    // The text that held the first of them already.
+    const text = alloc.mock.calls.at(-1)?.result;
+    assert.ok(text && text.length > 100 && isNought(text));
   }
 });

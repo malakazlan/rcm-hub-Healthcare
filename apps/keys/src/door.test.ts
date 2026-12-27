@@ -423,6 +423,20 @@ test('key door: 64 are connected at once, and the next is not let in [LD-187]', 
   for (const { socket } of lines) socket.destroy();
 });
 
+test('key door: whoever was refused keeps no place, though it never hangs up [LD-187]', async (t) => {
+  const place = await opened(t);
+  const lines = await Promise.all(
+    Array.from({ length: 64 }, () => lineTo(place, api, { allowHalfOpen: true })),
+  );
+  t.after(() => {
+    for (const { socket } of lines) socket.destroy();
+  });
+  for (const { socket } of lines) socket.write('nothing\r\n\r\n');
+  await until('all are answered', () => lines.every(({ said }) => said().endsWith('}')));
+  await pause(100);
+  assert.equal((await ask(place, api, fetchLeaf)).status, 200);
+});
+
 /** An answer with keys, and the bytes that the core gave. */
 function given(count = 1): { answer: Response; keys: Buffer[]; texts: string[] } {
   const keys = Array.from({ length: count }, () => randomBytes(32));
