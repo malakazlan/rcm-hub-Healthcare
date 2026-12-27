@@ -1,20 +1,25 @@
 export { renderBootstrap } from './bootstrap.ts';
-export { catalogueDifferences } from './check-catalogue.ts';
+export { catalogueDifferences, functionBodies } from './check-catalogue.ts';
 export { roleDifferences } from './check-roles.ts';
 export {
   addressIn,
   exit,
   migrationAddress,
+  productTarget,
+  run,
   runWord,
   Stopped,
   type Environment,
   type Output,
+  type RunOptions,
+  type Target,
   type Words,
 } from './command-run.ts';
 export { renderDeployment } from './deployment.ts';
 export { render } from './generate.ts';
 export { migrate, MigrationsRefused, type MigrateOptions } from './migrate.ts';
 export { migrationsFolder } from './files.ts';
+export { functionId, type DeclaredFunction } from './functions.ts';
 export { startProfile } from './months.ts';
 export { asTablesOwner, type StepOptions, type StepQuery } from './owner-step.ts';
 export { renderPooler, renderPoolerUsers, type PoolerPlace } from './pooler.ts';
@@ -28,6 +33,6 @@ export {
   type OperationRow,
   type ReleaseRows,
 } from './release-rows.ts';
-export { logins, owners, type Limits, type Login, type Owner } from './roles.ts';
+export { logins, neighbours, owners, type Limits, type Login, type Owner } from './roles.ts';
 export type { Finding } from './rules.ts';
 export { tables, type Kind, type Table } from './tables.ts';

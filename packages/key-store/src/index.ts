@@ -1,5 +1,6 @@
 export { keyLogins, keyOwners } from './roles.ts';
-export { keyMigrations, keyTables, type KeyTable } from './tables.ts';
+export { keyMigrations, keyTables } from './tables.ts';
+export { keyTarget } from './target.ts';
 export { rootFromFile, type Root, type RootKeys } from './root.ts';
 export {
   KeyDatabaseError,

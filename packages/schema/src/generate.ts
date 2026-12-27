@@ -66,6 +66,11 @@ export function generate(table: Table): Generated {
   const writers = [...(table.ownerWrites ?? [])].sort((a, b) => a.localeCompare(b));
   const isWrite = (right: Right): boolean => right === 'INSERT' || right === 'UPDATE';
   const isForced = table.shape.by !== 'platform';
+  const stated = Array.isArray(table.writableColumns) ? table.writableColumns : null;
+  const columnsOf = (right: Right): string[] | null => {
+    if (right === 'UPDATE') return table.updatableColumns ?? stated;
+    return right === 'INSERT' ? stated : null;
+  };
   return {
     isForced,
     grants: [
@@ -73,8 +78,7 @@ export function generate(table: Table): Generated {
         rights.map((right) => ({
           role,
           right,
-          columns:
-            isWrite(right) && Array.isArray(table.writableColumns) ? table.writableColumns : null,
+          columns: columnsOf(right),
         })),
       ),
       ...readers.map(({ owner, columns }) => ({
@@ -153,7 +157,7 @@ export function declarationProblems(
   const placed = new Map<string, string>();
   return tables.flatMap((table) => {
     const said = (text: string): string => `${table.name}: ${text}`;
-    const { shape, kind, writableColumns, monthly, lockPlace } = table;
+    const { shape, kind, writableColumns, updatableColumns, monthly, lockPlace } = table;
     const isPlace =
       lockPlace !== undefined &&
       Number.isInteger(lockPlace.place) &&
@@ -167,11 +171,13 @@ export function declarationProblems(
     const isTwice = seen.has(table.name);
     seen.add(table.name);
     const columns = Array.isArray(writableColumns) ? writableColumns : [];
+    const changed = updatableColumns ?? [];
     const ownerReads = table.ownerReads ?? [];
     const ownerWrites = table.ownerWrites ?? [];
     const names = [
       ...table.name.split('.'),
       ...columns,
+      ...changed,
       ...Object.keys(table.text),
       ...ownerReads.flatMap((one) => (Array.isArray(one.columns) ? one.columns : [])),
       ...(shape.by === 'account' ? [shape.column] : []),
@@ -179,7 +185,8 @@ export function declarationProblems(
       ...(monthly ? [monthly.key] : []),
     ];
     const rights = Object.entries(table.rights);
-    const isWritten = rights.some(([, held]) => held.includes('INSERT') || held.includes('UPDATE'));
+    const isGiven = (right: Right): boolean => rights.some(([, held]) => held.includes(right));
+    const isStated = isGiven('INSERT') || (isGiven('UPDATE') && updatableColumns === undefined);
     const isPlatform = shape.by === 'platform';
     return [
       ...(isTwice ? [said('declared twice')] : []),
@@ -256,7 +263,7 @@ export function declarationProblems(
             : []),
         ];
       }),
-      ...(isWritten && writableColumns === undefined
+      ...(isStated && writableColumns === undefined
         ? [said("state the columns a role may write, or 'all'")]
         : []),
       ...(Array.isArray(writableColumns) && writableColumns.length === 0
@@ -265,7 +272,16 @@ export function declarationProblems(
       ...(new Set(columns).size === columns.length
         ? []
         : [said('a column a role may write is listed twice')]),
-      ...(monthly && (writableColumns === 'all' || columns.includes(monthly.key))
+      ...(updatableColumns !== undefined && !isGiven('UPDATE')
+        ? [said('names columns that may be changed and gives nobody UPDATE')]
+        : []),
+      ...(updatableColumns?.length === 0
+        ? [said('the list of columns a role may change is empty')]
+        : []),
+      ...(new Set(changed).size === changed.length
+        ? []
+        : [said('a column a role may change is listed twice')]),
+      ...(monthly && (writableColumns === 'all' || [...columns, ...changed].includes(monthly.key))
         ? [said(`its months are divided by ${monthly.key}, which only the database writes`)]
         : []),
       ...(lockPlace !== undefined && !isPlace

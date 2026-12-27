@@ -1,5 +1,6 @@
 import type { Client } from 'pg';
-import { openClient } from './connection.ts';
+import { productRoles, type DeclaredRoles } from './check-roles.ts';
+import { askDatabase, openClient } from './connection.ts';
 import {
   declarationProblems,
   generate,
@@ -9,16 +10,28 @@ import {
 } from './generate.ts';
 import { countOfMonths, monthOf, monthsFrom, startProfile } from './months.ts';
 import { functionId, functions as declaredFunctions, type DeclaredFunction } from './functions.ts';
-import { logins, owners } from './roles.ts';
 import { tables as declaredTables, type Table } from './tables.ts';
 
 /** Everything of ours: no system schema. */
 const ours = `n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'`;
-const quoted = (names: string[]): string => names.map((name) => `'${name}'`).join(', ');
-const ownerNames = quoted(owners.map(({ name }) => name));
-const loginNames = quoted(logins.map(({ name }) => name));
-/** The first owner owns the tables, and the schemas they and the functions stand in. */
-const tablesOwner = owners[0]?.name ?? '';
+
+/** The declared roles, as the queries below name them. */
+interface RoleNames {
+  /** The names of the owners and of the logins, as they stand in a list of SQL. */
+  owners: string;
+  logins: string;
+  /** The first owner owns the tables, and the schemas they and the functions stand in. */
+  tablesOwner: string;
+}
+const namesOf = (declared: Pick<DeclaredRoles, 'owners' | 'logins'>): RoleNames => {
+  const quoted = (roles: { name: string }[]): string =>
+    roles.map(({ name }) => `'${name}'`).join(', ');
+  return {
+    owners: quoted(declared.owners),
+    logins: quoted(declared.logins),
+    tablesOwner: declared.owners[0]?.name ?? '',
+  };
+};
 
 /**
  * A column of one of these types holds no words, so nobody has to say what it may hold.
@@ -52,11 +65,17 @@ interface LiveTable {
  * views, sequences, triggers, rules, and the rights on schemas, on languages, on server
  * parameters and on what is made later; for a table that grows by month also its months;
  * and every function with `functions.ts`, its definition included. An empty list is the
- * only good answer. It does not read what a superuser granted on the system's own tables.
+ * only good answer.
+ *
+ * It does not read what a superuser granted on the system's own tables, to PUBLIC neither,
+ * nor rights on tablespaces. A unique key or a check of a table that was dropped is not
+ * reported: tables.ts does not declare them. The trigger `key_of_one_firm` of the keys rests
+ * on one, `wrapping_key_practice`.
  *
  * It opens a connection of its own, as a role that may create a schema: to compare
  * policies it applies the generated ones to an empty copy of each table and lets
- * PostgreSQL say whether the two are the same, in a transaction that is rolled back.
+ * PostgreSQL say whether the two are the same, in a transaction that is rolled back. With the
+ * name of a database it asks that connection for it first, and goes on in no other.
  */
 export async function catalogueDifferences(
   url: string,
@@ -64,14 +83,20 @@ export async function catalogueDifferences(
   months: MonthsAsked | null = { now: new Date(), atLeast: startProfile.alertBelow },
   functions: DeclaredFunction[] = declaredFunctions,
   signal?: AbortSignal,
+  {
+    database,
+    ...roles
+  }: Pick<DeclaredRoles, 'owners' | 'logins'> & { database?: string } = productRoles,
 ): Promise<string[]> {
   // An unsound declaration would be compared as if it were right, and rendered as it stands.
-  const unsound = declarationProblems(tables);
+  const unsound = declarationProblems(tables, roles.logins, roles.owners);
   if (unsound.length > 0) return unsound;
   if (months !== null) countOfMonths(months.atLeast);
 
+  const names = namesOf(roles);
   const client = await openClient(url, { signal });
   try {
+    if (database !== undefined) await askDatabase(client, database);
     const { rows: live } = await client.query<LiveTable>(tablesQuery);
     const declared = new Map(tables.map((table) => [table.name, table]));
     const found = new Set(live.map(({ name }) => name));
@@ -93,10 +118,15 @@ export async function catalogueDifferences(
         ...(shape.by === 'account' ? [shape.column] : []),
       ];
       const lacking = needed.filter((column) => !has(column));
-      const owner = declaration.owner ?? tablesOwner;
+      const owner = declaration.owner ?? names.tablesOwner;
       // A policy on a column that is not there cannot be made, so it cannot be compared.
       if (lacking.length === 0) comparable.push(declaration);
-      const named = Array.isArray(declaration.writableColumns) ? declaration.writableColumns : [];
+      const { writableColumns, updatableColumns = [] } = declaration;
+      const named = new Set([
+        ...Object.keys(declaration.text),
+        ...(Array.isArray(writableColumns) ? writableColumns : []),
+        ...updatableColumns,
+      ]);
       const forced = generated.isForced
         ? 'row security is not enabled and forced'
         : 'has row security and is declared a platform table';
@@ -111,7 +141,7 @@ export async function catalogueDifferences(
         ...table.to_classify
           .filter((column) => !Object.hasOwn(declaration.text, column))
           .map((column) => said(`the column ${column} is not classified in tables.ts`)),
-        ...[...Object.keys(declaration.text), ...named]
+        ...[...named]
           .filter((column) => !has(column))
           .map((column) => said(`tables.ts names the column ${column}, which is not there`)),
         ...lacking.map((column) =>
@@ -138,13 +168,13 @@ export async function catalogueDifferences(
       keys,
       indexes,
       below,
-      otherRelations,
-      strangeOwners,
+      otherRelations(names),
+      strangeOwners(names),
       functionRights,
       switchedOffAndRules,
-      schemaRights,
-      defaultRights,
-      outsideSchemas,
+      schemaRights(names),
+      defaultRights(names),
+      outsideSchemas(names),
     ]) {
       const { rows } = await client.query<{ difference: string }>(query);
       elsewhere.push(...rows.map(({ difference }) => difference));
@@ -165,7 +195,11 @@ export async function catalogueDifferences(
         .filter(({ name }) => !divided.some((table) => table.name === name))
         .map((table) => notByItsKey(table)),
     ];
-    const routines = functionDifferences(await liveFunctionsOf(client), functions);
+    const routines = functionDifferences(
+      await liveFunctionsOf(client),
+      functions,
+      names.tablesOwner,
+    );
     return [...perTable, ...missing, ...policies, ...elsewhere, ...monthly, ...routines].sort();
   } finally {
     await client.end();
@@ -561,7 +595,7 @@ const below = `
  * What is not a table. A view reads with its reader's rights and gives a login nothing but
  * SELECT; a sequence gives nothing; stored views and tables of another server are not used.
  */
-const otherRelations = `
+const otherRelations = (names: RoleNames): string => `
   SELECT n.nspname || '.' || c.relname || ': ' || w.what AS difference
     FROM pg_catalog.pg_class c
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
@@ -579,7 +613,7 @@ const otherRelations = `
            LEFT JOIN pg_catalog.pg_roles g ON g.oid = a.grantee
           WHERE a.grantee <> c.relowner
             AND NOT (c.relkind = 'v' AND a.privilege_type = 'SELECT' AND NOT a.is_grantable
-                     AND coalesce(g.rolname IN (${loginNames}), false))
+                     AND coalesce(g.rolname IN (${names.logins}), false))
          UNION ALL
          SELECT ${grantText(`'(' || t.attname || ')'`)} || ' is held on it'
            FROM pg_catalog.pg_attribute t, pg_catalog.aclexplode(t.attacl) a
@@ -588,7 +622,7 @@ const otherRelations = `
    WHERE c.relkind IN ('v', 'm', 'f', 'S') AND ${ours}`;
 
 /** Whatever of ours belongs to a role that is not an owner of roles.ts: that role could change it. */
-const strangeOwners = `
+const strangeOwners = (names: RoleNames): string => `
   SELECT o.name || ': owned by ' || pg_catalog.pg_get_userbyid(o.owner)
          || ', which is not an owner of roles.ts' AS difference
     FROM (SELECT n.nspname || '.' || c.relname AS name, c.relowner AS owner
@@ -604,7 +638,7 @@ const strangeOwners = `
           SELECT 'schema ' || n.nspname, n.nspowner
             FROM pg_catalog.pg_namespace n
            WHERE ${ours} AND n.nspname <> 'public') o
-   WHERE pg_catalog.pg_get_userbyid(o.owner) NOT IN (${ownerNames})`;
+   WHERE pg_catalog.pg_get_userbyid(o.owner) NOT IN (${names.owners})`;
 
 /** Functions. None is for every role; what else holds of each is compared with functions.ts. */
 const functionRights = `
@@ -685,7 +719,11 @@ export async function functionBodies(url: string): Promise<Record<string, string
   }
 }
 
-function functionDifferences(live: LiveFunction[], declared: DeclaredFunction[]): string[] {
+function functionDifferences(
+  live: LiveFunction[],
+  declared: DeclaredFunction[],
+  tablesOwner: string,
+): string[] {
   const wanted = new Map(declared.map((one) => [functionId(one), one]));
   const found = new Set(live.map(({ id }) => id));
   return [
@@ -804,7 +842,7 @@ const switchedOffAndRules = `
  * On a schema a login or an owner holds USAGE and nothing else, and no other role holds
  * anything. In the schema of the platform every owner also makes its own things.
  */
-const schemaRights = `
+const schemaRights = (names: RoleNames): string => `
   SELECT 'schema ' || n.nspname || ': ' || ${grantText()} || ' is held on it' AS difference
     FROM pg_catalog.pg_namespace n
    CROSS JOIN LATERAL pg_catalog.aclexplode(
@@ -812,12 +850,12 @@ const schemaRights = `
     LEFT JOIN pg_catalog.pg_roles g ON g.oid = a.grantee
    WHERE ${ours} AND a.grantee <> n.nspowner
      AND NOT (a.privilege_type = 'USAGE' AND NOT a.is_grantable
-              AND coalesce(g.rolname IN (${loginNames}, ${ownerNames}), false))
+              AND coalesce(g.rolname IN (${names.logins}, ${names.owners}), false))
      AND NOT (a.privilege_type = 'CREATE' AND NOT a.is_grantable AND n.nspname = 'platform'
-              AND coalesce(g.rolname IN (${ownerNames}), false))`;
+              AND coalesce(g.rolname IN (${names.owners}), false))`;
 
 /** Nothing that is made later comes with a right for anybody but its maker. */
-const defaultRights = `
+const defaultRights = (names: RoleNames): string => `
   SELECT 'what ' || pg_catalog.pg_get_userbyid(d.defaclrole) || ' makes later'
          || coalesce(' in ' || n.nspname, '') || ': ' || ${grantText()} || ' comes with it' AS difference
     FROM pg_catalog.pg_default_acl d
@@ -829,7 +867,7 @@ const defaultRights = `
   -- The bootstrap file takes EXECUTE on later functions from PUBLIC. That stands as a row
   -- here; when the row is gone, the built-in default is back and gives it to everybody.
   SELECT 'what ' || o.name || ' makes later: every role may run its functions'
-    FROM pg_catalog.unnest(ARRAY[${ownerNames}]) o (name)
+    FROM pg_catalog.unnest(ARRAY[${names.owners}]) o (name)
    WHERE NOT EXISTS (SELECT FROM pg_catalog.pg_default_acl d
                       WHERE pg_catalog.pg_get_userbyid(d.defaclrole) = o.name
                         AND d.defaclnamespace = 0 AND d.defaclobjtype = 'f')`;
@@ -839,7 +877,7 @@ const defaultRights = `
  * to set a server parameter can switch off what the rules of a table rest on: with
  * `session_replication_role` a role would switch off foreign keys and triggers.
  */
-const outsideSchemas = `
+const outsideSchemas = (names: RoleNames): string => `
   SELECT 'the event trigger ' || e.evtname || ' is not allowed' AS difference
     FROM pg_catalog.pg_event_trigger e
   UNION ALL
@@ -856,4 +894,4 @@ const outsideSchemas = `
          coalesce(l.lanacl, pg_catalog.acldefault('l', l.lanowner))) a
     LEFT JOIN pg_catalog.pg_roles g ON g.oid = a.grantee
    WHERE l.lanispl AND a.grantee <> l.lanowner
-     AND NOT (NOT a.is_grantable AND coalesce(g.rolname IN (${ownerNames}), false))`;
+     AND NOT (NOT a.is_grantable AND coalesce(g.rolname IN (${names.owners}), false))`;

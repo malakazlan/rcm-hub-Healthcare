@@ -50,16 +50,21 @@ function refuseLateDeadlock({ name, limits: { deadlock, lockWait } }: Login): vo
  * The SQL that creates the roles with their limits and takes from PUBLIC what no role of
  * ours may have by default. The superuser runs it on a database of the product; it can run
  * any number of times and puts a changed limit back. PostgreSQL takes `deadlock_timeout`
- * from a superuser only, or from a role that was given the right to set it.
+ * from a superuser only, or from a role that was given the right to set it. `sources` is the
+ * folder of the `roles.ts` that the two lists are from.
  */
-export function renderBootstrap(owners: Owner[], logins: Login[]): string {
+export function renderBootstrap(
+  owners: Owner[],
+  logins: Login[],
+  sources = 'packages/schema/src',
+): string {
   logins.forEach(refuseLateDeadlock);
   const ownerNames = owners.map(({ name }) => name);
   const loginNames = logins.map(({ name }) => name);
   const actors = logins.filter(({ actsAsOwners }) => actsAsOwners).map(({ name }) => name);
 
-  return `-- Generated from packages/schema/src/roles.ts. Do not edit:
--- change that file and run \`node packages/schema/src/write-bootstrap.ts\`.
+  return `-- Generated from ${sources}/roles.ts. Do not edit:
+-- change that file and run \`node ${sources}/write-bootstrap.ts\`.
 
 -- Roles belong to the whole server. None has a password: login is by certificate.
 DO $$

@@ -1,6 +1,6 @@
 import type { Client } from 'pg';
 import { settingsOf } from './bootstrap.ts';
-import { logins, owners } from './roles.ts';
+import { logins, neighbours, owners, type Login, type Owner } from './roles.ts';
 
 interface LiveRole {
   name: string;
@@ -15,17 +15,38 @@ interface LiveRole {
   owns: string[];
   /** The rights on this database, as PostgreSQL names them. */
   on_database: string[];
+  /** Everything in this database that it owns or holds a right on, and the database itself. */
+  reaches: string[];
 }
 
 /** How the migration login holds an owner role: it may switch to it, and nothing more. */
 const switchOnly = 'SET';
 
+/** The roles that a database declares. */
+export interface DeclaredRoles {
+  owners: Owner[];
+  logins: Login[];
+  /** The names of the roles that belong to the other database of the server. */
+  neighbours: string[];
+}
+
+export const productRoles: DeclaredRoles = { owners, logins, neighbours };
+
+/** What no role of a neighbour may be: with one of these it passes every wall in here. */
+const passesWalls = ['SUPERUSER', 'CREATEDB', 'CREATEROLE', 'REPLICATION', 'BYPASSRLS'];
+
 /**
  * Compares the roles of the server with `roles.ts` and names every difference: a role that
  * is not declared, a limit that differs, an attribute no role of ours may hold, a membership
- * and an owned object. An empty list is the only good answer.
+ * and an owned object. A neighbour may be there or not; when it is, it reaches nothing in
+ * this database, and its limits are for the check of its own one to compare. A setting of
+ * the whole database is reported as well. An empty list is the only good answer. Rights on
+ * tablespaces are not read.
  */
-export async function roleDifferences(client: Client): Promise<string[]> {
+export async function roleDifferences(
+  client: Client,
+  declaredRoles: DeclaredRoles = productRoles,
+): Promise<string[]> {
   const { rows } = await client.query<LiveRole>(`
     SELECT r.rolname AS name, r.rolcanlogin AS can_login, r.rolconnlimit AS connections,
            (SELECT s.setconfig FROM pg_catalog.pg_db_role_setting s
@@ -59,13 +80,26 @@ export async function roleDifferences(client: Client): Promise<string[]> {
                    FROM pg_catalog.pg_database d,
                         pg_catalog.aclexplode(coalesce(d.datacl, pg_catalog.acldefault('d', d.datdba))) a
                   WHERE d.datname = pg_catalog.current_database() AND a.grantee = r.oid
-                  ORDER BY 1) AS on_database
+                  ORDER BY 1) AS on_database,
+           -- Rights on a column of a table, on a type and on every other kind of object too.
+           -- Those on the database itself are read above, each by its name.
+           ARRAY(SELECT CASE o.deptype WHEN 'o' THEN 'owns ' ELSE 'holds a right on ' END
+                          || pg_catalog.pg_describe_object(o.classid, o.objid, o.objsubid)
+                   FROM pg_catalog.pg_shdepend o
+                   JOIN pg_catalog.pg_database d ON d.datname = pg_catalog.current_database()
+                  WHERE o.refclassid = 'pg_catalog.pg_authid'::pg_catalog.regclass
+                    AND o.refobjid = r.oid
+                    AND ((o.dbid = d.oid AND o.deptype IN ('o', 'a'))
+                         OR (o.classid = 'pg_catalog.pg_database'::pg_catalog.regclass
+                             AND o.objid = d.oid AND o.deptype = 'o'))
+                  ORDER BY 1) AS reaches
       FROM pg_catalog.pg_authid r
      WHERE r.rolname !~ '^pg_' AND r.oid <> 10
      ORDER BY r.rolname`);
 
-  const ownerNames = new Set(owners.map(({ name }) => name));
-  const declared = new Map(logins.map((login) => [login.name, login]));
+  const ownerNames = new Set(declaredRoles.owners.map(({ name }) => name));
+  const ofTheOther = new Set(declaredRoles.neighbours);
+  const declared = new Map(declaredRoles.logins.map((login) => [login.name, login]));
   const live = new Set(rows.map(({ name }) => name));
   const missing = [...ownerNames, ...declared.keys()]
     .filter((name) => !live.has(name))
@@ -88,6 +122,19 @@ export async function roleDifferences(client: Client): Promise<string[]> {
         ...setElsewhere,
         ...onDatabase('CREATE'),
         ...role.member_of.map((group) => said(`is a member of ${nameOf(group)}`)),
+      ];
+    }
+    if (ofTheOther.has(role.name)) {
+      return [
+        ...role.forbidden
+          .filter((attribute) => passesWalls.includes(attribute))
+          .map((attribute) => said(`${attribute} is set`)),
+        ...role.on_database.map((right) => said(`holds ${right} on this database`)),
+        ...role.reaches.map(said),
+        ...role.member_of
+          .map(nameOf)
+          .filter((group) => !ofTheOther.has(group))
+          .map((group) => said(`is a member of ${group}`)),
       ];
     }
     const login = declared.get(role.name);
@@ -126,7 +173,25 @@ export async function roleDifferences(client: Client): Promise<string[]> {
         .map((group) => said(`is not a member of ${group}`)),
     ];
   });
-  return [...missing, ...found, ...(await openDoors(client))];
+  return [...missing, ...found, ...(await settingsOfAll(client)), ...(await openDoors(client))];
+}
+
+/**
+ * What is set for a whole database or for the whole server, and so for every role: with
+ * `session_replication_role` no trigger fires. Our limits are of a role, so there is none.
+ * The value stays unsaid.
+ */
+async function settingsOfAll(client: Client): Promise<string[]> {
+  const { rows } = await client.query<{ difference: string }>(`
+    SELECT 'every role: ' || pg_catalog.split_part(c.setting, '=', 1) || ' is set for '
+           || CASE s.setdatabase WHEN 0 THEN 'every database' ELSE 'this database' END AS difference
+      FROM pg_catalog.pg_db_role_setting s
+     CROSS JOIN LATERAL pg_catalog.unnest(s.setconfig) c (setting)
+     WHERE s.setrole = 0
+       AND s.setdatabase IN (0, (SELECT d.oid FROM pg_catalog.pg_database d
+                                  WHERE d.datname = pg_catalog.current_database()))
+     ORDER BY 1`);
+  return rows.map(({ difference }) => difference);
 }
 
 /** What PUBLIC, and so every role, holds on the databases of the server. */
