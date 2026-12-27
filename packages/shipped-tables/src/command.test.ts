@@ -401,17 +401,17 @@ test('tables command: a bundle has at most 3,000,000 bytes, and no more is read 
   const tooLarge = failed(1, 'load: not_a_bundle bundle: is larger than 3 MB');
   assert.deepEqual(await run(load, environment, holding(padded(3_000_001))), tooLarge);
 
-  // One that has no end is left where it is too large.
+  // One that goes on for far longer is left where it is too large.
   let given = 0;
-  const endless = new Readable({
+  const long = new Readable({
     read() {
       given += 65_536;
-      this.push(Buffer.alloc(65_536, ' '));
+      this.push(given < 20_000_000 ? Buffer.alloc(65_536, ' ') : null);
     },
   });
-  assert.deepEqual(await run(load, environment, endless), tooLarge);
+  assert.deepEqual(await run(load, environment, long), tooLarge);
   assert.ok(given < 3_300_000, String(given));
-  assert.ok(endless.destroyed);
+  assert.ok(long.destroyed);
   const { child, ended } = started(load, environment);
   child.stdin.write(padded(3_000_001));
   assert.deepEqual(await ended, tooLarge);
@@ -563,6 +563,21 @@ test('tables command: a connection that is lost on the way stores nothing, and t
   assert.deepEqual(counts(database), [0, 0, 0]);
   server.sql(database, 'DROP FUNCTION platform.rests() CASCADE');
   assert.deepEqual(await run(load, environment, holding(first)), loaded(1, hashOf(first)));
+});
+
+test('tables command: a load that does not end is ended with its connection [NFR-OPS, ADR-049, LD-182]', async () => {
+  const database = await productDatabase(server);
+  server.sql(database, resting(45));
+  assert.deepEqual(
+    await run(load, { ...environmentOf(database), [timeLimit]: '3' }, holding(first)),
+    failed(
+      3,
+      `load: stopped, because its 3 seconds are over (${timeLimit}): see what the database waits for, then run again`,
+    ),
+  );
+  // The database rests for longer than is waited here: it is the connection that is gone.
+  await comes(database, nobody);
+  assert.deepEqual(counts(database), [0, 0, 0]);
 });
 
 test('tables command: a stop signal ends it while it waits or works, and nothing is half written [ADR-049, LD-182]', async () => {

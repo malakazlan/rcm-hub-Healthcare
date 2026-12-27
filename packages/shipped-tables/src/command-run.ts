@@ -205,7 +205,7 @@ export async function runTables(
     environment,
     output,
   );
-  if (code === exit.done) for (const line of did.lines) output.stdout.write(`${line}\n`);
+  for (const line of did.lines) output.stdout.write(`${line}\n`);
   // An address of another role, or another run in the way, is no wrong use of these words.
   return did.isUnderWay && code > exit.differs ? exit.database : code;
 }
