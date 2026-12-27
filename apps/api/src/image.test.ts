@@ -618,7 +618,11 @@ test('image: the stack loads a shipped table from standard input, shows it and r
   for (const [words, input, answer] of [
     [['load', ...by], bundle, `loaded holiday_list version 1 sha256 ${hash}\n`],
     [['show'], '', `version 1 draft ${told} released_by -\n`],
-    [['show', '1'], '', `${stored}sha256 ${hash}\n`],
+    [
+      ['show', '1'],
+      '',
+      `${stored.replace('An invented list', '\n  | An invented list')}sha256 ${hash}\n`,
+    ],
     [['release', '1', '--by', String(second), '--sha256', hash], '', 'released\n'],
     [['show'], '', `version 1 released ${told} released_by ${String(second)}\n`],
   ] as const) {

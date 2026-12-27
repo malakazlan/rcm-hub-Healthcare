@@ -145,6 +145,28 @@ const besideRun = (database: string, work: () => Promise<void>): Promise<void> =
     }
   });
 
+/** The source that was printed, by its rows: each code is taken back. */
+const sourceOf = (out: string[]): string =>
+  out
+    .filter((line) => line.startsWith('  | '))
+    .map((line) => line.slice(4))
+    .join('')
+    .replace(/\\(?:\\|u\{([0-9A-F]+)\})/g, (_, code?: string) =>
+      code === undefined ? '\\' : String.fromCodePoint(Number.parseInt(code, 16)),
+    );
+/** The hash of what a person reads: the last line, which tells one, is left out. */
+const hashOfPrinted = (out: string[]): string => {
+  const read = out
+    .slice(0, -1)
+    .filter((line) => !line.startsWith(' '))
+    .map((line) => (line.startsWith('source ') ? `${line}${sourceOf(out)}\n` : `${line}\n`));
+  return createHash('sha256').update(read.join('')).digest('hex');
+};
+/** One database for all that is printed of sources: each is the next version there. */
+let ofSources: Promise<string> | undefined;
+let sourceVersion = 0;
+const sources = (): Promise<string> => (ofSources ??= productDatabase(server));
+
 /** What `show` says of the test bundle, but for its number and its people. */
 const covers = 'applies_from 2027-01-01 covers 2027-01-01 to 2029-12-31 days 33';
 
@@ -163,12 +185,14 @@ test('tables command: a bundle on standard input is loaded, shown and released [
 
   const { code, out, err } = await program('show', '1');
   assert.deepEqual([code, err], [0, []]);
-  assert.deepEqual(out.slice(0, 11), [
+  assert.deepEqual(out.slice(0, 13), [
     'operator table version 1',
     'table holiday_list',
     'version 1',
     `owner ${owner}`,
-    'source 66:An invented note on the list of federal holidays, 27 December 2026',
+    'source 66:',
+    '  | An invented note on the list of federal holidays, 27 Decembe',
+    '  | r 2026',
     'applies_from 2027-01-01',
     'covers_from 2027-01-01',
     'covers_to 2029-12-31',
@@ -177,10 +201,9 @@ test('tables command: a bundle on standard input is loaded, shown and released [
     'day 2027-01-18',
   ]);
   // The hash of what a person reads, and not only one that is told.
-  const read = out.slice(0, -1).map((line) => `${line}\n`);
-  assert.equal(createHash('sha256').update(read.join('')).digest('hex'), hash);
+  assert.equal(hashOfPrinted(out), hash);
   assert.equal(out.at(-1), `sha256 ${hash}`);
-  assert.equal(out.length, 8 + 3 + 33 + 1);
+  assert.equal(out.length, 8 + 2 + 3 + 33 + 1);
 
   assert.deepEqual(await program(...releaseOf(1, accountB, hash)), done('released'));
   assert.deepEqual(
@@ -211,7 +234,7 @@ test('tables command: `show` lists every version by its number, and none is no l
     done(...Array.from({ length: 30 }, (_, at) => line(at + 1))),
   );
   const open = await run(['show', '30'], environment);
-  assert.deepEqual(open.out.slice(5), [
+  assert.deepEqual(open.out.slice(6), [
     ...['applies_from 2027-01-01', 'covers_from -', 'covers_to -'],
     `sha256 ${storedHash(database, 30)}`,
   ]);
@@ -421,32 +444,103 @@ test('tables command: a bundle has at most 3,000,000 bytes, and no more is read 
   assert.deepEqual(await started(load, environment, largest).ended, loaded(1, hashOf(first)));
 });
 
-test('tables command: a source draws no line of its own, and moves no terminal [SR-B11-09, LD-182]', async () => {
-  const database = await productDatabase(server);
-  const environment = environmentOf(database);
-  const source = [
-    'A note\nday 2027-07-05\nsha256 ',
-    '0'.repeat(64),
-    '\r\u001b[2Jday 2027-07-04\u0085day\u2028day\u202eday\u{e0001}\t\u007f\u009b end, naïve 😀',
-  ].join('');
+const printed = async (source: string): Promise<{ rows: string[]; out: string[] }> => {
+  const database = await sources();
   const file = changed(({ manifest }) => {
+    manifest.version = sourceVersion += 1;
     manifest.source = source;
   });
-  assert.deepEqual(await run(load, environment, holding(file)), loaded(1, hashOf(file)));
-  const { code, out } = await run(['show', '1'], environment);
-  assert.equal(code, 0);
-  assert.equal(
-    out[4],
-    `source ${String(Buffer.byteLength(source))}:A note\\nday 2027-07-05\\nsha256 ${'0'.repeat(64)}` +
-      '\\u000d\\u001b[2Jday 2027-07-04\\u0085day\\u2028day\\u202eday\\udb40\\udc01\\u0009\\u007f\\u009b end, naïve 😀',
-  );
-  assert.equal(out.filter((line) => line.startsWith('day ')).length, 33);
+  const environment = environmentOf(database);
   assert.deepEqual(
-    out.filter((line) => line.startsWith('sha256 ')),
-    [`sha256 ${hashOf(file)}`],
+    await run(load, environment, holding(file)),
+    loaded(sourceVersion, hashOf(file)),
   );
-  assert.equal(out.length, 8 + 3 + 33 + 1);
-  assert.doesNotMatch(out.join(''), /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u);
+  const { code, out } = await run(['show', String(sourceVersion)], environment);
+  assert.equal(code, 0);
+  const rows = out.filter((line) => line.startsWith(' '));
+  assert.deepEqual(out.slice(4, 5 + rows.length), [
+    `source ${String(Buffer.byteLength(source))}:`,
+    ...rows,
+  ]);
+  assert.equal(out.length, 8 + rows.length + 3 + 33 + 1);
+  assert.equal(sourceOf(out), source, 'what is printed is another source');
+  assert.equal(hashOfPrinted(out), hashOf(file));
+  assert.equal(out.at(-1), `sha256 ${hashOf(file)}`);
+  return { rows: rows.map((row) => row.slice(4)), out };
+};
+
+test('tables command: the source stands apart, and no row of it can be taken for another line [SR-B11-09, LD-182]', async () => {
+  // One that began a new row of 80 columns with a day, behind signs and behind wide signs.
+  const day = 'day 2027-07-04';
+  const signs = `${'x'.repeat(69)}${day}${' '.repeat(66)}${day}${'.'.repeat(66)}${day}`;
+  const padded = signs.padEnd(472, ' ');
+  assert.equal(Buffer.byteLength(padded), 472);
+  const wide = `${'日'.repeat(38)}${day}${'😀'.repeat(33)}list 2027 federal_2027`;
+  const lines = `A note\n${day}\nlist 2027 x\nsha256 ${'0'.repeat(64)}\r\u001b[2J${day}\u0085${day}`;
+  for (const source of [padded, wide, lines]) {
+    const { rows, out } = await printed(source);
+    for (const row of rows) {
+      // A sign that is not of ASCII can take two columns, and a row has to end before the 80th.
+      const columns = Array.from(row).reduce((sum, sign) => sum + (sign < '\u0080' ? 1 : 2), 0);
+      assert.ok(columns <= 60, row);
+      assert.doesNotMatch(row, /^ | $|^$/, 'a space that nobody sees');
+    }
+    assert.ok(out.filter((line) => line.startsWith(' ')).every((line) => line.startsWith('  | ')));
+    assert.equal(out.filter((line) => line.startsWith('day ')).length, 33);
+    assert.equal(out.filter((line) => line.startsWith('list ')).length, 3);
+    assert.equal(out.filter((line) => /^(?:applies_from|covers_|sha256 )/.test(line)).length, 4);
+  }
+});
+
+test('tables command: two sources that differ are never printed the same [SR-B11-09, LD-182]', async () => {
+  const typed = await printed('x\ny\nz\n\\u200b');
+  const hiding = await printed('x\\ny\\nz\\n\u200b');
+  assert.deepEqual(typed.rows, ['x\\u{A}y\\u{A}z\\u{A}\\\\u200b']);
+  assert.deepEqual(hiding.rows, ['x\\\\ny\\\\nz\\\\n\\u{200B}']);
+
+  // What is not seen, or lies over its neighbour: control, format, private and unassigned
+  // signs, marks, spaces and fillers, and the parts of which a Korean syllable is put together.
+  const codes = [0x9, 0xa, 0xd, 0x1b, 0x7f, 0x85, 0x9b, 0xad, 0xa0, 0x300, 0x301, 0x34f]
+    .concat([0x378, 0x115f, 0x1160, 0x1161, 0x11a8, 0x180e, 0x200b, 0x200d, 0x2003, 0x2028])
+    .concat([0x2029, 0x202e, 0x2066, 0x20dd, 0x2800, 0x3000, 0x3164, 0xd7b0, 0xd7cb, 0xe000])
+    .concat([0xfe0f, 0xfeff, 0xffa0, 0xfff9, 0xffff, 0x1d165, 0xe0001, 0xe0100, 0x10ffff]);
+  for (let at = 0; at < codes.length; at += 8) {
+    const some = codes.slice(at, at + 8);
+    const { rows } = await printed(some.map((code) => `a${String.fromCodePoint(code)}`).join(''));
+    assert.equal(
+      rows.join(''),
+      some.map((code) => `a\\u{${code.toString(16).toUpperCase()}}`).join(''),
+    );
+  }
+  const stacked = await printed(`e${'\u0301\u0308'.repeat(3)}`);
+  assert.deepEqual(stacked.rows, [`e${'\\u{301}\\u{308}'.repeat(3)}`]);
+  // What is seen is printed as it is.
+  const seen = 'naïve §4, (日本) "één" 😀 ~ é';
+  assert.deepEqual((await printed(seen)).rows, [seen]);
+});
+
+test('tables command: spaces that nobody would count are codes, and no code is cut in two [SR-B11-09, LD-182]', async () => {
+  assert.deepEqual((await printed(' a  b   c ')).rows, [
+    '\\u{20}a \\u{20}b \\u{20}\\u{20}c\\u{20}',
+  ]);
+  // Whatever stands at the end of a row, moved on by one sign at a time.
+  for (const piece of ['\\', '\n', ' b', '  ', '\u{e0001}', '日']) {
+    for (const before of [53, 54, 55, 56, 57, 58, 59, 60]) {
+      const { rows } = await printed(`${'a'.repeat(before)}${piece.repeat(4)}c`);
+      for (const row of rows) {
+        assert.ok(row.length <= 60);
+        assert.match(row, /^(?:[^\\]|\\\\|\\u\{[0-9A-F]+\})+$/, 'a code is cut in two');
+        assert.doesNotMatch(row, /^ | $| {2}/);
+      }
+    }
+  }
+  assert.deepEqual((await printed(`${'a'.repeat(60)}b`)).rows, ['a'.repeat(60), 'b']);
+  assert.deepEqual((await printed(`${'a'.repeat(59)}\\`)).rows, ['a'.repeat(59), '\\\\']);
+  assert.deepEqual((await printed(`${'a'.repeat(58)} bc`)).rows, [`${'a'.repeat(58)} b`, 'c']);
+  assert.deepEqual((await printed(`${'a'.repeat(59)} b`)).rows, ['a'.repeat(59), '\\u{20}b']);
+  // The longest there is, each sign a code of ten letters.
+  const longest = await printed('\u{10ffff}'.repeat(1000));
+  assert.equal(longest.rows.length, 167);
 });
 
 test('tables command: `show` prints no lines but those that the hash of the database is of [SR-B11-09, LD-182]', async () => {
