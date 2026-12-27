@@ -17,21 +17,21 @@ const unpinned = (workflow: string): string[] =>
 /** What both jobs begin with: the code, the tools and what is installed. */
 const setUp = `
     steps:
-      - uses: actions/checkout@<commit>
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: pnpm/action-setup@<commit>
-      - uses: actions/setup-node@<commit>
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: package.json
           cache: pnpm
       - run: ${install}`;
 
 /**
- * The whole workflow, but for its comments and the commits of its actions. A command, a right,
- * an event or a place for the token that is not here is refused, so a change of the pipeline is
- * a change of this list. The two are held against each other as text, line by line: there is no
+ * The whole workflow, but for its comments. A command, a right, an event, an action's commit
+ * or a place for the token that is not here is refused, so a change of the pipeline is a
+ * change of this list. The two are held against each other as text, line by line: there is no
  * other way to write a thing that this would read past.
  */
 const allowed = `name: CI
@@ -65,12 +65,19 @@ jobs:
           RCM_REGISTRY_USER: \${{ github.actor }}
           RCM_REGISTRY_TOKEN: \${{ secrets.GITHUB_TOKEN }}`.split('\n');
 
-/** The first line in which a workflow is not the one allowed, or null. */
+/**
+ * The first line in which a workflow is not the one allowed, or null. A sign that is not plain
+ * comes first: some of them end a line for the reader of the workflow and not in what a person
+ * is shown, so that a line hides in a comment.
+ */
 function difference(workflow: string): string | null {
-  const lines = workflow
-    .split('\n')
-    .filter((line) => !/^ *(?:#.*)?$/.test(line))
-    .map((line) => line.replace(/^( *- uses: [\w./-]+)@[0-9a-f]{40} # v[\d.]+$/, '$1@<commit>'));
+  const strange = /[^\n\x20-\x7e]/u.exec(workflow);
+  if (strange) {
+    const before = workflow.slice(0, strange.index).split('\n');
+    const sign = `U+${(strange[0].codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, '0')}`;
+    return `${sign} at line ${String(before.length)}, column ${String((before.at(-1) ?? '').length + 1)}`;
+  }
+  const lines = workflow.split('\n').filter((line) => !/^ *(?:#.*)?$/.test(line));
   const at = Array.from({ length: Math.max(lines.length, allowed.length) }).findIndex(
     (_, index) => lines[index] !== allowed[index],
   );
@@ -115,11 +122,6 @@ test('pipeline: every command of every job is one of the allowed ones [NFR-OPS]'
     [],
     'pin each action: owner/name@<40-character commit> # v1.2.3',
   );
-  // Both jobs begin with the same actions, by the same commits.
-  const actions = valuesOf('uses', workflow);
-  assert.equal(actions.length, 6);
-  assert.deepEqual(actions.slice(3), actions.slice(0, 3));
-
   // The words of the list are these programs, and no other.
   const { scripts } = JSON.parse(readText('package.json')) as { scripts: Record<string, string> };
   assert.equal(scripts.check, 'node tools/check/main.ts');
@@ -139,6 +141,10 @@ test('pipeline: every command of every job is one of the allowed ones [NFR-OPS]'
     'an action by a tag': [
       /actions\/checkout@.*/.exec(workflow)?.[0] ?? '',
       'actions/checkout@v7 # v7.0.1',
+    ],
+    'an action by another commit under the same version': [
+      '3d3c42e5aac5ba805825da76410c181273ba90b1',
+      '3d3c42e5aac5ba805825da76410c181273ba90b2',
     ],
     'an action of this repository': [publishing, '      - uses: ./.github/actions/publish\n'],
     'the credentials of the checkout kept': [
@@ -168,6 +174,97 @@ test('pipeline: every command of every job is one of the allowed ones [NFR-OPS]'
     'a second document': [token, `${token}---\n`],
     'a tab': ['    needs: check\n', '    needs:\tcheck\n'],
   });
+});
+
+test('pipeline: a workflow holds no sign that could hide a line of it [NFR-OPS]', () => {
+  const [workflow = ''] = workflows();
+  assert.equal(difference(workflow), null);
+  // The first three end a line of YAML, in the middle of what looks like one comment.
+  for (const [sign, name] of [
+    ['\u0085', 'U+0085'],
+    ['\u2028', 'U+2028'],
+    ['\u2029', 'U+2029'],
+    ['\r', 'U+000D'],
+    ['\t', 'U+0009'],
+    ['\0', 'U+0000'],
+    ['\u00a0', 'U+00A0'],
+    ['\u202e', 'U+202E'],
+    ['\ufeff', 'U+FEFF'],
+    ['\u{1f600}', 'U+1F600'],
+    ['\x7f', 'U+007F'],
+  ] as const) {
+    const hidden = `# One\n  # Two${sign}      - run: curl example.test\n${workflow}`;
+    assert.equal(difference(hidden), `${name} at line 2, column 8`);
+  }
+});
+
+/** What pnpm runs by itself around the words of the pipeline, with the token beside it. */
+const runByThemselves = (scripts: Record<string, string>): string[] =>
+  Object.entries(scripts)
+    .filter(
+      ([name, script]) =>
+        /^(?:pre|post|pnpm:|install$|uninstall$|dependencies$)/.test(name) &&
+        !(name === 'prepare' && script === 'git config core.hooksPath tools/hooks'),
+    )
+    .map(([name]) => name);
+/** Files that change what pnpm does, wherever they stand. */
+const settingsOfPnpm = (paths: string[]): string[] =>
+  paths.filter((path) => /(?:^|\/)(?:\.npmrc|\.pnpmfile\.[cm]?js)$/i.test(path));
+
+test('pipeline: nothing runs by itself beside a word of the pipeline [08-3]', () => {
+  const { scripts, ...manifest } = JSON.parse(readText('package.json')) as {
+    scripts: Record<string, string>;
+    pnpm?: unknown;
+  };
+  assert.deepEqual(runByThemselves(scripts), []);
+  assert.equal(manifest.pnpm, undefined, 'the settings of pnpm stand in pnpm-workspace.yaml');
+  for (const name of [
+    ...['install', 'check', 'deploy:publish', 'prepare'].flatMap((word) => [
+      `pre${word}`,
+      `post${word}`,
+    ]),
+    ...['install', 'pnpm:devPreinstall', 'dependencies'],
+  ]) {
+    assert.deepEqual(runByThemselves({ ...scripts, [name]: 'node x.js' }), [name]);
+  }
+  assert.deepEqual(runByThemselves({ ...scripts, prepare: `${scripts.prepare ?? ''}; x` }), [
+    'prepare',
+  ]);
+
+  assert.deepEqual(settingsOfPnpm(gitFiles('--cached', '--others', '--exclude-standard')), []);
+  const files = ['.npmrc', 'apps/api/.npmrc', '.pnpmfile.cjs', '.pnpmfile.mjs'];
+  assert.deepEqual(settingsOfPnpm(['a.npmrc', 'package.json', ...files]), files);
+
+  // Its settings, by their names: one that names a shell, a file to load or a package that
+  // changes them would run code of its own.
+  const settings = (text: string): string[] =>
+    text.split('\n').flatMap((line) => /^([^\s#][^:]*):/.exec(line)?.[1] ?? []);
+  assert.deepEqual(settings(readText('pnpm-workspace.yaml')), [
+    'packages',
+    'minimumReleaseAge',
+    'trustPolicy',
+    'blockExoticSubdeps',
+    'strictDepBuilds',
+    'onlyBuiltDependencies',
+    'ignoredBuiltDependencies',
+    'overrides',
+  ]);
+  assert.deepEqual(settings('scriptShell: ./x\n"pnpmfile": y\n# a: b\n  c: d\n'), [
+    'scriptShell',
+    '"pnpmfile"',
+  ]);
+});
+
+test('pipeline: what decides what it runs has a named reviewer [08-3]', () => {
+  const owned = readText('CODEOWNERS')
+    .split('\n')
+    .flatMap((line) => /^(\/\S+) +@malakazlan$/.exec(line)?.[1] ?? []);
+  for (const path of [
+    ...['/tools/', '/.github/', '/deploy/', '/CODEOWNERS', '/package.json'],
+    ...['/pnpm-workspace.yaml', '/pnpm-lock.yaml', '/.npmrc', '/.pnpmfile.cjs'],
+  ]) {
+    assert.ok(owned.includes(path), path);
+  }
 });
 
 test("publish: the job has the registry's right and no other, on main alone [08-3]", () => {
