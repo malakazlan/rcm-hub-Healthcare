@@ -93,12 +93,17 @@ test('context: the command says how it is used and ends with a code [ADR-001]', 
       encoding: 'utf8',
     });
   const place = join(folder, 'command');
-  for (const args of [[], ['nothing', place], ['database', place, 'more']]) {
+  for (const args of [
+    [],
+    ['nothing', place],
+    ['database', place, 'more'],
+    ['database', '--other', place],
+  ]) {
     const { status, stderr } = run(...args);
     assert.equal(status, 2);
     assert.match(
       stderr,
-      /^deploy:context: name one image \(database, application\), then its folder\n$/,
+      /^deploy:context: name one image \(database, application\), then its folder \[--uncommitted\]\n$/,
     );
   }
   assert.ok(!existsSync(place));
@@ -176,6 +181,7 @@ test('context: the application takes what its manifests ask for, and no test of 
   ]);
 
   // The command refuses what may not be in it, however far it lies, and writes nothing.
+  const inWork = ['tools/deploy/main.ts', 'application', '--uncommitted'] as const;
   const made = join(folder, 'refused application');
   for (const [name, kind, reason] of [
     ['helper', 'support', supportIsForTests],
@@ -183,7 +189,7 @@ test('context: the application takes what its manifests ask for, and no test of 
     ['web', 'web', layers.server.message],
   ] as const) {
     repo.write('packages/two/package.json', manifest('two', 'core', `@rcm/${name}`));
-    const { code, output } = await repo.node('tools/deploy/main.ts', 'application', made);
+    const { code, output } = await repo.node(...inWork, made);
     assert.equal(code, 1, kind);
     assert.equal(
       output,
@@ -193,7 +199,7 @@ test('context: the application takes what its manifests ask for, and no test of 
   }
   // Nor does a folder stay that the packages could not be installed in.
   repo.write('packages/two/package.json', manifest('two', 'core'));
-  const { code, output } = await repo.node('tools/deploy/main.ts', 'application', made);
+  const { code, output } = await repo.node(...inWork, made);
   assert.equal(code, 1);
   assert.match(output, /^deploy:context: the packages were not installed: [^]*lockfile/);
   assert.deepEqual(readdirSync(made), []);
@@ -206,6 +212,67 @@ test('context: the application takes what its manifests ask for, and no test of 
     repo.write('packages/two/package.json', manifest('two', 'core', `@rcm/${name}`));
     assert.throws(() => neededPackages(repo.dir), /which is not for the image/, name);
   }
+});
+
+test('context: the application is that of the commit, or its context is refused [ADR-001]', async (t) => {
+  const repo = throwawayRepo(t, {
+    'deploy/application/pins.json': '{}',
+    'pnpm-lock.yaml': '',
+    'pnpm-workspace.yaml': '',
+    'apps/api/package.json': manifest('api', 'server', '@rcm/one'),
+    'apps/api/src/main.ts': 'committed',
+    'apps/web/src/page.ts': '',
+    'packages/one/package.json': manifest('one', 'core'),
+    'packages/one/src/index.ts': '',
+    'packages/schema/package.json': manifest('schema', 'data'),
+    'packages/schema/bootstrap.sql': '',
+    'packages/schema/migrations/1_first.sql': '',
+  });
+  const made = join(folder, 'of the commit');
+  const said = async (...more: string[]): Promise<string> => {
+    const { code, output } = await repo.node('tools/deploy/main.ts', 'application', made, ...more);
+    assert.equal(code, 1);
+    assert.deepEqual(readdirSync(made), []);
+    return output;
+  };
+  // The lock file of this repository installs nothing: that is how far a clean tree comes.
+  const goesOn = /^deploy:context: the packages were not installed: /;
+  assert.match(await said(), goesOn);
+
+  for (const [path, change] of [
+    ['apps/api/src/main.ts', () => repo.write('apps/api/src/main.ts', 'edited')],
+    ['apps/api/src/a name "new".ts', () => repo.write('apps/api/src/a name "new".ts', '')],
+    [
+      'packages/one/package.json',
+      () => repo.write('packages/one/package.json', manifest('one', 'data')),
+    ],
+    [
+      'packages/schema/migrations/1_first.sql',
+      () => repo.mustGit('rm', '--quiet', 'packages/schema/migrations/1_first.sql'),
+    ],
+    [
+      'packages/schema/bootstrap.sql',
+      () => {
+        repo.write('packages/schema/bootstrap.sql', 'edited');
+        repo.mustGit('add', 'packages/schema/bootstrap.sql');
+      },
+    ],
+    ['package.json', () => repo.write('package.json', '{ "name": "edited" }')],
+    ['deploy/application/Dockerfile', () => repo.write('deploy/application/Dockerfile', 'FROM x')],
+  ] as const) {
+    change();
+    assert.equal(
+      await said(),
+      `deploy:context: ${path} is not as it was committed: commit it, or take it back\n`,
+    );
+    assert.match(await said('--uncommitted'), goesOn, path);
+    repo.mustGit('reset', '--quiet', '--hard');
+    repo.mustGit('clean', '--quiet', '--force', '-d');
+  }
+  // What the image does not hold may be in work.
+  repo.write('apps/web/src/page.ts', 'edited');
+  repo.write('packages/schema/notes.txt', '');
+  assert.match(await said(), goesOn);
 });
 
 test('context: what is installed runs elsewhere, and holds no test of others [ADR-001]', () => {
