@@ -124,6 +124,9 @@ function heard(store: KeyStore, said: string[], given: Buffer[]): KeyStore {
 /** A key store over a database of its own, and what a test needs beside it. */
 export async function benchOf(server: Server, root = rootsOf(1)): Promise<Bench> {
   const name = await keyDatabase(server);
+  // The stores of a file stand on one server side by side, and a test looks into them with
+  // connections of its own: the login's limit of connections is not what is tested.
+  server.sql(name, 'ALTER ROLE rcm_key_service CONNECTION LIMIT -1');
   const service = server.url(name, 'rcm_key_service');
   const database = openKeyDatabase({
     connectionString: service,

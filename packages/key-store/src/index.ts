@@ -13,6 +13,7 @@ export {
   type Answer,
   type KeyStore,
   type LeafKeys,
+  type NewObjectKey,
   type ObjectName,
   type ObjectReference,
   type Reason,

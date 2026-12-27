@@ -40,6 +40,14 @@ export interface ObjectReference extends ObjectName {
   reference: string;
 }
 
+/**
+ * The new key, or why there is none. `exists` comes with the reference of the key that the
+ * object has, never with the key: a caller whose first call was not answered finds it so.
+ */
+export type NewObjectKey =
+  | { ok: true; reference: string; key: Uint8Array }
+  | { ok: false; reason: Reason; reference?: string };
+
 /** The versions of a key that are in use. */
 export interface LeafKeys {
   keys: (version: number) => KeyObject | undefined;
@@ -54,7 +62,7 @@ export interface KeyStore {
   /** Makes the key of a practice under that of its firm. */
   createPractice: (firm: string, practice: string) => Answer;
   /** Makes the one key of an object. The 32 bytes are the caller's to overwrite after use. */
-  newObjectKey: (named: ObjectName) => Answer<{ reference: string; key: Uint8Array }>;
+  newObjectKey: (named: ObjectName) => Promise<NewObjectKey>;
   openObjectKey: (named: ObjectReference) => Answer<{ key: Uint8Array }>;
   /** Wraps the key of a firm's object by the key of one of its practices, once. */
   moveObjectKeyToPractice: (named: Required<ObjectReference>) => Answer;
@@ -291,17 +299,17 @@ export function keyStore({ database, root }: { database: KeyDatabase; root: Root
 
     async newObjectKey(named) {
       const { objectToken, ...whose } = namesOf(named, ['objectToken']);
-      return run(async (call) => {
+      const answer = await run(async (call) => {
         // One row, whether the object has a key or not.
         const [row] = (await call.query(
-          `SELECT pg_catalog.uuidv7() AS reference, k.object_token IS NOT NULL AS is_taken,
-                  k.firm, k.practice
+          `SELECT pg_catalog.uuidv7() AS reference, k.key_reference AS taken, k.firm, k.practice
              FROM (VALUES (1)) one LEFT JOIN keys.object_key k ON k.object_token = $1`,
           [objectToken],
-        )) as [Whose & { reference: string; is_taken: boolean }];
-        if (row.is_taken) {
+        )) as [Whose & { reference: string; taken: string | null }];
+        if (row.taken !== null) {
           const isTheirs = row.firm === whose.firm && row.practice === whose.practice;
-          throw new Stop(isTheirs ? 'exists' : 'not_found');
+          if (!isTheirs) throw new Stop('not_found');
+          return { reference: row.taken, key: undefined };
         }
         const { reference } = row;
         const by = await wrappingKey(call, whose, null);
@@ -315,6 +323,11 @@ export function keyStore({ database, root }: { database: KeyDatabase; root: Root
         );
         return { reference, key };
       });
+      if (!answer.ok) return answer;
+      const { reference, key } = answer;
+      return key === undefined
+        ? { ok: false, reason: 'exists', reference }
+        : { ok: true, reference, key };
     },
 
     async openObjectKey(named) {
