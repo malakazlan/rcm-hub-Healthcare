@@ -512,6 +512,8 @@ test('catalogue: a format of a keyed input leaves the text as it is, or makes th
   const above = new Set([...kept.map(([schema]) => formatOf(schema)), 'url']);
   let found = 0;
   for (const [name, make] of Object.entries({ ...z, ...z.iso })) {
+    // What parses later, and fails later.
+    if (/async/i.test(name)) continue;
     let format: string | null = null;
     try {
       format = formatOf((make as () => unknown)());

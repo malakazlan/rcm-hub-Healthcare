@@ -1,7 +1,6 @@
 import {
   $ZodType,
-  _normalize,
-  _slugify,
+  _minLength,
   _toLowerCase,
   _toUpperCase,
   _trim,
@@ -68,8 +67,13 @@ const innerOf = (schema: $ZodTypes): unknown =>
 const notAllowed = (what: string, path: string): string =>
   `this kind of schema is not allowed in an input: ${what} at ${shown(path)}; name each field in a z.strictObject`;
 
-/** The checks that only look at a value, or do nothing with it. A new one is a change here. */
-const lookingChecks: readonly string[] = [
+/**
+ * The checks that make the same of the same value. A new one is a change here. All but one
+ * only look at the value. Of the formats, read in Zod 4.6.7, `url` alone writes the text
+ * anew: without the space around it and the tabs and line breaks in it, or, with
+ * `normalize`, as the standard writes the address. Both follow from the text alone.
+ */
+const steadyChecks: readonly string[] = [
   'bigint_format',
   'describe',
   'greater_than',
@@ -87,20 +91,31 @@ type CheckDef = $ZodCheck['_zod']['def'];
 const changeOf = (def: CheckDef): string =>
   Function.prototype.toString.call(Object.getOwnPropertyDescriptor(def, 'tx')?.value);
 /**
- * The changes of a text that are Zod's own and make the same of the same text. Zod makes
- * them with a new function each time and gives them no name, so they are known by their
- * code: another function with this very code does the same.
+ * The changes of a text that are Zod's own and name nothing beside the text. Zod makes them
+ * with a new function each time and gives them no name, so they are known by their code.
+ * That holds only for code that uses nothing from around it, so `normalize` and `slugify`
+ * are not among them. Nor is a native or a bound function, whose code does not say what it
+ * does: if Zod makes one of these so, it is refused.
  */
 const ownChanges: ReadonlySet<string> = new Set(
-  [_trim(), _toLowerCase(), _toUpperCase(), _normalize(), _slugify()].map(({ _zod }) =>
-    changeOf(_zod.def),
-  ),
+  [_trim(), _toLowerCase(), _toUpperCase()]
+    .map(({ _zod }) => changeOf(_zod.def))
+    .filter((code) => !code.includes('[native code]')),
 );
+/** The condition that Zod gives a check of a length: it looks whether there is a length. */
+const ownCondition = _minLength(0)._zod.def.when;
 
 function checkProblems(def: CheckDef, place: string): string[] {
-  if (lookingChecks.includes(def.check)) return [];
-  // `refine` holds a function that is given the value alone; `superRefine` and `check` hold
-  // one that is given the place of the value too, and can put another there.
+  // A condition is given the place of the value, and can put another there.
+  if (def.when !== undefined && def.when !== ownCondition) {
+    return [
+      `its input has a check at ${place} with a condition of its own (when), which can change what comes; an entry with a client key takes what was sent: leave the condition out`,
+    ];
+  }
+  if (steadyChecks.includes(def.check)) return [];
+  // The function of `refine` is given the value, and that of `superRefine` or `check` its
+  // place too. A `refine` that changes an object it is given is not found here. It fails
+  // safe: the key is claimed on what the handler then gets.
   if (def.check === 'custom' && 'fn' in def) return [];
   if (def.check === 'overwrite' && ownChanges.has(changeOf(def))) return [];
   return def.check === 'custom' || def.check === 'overwrite'
@@ -131,6 +146,8 @@ function notCarried({ _zod: { def } }: $ZodTypes): (string | null)[] {
       return ['undefined'];
     case 'literal':
       return def.values.map(notInJson);
+    case 'enum':
+      return Object.values(def.entries).map(notInJson);
     default:
       return [];
   }
