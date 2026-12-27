@@ -15,6 +15,7 @@ import {
   until,
   type Ended,
 } from '@rcm/test-db';
+import { mentionsPort } from './test-support/mentions-port.ts';
 
 const suite = containers('rcm-app');
 const {
@@ -588,11 +589,8 @@ async function stopped(server: string): Promise<void> {
   assert.equal(exitOf(server), 'exited 0');
   const log = logOf(server);
   assert.match(log, /service\.start[^]*service\.stop/);
-  // The port is searched for as a number of its own: a request's random id may hold its digits.
-  assert.doesNotMatch(
-    log,
-    /postgres:|rcm-pooler|(?<![0-9a-f-])6432(?![0-9a-f-])|certificates|client\.(crt|key)/,
-  );
+  assert.doesNotMatch(log, /postgres:|rcm-pooler|certificates|client\.(crt|key)/);
+  assert.equal(mentionsPort(log, 6432), false, 'the port of the pooler was written');
 }
 
 /** What the lock file gives to production, by its own words: our folders, others' packages. */
