@@ -3,14 +3,18 @@
 # folder this file is built in, with the installed packages in it.
 FROM node@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e
 
-# What the base has to fetch and to install with, and the one folder that `node` owns. The
-# list of the base's packages stays (/var/lib/dpkg): a scan of the image reads it.
+# What the base has to fetch and to install with, the one folder that `node` owns, and all
+# that runs with the rights of its owner or its group. The list of the base's packages stays
+# (/var/lib/dpkg): a scan of the image reads it.
 RUN set -eu; \
     rm /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack; \
     rm /usr/local/bin/yarn /usr/local/bin/yarnpkg; \
     rm -r /usr/local/lib/node_modules /opt/yarn-v1.22.22; \
     rm /usr/bin/apt /usr/bin/apt-get /usr/bin/dpkg /usr/bin/dpkg-deb; \
-    rm -r /usr/lib/apt /home/node
+    rm -r /usr/lib/apt /home/node; \
+    rm /usr/bin/su /usr/bin/mount /usr/bin/umount /usr/bin/passwd /usr/bin/chsh /usr/bin/chfn; \
+    rm /usr/bin/newgrp /usr/bin/gpasswd /usr/bin/chage /usr/bin/expiry /usr/sbin/unix_chkpwd; \
+    rm -r /var/local /var/mail
 
 COPY --chmod=0444 rcm-health.mjs /usr/local/lib/
 # All of it is root's, and `node` may read it.
