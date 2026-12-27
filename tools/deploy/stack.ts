@@ -123,17 +123,26 @@ const once = {
   ...held,
 } satisfies Partial<Service>;
 
-/** A word of the database command, over the socket, as the user that its role knocks as. */
-const databaseCommand = (word: string, user: number, variable: string, role: string): Service => ({
+/** A program run over the socket, as the user that its role knocks as. */
+const overSocket = (
+  command: string[],
+  [user, variable, role]: readonly [number, string, string],
+  environment: Record<string, string> = {},
+): Service => ({
   image: applicationImage,
-  command: ['node', 'packages/schema/src/command.ts', word],
+  command: ['node', ...command],
   user: `${String(user)}:${String(groups.rcm_socket)}`,
-  environment: { [variable]: `postgres://${role}@localhost/rcm?host=${place.socket}` },
+  environment: {
+    ...environment,
+    [variable]: `postgres://${role}@localhost/rcm?host=${place.socket}`,
+  },
   volumes: [socket()],
   mem_limit: '256m',
   ...once,
 });
+const databaseCommand = 'packages/schema/src/command.ts';
 const asSuperuser = [users.postgres, 'RCM_DATABASE_SUPERUSER_URL', 'postgres'] as const;
+const asRelease = [users.rcm_release, 'RCM_DATABASE_MIGRATION_URL', 'rcm_migration'] as const;
 
 export const stack: Stack = {
   services: {
@@ -230,14 +239,11 @@ export const stack: Stack = {
       mem_limit: '128m',
       ...once,
     },
-    'rcm-roles': databaseCommand('roles', ...asSuperuser),
-    'rcm-migrate': databaseCommand(
-      'migrate',
-      users.rcm_release,
-      'RCM_DATABASE_MIGRATION_URL',
-      'rcm_migration',
-    ),
-    'rcm-check': databaseCommand('check', ...asSuperuser),
+    // A release runs them in this order.
+    'rcm-roles': overSocket([databaseCommand, 'roles'], asSuperuser),
+    'rcm-migrate': overSocket([databaseCommand, 'migrate'], asRelease),
+    'rcm-operations': overSocket(['apps/api/src/release.ts', 'apply'], asRelease, { BUILD: build }),
+    'rcm-check': overSocket([databaseCommand, 'check'], asSuperuser),
   },
   volumes: { data: {}, socket: {}, certificates: {} },
   networks: { door: { internal: true }, proxy: { external: true, name: proxyNetwork } },

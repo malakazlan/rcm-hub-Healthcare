@@ -67,6 +67,11 @@ test('catalogue: an entry names its permission, or a reviewed reason for none [F
   assert.deepEqual(wrongWith({ permission: { anyOf: ['a.b', 'a.c', 'a.b', 'a.b'] } }), [
     'its permission anyOf repeats "a.b"; name it once',
   ]);
+  const ten = Array.from({ length: 10 }, (_, n) => `sample.may_${String(n)}`);
+  assert.deepEqual(wrongWith({ permission: { anyOf: ten } }), []);
+  assert.deepEqual(wrongWith({ permission: { anyOf: [...ten, 'sample.may'] } }), [
+    'its permission anyOf names more than 10 codes; name fewer',
+  ]);
   const form =
     'its permission is not of a known form; write a code, { anyOf: [code, code] } or { none: reason }';
   for (const permission of [

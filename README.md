@@ -54,7 +54,9 @@ pnpm dev
 | `pnpm deploy:stack`   | Writes `deploy/compose.yaml`; with `check`, holds the four values of a deployment against their form                  |
 | `pnpm migration`      | Drafts a migration file: `pnpm migration <words> [schema.table ...]`                                                  |
 
-The steps are format, lint, types, tests, structure and secrets. The secrets step also reads every commit of the branch. Each failure ends with a line that says how to fix it.
+A release runs the one-time commands of `deploy/compose.yaml` in this order, and goes on only after an exit code of 0: `rcm-certificates` (the first time), then with the containers started `rcm-roles`, `rcm-migrate`, `rcm-operations`, `rcm-check`. `rcm-operations` makes the operations and the audit actions of the database equal to the lists in code. What differs is named, and nothing written, by `docker compose run --rm rcm-operations node apps/api/src/release.ts check`, by hand or on a schedule.
+
+The steps of `pnpm check` are format, lint, types, tests, structure and secrets. The secrets step also reads every commit of the branch. Each failure ends with a line that says how to fix it.
 
 ## Repository layout
 

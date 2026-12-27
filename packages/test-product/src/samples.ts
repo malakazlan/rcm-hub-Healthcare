@@ -6,6 +6,10 @@ import type { Samples } from './rows.ts';
  * column. The generator names the column when one is missing here.
  */
 export const samples: Samples = {
+  'platform.operation': {
+    name: () => 'generated.operation',
+    release: () => 'a1b2c3d',
+  },
   'platform.request_key': {
     operation: () => 'generated.request',
   },

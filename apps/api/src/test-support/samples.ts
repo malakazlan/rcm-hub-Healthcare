@@ -1,6 +1,13 @@
 import { createHash } from 'node:crypto';
 import { setTimeout as pause } from 'node:timers/promises';
-import { defineAction, defineOperation, type Operation } from '@rcm/catalogue';
+import {
+  catalogue,
+  defineAction,
+  defineOperation,
+  rows,
+  type Operation,
+  type Rows,
+} from '@rcm/catalogue';
 import { RefusedWith, type HandlerContext, type RefusalAnswer } from '@rcm/dispatcher';
 import type { FastifyRequest } from 'fastify';
 import * as z from 'zod';
@@ -39,7 +46,7 @@ export const sampleTokenOf = ({ headers }: FastifyRequest): string | undefined =
   return typeof token === 'string' && token.length === 43 ? token : undefined;
 };
 
-const rows = (rowOf: (person: (typeof everyone)[number]) => string): string =>
+const listOf = (rowOf: (person: (typeof everyone)[number]) => string): string =>
   everyone.map(rowOf).join(', ');
 export const fixture = `
 INSERT INTO identity.firm (id, state, restricted_administration) VALUES
@@ -47,7 +54,7 @@ INSERT INTO identity.firm (id, state, restricted_administration) VALUES
 INSERT INTO identity.practice (id, firm_id, state) VALUES
   ('${a1}', '${firmA}', 'active'), ('${a2}', '${firmA}', 'active'), ('${b1}', '${firmB}', 'active');
 INSERT INTO identity.account (id, firm_id, kind, state) VALUES
-  ${rows(([, { account, firm }]) => `('${account}', '${firm}', 'firm_user', 'active')`)};
+  ${listOf(([, { account, firm }]) => `('${account}', '${firm}', 'firm_user', 'active')`)};
 INSERT INTO identity.permission_key (name, permission_group)
 VALUES ('sample.note.read', 'read'), ('sample.note.add', 'work');
 INSERT INTO identity.permission
@@ -66,19 +73,17 @@ WHERE id IN (${everyone
   .map(([, { account }]) => `'${account}'`)
   .join(', ')});
 INSERT INTO identity.practice_assignment (firm_id, account_id, all_practices, practice_id, state)
-VALUES ${rows(
+VALUES ${listOf(
   ([, { account, firm, practice }]) =>
     `('${firm}', '${account}', false, '${practice}', 'in_force')`,
 )};
 INSERT INTO identity.session
   (firm_id, account_id, identifier_hash, started_at, last_activity_at, last_authenticated_at, state)
-VALUES ${rows(
+VALUES ${listOf(
   ([who, { account, firm }]) =>
     `('${firm}', '${account}', decode('${hashOf(tokenOf(who))}', 'hex'),
       clock_timestamp(), clock_timestamp(), clock_timestamp(), 'active')`,
 )};
-INSERT INTO audit.action (code, class, detail_keys) VALUES
-  ('note.viewed', 'view', '{}'), ('note.added', 'change', '{replay}');
 INSERT INTO audit.record_type (code, of_practice) VALUES ('note', true);
 
 CREATE SCHEMA sample;
@@ -231,8 +236,15 @@ export const sampleOperations = [
   noteOfPortal,
 ] as const;
 
-/** Their actions, as the fixture puts them into the database. */
+/** Their actions. */
 export const sampleActions = [
   defineAction({ code: 'note.viewed', class: 'view', detailKeys: [] }),
   defineAction({ code: 'note.added', class: 'change', detailKeys: ['replay'] }),
 ];
+
+/** What a release of these brings into the database. */
+export function sampleRows(): Rows {
+  const registry = catalogue(sampleOperations, sampleActions);
+  if (!registry.ok) throw new Error(registry.problems.join('\n'));
+  return rows(registry);
+}

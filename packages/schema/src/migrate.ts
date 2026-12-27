@@ -38,6 +38,22 @@ export class AnotherRunIsActive extends Error {
   }
 }
 
+/** The address is of another role than the one that a release writes as. */
+export class NotTheMigrationLogin extends Error {
+  constructor() {
+    super('only the migration login takes this step');
+  }
+}
+
+/** Whether the connection is of the migration login, and acts as it. */
+export async function isMigrationLogin(client: Client): Promise<boolean> {
+  // Both names: an address can make one role stand in for another from the start.
+  const { rows } = await client.query<{ holds: boolean }>(
+    "SELECT session_user = 'rcm_migration' AND current_user = 'rcm_migration' AS holds",
+  );
+  return rows[0]?.holds === true;
+}
+
 /** Nothing was run: a file breaks a rule, or differs from what the database recorded. */
 export class MigrationsRefused extends Error {
   readonly findings: Finding[];
@@ -133,7 +149,7 @@ const gaveUpOnLock = (error: unknown): boolean =>
  * connection ends, however it ends. The login waits two seconds for any lock, so the
  * question is asked again until the other run has ended or the time is over.
  */
-async function waitForOtherRun(client: Client, waitMs: number): Promise<void> {
+export async function waitForOtherRun(client: Client, waitMs: number): Promise<void> {
   const deadline = Date.now() + waitMs;
   for (;;) {
     try {

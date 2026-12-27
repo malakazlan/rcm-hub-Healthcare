@@ -86,6 +86,9 @@ const codeProblems = (code: unknown): string[] =>
         `its permission ${shown(code)} is not a code; write it as area.verb, in small letters, digits and underscores`,
       ];
 
+/** As many as the row of an operation holds: `platform.operation.permissions`. */
+const mostPermissions = 10;
+
 const permissionForm =
   'its permission is not of a known form; write a code, { anyOf: [code, code] } or { none: reason }';
 
@@ -100,6 +103,9 @@ function permissionProblems(held: unknown, entry: Entry): string[] {
     return [
       ...(codes.length < 2
         ? ['its permission anyOf names fewer than two codes; name two or more, or write the one']
+        : []),
+      ...(codes.length > mostPermissions
+        ? [`its permission anyOf names more than ${String(mostPermissions)} codes; name fewer`]
         : []),
       ...codes.flatMap(codeProblems),
       ...repeats('permission anyOf', codes),

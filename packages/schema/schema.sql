@@ -60,6 +60,40 @@ CREATE SCHEMA settings;
 ALTER SCHEMA settings OWNER TO rcm_owner_tables;
 
 --
+-- Name: audit_action_kept(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_tables
+--
+
+CREATE FUNCTION platform.audit_action_kept() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NOT (SELECT r.rolsuper FROM pg_roles AS r WHERE r.rolname = current_user) THEN
+    IF TG_OP <> 'UPDATE' THEN
+      RAISE EXCEPTION 'an action is never taken off the list: retire it'
+        USING ERRCODE = 'restrict_violation';
+    ELSIF NEW.code <> OLD.code OR NEW.class <> OLD.class THEN
+      RAISE EXCEPTION 'an action keeps its code and its class: give what is new a code of its own'
+        USING ERRCODE = 'restrict_violation';
+    ELSIF NOT (NEW.detail_keys @> OLD.detail_keys) THEN
+      RAISE EXCEPTION 'an action keeps its detail keys: old events hold them'
+        USING ERRCODE = 'restrict_violation';
+    ELSIF OLD.retired AND NOT NEW.retired THEN
+      RAISE EXCEPTION 'a retired action stays retired: give what is new a code of its own'
+        USING ERRCODE = 'restrict_violation';
+    END IF;
+  END IF;
+  IF TG_OP = 'DELETE' THEN
+    RETURN OLD;
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+
+ALTER FUNCTION platform.audit_action_kept() OWNER TO rcm_owner_tables;
+
+--
 -- Name: audit_append(text, text, uuid, text, uuid, uuid, integer, jsonb, integer, integer, bytea, uuid, text, integer, jsonb, uuid, inet, text); Type: FUNCTION; Schema: platform; Owner: rcm_owner_audit
 --
 
@@ -662,6 +696,7 @@ CREATE TABLE audit.action (
     code text NOT NULL,
     class text NOT NULL,
     detail_keys text[] DEFAULT '{}'::text[] NOT NULL,
+    retired boolean DEFAULT false NOT NULL,
     CONSTRAINT action_class_check CHECK ((class = ANY (ARRAY['change'::text, 'view'::text, 'list'::text, 'export'::text, 'other'::text]))),
     CONSTRAINT action_code_check CHECK ((code ~ '^[a-z][a-z0-9_.]{0,62}$'::text)),
     CONSTRAINT action_detail_keys_check CHECK (((array_position(detail_keys, NULL::text) IS NULL) AND ((cardinality(detail_keys) = 0) OR (array_to_string(detail_keys, ','::text) ~ '^[a-z][a-z0-9_]{0,62}(,[a-z][a-z0-9_]{0,62})*$'::text))))
@@ -1072,6 +1107,24 @@ ALTER TABLE ONLY identity.session FORCE ROW LEVEL SECURITY;
 ALTER TABLE identity.session OWNER TO rcm_owner_tables;
 
 --
+-- Name: operation; Type: TABLE; Schema: platform; Owner: rcm_owner_tables
+--
+
+CREATE TABLE platform.operation (
+    name text NOT NULL,
+    permissions text[] NOT NULL,
+    agent_tool_kind text,
+    release text NOT NULL,
+    CONSTRAINT operation_agent_tool_kind CHECK ((agent_tool_kind = ANY (ARRAY['read'::text, 'light_change'::text, 'work_change'::text]))),
+    CONSTRAINT operation_name CHECK (((name ~ '^[a-z][a-z0-9_]{0,31}(\.[a-z][a-z0-9_]{0,31}){1,3}$'::text) AND (name !~ '__'::text) AND (length(name) <= 80))),
+    CONSTRAINT operation_permissions CHECK (((cardinality(permissions) <= 10) AND ((cardinality(permissions) = 0) OR ((array_to_string(permissions, ','::text) ~ '^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+(,[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+)*$'::text) AND (cardinality(string_to_array(array_to_string(permissions, ','::text), ','::text)) = cardinality(permissions)) AND (array_to_string(permissions, ','::text) !~ '(^|,)([^,]+),(.*,)?\2(,|$)'::text))))),
+    CONSTRAINT operation_release CHECK ((release ~ '^[0-9a-f]{7,40}$'::text))
+);
+
+
+ALTER TABLE platform.operation OWNER TO rcm_owner_tables;
+
+--
 -- Name: request_key; Type: TABLE; Schema: platform; Owner: rcm_owner_tables
 --
 
@@ -1413,6 +1466,14 @@ ALTER TABLE ONLY identity.session
 
 
 --
+-- Name: operation operation_pkey; Type: CONSTRAINT; Schema: platform; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY platform.operation
+    ADD CONSTRAINT operation_pkey PRIMARY KEY (name);
+
+
+--
 -- Name: request_key_outcome request_key_outcome_pkey; Type: CONSTRAINT; Schema: platform; Owner: rcm_owner_tables
 --
 
@@ -1514,6 +1575,20 @@ CREATE INDEX session_active ON identity.session USING btree (firm_id, account_id
 --
 
 CREATE INDEX request_key_by_time ON platform.request_key USING btree (firm_id, account_id, created_at);
+
+
+--
+-- Name: action action_never_emptied; Type: TRIGGER; Schema: audit; Owner: rcm_owner_tables
+--
+
+CREATE TRIGGER action_never_emptied BEFORE TRUNCATE ON audit.action FOR EACH STATEMENT EXECUTE FUNCTION platform.audit_action_kept();
+
+
+--
+-- Name: action action_only_grows; Type: TRIGGER; Schema: audit; Owner: rcm_owner_tables
+--
+
+CREATE TRIGGER action_only_grows BEFORE DELETE OR UPDATE ON audit.action FOR EACH ROW EXECUTE FUNCTION platform.audit_action_kept();
 
 
 --
@@ -2374,6 +2449,13 @@ REVOKE ALL ON FUNCTION pg_catalog.pg_try_advisory_xact_lock_shared(integer, inte
 
 
 --
+-- Name: FUNCTION audit_action_kept(); Type: ACL; Schema: platform; Owner: rcm_owner_tables
+--
+
+REVOKE ALL ON FUNCTION platform.audit_action_kept() FROM PUBLIC;
+
+
+--
 -- Name: FUNCTION audit_append(action text, outcome text, practice uuid, record_type text, record uuid, patient uuid, page_number integer, records jsonb, version_before integer, version_after integer, content_hash bytea, second_person uuid, reason_code text, record_count integer, detail jsonb, session uuid, source_address inet, country text); Type: ACL; Schema: platform; Owner: rcm_owner_audit
 --
 
@@ -2907,6 +2989,14 @@ GRANT SELECT(last_authenticated_at) ON TABLE identity.session TO rcm_owner_scope
 --
 
 GRANT SELECT(state) ON TABLE identity.session TO rcm_owner_scope;
+
+
+--
+-- Name: TABLE operation; Type: ACL; Schema: platform; Owner: rcm_owner_tables
+--
+
+GRANT SELECT ON TABLE platform.operation TO rcm_application;
+GRANT SELECT ON TABLE platform.operation TO rcm_emergency;
 
 
 --

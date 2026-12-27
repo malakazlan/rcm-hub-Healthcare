@@ -161,6 +161,36 @@ test('stack: brought up as written, it is ready through the door [LD-169]', limi
   });
 });
 
+test(
+  'stack: the list is brought in by a command of its own, as the release user [LD-176]',
+  limit,
+  () => {
+    const brought = (what: string): RegExp =>
+      new RegExp(
+        `^apply: actions: ${what} added, 0 extended, 0 retired, \\d+ left\n` +
+          `apply: operations: ${what} added, 0 changed, 0 removed, \\d+ left\n$`,
+      );
+    const operations = ['run', '--rm', 'rcm-operations'];
+    const check = [...operations, 'node', 'apps/api/src/release.ts', 'check'];
+    assert.match(works(compose(...operations)), brought('\\d+'));
+    assert.equal(works(compose(...check)), 'check: no difference\n');
+    assert.match(works(compose(...operations)), brought('0'));
+    // The lists are no part of what the check of the schema looks at.
+    assert.equal(works(compose('run', '--rm', 'rcm-check')), 'check: no difference\n');
+
+    assert.equal(
+      works(compose(...operations, 'node', '--print', 'process.getuid() + ":" + process.getgid()')),
+      '1102:1100\n',
+    );
+    // As the superuser's number, or as the server's, the database lets it in as nobody.
+    for (const user of ['999:1100', '1000:1100']) {
+      const { status, stdout, stderr } = compose('run', '--rm', `--user=${user}`, 'rcm-operations');
+      assert.deepEqual([status, stdout], [3, ''], user);
+      assert.match(stderr, /apply: the database answered with the error 28000/, user);
+    }
+  },
+);
+
 test('stack: each container runs held as the file says [NFR-SEC]', limit, (t) => {
   // The commands too: made here and not started, so that they can be looked at.
   works(
@@ -170,6 +200,7 @@ test('stack: each container runs held as the file says [NFR-SEC]', limit, (t) =>
       'rcm-certificates',
       'rcm-roles',
       'rcm-migrate',
+      'rcm-operations',
       'rcm-check',
     ),
   );
@@ -233,6 +264,7 @@ test('stack: each container runs held as the file says [NFR-SEC]', limit, (t) =>
     },
     'rcm-roles': { ...command, user: '999:1100', mounts: [socket] },
     'rcm-migrate': { ...command, user: '1102:1100', mounts: [socket] },
+    'rcm-operations': { ...command, user: '1102:1100', mounts: [socket] },
     'rcm-check': { ...command, user: '999:1100', mounts: [socket] },
   })) {
     const { Config, HostConfig, Mounts } = JSON.parse(
@@ -275,6 +307,7 @@ test('stack: each container runs held as the file says [NFR-SEC]', limit, (t) =>
       'rcm-certificates',
       'rcm-roles',
       'rcm-migrate',
+      'rcm-operations',
       'rcm-check',
     ),
   );
@@ -427,7 +460,7 @@ test(
       answers[text] = (answers[text] ?? 0) + 1;
     }
     const known = [];
-    for (const name of ['database', 'pooler', 'certificates', 'roles', 'migrate', 'check']) {
+    for (const name of ['database', 'pooler', 'certificates', 'roles', 'migrate', 'operations', 'check']) {
       await lookup(name).then(() => known.push(name), () => undefined);
     }
     const places = (await lookup('api', { all: true })).length;

@@ -78,6 +78,11 @@ export interface Table {
   /** Every column of text, JSON or bytes, by what it may hold. */
   text: Record<string, TextKind>;
   /**
+   * The triggers of the table, each by its name with its definition as PostgreSQL prints it.
+   * The live ones are compared with these, so that none is there, gone or changed unseen.
+   */
+  triggers?: Record<string, string>;
+  /**
    * For a table that grows by month: the column whose ranges divide it, one table a UTC
    * month. The migration run makes the months ahead; only the database writes the column.
    */
@@ -168,6 +173,21 @@ export const tables: Table[] = [
     erase: { kept: 'it is the key of the server, replaced at every release' },
     export: { not: 'a secret of the server' },
     text: { inner_pad: 'secret', outer_pad: 'secret' },
+  },
+  // The two lists that a release makes equal to the catalogue are this one and
+  // `audit.action`: `release-rows.ts` writes both, acting as their owner.
+  {
+    name: 'platform.operation',
+    kind: 'key',
+    shape: {
+      by: 'platform',
+      reason: 'the operations of the product, shipped with a release; no firm has a row in it',
+    },
+    rights: { rcm_application: ['SELECT'], rcm_emergency: ['SELECT'] },
+    dataClass: 'C2',
+    erase: { kept: 'it is shipped with the release and holds nothing of a customer' },
+    export: { not: 'nothing of a firm is in it' },
+    text: { name: 'code', permissions: 'code', agent_tool_kind: 'code', release: 'code' },
   },
   // The changes that were sent with a key: a change that is sent twice has one effect. Its
   // row and that of its outcome are added once, and nothing the application sends changes
@@ -363,6 +383,12 @@ export const tables: Table[] = [
     name: 'audit.action',
     kind: 'key',
     text: { code: 'code', class: 'code', detail_keys: 'code' },
+    triggers: {
+      action_only_grows:
+        'CREATE TRIGGER action_only_grows BEFORE DELETE OR UPDATE ON audit.action FOR EACH ROW EXECUTE FUNCTION platform.audit_action_kept()',
+      action_never_emptied:
+        'CREATE TRIGGER action_never_emptied BEFORE TRUNCATE ON audit.action FOR EACH STATEMENT EXECUTE FUNCTION platform.audit_action_kept()',
+    },
   },
   { ...auditList, name: 'audit.record_type', kind: 'key' },
   { ...auditList, name: 'audit.reason_code', kind: 'key' },
