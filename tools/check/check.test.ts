@@ -40,6 +40,7 @@ test(
             assert.match(output, /^failed: (sample|shape)$/m, output);
             assert.match(output, new RegExp(`^ {2}file: .*${seed.path}$`, 'm'), output);
             assert.match(output, /seeded/, output);
+            assert.match(output, /^tests: \d+, failed: 1$/m, output);
           }
           assert.match(output, /^fix: \S/m);
           assert.equal(existsSync(join(repo.dir, '.git/check-passed')), false);

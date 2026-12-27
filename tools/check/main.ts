@@ -7,7 +7,7 @@ import { cleanTree, writeStamp } from './stamp.ts';
 import { steps, writeFixes, type Step } from './steps.ts';
 import { versionWarnings, type VersionLine } from './versions.ts';
 
-const shownLines = 20;
+const shownLines = 60;
 
 process.exitCode = main();
 
@@ -47,7 +47,12 @@ function main(): number {
     const { passed, output } = step.run(root, scope);
     console.log(`${passed ? 'PASS' : 'FAIL'} ${step.name} ${secondsSince(stepStarted)}`);
     if (!passed) {
-      console.log(output.trim().split(/\r?\n/).slice(0, shownLines).join('\n'));
+      const lines = output.trim().split(/\r?\n/);
+      console.log(lines.slice(0, shownLines).join('\n'));
+      // Said, so that nobody takes the part for the whole.
+      if (lines.length > shownLines) {
+        console.log(`... ${String(lines.length - shownLines)} more lines not shown`);
+      }
       console.log(`fix: ${step.fix}`);
     }
     return passed;
