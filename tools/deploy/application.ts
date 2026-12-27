@@ -18,6 +18,10 @@ const programs = ['apps/api', 'packages/schema'];
 const besides: Record<string, string[]> = {
   'packages/schema': ['bootstrap.sql', 'function-bodies.json', 'migrations'],
 };
+/** Programs for the repository, which write its files. No program of the image imports one. */
+const forTheRepository = ['new-migration', 'write-bootstrap', 'write-deployment'].map(
+  (name) => `packages/schema/src/${name}.ts`,
+);
 const ofTests = /\.test\.tsx?$|\/(?:test-support|fixtures)\//;
 
 /**
@@ -82,7 +86,7 @@ export function refuseUncommitted(root: string): void {
 /** The committed files of ours that go in, by their paths in the repository. */
 export function filesOf(root: string): string[] {
   return git(root, ['ls-files'], pathsOf(root))
-    .filter((path) => path !== '' && !ofTests.test(path))
+    .filter((path) => path !== '' && !ofTests.test(path) && !forTheRepository.includes(path))
     .sort();
 }
 
