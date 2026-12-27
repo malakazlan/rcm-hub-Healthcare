@@ -255,6 +255,8 @@ test('logger: the codes are these, and no others [ADR-044]', () => {
     'keys.unopenable',
     'keys.zero',
     'keys.no_root',
+    'keys.no_platform',
+    'keys.ready',
   ]);
 });
 
