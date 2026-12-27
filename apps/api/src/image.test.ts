@@ -303,18 +303,8 @@ test('image: it runs as nobody special and writes nowhere [NFR-SEC]', () => {
 });
 
 test('image: it holds what runs and nothing else [NFR-SEC-03]', () => {
-  const listed = run([
-    'run',
-    '--rm',
-    image,
-    'find',
-    '/app',
-    '-mindepth',
-    '1',
-    '-printf',
-    '%y %P\\n',
-  ])
-    .trim()
+  const listed = once([], image, ['find', '/app', '-mindepth', '1', '-printf', '%y %P\\n'])
+    .stdout.trim()
     .split('\n');
   const files = listed.map((line) => line.slice(2));
   const under = (folder: string): string[] =>
@@ -347,9 +337,10 @@ test('image: it holds what runs and nothing else [NFR-SEC-03]', () => {
     [],
   );
   for (const folder of folders) {
-    const { name, rcm } = JSON.parse(
-      run(['run', '--rm', image, 'cat', `${folder}/package.json`]),
-    ) as { name: string; rcm: { kind: string } };
+    const { name, rcm } = JSON.parse(once([], image, ['cat', `${folder}/package.json`]).stdout) as {
+      name: string;
+      rcm: { kind: string };
+    };
     assert.notEqual(rcm.kind, 'support', name);
   }
   // What the database command reads is there, whole.

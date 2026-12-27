@@ -1036,11 +1036,7 @@ test("deployed: the certificates are made once, last 90 days, and the authority'
     ['rm', 'case "$*" in */set.*) exit 1;; esac; exec /usr/bin/rm "$@"'],
     ['mv', '/usr/bin/mv "$@"; exit 1'],
   ] as const) {
-    const badly = attempted([
-      'run',
-      '--rm',
-      ...mounts,
-      image,
+    const badly = once(mounts, image, [
       'sh',
       '-c',
       `mkdir /tmp/bin && printf '#!/bin/sh\\n${does}\\n' > /tmp/bin/${program}` +
@@ -1055,7 +1051,7 @@ test("deployed: the certificates are made once, last 90 days, and the authority'
     last = now;
   }
   // Without a place in memory for the authority's key none is made.
-  const onDisk = attempted(['run', '--rm', '--ipc=none', ...mounts, image, ...makes, '--replace']);
+  const onDisk = once(['--ipc=none', ...mounts], image, [...makes, '--replace']);
   assert.deepEqual([onDisk.status, onDisk.stdout], [3, '']);
   assert.match(onDisk.stderr, /not in memory/);
   assert.deepEqual(sums(), last);

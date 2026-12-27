@@ -7,6 +7,12 @@ import { join, resolve } from 'node:path';
 const root = resolve(import.meta.dirname, '../../..');
 const cli = process.env.CONTAINER_CLI ?? 'docker';
 
+/**
+ * A process that is ended by force cannot remove its containers. Each therefore ends itself
+ * after this time, in seconds, which no test file comes near.
+ */
+export const secondsToLive = 900;
+
 /** Where the parts of a deployment stand inside its containers. */
 export const inside = {
   socket: '/run/rcm/socket',
@@ -35,6 +41,12 @@ function run(args: string[], input?: string): string {
   const { status, stdout, stderr } = attempted(args, input);
   if (status !== 0) throw new Error(`${args.slice(0, 2).join(' ')} failed: ${stderr.trim()}`);
   return stdout;
+}
+
+/** Whether a removal ended well: it was done, or there was nothing under the names left. */
+function isGone({ status, stderr }: Ended): boolean {
+  const said = stderr.split('\n').filter((line) => line !== '');
+  return status === 0 || (said.length > 0 && said.every((line) => /no such|not found/i.test(line)));
 }
 
 export async function until(
@@ -85,7 +97,7 @@ export interface Containers {
   removeAll: () => void;
 }
 
-export function containers(prefix: string): Containers {
+export function containers(prefix: string, limit = secondsToLive): Containers {
   /** What this process made: only this is ever removed. */
   const made: { kind: 'container' | 'volume' | 'network' | 'image'; name: string }[] = [];
   const folders: string[] = [];
@@ -101,12 +113,23 @@ export function containers(prefix: string): Containers {
       const names = made.filter((one) => one.kind === kind).map(({ name }) => name);
       if (names.length === 0) continue;
       const force = kind === 'network' ? [] : ['--force'];
-      attempted([kind, 'rm', ...force, ...(kind === 'container' ? ['--volumes'] : []), ...names]);
+      const words = [
+        kind,
+        'rm',
+        ...force,
+        ...(kind === 'container' ? ['--volumes'] : []),
+        ...names,
+      ];
+      // A signal that comes to every process of this run cuts the program off as well, and
+      // what it left half done is in use for a moment: so it is told again.
+      for (let tries = 0; tries < 20 && !isGone(attempted(words)); tries += 1) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
+      }
     }
     made.length = 0;
     for (const folder of folders.splice(0)) rmSync(folder, { recursive: true, force: true });
   }
-  // A stop signal ends in this event too: see `index.ts`.
+  // A stop signal and a runner that is gone end in this event too: see `index.ts`.
   process.once('exit', removeAll);
 
   function makeVolume(what: string): string {
@@ -157,10 +180,24 @@ export function containers(prefix: string): Containers {
     return readFileSync(written, 'utf8').trim();
   }
 
-  /** Starts a container that stays and returns its name. */
+  /**
+   * The words that run a command of an image under the time limit. `timeout` passes a stop
+   * signal on, once, and ends as the command does.
+   */
+  const limited = (image: string, command: string[]): string[] => [
+    '--entrypoint=timeout',
+    image,
+    ...['--foreground', '--kill-after=30', String(limit)],
+    ...command,
+  ];
+
+  /** Starts a container that stays, with the command of its image or this one, and returns its name. */
   function start(what: string, options: string[], image: string, ...command: string[]): string {
+    const own = (): string[] =>
+      JSON.parse(run(['image', 'inspect', '--format={{json .Config.Cmd}}', image])) as string[];
+    const words = command.length === 0 ? own() : command;
     const name = madeName('container', what);
-    run(['run', '--detach', `--name=${name}`, ...options, image, ...command]);
+    run(['run', '--detach', `--name=${name}`, ...options, ...limited(image, words)]);
     return name;
   }
 
@@ -168,7 +205,7 @@ export function containers(prefix: string): Containers {
   function once(options: string[], image: string, command: string[], input?: string): Ended {
     const name = madeName('container', 'once');
     return attempted(
-      ['run', '--rm', '--interactive', `--name=${name}`, ...options, image, ...command],
+      ['run', '--rm', '--interactive', `--name=${name}`, ...options, ...limited(image, command)],
       input,
     );
   }
