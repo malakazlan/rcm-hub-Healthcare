@@ -1,0 +1,335 @@
+import assert from 'node:assert/strict';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
+import { delimiter, join } from 'node:path';
+import { after, before, test } from 'node:test';
+import {
+  committedCopy,
+  containers,
+  publish,
+  startRegistry,
+  until,
+  type CommittedCopy,
+  type Ended,
+  type Registry,
+} from '@rcm/test-db';
+import type { Call, Settings } from './test-support/recorded.ts';
+
+const suite = containers('rcm-pub');
+const { attempted, makeFolder, once, owns, portOf, removeAll, run, start } = suite;
+const names = ['database', 'application'] as const;
+
+let registry: Registry;
+let copy: CommittedCopy;
+
+/** One run of the command, with all that it called and all that it wrote. */
+interface Published extends Ended {
+  calls: Call[];
+  summary: string;
+  /** What stands in the home folder and in the folder for temporary files when it has ended. */
+  left: string[];
+  /** Whether a helper that keeps credentials of this computer was asked for anything. */
+  askedHelper: boolean;
+}
+
+async function published({
+  prefix = 'own/repository',
+  of = copy,
+  hook,
+  token = registry.token,
+}: {
+  prefix?: string;
+  of?: CommittedCopy;
+  hook?: Settings['hook'];
+  token?: string;
+} = {}): Promise<Published> {
+  const folder = makeFolder();
+  const at = (name: string): string => join(folder, name);
+  for (const name of ['programs', 'home', 'temporary']) mkdirSync(at(name));
+  const program = (name: string, lines: string): void => {
+    writeFileSync(at(`programs/${name}`), `#!/bin/sh\n${lines}\n`);
+    chmodSync(at(`programs/${name}`), 0o755);
+  };
+  const recorder = join(import.meta.dirname, 'test-support/recorded.ts');
+  for (const name of ['docker', 'git', 'pnpm']) {
+    program(name, `exec '${process.execPath}' '${recorder}' '${at('settings')}' ${name} "$@"`);
+  }
+  // What Docker gives a password to by itself, where a computer has it.
+  for (const name of ['pass', 'docker-credential-pass', 'docker-credential-secretservice']) {
+    program(name, `echo asked >> '${at('helper')}'; exit 1`);
+  }
+  const path = process.env.PATH ?? '';
+  const settings: Settings = { log: at('calls'), path, ...(hook ? { hook } : {}) };
+  writeFileSync(at('settings'), JSON.stringify(settings));
+  writeFileSync(at('calls'), '');
+  writeFileSync(at('summary'), 'Before.\n');
+  for (const name of names) {
+    owns('image', `${registry.address}/${prefix}/${name}:${of.commit}`);
+  }
+  const ended = await publish(of, {
+    PATH: at('programs') + delimiter + path,
+    HOME: at('home'),
+    TMPDIR: at('temporary'),
+    GITHUB_STEP_SUMMARY: at('summary'),
+    RCM_REGISTRY: registry.address,
+    RCM_IMAGE_PREFIX: prefix,
+    RCM_COMMIT: of.commit,
+    RCM_REGISTRY_USER: registry.user,
+    RCM_REGISTRY_TOKEN: token,
+  });
+  return {
+    ...ended,
+    calls: readFileSync(at('calls'), 'utf8')
+      .split('\n')
+      .filter((line) => line !== '')
+      .map((line) => JSON.parse(line) as Call),
+    summary: readFileSync(at('summary'), 'utf8'),
+    left: [
+      ...readdirSync(at('temporary')),
+      ...readdirSync(at('home')).filter((name) => name === '.docker'),
+    ],
+    askedHelper: existsSync(at('helper')),
+  };
+}
+
+/** The first words of every call of Docker, in their order. */
+const dockerCalls = ({ calls }: Published): string[] =>
+  calls.filter(({ program }) => program === 'docker').map(({ args }) => args[0] ?? '');
+
+/** The names by digest that a run reported, of which there are two and nothing else. */
+function reported({ stdout }: Published, prefix = 'own/repository'): string[] {
+  const lines = stdout.split('\n');
+  assert.equal(lines.pop(), '');
+  assert.equal(lines.length, 2, stdout);
+  lines.forEach((line, index) => {
+    const name = `${registry.address}/${prefix}/${names[index] ?? ''}`;
+    assert.equal(line.replace(/@sha256:[0-9a-f]{64}$/, '@'), `${name}@`);
+  });
+  return lines;
+}
+
+/** The token as it is and as Docker writes it down, with the user before it. */
+const formsOf = (token: string): string[] => [
+  token,
+  Buffer.from(`${registry.user}:${token}`).toString('base64').replaceAll('=', ''),
+  Buffer.from(token).toString('base64').replaceAll('=', ''),
+];
+const holdsToken = (text: string, token = registry.token): boolean =>
+  formsOf(token).some((form) => text.includes(form));
+
+const tagsOfAll = (prefix = 'own/repository'): Promise<string[][]> =>
+  Promise.all(names.map((name) => registry.tagsOf(`${prefix}/${name}`)));
+
+let first: Published;
+/** The images as a server gets them: taken from the registry by the digest reported. */
+let pulled: string[];
+before(async () => {
+  registry = await startRegistry(suite);
+  copy = committedCopy(suite);
+  first = await published();
+  assert.deepEqual([first.status, first.stderr], [0, '']);
+  pulled = reported(first).map((name) => owns('image', name));
+
+  // The local ones go first, so that nothing but the registry can answer.
+  for (const name of names) {
+    run(['image', 'rm', '--force', `${registry.address}/own/repository/${name}:${copy.commit}`]);
+  }
+  const login = ['--config', makeFolder()];
+  run(
+    [...login, 'login', `--username=${registry.user}`, '--password-stdin', registry.address],
+    registry.token,
+  );
+  for (const name of pulled) {
+    assert.notEqual(attempted(['image', 'inspect', name]).status, 0, name);
+    run([...login, 'pull', '--quiet', name]);
+  }
+});
+after(removeAll);
+
+test('publish: each image is pushed and can be pulled by the digest it reports [LD-15/121]', async () => {
+  // They were pulled by it, in `before`, and they run.
+  const [database = '', application = ''] = pulled;
+  assert.match(once([], database, ['postgres', '--version']).stdout, /^postgres .*\b18\.\d/);
+  assert.match(once([], application, ['node', '--version']).stdout, /^v22\./);
+
+  assert.equal(
+    first.summary,
+    `Before.\n## Images of ${copy.commit}\n\n- \`${database}\`\n- \`${application}\`\n`,
+  );
+  // The commit is the one tag: none that moves.
+  assert.deepEqual(await tagsOfAll(), [[copy.commit], [copy.commit]]);
+  assert.deepEqual(first.left, []);
+
+  // The same commit once more: its layers are there, and it ends as well.
+  const second = await published();
+  assert.deepEqual([second.status, second.stderr], [0, '']);
+  reported(second);
+  assert.deepEqual(await tagsOfAll(), [[copy.commit], [copy.commit]]);
+});
+
+test('publish: an image carries its commit, and the server answers with it [ADR-001]', async () => {
+  for (const name of pulled) {
+    const labels = JSON.parse(
+      run(['image', 'inspect', '--format={{json .Config.Labels}}', name]),
+    ) as Record<string, string>;
+    assert.equal(labels['org.opencontainers.image.revision'], copy.commit, name);
+    assert.equal(
+      labels['org.opencontainers.image.source'],
+      'https://github.com/own/repository',
+      name,
+    );
+  }
+  const server = start('server', ['--publish=127.0.0.1::4100'], pulled[1] ?? '');
+  const health = async (): Promise<unknown> =>
+    (await fetch(`http://127.0.0.1:${String(portOf(server, 4100))}/healthz`)).json();
+  await until('the server answers', 30, () =>
+    health().then(
+      () => true,
+      () => false,
+    ),
+  );
+  assert.deepEqual(await health(), { status: 'ok', build: copy.commit });
+});
+
+test('publish: the token stands in no argument, no other program, no line and no image [08-3]', () => {
+  assert.ok(!holdsToken(first.stdout + first.stderr + first.summary));
+  for (const name of pulled) {
+    assert.ok(!holdsToken(run(['image', 'inspect', name])), name);
+    const history = run(['history', '--no-trunc', '--format={{json .}}', name]);
+    assert.ok(history.length > 1000);
+    assert.ok(!holdsToken(history), name);
+  }
+
+  for (const program of ['docker', 'git', 'pnpm']) {
+    assert.ok(
+      first.calls.some((call) => call.program === program),
+      program,
+    );
+  }
+  for (const { program, args, env, running } of first.calls) {
+    const what = `${program} ${args.join(' ')}`;
+    assert.ok(!('RCM_REGISTRY_TOKEN' in env), what);
+    assert.ok(!holdsToken(JSON.stringify([args, env])), what);
+    assert.ok(running.some((line) => line.includes('tools/deploy/publish.ts')));
+    assert.ok(!holdsToken(running.join('\n')), what);
+  }
+  assert.deepEqual(dockerCalls(first), [
+    ...['build', 'build', 'login'],
+    ...['push', 'buildx', 'image', 'push', 'buildx', 'image'],
+    'logout',
+  ]);
+  // What Docker writes down stands in a folder of this run, and in no store of the computer.
+  assert.ok(!first.askedHelper, 'a helper was asked for a password or given one');
+  const folders = new Set(
+    first.calls.filter(({ program }) => program === 'docker').map(({ env }) => env.DOCKER_CONFIG),
+  );
+  assert.equal(folders.size, 1);
+  const [folder = ''] = folders;
+  assert.match(folder, /\/temporary\//);
+  assert.ok(!existsSync(folder));
+});
+
+test('publish: a token the registry does not take publishes nothing and is told to nobody [08-3]', async () => {
+  const token = registry.token.split('').reverse().join('');
+  // A registry may say again what it was sent, and Docker prints what it says.
+  const says = formsOf(token).join(' denied\n');
+  const refused = await published({
+    prefix: 'own/refused',
+    token,
+    hook: { when: 'before', words: 'docker login', line: `echo '${says}' >&2` },
+  });
+  assert.deepEqual([refused.status, refused.stdout], [3, '']);
+  assert.equal(refused.stderr, 'publish: the login at the registry failed: unauthorized\n');
+  assert.equal(refused.summary, 'Before.\n');
+  assert.deepEqual(refused.left, []);
+  assert.ok(!dockerCalls(refused).includes('push'));
+  assert.deepEqual(await tagsOfAll('own/refused'), [[], []]);
+});
+
+test('publish: a registry that goes away fails the run, and the next run ends well [LD-15/121]', async () => {
+  const between = 'own/between';
+  const stopped = await published({
+    prefix: between,
+    hook: {
+      when: 'before',
+      words: `docker push ${registry.address}/${between}/application`,
+      line: `docker stop -t 5 ${registry.container} >/dev/null`,
+    },
+  });
+  // Nothing is reported of the one that is there.
+  assert.deepEqual([stopped.status, stopped.stdout, stopped.summary], [3, '', 'Before.\n']);
+  assert.equal(stopped.stderr, 'publish: the push of application failed: connection refused\n');
+  assert.deepEqual(stopped.left, []);
+
+  const away = await published({ prefix: between });
+  assert.deepEqual([away.status, away.stdout], [3, '']);
+  assert.equal(away.stderr, 'publish: the login at the registry failed: connection refused\n');
+  assert.deepEqual(away.left, []);
+
+  await registry.start();
+  assert.deepEqual(await tagsOfAll(between), [[copy.commit], []]);
+  const again = await published({ prefix: between });
+  assert.deepEqual([again.status, again.stderr], [0, '']);
+  reported(again, between);
+  assert.deepEqual(await tagsOfAll(between), [[copy.commit], [copy.commit]]);
+});
+
+test('publish: a digest is that of the registry, and of the image that was built [LD-15/121]', async () => {
+  const prefix = 'own/changed';
+  const name = `${registry.address}/${prefix}/database:${copy.commit}`;
+  // Somebody else puts another manifest under the name before it is read back.
+  const changed = await published({
+    prefix,
+    hook: {
+      when: 'after',
+      words: 'docker push',
+      line: `docker buildx imagetools create --annotation index:by=other --tag ${name} ${name} 2>/dev/null`,
+    },
+  });
+  assert.deepEqual([changed.status, changed.stdout, changed.summary], [3, '', 'Before.\n']);
+  assert.equal(
+    changed.stderr,
+    'publish: the registry holds another image under the name of database\n',
+  );
+});
+
+test('publish: told to stop, it stops what it runs and leaves no login behind [08-3]', async () => {
+  const stopped = await published({
+    prefix: 'own/stopped',
+    hook: { when: 'before', words: 'docker push', line: 'kill -TERM "$CALLER"; sleep 2' },
+  });
+  assert.deepEqual([stopped.status, stopped.stdout], [3, '']);
+  assert.equal(stopped.stderr, 'publish: it was told to stop\n');
+  assert.deepEqual(stopped.left, []);
+  assert.equal(dockerCalls(stopped).at(-1), 'logout');
+  assert.deepEqual(await tagsOfAll('own/stopped'), [[], []]);
+});
+
+test('publish: an image that cannot be built is not published, nor is the other [ADR-001]', async () => {
+  const broken = committedCopy(suite);
+  writeFileSync(
+    join(broken.folder, 'deploy/application/Dockerfile'),
+    'FROM scratch\nCOPY nothing-here /\n',
+  );
+  broken.git('add', '--all');
+  broken.git(
+    ...['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid'],
+    ...['commit', '--quiet', '--message', 'Break the build'],
+  );
+  const of = { ...broken, commit: broken.git('rev-parse', 'HEAD') };
+  const failed = await published({ prefix: 'own/broken', of });
+  assert.deepEqual([failed.status, failed.stdout], [3, '']);
+  assert.match(
+    failed.stderr,
+    /^publish: the build of application failed: .*nothing-here.*not found\n$/,
+  );
+  assert.deepEqual(failed.left, []);
+  assert.deepEqual(dockerCalls(failed), ['build', 'build']);
+  assert.deepEqual(await tagsOfAll('own/broken'), [[], []]);
+});
