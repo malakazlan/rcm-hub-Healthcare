@@ -417,9 +417,11 @@ BEGIN
       SELECT l.operator_table_version INTO version_of
         FROM platform.holiday_list AS l WHERE l.id = NEW.holiday_list;
     END IF;
-    IF NOT EXISTS (SELECT FROM platform.operator_table_version AS v
-                    WHERE v.id = version_of AND v.operator_table = 'holiday_list'
-                      AND v.state = 'draft') THEN
+    -- Shared, so that a release waits for this row or this row for the release.
+    PERFORM FROM platform.operator_table_version AS v
+      WHERE v.id = version_of AND v.operator_table = 'holiday_list' AND v.state = 'draft'
+        FOR SHARE;
+    IF NOT FOUND THEN
       RAISE EXCEPTION 'a row is added under a draft of the holidays only'
         USING ERRCODE = 'restrict_violation';
     END IF;
@@ -447,7 +449,8 @@ DECLARE
 BEGIN
   SELECT v.id, v.state, v.prepared_by INTO found_version
     FROM platform.operator_table_version AS v
-   WHERE v.operator_table = table_code AND v.version = version_number;
+   WHERE v.operator_table = table_code AND v.version = version_number
+     FOR NO KEY UPDATE;
   IF NOT FOUND THEN
     RETURN 'not_found';
   ELSIF found_version.state <> 'draft' THEN
