@@ -225,6 +225,7 @@ test('context: every source file in the image is one that a program of it import
   // The programs, and the entry of each package, which is what another imports it by.
   const reached = new Set([
     'apps/api/src/main.ts',
+    'apps/api/src/release.ts',
     'packages/schema/src/command.ts',
     ...sources.filter((path) => /^packages\/[^/]+\/src\/index\.ts$/.test(path)),
   ]);
@@ -236,6 +237,7 @@ test('context: every source file in the image is one that a program of it import
     }
   }
   assert.ok(reached.has('packages/schema/src/command-run.ts'));
+  assert.ok(reached.has('packages/schema/src/release-rows.ts'));
   assert.deepEqual([...reached].sort(), sources);
 });
 

@@ -662,9 +662,17 @@ test('release rows: a row of a wrong form is told before anything is sent [ADR-0
     await assert.rejects(applyRows(nowhere, given, first), TypeError, what);
     await assert.rejects(rowDifferences(nowhere, given), TypeError, what);
   }
-  for (const release of ['dev', '', 'a1b2c3', 'A1B2C3D', `${first}\n`, part('a', 41), undefined]) {
+  for (const release of [
+    'dev',
+    '',
+    'a1b2c3',
+    'A1B2C3D',
+    `${first}\n`,
+    part('a', 41),
+    undefined,
+  ] as string[]) {
     await assert.rejects(
-      applyRows(nowhere, { operations: [right], actions: [fine] }, release!),
+      applyRows(nowhere, { operations: [right], actions: [fine] }, release),
       TypeError,
       String(release),
     );
