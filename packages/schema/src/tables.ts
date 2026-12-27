@@ -58,6 +58,11 @@ export interface Table {
    */
   writableColumns?: string[] | 'all';
   /**
+   * The columns a role may change of a row that is there, where they are not those it may
+   * state in a new one: `UPDATE` is then of these alone, and `writableColumns` of `INSERT`.
+   */
+  updatableColumns?: string[];
+  /**
    * The owners whose functions read the table, each with its columns or 'all'. On a table
    * with row security the owner gets a policy that shows every row: the condition of the
    * function is then the wall, so each entry is one line of record 002 point 9.

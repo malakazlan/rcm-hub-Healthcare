@@ -111,7 +111,12 @@ export async function catalogueDifferences(
       const owner = declaration.owner ?? names.tablesOwner;
       // A policy on a column that is not there cannot be made, so it cannot be compared.
       if (lacking.length === 0) comparable.push(declaration);
-      const named = Array.isArray(declaration.writableColumns) ? declaration.writableColumns : [];
+      const { writableColumns, updatableColumns = [] } = declaration;
+      const named = new Set([
+        ...Object.keys(declaration.text),
+        ...(Array.isArray(writableColumns) ? writableColumns : []),
+        ...updatableColumns,
+      ]);
       const forced = generated.isForced
         ? 'row security is not enabled and forced'
         : 'has row security and is declared a platform table';
@@ -126,7 +131,7 @@ export async function catalogueDifferences(
         ...table.to_classify
           .filter((column) => !Object.hasOwn(declaration.text, column))
           .map((column) => said(`the column ${column} is not classified in tables.ts`)),
-        ...[...Object.keys(declaration.text), ...named]
+        ...[...named]
           .filter((column) => !has(column))
           .map((column) => said(`tables.ts names the column ${column}, which is not there`)),
         ...lacking.map((column) =>
