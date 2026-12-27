@@ -1,5 +1,12 @@
 import assert from 'node:assert/strict';
-import { catalogue, defineOperation, type Operation, type Registry } from '@rcm/catalogue';
+import {
+  catalogue,
+  defineAction,
+  defineOperation,
+  type Action,
+  type Operation,
+  type Registry,
+} from '@rcm/catalogue';
 import * as z from 'zod';
 import { RefusedWith, type HandlerContext } from '../index.ts';
 
@@ -133,8 +140,25 @@ export const noteList = defineOperation({
   },
 });
 
-export function registryOf(...entries: unknown[]): Registry {
-  const registry = catalogue(entries);
+/** The actions of the operations above. */
+export const sampleActions = [
+  defineAction({ code: 'note.viewed', class: 'view', detailKeys: [] }),
+  defineAction({ code: 'note.added', class: 'change', detailKeys: ['replay'] }),
+];
+
+export function registryWith(actions: readonly Action[], ...entries: unknown[]): Registry {
+  const registry = catalogue(entries, actions);
   assert.ok(registry.ok, registry.ok ? '' : registry.problems.join('\n'));
   return registry;
 }
+
+/** A sample with any of its fields changed. */
+type Sample = Pick<Operation, 'audit'> & Partial<Record<keyof Operation, unknown>>;
+/** The registry of these samples, changed or not, with the actions that they name. */
+export const registryOf = (...entries: Sample[]): Registry =>
+  registryWith(
+    sampleActions.filter(({ code }) =>
+      entries.some(({ audit }) => 'action' in audit && audit.action === code),
+    ),
+    ...entries,
+  );

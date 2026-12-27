@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
-import type { Operation, Registry } from '@rcm/catalogue';
+import { defineAction, type Operation, type Registry } from '@rcm/catalogue';
 import {
   DatabaseError,
   openDatabase,
@@ -30,6 +30,7 @@ import {
   a1,
   a2,
   b1,
+  actionsInto,
   c1,
   fixture,
   noNote,
@@ -48,6 +49,7 @@ import {
   noteRead,
   readNote,
   registryOf,
+  registryWith,
   type AddInput,
   type ReadInput,
 } from './test-support/samples.ts';
@@ -136,35 +138,41 @@ interface Sample {
 let made = 0;
 /** A dispatcher of one operation: a sample, changed, with an audit action of its own. */
 function sample(
-  base: Pick<Operation, 'name' | 'audit' | 'idempotency'>,
+  base: Pick<Operation, 'name' | 'kind' | 'audit' | 'idempotency'>,
   handler: (input: never, context: HandlerContext) => unknown,
   change: Change = {},
   on: Database = db,
 ): Sample {
-  let audit = base.audit;
   let action = '';
-  if ('action' in audit) {
+  if ('action' in base.audit) {
     made += 1;
     action = `note.case_${String(made)}`;
-    // The action of a change that has a key lists what the event of a replay says.
-    const keys = base.idempotency === 'client_key' ? '{replay}' : '{}';
-    server.sql(
-      name,
-      `INSERT INTO audit.action (code, class, detail_keys)
-       VALUES ('${action}', 'change', '${keys}')`,
-    );
-    audit = { action };
   }
+  const own = action === '' ? base.audit : { action };
+  const audit = (change.audit ?? own) as Operation['audit'];
+  const actions =
+    'action' in audit
+      ? [
+          defineAction({
+            code: audit.action,
+            class: base.kind === 'read' ? 'view' : 'change',
+            // The action of a change that has a key lists what the event of a replay says.
+            detailKeys: base.idempotency === 'client_key' ? ['replay'] : [],
+          }),
+        ]
+      : [];
   let runs = 0;
-  const registry = registryOf({
+  const registry = registryWith(actions, {
     ...base,
-    audit,
     ...change,
+    audit,
     handler: (input: never, context: HandlerContext) => {
       runs += 1;
       return handler(input, context);
     },
   });
+  // An action that a test gives instead is one that the database does not know.
+  if (audit === own) server.sql(name, actionsInto(registry));
   const { on: database, counts } = watched(on);
   const { dispatch } = dispatcher({ registry, database, logger });
   let from = 0;
@@ -660,7 +668,7 @@ test('dispatch: a key that nobody checks yet stops the call before anything is o
       },
     };
     const operations = { [operation.name]: operation };
-    const registry: Registry = { ok: true, operations, find: (of) => operations[of] };
+    const registry: Registry = { ok: true, operations, find: (of) => operations[of], actions: {} };
     const { on, counts } = watched();
     const { dispatch } = dispatcher({ registry, database: on, logger });
     for (const key of [undefined, randomUUID()]) {
