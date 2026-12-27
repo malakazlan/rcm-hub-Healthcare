@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -92,7 +92,7 @@ test('db: a suite that is interrupted leaves nothing of its deployment', async (
       );
       await interrupt(pid);
       await ended;
-      await until('nothing is left', 20, () => leftOf(prefix).length === 0).catch(() => undefined);
+      await until('nothing is left', 60, () => leftOf(prefix).length === 0).catch(() => undefined);
       left[how] = leftOf(prefix);
     } finally {
       const { pid } = runner;
@@ -110,6 +110,113 @@ test('db: a suite that is interrupted leaves nothing of its deployment', async (
     'both, again and again, to all': [],
     'the runner alone, by force': [],
   });
+});
+
+/** Whether a process of a group is there. */
+function isRunning(group: number): boolean {
+  try {
+    return process.kill(-group, 0);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Stands before the program of the containers. What it is told to make appears a second
+ * after the clean-up first looked for it, out of the reach of the signals to those who asked:
+ * so does Docker, when the program that asked it for a container is cut off. Such a container
+ * is there and never starts, so neither its time limit nor `--rm` takes it away.
+ */
+const late = `#!/bin/sh
+case "$1 $2" in
+  run\\ * | volume\\ create) ;;
+  *)
+    case "$1 $2" in container\\ rm | container\\ ls) echo > "$LATE/looked" ;; esac
+    exec "$REAL_CLI" "$@"
+    ;;
+esac
+for word; do
+  shift
+  case $word in run) set -- "$@" create ;; --detach) ;; *) set -- "$@" "$word" ;; esac
+done
+setsid sh -c '
+  echo > "$LATE/asked"
+  tries=0
+  until [ -e "$LATE/looked" ] || [ $tries -ge 50 ]; do tries=$((tries + 1)); sleep 0.1; done
+  sleep 1
+  "$REAL_CLI" "$@" > "$LATE/part" 2>&1
+  mv "$LATE/part" "$LATE/made"
+' late "$@" < /dev/null > /dev/null 2>&1 &
+exec sleep 60
+`;
+
+test('db: what appears only after the suite that asked for it was interrupted is removed as well', async () => {
+  const left: string[] = [];
+  const cases = [
+    ['once', 'SIGTERM'],
+    ['once', 'SIGINT'],
+    ['once, and then its own clean-up', 'SIGTERM'],
+    ['start', 'SIGTERM'],
+    ['volume', 'SIGTERM'],
+    ['deployed', 'SIGTERM'],
+    ['deployed', 'its output is cut'],
+    ['server', 'SIGTERM'],
+  ] as const;
+  for (const [what, how] of cases) {
+    const folder = one.makeFolder();
+    const program = join(folder, 'late');
+    writeFileSync(program, late, { mode: 0o755 });
+    const prefix = `rcm-app-cut-${randomBytes(4).toString('hex')}`;
+    const suite = spawn(
+      process.execPath,
+      [join(import.meta.dirname, 'test-support/cut.ts'), what],
+      {
+        env: {
+          ...process.env,
+          TEST_PREFIX: prefix,
+          LATE: folder,
+          REAL_CLI: process.env.CONTAINER_CLI ?? 'docker',
+          CONTAINER_CLI: program,
+        },
+        detached: true,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      },
+    );
+    suite.stdout.resume();
+    const { pid } = suite;
+    assert.ok(pid !== undefined);
+    const ended = once(suite, 'exit');
+    const isMade = (): boolean => existsSync(join(folder, 'made'));
+    try {
+      await until('it is asked for', 30, () => existsSync(join(folder, 'asked')));
+      if (how === 'its output is cut') suite.stdout.destroy();
+      else process.kill(-pid, how);
+      await ended;
+      await until('it is made', 30, isMade);
+      // The identifier of a container, or the name of a volume: so it was there.
+      const made = readFileSync(join(folder, 'made'), 'utf8').trim();
+      assert.match(made, /^([0-9a-f]{64}|rcm-app-cut-\S+)$/);
+      const isGone = (): boolean => one.attempted(['inspect', made]).status !== 0;
+      await until('it is gone', 10, isGone).catch(() => undefined);
+      if (!isGone()) {
+        left.push(`${what}, ${how}: it is there`);
+        one.attempted(
+          what === 'volume' ? ['volume', 'rm', made] : ['rm', '--force', '--volumes', made],
+        );
+      }
+      // Nor does a program go on that could still ask for one. The system takes the ended away.
+      await until('its programs end', 10, () => !isRunning(pid)).catch(() => undefined);
+      if (isRunning(pid)) left.push(`${what}, ${how}: its program runs`);
+    } finally {
+      try {
+        process.kill(-pid, 'SIGKILL');
+      } catch {
+        // All of it has ended.
+      }
+      removeAll(prefix);
+    }
+  }
+  assert.deepEqual(left, []);
 });
 
 test('db: what is in use for a moment longer is removed all the same', () => {
@@ -211,7 +318,8 @@ function removeAll(prefix: string): void {
     const all = kind === 'container' ? ['--all'] : [];
     const names = one.run([kind, 'ls', ...all, `--format=${format}`]).split('\n');
     for (const name of names.filter((found) => found.startsWith(prefix))) {
-      one.attempted([kind, 'rm', ...(kind === 'network' ? [] : ['--force']), name]);
+      const words = kind === 'container' ? ['--volumes'] : [];
+      one.attempted([kind, 'rm', ...words, ...(kind === 'network' ? [] : ['--force']), name]);
     }
   }
 }

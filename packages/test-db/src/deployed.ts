@@ -1,9 +1,11 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
 import { once as nextOf } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { made as newlyMade, attempted as programAttempted, remove, type Ended } from './removal.ts';
+
+export type { Ended } from './removal.ts';
 
 const root = resolve(import.meta.dirname, '../../..');
 const cli = process.env.CONTAINER_CLI ?? 'docker';
@@ -21,12 +23,6 @@ export const inside = {
   data: '/var/lib/postgresql',
 };
 
-export interface Ended {
-  status: number;
-  stdout: string;
-  stderr: string;
-}
-
 /** How a container ended that was told to stop, how long that took, and all that it logged. */
 export interface Stopped {
   status: number;
@@ -34,27 +30,12 @@ export interface Stopped {
   log: string;
 }
 
-/** Runs the program of the containers and returns how it ended, whatever that was. */
-function attempted(args: string[], input?: string): Ended {
-  const { status, stdout, stderr, error } = spawnSync(cli, args, {
-    encoding: 'utf8',
-    input,
-    maxBuffer: 1024 ** 3,
-  });
-  if (error) throw new Error('this test needs containers: start Docker', { cause: error });
-  return { status: status ?? -1, stdout, stderr };
-}
+const attempted = (args: string[], input?: string): Ended => programAttempted(cli, args, input);
 
 function run(args: string[], input?: string): string {
   const { status, stdout, stderr } = attempted(args, input);
   if (status !== 0) throw new Error(`${args.slice(0, 2).join(' ')} failed: ${stderr.trim()}`);
   return stdout;
-}
-
-/** Whether a removal ended well: it was done, or there was nothing under the names left. */
-function isGone({ status, stderr }: Ended): boolean {
-  const said = stderr.split('\n').filter((line) => line !== '');
-  return status === 0 || (said.length > 0 && said.every((line) => /no such|not found/i.test(line)));
 }
 
 export async function until(
@@ -113,55 +94,34 @@ export interface Containers {
 }
 
 export function containers(prefix: string, limit = secondsToLive): Containers {
-  /** What this process made: only this is ever removed. */
-  const made: { kind: 'container' | 'volume' | 'network' | 'image'; name: string }[] = [];
-  const folders: string[] = [];
-  const madeName = (kind: (typeof made)[number]['kind'], what: string): string => {
-    const name = `${prefix}-${what}-${randomBytes(6).toString('hex')}`;
-    made.push({ kind, name });
-    return name;
+  /** What this suite made: only this is ever removed. */
+  const made = newlyMade(cli);
+  let count = 0;
+  const madeName = (what: string): string => {
+    made.isOpen = true;
+    count += 1;
+    return `${prefix}-${what}-${made.id}-${String(count)}`;
+  };
+  const removeAll = (): void => {
+    remove([made]);
   };
 
-  /** Containers first: what is in use cannot be removed. */
-  function removeAll(): void {
-    for (const kind of ['container', 'volume', 'network', 'image'] as const) {
-      const names = made.filter((one) => one.kind === kind).map(({ name }) => name);
-      if (names.length === 0) continue;
-      const force = kind === 'network' ? [] : ['--force'];
-      const words = [
-        kind,
-        'rm',
-        ...force,
-        ...(kind === 'container' ? ['--volumes'] : []),
-        ...names,
-      ];
-      // A signal that comes to every process of this run cuts the program off as well, and
-      // what it left half done is in use for a moment: so it is told again.
-      for (let tries = 0; tries < 20 && !isGone(attempted(words)); tries += 1) {
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
-      }
-    }
-    made.length = 0;
-    for (const folder of folders.splice(0)) rmSync(folder, { recursive: true, force: true });
-  }
-  // A stop signal and a runner that is gone end in this event too: see `index.ts`.
-  process.once('exit', removeAll);
-
   function makeVolume(what: string): string {
-    const name = madeName('volume', what);
+    const name = madeName(what);
     run(['volume', 'create', name]);
     return name;
   }
 
   function makeNetwork(): string {
-    const name = madeName('network', 'net');
+    const name = madeName('net');
     run(['network', 'create', name]);
     return name;
   }
 
   function makeFolder(): string {
     const folder = mkdtempSync(join(tmpdir(), `${prefix}-`));
-    folders.push(folder);
+    made.isOpen = true;
+    made.folders.push(folder);
     return folder;
   }
 
@@ -187,7 +147,7 @@ export function containers(prefix: string, limit = secondsToLive): Containers {
       'build',
       '--progress=plain',
       '--network=none',
-      `--tag=${madeName('image', name)}`,
+      `--tag=${madeName(name)}`,
       `--iidfile=${written}`,
       ...options,
       context,
@@ -211,14 +171,14 @@ export function containers(prefix: string, limit = secondsToLive): Containers {
     const own = (): string[] =>
       JSON.parse(run(['image', 'inspect', '--format={{json .Config.Cmd}}', image])) as string[];
     const words = command.length === 0 ? own() : command;
-    const name = madeName('container', what);
+    const name = madeName(what);
     run(['run', '--detach', `--name=${name}`, ...options, ...limited(image, words)]);
     return name;
   }
 
   /** Runs one command in a container of its own, which is removed when it ends. */
   function once(options: string[], image: string, command: string[], input?: string): Ended {
-    const name = madeName('container', 'once');
+    const name = madeName('once');
     return attempted(
       ['run', '--rm', '--interactive', `--name=${name}`, ...options, ...limited(image, command)],
       input,
@@ -237,16 +197,20 @@ export function containers(prefix: string, limit = secondsToLive): Containers {
     command: string[],
     work: (name: string) => Promise<void>,
   ): Promise<Stopped> {
-    const name = madeName('container', what);
-    const words = ['run', '--rm', `--name=${name}`, ...options, image, ...command];
-    const program = spawn(cli, words, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const name = madeName(what);
+    const words = ['run', '--rm', '--stop-timeout=30', `--name=${name}`, ...options, image];
+    const program = spawn(cli, [...words, ...command], { stdio: ['ignore', 'pipe', 'pipe'] });
+    made.programs.add(program);
     let log = '';
     for (const stream of [program.stdout, program.stderr]) {
       stream.setEncoding('utf8').on('data', (text: string) => (log += text));
     }
     // It ends as the container does.
     const isOver = (): boolean => program.exitCode !== null;
-    const ended = nextOf(program, 'close').then(([status]) => Number(status ?? -1));
+    const ended = nextOf(program, 'close').then(([status]) => {
+      made.programs.delete(program);
+      return Number(status ?? -1);
+    });
     const tooSoon = ended.then((status) => {
       throw new Error(`${what} ended by itself with ${String(status)}: ${log.trim()}`);
     });
@@ -256,7 +220,7 @@ export function containers(prefix: string, limit = secondsToLive): Containers {
       await until(`${what} is there`, 30, () => isOver() || isThere());
       await Promise.race([tooSoon, isOver() ? tooSoon : work(name)]);
       const began = Date.now();
-      run(['stop', '-t', '30', name]);
+      run(['stop', name]);
       const seconds = (Date.now() - began) / 1000;
       return { status: await ended, seconds, log };
     } finally {
