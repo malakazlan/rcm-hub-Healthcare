@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { writeContext } from './context.ts';
+import { digestOf } from './digest.ts';
 
 /**
  * `pnpm deploy:publish` builds the two images from the commit, pushes them to the registry
@@ -96,7 +97,7 @@ async function publish(settings: Settings, folder: string): Promise<string[]> {
     return stdout.trim();
   }
 
-  const built: { name: string; image: string; id: string }[] = [];
+  const built: { name: string; image: string }[] = [];
   for (const name of images) {
     const context = join(folder, name);
     try {
@@ -107,7 +108,7 @@ async function publish(settings: Settings, folder: string): Promise<string[]> {
       });
     }
     const image = `${registry}/${prefix}/${name}`;
-    const id = await docker(`the build of ${name}`, reasonOfBuild, [
+    await docker(`the build of ${name}`, reasonOfBuild, [
       ...['build', '--quiet', '--network=none'],
       // The digest is that of the image itself: no list with a statement beside it.
       ...['--provenance=false', '--sbom=false'],
@@ -117,7 +118,7 @@ async function publish(settings: Settings, folder: string): Promise<string[]> {
       `--tag=${image}:${commit}`,
       context,
     ]);
-    built.push({ name, image, id });
+    built.push({ name, image });
   }
 
   try {
@@ -129,22 +130,18 @@ async function publish(settings: Settings, folder: string): Promise<string[]> {
       settings.RCM_REGISTRY_TOKEN,
     );
     const published: string[] = [];
-    for (const { name, image, id } of built) {
+    for (const { name, image } of built) {
       const tag = `${image}:${commit}`;
-      await docker(`the push of ${name}`, reasonAtRegistry, ['push', tag]);
-      // This asks the registry: what is on this computer has no part in the answer.
-      const digest = await docker(`reading the digest of ${name}`, reasonAtRegistry, [
-        ...['buildx', 'imagetools', 'inspect', '--format={{.Manifest.Digest}}', tag],
+      const pushed = await docker(`the push of ${name}`, reasonAtRegistry, ['push', tag]);
+      // This asks the registry. In this form every version of the program answers with JSON.
+      const held = await docker(`reading the digest of ${name}`, reasonAtRegistry, [
+        ...['buildx', 'imagetools', 'inspect', '--format={{json .Manifest}}', tag],
       ]);
-      const byDigest = `${image}@${digest}`;
-      // And this says by which digest the image was pushed that was built here.
-      const pushed = await docker(`looking at the image of ${name}`, reasonAtRegistry, [
-        ...['image', 'inspect', '--format={{json .RepoDigests}}', id],
-      ]);
-      if (!(JSON.parse(pushed) as string[]).includes(byDigest)) {
+      const digest = digestOf(pushed, held);
+      if (digest === null) {
         throw new Error(`the registry holds another image under the name of ${name}`);
       }
-      published.push(byDigest);
+      published.push(`${image}@${digest}`);
     }
     return published;
   } finally {
