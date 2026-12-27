@@ -22,12 +22,18 @@ export interface RunningServer extends LaunchedServer {
   stop: () => Promise<{ status: number | null; output: string }>;
 }
 
+/** How a server is given its port: the tests of this helper give their own. */
+export interface Launching {
+  portOf?: () => Promise<number>;
+}
+
 /** Starts the seeded server as a process of its own. */
 export async function launchServer(
   t: TestContext,
   env: Record<string, string> = {},
+  { portOf = freePort }: Launching = {},
 ): Promise<LaunchedServer> {
-  const port = await freePort();
+  const port = await portOf();
   const child = spawn(process.execPath, [join(import.meta.dirname, 'seeded-server.ts')], {
     env: { ...process.env, PORT: String(port), BUILD: 'abc1234', ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -46,37 +52,69 @@ export async function launchServer(
   };
 }
 
+/**
+ * A free port is asked for, given back, and only then taken by the server: in between,
+ * another process can take it. That is no failure of the server, so it is started again.
+ */
+const tries = 5;
+
 /** Starts the seeded server and waits until it answers. */
 export async function runServer(
   t: TestContext,
   env: Record<string, string> = {},
+  launching: Launching = {},
 ): Promise<RunningServer> {
-  const launched = await launchServer(t, env);
-  const { port, output, ended } = launched;
-  const early = ended.then(() => {
-    throw new Error(`the server ended: ${output()}`);
-  });
-  // It ends in every test, and only before its start does anybody ask.
-  early.catch(() => undefined);
-  while (!output().includes('service.start')) {
-    await Promise.race([early, new Promise((next) => setTimeout(next, 20))]);
+  for (let attempt = 1; ; attempt += 1) {
+    const launched = await launchServer(t, env, launching);
+    const started = await startOf(launched);
+    if (started === 'started') return answering(launched);
+    const lostItsPort = launched.output().includes('"port.taken"');
+    if (!lostItsPort || attempt === tries) {
+      throw new Error(`the server ended: ${launched.output()}`);
+    }
   }
-  const address = `http://127.0.0.1:${String(port)}`;
+}
+
+/** Waits for the line of the start, or for the end if that comes first. */
+async function startOf({ output, ended }: LaunchedServer): Promise<'started' | 'ended'> {
+  const end = ended.then(() => 'ended' as const);
+  const hasStarted = (): boolean => output().includes('service.start');
+  while (!hasStarted()) {
+    const pause = new Promise<'waited'>((next) =>
+      setTimeout(() => {
+        next('waited');
+      }, 20),
+    );
+    // A server that started and ended at once still started.
+    if ((await Promise.race([end, pause])) === 'ended') return hasStarted() ? 'started' : 'ended';
+  }
+  return 'started';
+}
+
+function answering(launched: LaunchedServer): RunningServer {
+  const address = `http://127.0.0.1:${String(launched.port)}`;
   return {
     ...launched,
     address,
     stop: async () => {
       await fetch(`${address}/stop`, { method: 'POST' });
-      return { status: await ended, output: output() };
+      return { status: await launched.ended, output: launched.output() };
     },
   };
 }
 
+/** The ports this process was given: the system can give one again as soon as it is free. */
+const given = new Set<number>();
+
 export async function freePort(): Promise<number> {
-  const server = createServer().listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  const { port } = server.address() as AddressInfo;
-  server.close();
-  await once(server, 'close');
-  return port;
+  for (;;) {
+    const server = createServer().listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const { port } = server.address() as AddressInfo;
+    server.close();
+    await once(server, 'close');
+    if (given.has(port)) continue;
+    given.add(port);
+    return port;
+  }
 }
