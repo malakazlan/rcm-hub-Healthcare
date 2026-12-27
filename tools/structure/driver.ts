@@ -1,7 +1,9 @@
 /**
  * Product code reaches PostgreSQL through `inScope` of @rcm/data (record 041). The driver
  * is therefore imported in the two packages of the data layer and nowhere else: the one
- * that owns the connections, and the one that migrates and checks the catalogue.
+ * that owns the connections, and the one that migrates and checks the catalogue. And in
+ * the package of the keys, whose own database has no scope to open and holds no row of the
+ * product.
  */
 const between = String.raw`(?:\s|/\*.*?\*/)*`;
 const driver = new RegExp(
@@ -12,7 +14,7 @@ const driver = new RegExp(
 
 export const importsDriver = (text: string): boolean => driver.test(text);
 
-const mayImport = ['packages/data/src/', 'packages/schema/src/'];
+const mayImport = ['packages/data/src/', 'packages/schema/src/', 'packages/key-store/src/'];
 
 /** Sources of the product and its tools; tests and their support open their own connections. */
 export const isDriverScanned = (path: string): boolean =>
