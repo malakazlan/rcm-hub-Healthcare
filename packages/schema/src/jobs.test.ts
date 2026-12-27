@@ -519,6 +519,7 @@ test('queue: a step takes a right row and no other, and is of the firm of its jo
   await taken('queue.step', [
     ...envelopes('step'),
     [{ firm_id: null }, '23502 firm_id'],
+    [{ firm_id: nowhere }, '23503 step_firm_id_fkey'],
     [{ job_id: jobB }, '23503 step_job'],
     [{ firm_id: firmB }, '23503 step_job'],
     [{ firm_id: firmB, job_id: jobB }, 1],
