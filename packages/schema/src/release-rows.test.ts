@@ -2,10 +2,20 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { after, test } from 'node:test';
+import { setTimeout as pause } from 'node:timers/promises';
 import { startServer } from '@rcm/test-db';
 import { migrationsFolder } from './files.ts';
-import { migrate } from './migrate.ts';
+import { AnotherRunIsActive, migrate, NotTheMigrationLogin, runLock } from './migrate.ts';
+import {
+  applyRows,
+  rowDifferences,
+  RowsRefused,
+  type ActionRow,
+  type OperationRow,
+  type ReleaseRows,
+} from './release-rows.ts';
 import { attempt, connected, inTransaction } from './test-support/client.ts';
+import { openerSql, opens } from './test-support/scope.ts';
 
 const server = startServer();
 after(() => {
@@ -21,6 +31,48 @@ async function released(): Promise<string> {
   await migrate({ url: server.url(database, 'rcm_migration'), folder: migrationsFolder });
   return database;
 }
+
+const asMigration = (database: string): string => server.url(database, 'rcm_migration');
+const [first, second, third] = ['aaaaaaa', 'bbbbbbb', 'ccccccc'];
+
+const operation = (name: string, more: Partial<OperationRow> = {}): OperationRow => ({
+  name,
+  permissions: ['sample.note.read'],
+  agentToolKind: null,
+  ...more,
+});
+const action = (code: string, more: Partial<ActionRow> = {}): ActionRow => ({
+  code,
+  class: 'view',
+  detailKeys: [],
+  retired: false,
+  ...more,
+});
+/** The action that a migration ships: every list of the product holds it. */
+const shipped = action('setting.change', {
+  class: 'change',
+  detailKeys: ['key', 'version', 'replaced_version', 'weakens'],
+});
+
+/** Both lists as they stand, each row with the transaction that wrote it. */
+const held = (database: string): string[] =>
+  ['platform.operation', 'audit.action']
+    .flatMap((table) =>
+      server.sql(database, `SELECT xmin, t::text FROM ${table} AS t ORDER BY t::text`).split('\n'),
+    )
+    .filter((line) => line !== '');
+/** The same without the transactions. */
+const listed = (database: string): string[] =>
+  held(database).map((line) => line.slice(line.indexOf('|') + 1));
+const shippedLine = '(setting.change,change,"{key,version,replaced_version,weakens}",f)';
+
+const refusedWith =
+  (...problems: string[]) =>
+  (error: unknown): boolean => {
+    assert.ok(error instanceof RowsRefused, String(error));
+    assert.deepEqual(error.problems, problems);
+    return true;
+  };
 
 const notPermitted = '42501';
 const notAllowed = '23514';
@@ -173,4 +225,496 @@ test('release rows: nobody but the migration login writes the two lists [ADR-003
       }),
     );
   }
+});
+
+test('release rows: after the step the database holds the list, and nothing else [ADR-006]', async () => {
+  const database = await released();
+  const url = asMigration(database);
+  const rows: ReleaseRows = {
+    operations: [
+      operation('sample.note_read'),
+      operation('sample.note_add', {
+        permissions: ['sample.note.add', 'sample.note.read'],
+        agentToolKind: 'light_change',
+      }),
+      operation('sample.note_open', { permissions: [] }),
+      operation('sample.note_old'),
+    ],
+    actions: [shipped, action('note.viewed'), action('note.gone', { retired: true })],
+  };
+  assert.deepEqual(await applyRows(url, rows, first), {
+    actions: { added: 2, extended: 0, retired: 0, left: 1 },
+    operations: { added: 4, changed: 0, removed: 0, left: 0 },
+  });
+  const actions = ['(note.gone,view,{},t)', '(note.viewed,view,{},f)', shippedLine];
+  assert.deepEqual(listed(database), [
+    '(sample.note_add,"{sample.note.add,sample.note.read}",light_change,aaaaaaa)',
+    '(sample.note_old,{sample.note.read},,aaaaaaa)',
+    '(sample.note_open,{},,aaaaaaa)',
+    '(sample.note_read,{sample.note.read},,aaaaaaa)',
+    ...actions,
+  ]);
+  assert.deepEqual(await rowDifferences(url, rows), []);
+
+  // One is new, one has another permission, one is another tool, one is gone, one is as it was.
+  const next: ReleaseRows = {
+    operations: [
+      operation('sample.note_read', { permissions: ['sample.note.see'] }),
+      operation('sample.note_add', {
+        permissions: ['sample.note.add', 'sample.note.read'],
+        agentToolKind: 'work_change',
+      }),
+      operation('sample.note_open', { permissions: [] }),
+      operation('sample.note_new'),
+    ],
+    actions: rows.actions,
+  };
+  assert.deepEqual(await applyRows(url, next, second), {
+    actions: { added: 0, extended: 0, retired: 0, left: 3 },
+    operations: { added: 1, changed: 2, removed: 1, left: 1 },
+  });
+  assert.deepEqual(listed(database), [
+    '(sample.note_add,"{sample.note.add,sample.note.read}",work_change,bbbbbbb)',
+    '(sample.note_new,{sample.note.read},,bbbbbbb)',
+    '(sample.note_open,{},,aaaaaaa)',
+    '(sample.note_read,{sample.note.see},,bbbbbbb)',
+    ...actions,
+  ]);
+
+  // The order of the permissions is a part of the row, and so is a tool that is none again.
+  const last = {
+    operations: next.operations.map((row) =>
+      row.name === 'sample.note_add'
+        ? operation(row.name, { permissions: ['sample.note.read', 'sample.note.add'] })
+        : row,
+    ),
+    actions: rows.actions,
+  };
+  assert.deepEqual((await applyRows(url, last, third)).operations, {
+    ...{ added: 0, changed: 1, removed: 0, left: 3 },
+  });
+  assert.equal(
+    listed(database)[0],
+    '(sample.note_add,"{sample.note.read,sample.note.add}",,ccccccc)',
+  );
+
+  // And a list without an operation leaves none.
+  assert.deepEqual((await applyRows(url, { ...last, operations: [] }, third)).operations, {
+    ...{ added: 0, changed: 0, removed: 4, left: 0 },
+  });
+  assert.deepEqual(listed(database), actions);
+});
+
+test('release rows: an action is added or retired, never changed in kind or dropped [ADR-005]', async () => {
+  const database = await released();
+  const url = asMigration(database);
+  const apply = (...actions: ActionRow[]): ReturnType<typeof applyRows> =>
+    // An operation that is new: a refusal keeps it out too.
+    applyRows(url, { operations: [operation('sample.note_read')], actions }, first);
+  const viewed = action('note.viewed', { detailKeys: ['count', 'filter'] });
+  await applyRows(url, { operations: [], actions: [shipped, viewed] }, first);
+
+  const before = held(database);
+  const refused = async (rows: ActionRow[], ...problems: string[]): Promise<void> => {
+    await assert.rejects(apply(...rows), refusedWith(...problems));
+    assert.deepEqual(held(database), before);
+  };
+  const ofAnotherClass =
+    'action note.viewed: it is of another class than before: give what it means now a code of its own';
+  const without = (key: string): string =>
+    `action note.viewed: its detail key ${key} is gone: old events hold it, so leave it on the list`;
+  const dropped = (code: string): string =>
+    `action ${code}: it is not on the list any more: declare it with retired: true`;
+  const inUseAgain =
+    'action note.viewed: it was retired and is in use again: give what is new a code of its own';
+  await refused([shipped, { ...viewed, class: 'list' }], ofAnotherClass);
+  await refused([shipped, { ...viewed, detailKeys: ['filter', 'since'] }], without('count'));
+  await refused([shipped], dropped('note.viewed'));
+  // Everything that is wrong at once, in order. Nor does retiring one let anything else pass.
+  await refused(
+    [{ ...viewed, class: 'export', detailKeys: [], retired: true }],
+    without('count'),
+    without('filter'),
+    ofAnotherClass,
+    dropped('setting.change'),
+  );
+
+  // Grown, and in another order: the new keys come, and the old ones stay.
+  const grown = { ...viewed, detailKeys: ['since', 'filter', 'count'] };
+  assert.deepEqual((await apply(shipped, grown)).actions, {
+    ...{ added: 0, extended: 1, retired: 0, left: 1 },
+  });
+  assert.deepEqual(listed(database).slice(1), [
+    '(note.viewed,view,"{since,filter,count}",f)',
+    shippedLine,
+  ]);
+  // The order alone is no difference.
+  const grownRow = held(database);
+  assert.deepEqual(
+    (await apply(shipped, { ...viewed, detailKeys: ['count', 'filter', 'since'] })).actions,
+    {
+      ...{ added: 0, extended: 0, retired: 0, left: 2 },
+    },
+  );
+  assert.deepEqual(held(database), grownRow);
+
+  // Retired, with a key more at once; then never in use again.
+  const retired = { ...grown, detailKeys: [...grown.detailKeys, 'kind'], retired: true };
+  assert.deepEqual((await apply(shipped, retired)).actions, {
+    ...{ added: 0, extended: 1, retired: 1, left: 1 },
+  });
+  assert.deepEqual(listed(database).slice(1), [
+    '(note.viewed,view,"{since,filter,count,kind}",t)',
+    shippedLine,
+  ]);
+  const after = held(database);
+  await assert.rejects(apply(shipped, { ...retired, retired: false }), refusedWith(inUseAgain));
+  assert.deepEqual(held(database), after);
+  assert.deepEqual((await apply(shipped, retired)).actions, {
+    ...{ added: 0, extended: 0, retired: 0, left: 2 },
+  });
+  // It stays among the rows: retired is not dropped.
+  await assert.rejects(apply(shipped), refusedWith(dropped('note.viewed')));
+  assert.deepEqual(held(database), after);
+});
+
+test('release rows: nobody but the migration login takes the step [ADR-003]', async () => {
+  const database = await released();
+  const rows = { operations: [operation('sample.note_read')], actions: [shipped] };
+  const before = held(database);
+  const superuser = server.url(database);
+  await connected(superuser, async (other) => {
+    // Refused at once, while whoever may take the step would wait for its turn.
+    await other.query('SELECT pg_advisory_lock($1)', [runLock]);
+    for (const address of [
+      superuser,
+      server.url(database, 'rcm_application'),
+      server.url(database, 'rcm_emergency'),
+      // Neither a superuser that stands in for it, nor itself as an owner.
+      `${superuser}?options=-c%20role=rcm_migration`,
+      `${asMigration(database)}?options=-c%20role=rcm_owner_tables`,
+    ]) {
+      await assert.rejects(applyRows(address, rows, first), NotTheMigrationLogin, address);
+    }
+  });
+  assert.deepEqual(held(database), before);
+  // The check reads, and only as one of the two that a release has.
+  for (const login of ['rcm_application', 'rcm_emergency']) {
+    await assert.rejects(
+      rowDifferences(server.url(database, login), rows),
+      NotTheMigrationLogin,
+      login,
+    );
+  }
+});
+
+/** Waits until the database says so, and fails after a while. */
+async function until(database: string, condition: string): Promise<void> {
+  const deadline = Date.now() + 30_000;
+  while (server.sql(database, `SELECT ${condition}`) !== 't') {
+    assert.ok(Date.now() < deadline, `it did not come: ${condition}`);
+    await pause(50);
+  }
+}
+const isWaiting = (what: string): string =>
+  `EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database()
+             AND usename = 'rcm_migration' AND ${what})`;
+
+test('release rows: the step is whole or not at all, and a second run changes nothing [NFR-OPS]', async (t) => {
+  const database = await released();
+  const url = asMigration(database);
+  const sql = (text: string): string => server.sql(database, text);
+  // As many as may be, in the order of their names.
+  const names = Array.from({ length: 5000 }, (_, n) => `sample.op_${String(n).padStart(4, '0')}`);
+  const large = { operations: names.map((name) => operation(name)), actions: [shipped] };
+  const small = {
+    operations: [operation('sample.gone'), operation('sample.op_0000', { permissions: [] })],
+    actions: [shipped, action('note.viewed')],
+  };
+  await applyRows(url, small, first);
+  const before = held(database);
+  // It adds, extends and retires actions, and adds, changes and removes operations.
+  const next: ReleaseRows = {
+    operations: large.operations,
+    actions: [shipped, action('note.viewed', { retired: true }), action('note.added')],
+  };
+
+  // A failure at each stage: at one row in the middle, and at the very end.
+  sql(`CREATE FUNCTION public.fails() RETURNS trigger LANGUAGE plpgsql
+         AS $$ BEGIN RAISE EXCEPTION 'invented' USING ERRCODE = 'ZZ001'; END $$;
+       CREATE FUNCTION public.rests() RETURNS trigger LANGUAGE plpgsql
+         AS $$ BEGIN PERFORM pg_catalog.pg_sleep(60); RETURN NULL; END $$`);
+  const during = async (trigger: string, table: string, work: () => Promise<void>) => {
+    sql(`CREATE ${trigger}`);
+    await work();
+    // Until what was ended is gone, this waits.
+    sql(`DROP TRIGGER stage ON ${table}`);
+    assert.deepEqual(held(database), before, trigger);
+  };
+  for (const [table, event] of [
+    ['audit.action', 'AFTER INSERT ON audit.action'],
+    ['audit.action', 'AFTER UPDATE ON audit.action'],
+    ['platform.operation', 'AFTER DELETE ON platform.operation'],
+    ['platform.operation', 'AFTER UPDATE ON platform.operation'],
+  ] as const) {
+    await during(`TRIGGER stage ${event} FOR EACH ROW EXECUTE FUNCTION public.fails()`, table, () =>
+      assert.rejects(applyRows(url, next, second), { code: 'ZZ001' }),
+    );
+  }
+  const atThe3000th =
+    "FOR EACH ROW WHEN (NEW.name = 'sample.op_2999') EXECUTE FUNCTION public.fails()";
+  await during(
+    `TRIGGER stage AFTER INSERT ON platform.operation ${atThe3000th}`,
+    'platform.operation',
+    () => assert.rejects(applyRows(url, next, second), { code: 'ZZ001' }),
+  );
+  await during(
+    `CONSTRAINT TRIGGER stage AFTER INSERT ON platform.operation DEFERRABLE INITIALLY DEFERRED ${atThe3000th}`,
+    'platform.operation',
+    () => assert.rejects(applyRows(url, next, second), { code: 'ZZ001' }),
+  );
+  // One wrong row late in a large list.
+  const many = Array.from({ length: 3000 }, (_, n) => action(`note.act_${String(n)}`));
+  await assert.rejects(
+    applyRows(
+      url,
+      { ...next, actions: [...many, shipped, action('note.viewed', { class: 'list' })] },
+      second,
+    ),
+    RowsRefused,
+  );
+  assert.deepEqual(held(database), before);
+
+  // Cut in the last stage, by the server and by whoever asked for it. The step holds the
+  // lock of a migration run all the while.
+  const resting =
+    'TRIGGER stage AFTER INSERT ON platform.operation EXECUTE FUNCTION public.rests()';
+  await during(resting, 'platform.operation', async () => {
+    const step = applyRows(url, next, second);
+    const ended = assert.rejects(step);
+    await until(database, isWaiting("wait_event = 'PgSleep'"));
+    await assert.rejects(
+      migrate({ url, folder: migrationsFolder, waitForRunMs: 1 }),
+      AnotherRunIsActive,
+    );
+    sql(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+          WHERE datname = current_database() AND wait_event = 'PgSleep'`);
+    await ended;
+  });
+  await during(resting, 'platform.operation', async () => {
+    const limit = new AbortController();
+    const ended = assert.rejects(applyRows(url, next, second, { signal: limit.signal }));
+    await until(database, isWaiting("wait_event = 'PgSleep'"));
+    limit.abort();
+    await ended;
+  });
+
+  // Then it goes through, and a second run writes nothing, not even the same.
+  const begun = Date.now();
+  assert.deepEqual(await applyRows(url, next, second), {
+    actions: { added: 1, extended: 0, retired: 1, left: 1 },
+    operations: { added: 4999, changed: 1, removed: 1, left: 0 },
+  });
+  t.diagnostic(`5,000 operations in ${String(Date.now() - begun)} ms`);
+  const whole = held(database);
+  assert.equal(whole.length, 5003);
+  assert.deepEqual(await applyRows(url, next, third), {
+    actions: { added: 0, extended: 0, retired: 0, left: 3 },
+    operations: { added: 0, changed: 0, removed: 0, left: 5000 },
+  });
+  assert.deepEqual(held(database), whole);
+});
+
+test('release rows: a step waits for a migration run and for another step [NFR-OPS]', async () => {
+  const database = await released();
+  const url = asMigration(database);
+  const rows = { operations: [operation('sample.note_read')], actions: [shipped] };
+  const before = held(database);
+  await connected(server.url(database), async (other) => {
+    await other.query('SELECT pg_advisory_lock($1)', [runLock]);
+    await assert.rejects(applyRows(url, rows, first, { waitForRunMs: 1 }), AnotherRunIsActive);
+    assert.deepEqual(held(database), before);
+    const step = applyRows(url, rows, first);
+    await until(database, isWaiting("wait_event_type = 'Lock' AND wait_event = 'advisory'"));
+    assert.deepEqual(held(database), before);
+    await other.query('SELECT pg_advisory_unlock($1)', [runLock]);
+    assert.equal((await step).operations.added, 1);
+  });
+
+  // Two at once: one after the other, and the second finds nothing to do.
+  const next = { ...rows, operations: [...rows.operations, operation('sample.note_add')] };
+  const both = await Promise.all([applyRows(url, next, second), applyRows(url, next, second)]);
+  assert.deepEqual(both.map(({ operations }) => operations.added).sort(), [0, 1]);
+  assert.deepEqual(both.map(({ operations }) => operations.left).sort(), [1, 2]);
+});
+
+test('release rows: the check names each difference and writes nothing [NFR-OPS]', async () => {
+  const database = await released();
+  const rows: ReleaseRows = {
+    operations: [
+      operation('sample.a'),
+      operation('sample.b'),
+      operation('sample.c'),
+      operation('sample.d'),
+    ],
+    actions: [
+      shipped,
+      action('note.a', { detailKeys: ['one', 'two'] }),
+      action('note.b'),
+      action('note.c'),
+      action('note.d'),
+      action('note.e', { retired: true }),
+    ],
+  };
+  await applyRows(asMigration(database), rows, first);
+  const other: ReleaseRows = {
+    operations: [
+      operation('sample.a'),
+      operation('sample.b', { permissions: ['sample.note.see'] }),
+      operation('sample.c', { agentToolKind: 'read' }),
+      operation('sample.e'),
+    ],
+    actions: [
+      // In another order: no difference.
+      action('note.a', { detailKeys: ['two', 'one'] }),
+      action('note.b', { class: 'list' }),
+      action('note.c', { detailKeys: ['one'] }),
+      action('note.d', { retired: true }),
+      action('note.e'),
+      action('note.f'),
+    ],
+  };
+  const before = held(database);
+  for (const url of [asMigration(database), server.url(database)]) {
+    assert.deepEqual(await rowDifferences(url, rows), []);
+    assert.deepEqual(await rowDifferences(url, other), [
+      { kind: 'action differs', name: 'note.b' },
+      { kind: 'action differs', name: 'note.c' },
+      { kind: 'action differs', name: 'note.e' },
+      { kind: 'action missing', name: 'note.f' },
+      { kind: 'action not in the list', name: 'setting.change' },
+      { kind: 'action not retired', name: 'note.d' },
+      { kind: 'operation differs', name: 'sample.b' },
+      { kind: 'operation differs', name: 'sample.c' },
+      { kind: 'operation missing', name: 'sample.e' },
+      { kind: 'operation not in the list', name: 'sample.d' },
+    ]);
+  }
+  // A key fewer differs as a key more does.
+  const fewer = rows.actions.map((row) =>
+    row.code === 'note.a' ? { ...row, detailKeys: ['one'] } : row,
+  );
+  assert.deepEqual(await rowDifferences(asMigration(database), { ...rows, actions: fewer }), [
+    { kind: 'action differs', name: 'note.a' },
+  ]);
+  assert.deepEqual(held(database), before);
+});
+
+test('release rows: a row of a wrong form is told before anything is sent [ADR-006]', async () => {
+  // Nobody is there: whoever asked the database would be told that it was not reached.
+  const nowhere = 'postgres://rcm_migration@127.0.0.1:1/nothing';
+  const right = operation('sample.note_read');
+  const fine = action('note.viewed');
+  const operations = (...rows: unknown[]) => ({ operations: rows, actions: [fine] });
+  const actions = (...rows: unknown[]) => ({ operations: [right], actions: rows });
+  const many = Array.from({ length: 5001 }, (_, n) => operation(`sample.op_${String(n)}`));
+  const ten = Array.from({ length: 10 }, (_, n) => `sample.may_${String(n)}`);
+  const holed = Object.assign(new Array<string>(2), { 0: 'sample.may' });
+  const wrong: [string, unknown][] = [
+    ['no list of operations', { operations: 'sample.note_read', actions: [] }],
+    ['a list that only looks like one', { operations: { length: 0 }, actions: [] }],
+    ['no list of actions', { operations: [], actions: undefined }],
+    ['no operation', operations(null)],
+    ['a hole', operations(...(new Array(1) as unknown[]))],
+    ['a text', operations('sample.note_read')],
+    ['too many', operations(...many)],
+    ['twice', operations(right, operation('sample.note_add'), right)],
+    ['a capital', operations({ ...right, name: 'Sample.note_read' })],
+    ['one part', operations({ ...right, name: 'sample' })],
+    ['five parts', operations({ ...right, name: 'a.b.c.d.e' })],
+    ['two underscores', operations({ ...right, name: 'sample.note__read' })],
+    ['a long part', operations({ ...right, name: `sample.${part('n', 33)}` })],
+    ['a long name', operations({ ...right, name: `${longest}d` })],
+    ['a line more', operations({ ...right, name: 'sample.note_read\n' })],
+    ['no name', operations({ ...right, name: ['sample.note_read'] })],
+    ['no list of permissions', operations({ ...right, permissions: 'sample.may' })],
+    ['a permission twice', operations({ ...right, permissions: ['a.b', 'c.d', 'a.b'] })],
+    ['eleven permissions', operations({ ...right, permissions: [...ten, 'sample.may'] })],
+    ['a permission of one word', operations({ ...right, permissions: ['sample'] })],
+    ['a permission that is a number', operations({ ...right, permissions: [7] })],
+    ['a hole among them', operations({ ...right, permissions: holed })],
+    ['another kind of tool', operations({ ...right, agentToolKind: 'change' })],
+    ['a tool that is left out', operations({ ...right, agentToolKind: undefined })],
+    ['no action', actions(fine, 7)],
+    ['an action twice', actions(fine, fine)],
+    ['a code with a capital', actions({ ...fine, code: 'Note.viewed' })],
+    ['a long code', actions({ ...fine, code: part('n', 64) })],
+    ['another class', actions({ ...fine, class: 'read' })],
+    ['no list of keys', actions({ ...fine, detailKeys: null })],
+    ['a key with a dot', actions({ ...fine, detailKeys: ['a.b'] })],
+    ['a long key', actions({ ...fine, detailKeys: [part('k', 64)] })],
+    ['a key twice', actions({ ...fine, detailKeys: ['one', 'one'] })],
+    ['neither retired nor not', actions({ ...fine, retired: undefined })],
+    ['retired as a text', actions({ ...fine, retired: 'false' })],
+  ];
+  for (const [what, rows] of wrong) {
+    const given = rows as ReleaseRows;
+    await assert.rejects(applyRows(nowhere, given, first), TypeError, what);
+    await assert.rejects(rowDifferences(nowhere, given), TypeError, what);
+  }
+  for (const release of ['dev', '', 'a1b2c3', 'A1B2C3D', `${first}\n`, part('a', 41), undefined]) {
+    await assert.rejects(
+      applyRows(nowhere, { operations: [right], actions: [fine] }, release as string),
+      TypeError,
+      String(release),
+    );
+  }
+  // What the problem says holds the place of a row and nothing of it.
+  await assert.rejects(
+    rowDifferences(nowhere, operations(right, { name: 'Note' }) as ReleaseRows),
+    {
+      message: 'operation 2 is not of the right form',
+    },
+  );
+
+  // The longest that are right.
+  const database = await released();
+  const rows: ReleaseRows = {
+    operations: [operation(longest, { permissions: ten })],
+    actions: [shipped, action(part('n', 63), { detailKeys: [part('k', 63)] })],
+  };
+  await applyRows(asMigration(database), rows, part('a', 40));
+  assert.deepEqual(await rowDifferences(asMigration(database), rows), []);
+});
+
+test('release rows: an event takes a new action right after the step, and a retired one still [ADR-005]', async () => {
+  const database = await released();
+  const [firm, account] = ['0a', 'c1'].map((end) => `0193a000-0000-7000-8000-0000000000${end}`);
+  server.sql(database, openerSql);
+  server.sql(
+    database,
+    `INSERT INTO identity.firm (id, state, restricted_administration)
+     VALUES ('${String(firm)}', 'active', false);
+     INSERT INTO identity.account (id, firm_id, kind, state)
+     VALUES ('${String(account)}', '${String(firm)}', 'firm_user', 'active')`,
+  );
+  const write = (code: string): Promise<string | number> =>
+    connected(server.url(database, 'rcm_application'), (client) =>
+      inTransaction(client, async () => {
+        await client.query(opens({ firm: String(firm), account: String(account), all: true }));
+        return attempt(client, {
+          text: "SELECT platform.audit_append(action => $1, outcome => 'done')",
+          values: [code],
+        });
+      }),
+    );
+  const notOnTheList = '23503';
+  assert.equal(await write('note.viewed'), notOnTheList);
+  const url = asMigration(database);
+  await applyRows(url, { operations: [], actions: [shipped, action('note.viewed')] }, first);
+  assert.equal(await write('note.viewed'), 1);
+  assert.equal(await write('note.never'), notOnTheList);
+  const retired = action('note.viewed', { retired: true });
+  await applyRows(url, { operations: [], actions: [shipped, retired] }, second);
+  assert.equal(await write('note.viewed'), 1);
 });
