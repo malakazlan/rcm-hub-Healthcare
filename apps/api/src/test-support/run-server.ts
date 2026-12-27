@@ -80,7 +80,11 @@ async function startOf({ output, ended }: LaunchedServer): Promise<'started' | '
   const end = ended.then(() => 'ended' as const);
   const hasStarted = (): boolean => output().includes('service.start');
   while (!hasStarted()) {
-    const pause = new Promise<'waited'>((next) => setTimeout(() => next('waited'), 20));
+    const pause = new Promise<'waited'>((next) =>
+      setTimeout(() => {
+        next('waited');
+      }, 20),
+    );
     // A server that started and ended at once still started.
     if ((await Promise.race([end, pause])) === 'ended') return hasStarted() ? 'started' : 'ended';
   }
