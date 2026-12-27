@@ -3,7 +3,13 @@ import { once as nextOf } from 'node:events';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { made as newlyMade, attempted as programAttempted, remove, type Ended } from './removal.ts';
+import {
+  made as newlyMade,
+  attempted as programAttempted,
+  remove,
+  type Ended,
+  type Program,
+} from './removal.ts';
 
 export type { Ended } from './removal.ts';
 
@@ -74,6 +80,8 @@ export interface Containers {
   run: (args: string[], input?: string) => string;
   /** A name for what something else makes: whatever holds it in its own name goes with the suite. */
   madeName: (what: string) => string;
+  /** The programs that are ended by force when the suite is interrupted. */
+  programs: Set<Program>;
   makeVolume: (what: string) => string;
   makeNetwork: () => string;
   makeFolder: () => string;
@@ -248,6 +256,7 @@ export function containers(prefix: string, limit = secondsToLive): Containers {
     attempted,
     run,
     madeName,
+    programs: made.programs,
     makeVolume,
     makeNetwork,
     makeFolder,

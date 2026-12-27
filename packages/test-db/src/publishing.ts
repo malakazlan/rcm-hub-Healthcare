@@ -149,11 +149,24 @@ export async function publish(
     cwd: copy.folder,
     env: { ...process.env, TMPDIR: suite.makeFolder(), ...settings },
     stdio: ['ignore', 'pipe', 'pipe'],
+    // With the programs it runs it is a group of its own, which is ended as one.
+    detached: true,
   });
+  const group = {
+    kill: (signal: NodeJS.Signals): void => {
+      try {
+        if (program.pid !== undefined) process.kill(-program.pid, signal);
+      } catch {
+        // All of it has ended.
+      }
+    },
+  };
+  suite.programs.add(group);
   let stdout = '';
   let stderr = '';
   program.stdout.setEncoding('utf8').on('data', (text: string) => (stdout += text));
   program.stderr.setEncoding('utf8').on('data', (text: string) => (stderr += text));
   const [status] = (await once(program, 'close')) as [number | null];
+  suite.programs.delete(group);
   return { status: status ?? -1, stdout, stderr };
 }

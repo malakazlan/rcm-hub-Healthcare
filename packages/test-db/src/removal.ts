@@ -1,4 +1,4 @@
-import { spawnSync, type ChildProcess } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { rmSync } from 'node:fs';
 
@@ -7,6 +7,11 @@ export interface Ended {
   status: number;
   stdout: string;
   stderr: string;
+}
+
+/** A program that runs beside this process, as far as its end by force. */
+export interface Program {
+  kill: (signal: 'SIGKILL') => unknown;
 }
 
 /**
@@ -20,7 +25,7 @@ export interface Made {
   /** Whether something was made since the last removal. */
   isOpen: boolean;
   /** The programs that run beside this process and can still ask for a container. */
-  programs: Set<ChildProcess>;
+  programs: Set<Program>;
   folders: string[];
 }
 
