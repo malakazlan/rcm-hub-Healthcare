@@ -180,6 +180,25 @@ test('key store: a connection that is lost ends its transaction and nothing else
   assert.match(await endOf(quiet), /^(?:57P01|no code)$/);
   assert.equal(count(firm('04')), '1');
 
+  // Ended while nobody has it: the next transaction has another one, and the process lives.
+  const idle = opened(t, { connections: 1 });
+  const pid = async (): Promise<number> => {
+    const [row] = await idle.transaction((query) =>
+      query<{ pid: number }>('SELECT pg_backend_pid() AS pid'),
+    );
+    return row?.pid ?? 0;
+  };
+  const first = await pid();
+  server.sql(keys, `SELECT pg_terminate_backend(${String(first)}, 20000)`);
+  const deadline = Date.now() + 20_000;
+  let next = 0;
+  while (next === 0) {
+    // Until the pool has heard of it, it gives the connection that is gone.
+    next = await pid().catch(() => 0);
+    assert.ok(Date.now() < deadline, 'no other connection was made');
+  }
+  assert.notEqual(next, first);
+
   const ended = opened(t);
   await ended.end();
   await ended.end();

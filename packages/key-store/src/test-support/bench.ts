@@ -271,10 +271,10 @@ export async function counted<T>(
 }
 
 /**
- * The contents of every 32 bytes that were overwritten with noughts while the work ran. The
+ * The contents of every 32 bytes, or of as many as are named, that were overwritten with noughts while the work ran. The
  * runtime's own `fill` is watched, so that the store needs no door for this.
  */
-export async function wiped(work: () => Promise<unknown>): Promise<Buffer[]> {
+export async function wiped(work: () => unknown, length = 32): Promise<Buffer[]> {
   const contents: Buffer[] = [];
   // A buffer has a `fill` of its own, before that of every array of bytes.
   const places = [Buffer.prototype, Object.getPrototypeOf(Uint8Array.prototype) as object];
@@ -284,7 +284,7 @@ export async function wiped(work: () => Promise<unknown>): Promise<Buffer[]> {
     Object.defineProperty(place, 'fill', {
       ...before[index],
       value(this: Uint8Array, ...given: unknown[]) {
-        if (this.length === 32 && given[0] === 0) contents.push(Buffer.from(this));
+        if (this.length === length && given[0] === 0) contents.push(Buffer.from(this));
         return Reflect.apply(fill, this, given);
       },
     });

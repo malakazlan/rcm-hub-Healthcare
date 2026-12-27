@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createSecretKey, randomBytes } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import type { HashKeys } from '@rcm/keyed-hash';
 import { protectText, revealText, type DataKeys, type Place } from '@rcm/protected-field';
@@ -268,6 +269,22 @@ test('key store: a key is wrapped again once, from its firm to a practice, and n
   for (const practice of [a1, a2]) assert.deepEqual(await move(firmA, practice), no('not_allowed'));
   assert.equal(await opened(store, { ...named, practice: a1 }), key);
 
+  // Destroyed between the reading of its row and the writing of it.
+  const { named: lost } = await made(store, { firm: firmA, objectToken: token('27') });
+  const late = bench.over({
+    database: between(bench.database, {
+      before: (text) => {
+        if (!text.startsWith('UPDATE')) return;
+        bench.sql(`UPDATE keys.object_key SET wrapped_key = NULL, state = 'destroyed'
+                    WHERE key_reference = '${lost.reference}' AND state = 'in_use'`);
+      },
+    }),
+  });
+  assert.deepEqual(
+    await late.moveObjectKeyToPractice({ ...lost, firm: firmA, practice: a1 }),
+    no('not_found'),
+  );
+
   // One that was made for a practice does not move, nor one of an operator.
   const born = await made(store, { firm: firmA, practice: a1, objectToken: token('23') });
   assert.deepEqual(await move(firmA, a2, born.named), no('not_allowed'));
@@ -501,6 +518,14 @@ test('key store: a key above that is gone, moved or changed opens nothing below 
   assert.deepEqual(await store.createPractice(firmB, nowhere), { ok: true });
   assert.ok(rowsOf(bench).includes(`practice ${nowhere} 1 by 1 in_use`));
 
+  // A practice whose key was destroyed is given no second one.
+  await as(bench.service, ({ query }) =>
+    query(`UPDATE keys.wrapping_key SET wrapped = NULL, state = 'destroyed' WHERE practice = $1`, [
+      nowhere,
+    ]),
+  );
+  assert.deepEqual(await store.createPractice(firmB, nowhere), no('exists'));
+
   // The key of the firm destroyed: everything of the firm is shut, and nothing of another.
   await as(bench.service, ({ query }) =>
     query(
@@ -560,6 +585,13 @@ test('key store: without the version of the root that is asked for nothing is op
       assert.deepEqual(answer, no('no_root'));
     }
   }
+  // One that gives no key of 32 bytes is a mistake of ours, and is said to be one.
+  const short = createSecretKey(randomBytes(16));
+  const mistaken = bench.over({ root: { keys: () => short, newest: 1 } });
+  await assert.rejects(mistaken.openObjectKey(named), {
+    name: 'TypeError',
+    message: 'wrapping key: not a key of 32 bytes',
+  });
   // The newest version is one that the provider does not have.
   const empty = bench.over({ root: { keys: bench.root.keys, newest: 2 } });
   assert.deepEqual(await empty.createFirm(nowhere), no('no_root'));
@@ -720,6 +752,8 @@ test('key store: what is not a name is refused before the database is asked [SR-
       },
     ],
     ['the call: not a plain object', () => unasked.newObjectKey(null as unknown as Named)],
+    // It could answer something else each time it is asked.
+    ['the call: not a plain object', () => unasked.newObjectKey(new Proxy({ objectToken }, {}))],
     ['the call: not a plain object', () => unasked.newObjectKey(firmA as unknown as Named)],
     [
       'firm: not a uuid',

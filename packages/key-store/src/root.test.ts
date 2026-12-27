@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { randomBytes, type KeyObject } from 'node:crypto';
 import {
   chmodSync,
   chownSync,
+  closeSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
+  readdirSync,
+  readlinkSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -17,6 +22,7 @@ import { test, type TestContext } from 'node:test';
 import { inspect } from 'node:util';
 import { rootFromFile } from './index.ts';
 import { bytesOf, rootsIn } from './root.ts';
+import { wiped } from './test-support/bench.ts';
 import { formsOf } from './test-support/secrets.ts';
 
 /** A folder of the test, removed with it, and a function that writes a file into it. */
@@ -138,6 +144,68 @@ test('key store: a root file that is swapped while it is opened is refused [ADR-
   assert.throws(() => bytesOf(path, seen), swapped);
 });
 
+/** Whether this process has the file open: the system lists what it has open as links. */
+const isOpen = (path: string): boolean =>
+  readdirSync('/proc/self/fd').some((file) => {
+    try {
+      return readlinkSync(`/proc/self/fd/${file}`) === path;
+    } catch {
+      // The list itself was open while it was read.
+      return false;
+    }
+  });
+
+test('key store: a root file is closed and its bytes are nought, also when it is refused [ADR-021]', async (t) => {
+  const write = folder(t);
+  const key = randomBytes(32);
+  const line = `1 ${key.toString('hex')}\n#`;
+  const path = write('root', line);
+  const held = openSync(path, 'r');
+  assert.ok(isOpen(path));
+  closeSync(held);
+  rootFromFile(path);
+  assert.ok(!isOpen(path));
+
+  const seen = lstatSync(path);
+  chmodSync(path, 0o644);
+  assert.throws(() => bytesOf(path, seen), { name: 'RootFileError' });
+  assert.ok(!isOpen(path));
+
+  // One that is too long was read before that was known.
+  const long = write('long', line.padEnd(65_537, '.'));
+  const contents = await wiped(() => {
+    refused(long, 'it is longer than 64 KiB', [key]);
+  }, 65_537);
+  assert.deepEqual(
+    contents.map((bytes) => bytes.toString('latin1')),
+    [line.padEnd(65_537, '.')],
+  );
+  assert.ok(!isOpen(long));
+});
+
+test('key store: a pipe in the place of the root file is not waited for [ADR-021]', (t) => {
+  const write = folder(t);
+  const seen = write('root', '# seen');
+  const pipe = `${seen}-pipe`;
+  assert.equal(spawnSync('mkfifo', ['-m', '600', pipe], { timeout: 20_000 }).status, 0);
+  refused(pipe, 'it is not a regular file');
+
+  // Put there after the file was seen. In a process of its own: to wait in `open` stops
+  // everything, a time limit of a test as well.
+  const program = `
+    import { lstatSync } from 'node:fs';
+    import { bytesOf } from ${JSON.stringify(new URL('root.ts', import.meta.url).href)};
+    try { bytesOf(process.argv[2], lstatSync(process.argv[1])); }
+    catch (error) { process.stdout.write(error.message); }`;
+  const { signal, stdout } = spawnSync(
+    process.execPath,
+    ['--input-type=module', '--eval', program, seen, pipe],
+    { encoding: 'utf8', timeout: 20_000 },
+  );
+  assert.equal(signal, null, 'it waited');
+  assert.equal(stdout, `the root file ${pipe}: it changed while it was opened`);
+});
+
 test('key store: a root file of another form is refused, and nothing of it is said [ADR-021]', (t) => {
   const write = folder(t);
   const key = randomBytes(32);
@@ -184,6 +252,11 @@ test('key store: a root file of another form is refused, and nothing of it is sa
     [key, other],
   );
   refused(write('root', `1 ${'0'.repeat(64)}\n`), 'line 1 is a key of nothing but noughts');
+  // Of a byte its first half is enough, and its second.
+  for (const byte of ['10', '01']) {
+    const few = `${byte}${'00'.repeat(31)}`;
+    assert.equal(bytes(rootFromFile(write('root', `1 ${few}\n`)).keys(1)), few);
+  }
   for (const text of ['', '\n\n', '# none\n']) {
     refused(write('root', text), 'it holds no root');
   }
