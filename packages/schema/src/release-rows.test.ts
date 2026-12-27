@@ -394,7 +394,11 @@ test('release rows: nobody but the migration login takes the step [ADR-003]', as
       `${superuser}?options=-c%20role=rcm_migration`,
       `${asMigration(database)}?options=-c%20role=rcm_owner_tables`,
     ]) {
-      await assert.rejects(applyRows(address, rows, first), NotTheMigrationLogin, address);
+      await assert.rejects(
+        applyRows(address, rows, first, { waitForRunMs: 1 }),
+        NotTheMigrationLogin,
+        address,
+      );
     }
   });
   assert.deepEqual(held(database), before);
@@ -443,7 +447,7 @@ test('release rows: the step is whole or not at all, and a second run changes no
   sql(`CREATE FUNCTION public.fails() RETURNS trigger LANGUAGE plpgsql
          AS $$ BEGIN RAISE EXCEPTION 'invented' USING ERRCODE = 'ZZ001'; END $$;
        CREATE FUNCTION public.rests() RETURNS trigger LANGUAGE plpgsql
-         AS $$ BEGIN PERFORM pg_catalog.pg_sleep(60); RETURN NULL; END $$`);
+         AS $$ BEGIN PERFORM pg_catalog.pg_sleep(45); RETURN NULL; END $$`);
   const during = async (trigger: string, table: string, work: () => Promise<void>) => {
     sql(`CREATE ${trigger}`);
     await work();
@@ -485,6 +489,7 @@ test('release rows: the step is whole or not at all, and a second run changes no
   );
   assert.deepEqual(held(database), before);
 
+  // It rests for less than a statement of the login may take: a step that nobody cuts ends well.
   // Cut in the last stage, by the server and by whoever asked for it. The step holds the
   // lock of a migration run all the while.
   const resting =
@@ -634,6 +639,7 @@ test('release rows: a row of a wrong form is told before anything is sent [ADR-0
     ['five parts', operations({ ...right, name: 'a.b.c.d.e' })],
     ['two underscores', operations({ ...right, name: 'sample.note__read' })],
     ['a long part', operations({ ...right, name: `sample.${part('n', 33)}` })],
+    ['a long first part', operations({ ...right, name: `${part('n', 33)}.sample` })],
     ['a long name', operations({ ...right, name: `${longest}d` })],
     ['a line more', operations({ ...right, name: 'sample.note_read\n' })],
     ['no name', operations({ ...right, name: ['sample.note_read'] })],

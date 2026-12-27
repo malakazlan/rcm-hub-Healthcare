@@ -258,7 +258,7 @@ test('release rows: what does not end is ended, and leaves nothing [NFR-OPS]', a
   const sql = (text: string): string => server.sql(database, text);
   // The step rests in its last stage.
   sql(`CREATE FUNCTION public.rests() RETURNS trigger LANGUAGE plpgsql
-         AS $$ BEGIN PERFORM pg_catalog.pg_sleep(60); RETURN NULL; END $$;
+         AS $$ BEGIN PERFORM pg_catalog.pg_sleep(45); RETURN NULL; END $$;
        CREATE TRIGGER rests AFTER INSERT ON platform.operation
          EXECUTE FUNCTION public.rests()`);
   assert.deepEqual(
