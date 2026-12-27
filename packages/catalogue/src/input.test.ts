@@ -539,6 +539,9 @@ test('catalogue: the input of a registered entry stays as it was checked [SR-P8-
     later: z.lazy(() => deep),
     maybe: deep.optional(),
     preset: text.default('p'),
+    trimmed: text.trim().optional(),
+    long: text.min(2).optional(),
+    fine: text.refine(() => true).optional(),
   });
   // Nothing was parsed before: Zod would read a change made after the check.
   const registry = catalogue([{ ...noteRead, input }], sampleActions);
@@ -547,6 +550,12 @@ test('catalogue: the input of a registered entry stays as it was checked [SR-P8-
   assert.equal(held, input);
 
   const { shape } = input;
+  /** The definition of the one check of a schema. */
+  const checkOf = (schema: z.ZodType): object => {
+    const [check, ...more] = schema._zod.def.checks ?? [];
+    assert.ok(check && more.length === 0);
+    return check._zod.def;
+  };
   const changes: [string, object, string, unknown][] = [
     ['a field of the caller', shape, 'firm_id', text],
     ['another field', shape, 'practice_id', z.any()],
@@ -562,6 +571,11 @@ test('catalogue: the input of a registered entry stays as it was checked [SR-P8-
     ['what a lazy holds', shape.later._zod, 'innerType', z.any()],
     ['the function of a lazy', shape.later._zod.def, 'getter', () => z.any()],
     ['what an optional holds', shape.maybe._zod.def, 'innerType', z.any()],
+    ['the function of a trim', checkOf(shape.trimmed.unwrap()), 'tx', () => 'another'],
+    ['the length of a check', checkOf(shape.long.unwrap()), 'minimum', 0],
+    ['the condition of a check', checkOf(shape.long.unwrap()), 'when', () => false],
+    ['a condition where there was none', checkOf(shape.fine.unwrap()), 'when', () => false],
+    ['the function of a refine', checkOf(shape.fine.unwrap()), 'fn', () => true],
     ['what a text converts', shape.practice_id._zod.def, 'coerce', true],
   ];
   for (const [what, target, key, value] of changes) {
@@ -572,6 +586,9 @@ test('catalogue: the input of a registered entry stays as it was checked [SR-P8-
   const a = { a: 'a' };
   const good = { practice_id: 'p', object: a, list: [a], either: 1, pair: [a, 't'], later: a };
   assert.deepEqual(z.parse(input, good), { ...good, preset: 'p' });
+  // Each change of a check threw, and the checks do what they did.
+  assert.equal(z.parse(input, { ...good, trimmed: ' a ' }).trimmed, 'a');
+  assert.ok(!z.safeParse(input, { ...good, long: 'a' }).success);
   const extra = { a: 'a', firm_id: 'f' };
   for (const wrong of [
     { firm_id: 'f' },
@@ -597,6 +614,7 @@ test('catalogue: the input of a registered entry stays as it was checked [SR-P8-
   // What an input is made of is shared, and goes on being used elsewhere.
   assert.equal(z.parse(shape.either.describe('One or the other.'), 1), 1);
   assert.equal(z.parse(shape.whole.unwrap().min(1), 1), 1);
+  assert.equal(z.parse(shape.trimmed.unwrap().max(1).describe('One letter.'), ' a '), 'a');
   assert.ok(
     catalogue(
       [
