@@ -4,7 +4,17 @@ import { after, before, test } from 'node:test';
 import { startServer } from '@rcm/test-db';
 import { productDatabase } from '@rcm/test-product';
 import { keyTables } from './index.ts';
-import { a1, a2, as, b1, firmA, firmB, keyDatabase, token } from './test-support/keys.ts';
+import {
+  a1,
+  a2,
+  as,
+  b1,
+  firmA,
+  firmB,
+  keyDatabase,
+  token,
+  type Login,
+} from './test-support/keys.ts';
 
 const server = startServer();
 after(() => {
@@ -410,6 +420,7 @@ test('key store: a row is what its kind says, or it is refused [NFR-KEY-02]', as
     assert.equal(await wrapping('platform', null, null, 7, bytes(), 1), 'taken 1');
     assert.equal(await wrapping('platform', null, null, 7, bytes(), 1), twice);
     assert.equal(await wrapping('firm', firmB, null, 65_535, bytes(), 1), twice);
+    assert.equal(await wrapping('practice', firmB, b1, 1, bytes(), 1), 'taken 1');
     assert.equal(await wrapping('practice', firmB, b1, 7, bytes(), 1), 'taken 1');
     assert.equal(await wrapping('practice', firmB, b1, 7, bytes(), 1), twice);
     assert.equal(await leaf('platform_hash', null, 7, bytes(), 1), 'taken 1');
@@ -421,7 +432,7 @@ test('key store: a row is what its kind says, or it is refused [NFR-KEY-02]', as
     );
     // A practice is of one firm.
     assert.equal(
-      await wrapping('practice', firmA, b1, 7, bytes(), 1),
+      await wrapping('practice', firmA, b1, 1, bytes(), 1),
       '23505 wrapping_key_practice',
     );
 
@@ -457,6 +468,98 @@ test('key store: a row is what its kind says, or it is refused [NFR-KEY-02]', as
     ]);
     assert.equal(new Set(rows.map((row) => row.key_reference)).size, 2);
   });
+});
+
+test('key store: a practice is of one firm in every version of its key [NFR-KEY-02]', async () => {
+  const ofAnother = '23514 key_of_one_firm';
+  const isTaken = '23505 wrapping_key_practice';
+  const practice = (tail: string): string => token(`e${tail}`);
+  const roles: [string, string, string[]][] = [
+    ['0', service(), []],
+    ['4', migration(), ['SET ROLE rcm_owner_keys']],
+  ];
+  for (const [first, url, acting] of roles) {
+    const [held, bare] = [first, String(Number(first) + 1)].map(practice) as [string, string];
+    const add = (login: Login, firm: string, whose: string, version: number): Promise<string> =>
+      login.said(insertWrapping, ['practice', firm, whose, version, bytes(), 1]);
+    await as(url, async (one) => {
+      for (const statement of acting) await one.query(statement);
+      assert.equal(await add(one, firmA, held, 1), 'taken 1');
+      for (const version of [2, 3, 65_535]) {
+        assert.equal(await add(one, firmB, held, version), ofAnother);
+        // Of nobody yet, so a later version would claim it past the first.
+        assert.equal(await add(one, firmB, bare, version), ofAnother);
+      }
+      assert.equal(await add(one, firmB, held, 1), isTaken);
+      assert.equal(await add(one, firmA, held, 2), 'taken 1');
+      // The first version says whose it is when it is destroyed as well.
+      const destroy = `UPDATE keys.wrapping_key SET wrapped = NULL, state = 'destroyed'
+                        WHERE practice = $1 AND version = 1`;
+      assert.equal(await one.said(destroy, [held]), 'taken 1');
+      assert.equal(await add(one, firmA, held, 3), 'taken 1');
+      assert.equal(await add(one, firmB, held, 4), ofAnother);
+      // Two rows of one statement: the second sees the first.
+      assert.equal(
+        await one.said(
+          `INSERT INTO keys.wrapping_key (kind, firm, practice, version, wrapped, wrapped_by_version)
+           VALUES ('practice', $1, $2, 1, $3, 1), ('practice', $1, $2, 2, $3, 1)`,
+          [firmA, bare, bytes()],
+        ),
+        'taken 2',
+      );
+      assert.equal(await add(one, firmB, bare, 3), ofAnother);
+    });
+
+    // Two at once. Of these practices nobody has a key yet.
+    const [open, late, given] = (first === '0' ? ['a', 'b', 'c'] : ['d', 'e', 'f']).map(
+      practice,
+    ) as [string, string, string];
+    await as(url, (one) =>
+      as(url, async (two) => {
+        for (const statement of acting) {
+          await one.query(statement);
+          await two.query(statement);
+        }
+        // One firm has the first version and has not committed: the other waits for nothing
+        // and is refused a later one, inside a snapshot of its own too.
+        await one.query('BEGIN');
+        assert.equal(await add(one, firmA, open, 1), 'taken 1');
+        assert.equal(await add(one, firmA, open, 2), 'taken 1');
+        assert.equal(await add(two, firmB, open, 3), ofAnother);
+        await two.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+        await two.query('SELECT 1');
+        await one.query('COMMIT');
+        assert.equal(await add(two, firmB, open, 3), ofAnother);
+        await two.query('ROLLBACK');
+        assert.equal(await add(two, firmB, open, 3), ofAnother);
+
+        // The other way about: the later version is asked for first, in an open transaction.
+        await two.query('BEGIN');
+        assert.equal(await add(two, firmB, late, 2), ofAnother);
+        assert.equal(await add(one, firmA, late, 1), 'taken 1');
+        await two.query('ROLLBACK');
+        assert.equal(await add(two, firmB, late, 2), ofAnother);
+
+        // Two first versions: the second waits, and is taken only when the first is undone.
+        await one.query('BEGIN');
+        assert.equal(await add(one, firmA, given, 1), 'taken 1');
+        const waiting = add(two, firmB, given, 1);
+        await one.query('ROLLBACK');
+        assert.equal(await waiting, 'taken 1');
+        assert.equal(await add(one, firmA, given, 2), ofAnother);
+        assert.equal(await add(two, firmB, given, 2), 'taken 1');
+      }),
+    );
+  }
+  // Whatever was tried, no practice has the keys of two firms.
+  assert.equal(
+    server.sql(
+      keys,
+      `SELECT count(*) FROM (SELECT FROM keys.wrapping_key WHERE kind = 'practice'
+        GROUP BY practice HAVING count(DISTINCT firm) > 1) two`,
+    ),
+    '0',
+  );
 });
 
 test('key store: what the database refuses it refuses the owner of its tables as well [LD-177]', async () => {
@@ -533,7 +636,7 @@ test('key store: what the database refuses it refuses the owner of its tables as
   });
 });
 
-test('key store: each table has its three triggers, and the owner has their functions [LD-177]', () => {
+test('key store: each table has its triggers, and the owner has their functions [LD-177]', () => {
   // The letter O says that a trigger is on for every session of a role that is no superuser.
   const found = server.sql(
     keys,
@@ -544,7 +647,9 @@ test('key store: each table has its three triggers, and the owner has their func
   assert.deepEqual(
     found.split('\n'),
     ['leaf_key', 'object_key', 'wrapping_key'].flatMap((table) =>
-      ['begins', 'changes', 'stays'].map((name) => `${table} ${table}_${name} O rcm_owner_keys`),
+      ['begins', 'changes', ...(table === 'wrapping_key' ? ['of_one_firm'] : []), 'stays'].map(
+        (name) => `${table} ${table}_${name} O rcm_owner_keys`,
+      ),
     ),
   );
 });

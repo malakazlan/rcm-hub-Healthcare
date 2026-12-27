@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import { startServer } from '@rcm/test-db';
 import type { KeyStore } from './index.ts';
@@ -160,6 +161,36 @@ test('key store: the caller of another firm finds nothing, and learns nothing fr
     });
     assert.ok(answer.ok);
   }
+});
+
+test('key store: a firm cannot claim the practice of another with a later version of its key [SR-P4-046]', async () => {
+  const claim = await filled();
+  const { store } = claim;
+  const insert = `INSERT INTO keys.wrapping_key
+    (kind, firm, practice, version, wrapped, wrapped_by_version)
+    VALUES ('practice', $1, $2, $3, $4, 1)`;
+  await as(claim.service, async ({ said }) => {
+    for (const practice of [a1, nowhere]) {
+      assert.equal(
+        await said(insert, [firmB, practice, 2, randomBytes(81)]),
+        '23514 key_of_one_firm',
+      );
+    }
+  });
+  const objectToken = token('41');
+  assert.deepEqual(await store.newObjectKey({ firm: firmB, practice: a1, objectToken }), notFound);
+  assert.deepEqual(await store.createPractice(firmB, a1), notFound);
+  assert.deepEqual(await store.createPractice(firmA, a1), { ok: false, reason: 'exists' });
+  // The firm whose practice it is has the later version, and works on under it.
+  await claim.add({ kind: 'practice', firm: firmA, practice: a1 }, 2, {
+    level: 'firm',
+    version: 1,
+  });
+  const named = { firm: firmA, practice: a1, objectToken };
+  const answer = await store.newObjectKey(named);
+  assert.ok(answer.ok);
+  assert.ok((await store.openObjectKey({ ...named, reference: answer.reference })).ok);
+  assert.deepEqual(await store.createPractice(firmB, nowhere), { ok: true });
 });
 
 test('key store: bytes of a key that were kept from before open nothing in another row [ADR-021]', async () => {
