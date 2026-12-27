@@ -272,7 +272,7 @@ test('authorize: only the very entry of the catalogue runs [ADR-004]', () => {
   for (const [what, operation] of Object.entries(copies)) {
     assert.deepEqual(on({ operation }), refusedFor.unknown_operation, what);
   }
-  const empty = catalogue([]);
+  const empty = catalogue([], []);
   assert.deepEqual(on({ registry: empty }), refusedFor.unknown_operation);
 });
 

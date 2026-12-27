@@ -79,3 +79,23 @@ export function itemsOf(value: unknown): unknown[] | null {
   }
   return items;
 }
+
+/** An object that is no list. */
+export const isObject = (value: unknown): value is object =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+// How a problem says what several checks find.
+
+export const onList = (field: string, value: unknown, list: readonly unknown[]): string[] =>
+  list.includes(value) ? [] : [`its ${field} is not on the list; write one of ${list.join(', ')}`];
+
+export const repeats = (field: string, items: readonly unknown[]): string[] =>
+  [...new Set(items.filter((item, index) => items.indexOf(item) !== index))].map(
+    (item) => `its ${field} repeats ${shown(item)}; name it once`,
+  );
+
+export const notPlain = (field: string): string =>
+  `its ${field} is not a plain list; write [a, b], with no hole, getter or other key in it`;
+
+export const unknownField = (field: string, of: string): string =>
+  `${shown(field)} is not a field of ${of}; take it out, or correct its name`;

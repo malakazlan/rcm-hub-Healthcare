@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { rows, type Registry } from '@rcm/catalogue';
+import { noteAdd, noteList, noteRead, registryOf } from './samples.ts';
 
 const uuid = (tail: string): string => `0193a000-0000-7000-8000-0000000000${tail}`;
 
@@ -43,6 +45,16 @@ const hashOf = (token: string): string => createHash('sha256').update(token).dig
 
 const everyone = Object.entries(people);
 const quoted = (value: string | null): string => (value === null ? 'NULL' : `'${value}'`);
+
+/** Puts the actions of a registry into the database, as `rows` gives them. */
+export const actionsInto = (registry: Registry): string =>
+  rows(registry)
+    .actions.map(
+      ({ code, class: kind, detailKeys }) =>
+        `INSERT INTO audit.action (code, class, detail_keys)
+         VALUES ('${code}', '${kind}', '{${detailKeys.join(',')}}');`,
+    )
+    .join('\n');
 
 export const fixture = `
 INSERT INTO identity.firm (id, state, restricted_administration) VALUES
@@ -89,8 +101,7 @@ ${everyone
         clock_timestamp(), clock_timestamp(), clock_timestamp(), 'active')`,
   )
   .join(', ')};
-INSERT INTO audit.action (code, class, detail_keys) VALUES
-  ('note.viewed', 'view', '{}'), ('note.added', 'change', '{replay}');
+${actionsInto(registryOf(noteRead, noteAdd, noteList))}
 INSERT INTO audit.record_type (code, of_practice) VALUES ('note', true);
 
 CREATE SCHEMA sample;

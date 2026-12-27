@@ -4,9 +4,11 @@ import { dispatcher, unrecordedTo } from '@rcm/dispatcher';
 import { createLogger, processOutput } from '@rcm/logger';
 import { tables } from '@rcm/schema';
 import type { FastifyInstance } from 'fastify';
+import { actions as productActions } from './actions.ts';
 import { createApp } from './app.ts';
 import type { Operations } from './operation-route.ts';
 import { operations as productOperations } from './operations.ts';
+import { readiness } from './readiness.ts';
 import { localAddress, settingsOf, withCode, type Settings } from './settings.ts';
 
 /** How long a stop waits for the requests that run, in milliseconds. */
@@ -31,6 +33,8 @@ export interface ServeOptions {
   stopLimit?: number;
   /** In place of the operations of the product. */
   operations?: readonly unknown[];
+  /** In place of the actions of the product. */
+  actions?: readonly unknown[];
   /** Without it, whoever calls an operation is signed out. */
   tokenOf?: Operations['tokenOf'];
 }
@@ -42,6 +46,7 @@ export async function serve(
     addRoutes = () => undefined,
     stopLimit = defaultStopLimit,
     operations = productOperations,
+    actions = productActions,
     tokenOf,
   }: ServeOptions = {},
 ): Promise<void> {
@@ -69,7 +74,7 @@ export async function serve(
     process.exitCode = 1;
     return;
   }
-  const registry = catalogue(operations);
+  const registry = catalogue(operations, actions);
   if (!registry.ok) {
     // A problem quotes its entry, so the log is told how many there are and no more.
     const error = withCode('catalogue.refused', 'an operation is not declared as it has to be');
@@ -93,7 +98,7 @@ export async function serve(
     database === null
       ? {}
       : {
-          isReady: () => database.reachable(readyLimit),
+          isReady: readiness(log, () => database.reach(readyLimit)),
           operations: { ...dispatcher({ registry, database, logger: log }), tokenOf },
         },
   );

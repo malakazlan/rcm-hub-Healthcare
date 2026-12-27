@@ -22,6 +22,7 @@ import {
   noteOfA1,
   noteOfA2,
   noteOfB1,
+  sampleActions,
   sampleOperations,
   sampleTokenOf,
   tokenOf,
@@ -51,7 +52,7 @@ before(async () => {
     connections: 2,
     onUnrecorded: unrecordedTo(log),
   });
-  const registry = catalogue(sampleOperations);
+  const registry = catalogue(sampleOperations, sampleActions);
   assert.ok(registry.ok);
   const { dispatch } = dispatcher({
     registry,
@@ -299,6 +300,7 @@ test('route: each answer has its status and its body, and nothing more [ADR-040]
     reauthenticate: [401],
     refused: [403],
     firm_state: [403],
+    needs_second_person: [403],
     not_found: [404],
     in_progress: [409, '1'],
     conflict: [409],

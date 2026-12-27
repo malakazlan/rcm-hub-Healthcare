@@ -71,6 +71,24 @@ const linesOf = (output: string): Line[] =>
     .map((line) => JSON.parse(line) as Line);
 const codesOf = (output: string): unknown[] => linesOf(output).map((line) => line.code);
 
+/** What it wrote of its database: each line as its level, its code and why. */
+const toldOf = (output: string): unknown[][] =>
+  linesOf(output)
+    .filter(({ code }) => String(code).startsWith('database.'))
+    .map(({ level, code, why, ...rest }) => {
+      assert.deepEqual(Object.keys(rest), ['time', 'service', 'build']);
+      return why === undefined ? [level, code] : [level, code, why];
+    });
+const unreachable = (why: unknown): unknown[] => ['warn', 'database.unreachable', why];
+const reachable = ['info', 'database.reachable'];
+/** Asks whether it is ready: the answer is one word, whatever the log says of it. */
+async function isReady(one: RunningServer): Promise<boolean> {
+  const { status, said } = await ask(`${one.address}/readyz`);
+  assert.ok(status === 200 || status === 503);
+  assert.equal(said, `{"status":"${status === 200 ? 'ready' : 'unavailable'}"}`);
+  return status === 200;
+}
+
 /** Asks until it is so, and fails after a while. */
 async function until(isSo: () => Promise<boolean>): Promise<void> {
   const deadline = Date.now() + 10_000;
@@ -151,6 +169,8 @@ test('server: without a database it is up and not ready [NFR-AVL]', async (t) =>
   assert.deepEqual([ready.status, ready.said], [503, '{"status":"unavailable"}']);
   const { status, output } = await one.stop();
   assert.equal(status, 0, output);
+  // It has nothing to reach, so it does not say that it cannot.
+  assert.deepEqual(toldOf(output), []);
 });
 
 test(
@@ -279,6 +299,93 @@ test(
     // The limit of the stop for the request, and then not that long again.
     assert.ok(took >= limit + 1900 && took < limit + 3000, `it took ${String(took)} ms`);
     assert.equal(codesOf(output).filter((code) => code === 'service.stop').length, 1);
+  },
+);
+
+test(
+  'server: it says once that the database is away, and once that it is back [NFR-OPS]',
+  patience,
+  async (t) => {
+    const relay = await relayTo(t, withPassword());
+    await relay.goAway();
+    const one = await running(t, { RCM_DATABASE_URL: relay.url, RCM_DATABASE_CONNECTIONS: '2' });
+    // Nobody asked yet, and nothing is said.
+    assert.deepEqual(toldOf(one.output()), []);
+    for (let turn = 0; turn < 1000; turn += 20) {
+      const answers = await Promise.all(Array.from({ length: 20 }, () => isReady(one)));
+      assert.equal(answers.includes(true), false);
+    }
+    await relay.comeBack();
+    for (let turn = 0; turn < 3; turn += 1) assert.equal(await isReady(one), true);
+
+    // Fifty at the moment it goes: some may be answered yes, and all see one change.
+    const probes = Array.from({ length: 50 }, () => isReady(one));
+    await relay.goAway();
+    await Promise.all(probes);
+    assert.equal(await isReady(one), false);
+
+    const { status, output } = await one.stop();
+    assert.equal(status, 0, output);
+    const told = toldOf(output);
+    const why = told.at(-1)?.[2];
+    // The connection it had was ended, and what is told of that depends on the moment.
+    assert.match(String(why), /^(?:[A-Z0-9_]{2,40}|unknown)$/);
+    assert.deepEqual(told, [unreachable('ECONNREFUSED'), reachable, unreachable(why)]);
+  },
+);
+
+test(
+  'server: it says that the database is silent, or that every connection is busy [NFR-OPS]',
+  patience,
+  async (t) => {
+    const relay = await relayTo(t, withPassword());
+    relay.hush();
+    const silent = await running(t, { RCM_DATABASE_URL: relay.url });
+    for (let turn = 0; turn < 3; turn += 1) assert.equal(await isReady(silent), false);
+    relay.speak();
+    await until(() => isReady(silent));
+    const first = await silent.stop();
+    assert.equal(first.status, 0, first.output);
+    assert.deepEqual(toldOf(first.output), [unreachable('late'), reachable]);
+
+    const one = await running(t, {
+      RCM_DATABASE_URL: withPassword(),
+      RCM_DATABASE_CONNECTIONS: '1',
+    });
+    const held = ask(`${one.address}/hold`, { headers: { authorization: token } });
+    await begun(one.address);
+    // Not ready: a request would wait for a connection as this question does.
+    for (let turn = 0; turn < 2; turn += 1) assert.equal(await isReady(one), false);
+    await ask(`${one.address}/let-go`, { method: 'POST' });
+    assert.equal((await held).status, 200);
+    assert.equal(await isReady(one), true);
+    const second = await one.stop();
+    assert.equal(second.status, 0, second.output);
+    assert.deepEqual(toldOf(second.output), [unreachable('busy'), reachable]);
+  },
+);
+
+test(
+  'server: it says why an address leads to no database, by a code alone [NFR-OPS, NFR-SEC-03]',
+  patience,
+  async (t) => {
+    const file = join(import.meta.dirname, 'no-such-folder', 'no-such.crt');
+    const query = `?sslmode=verify-full&sslrootcert=${encodeURIComponent(file)}`;
+    // A label longer than any name can have, so that no other computer is asked for it.
+    const nowhere = `postgres://somebody@${'a'.repeat(64)}.invalid:6432/rcm`;
+    for (const [url, why] of [
+      [withPassword(pooler.url(name, 'rcm_migration')), /^08P01$/],
+      [withPassword() + query, /^ENOENT$/],
+      [withPassword(nowhere), /^[A-Z0-9_]{2,40}$/],
+    ] as const) {
+      const one = await running(t, { RCM_DATABASE_URL: url });
+      for (let turn = 0; turn < 2; turn += 1) assert.equal(await isReady(one), false);
+      const { status, output } = await one.stop();
+      assert.equal(status, 0, output);
+      const [line, ...more] = toldOf(output);
+      assert.deepEqual([line?.slice(0, 2), more], [['warn', 'database.unreachable'], []]);
+      assert.match(String(line?.[2]), why);
+    }
   },
 );
 
@@ -457,11 +564,15 @@ test('route: the server runs the operations it is given on its database [ADR-040
 });
 
 test(
-  'route: operations that are not declared right stop the start, and are not quoted [ADR-040]',
+  'route: operations or actions that are not declared right stop the start, and are not quoted [ADR-040, ADR-005]',
   patience,
   async (t) => {
-    for (const env of [{}, { RCM_DATABASE_URL: withPassword() }]) {
-      const one = await launched(t, { ...env, TEST_OPERATIONS: 'wrong' });
+    for (const env of [
+      { TEST_OPERATIONS: 'wrong' },
+      { TEST_OPERATIONS: 'wrong', RCM_DATABASE_URL: withPassword() },
+      { TEST_OPERATIONS: 'wrong actions' },
+    ]) {
+      const one = await launched(t, env);
       assert.equal(await one.ended, 1);
       // One line: nothing listens and nothing is stopped.
       const [line, ...more] = linesOf(one.output());
@@ -471,7 +582,7 @@ test(
         ['error', 'catalogue.refused', 'catalogue.refused'],
       );
       assert.ok(Number(line?.count) >= 2);
-      assert.doesNotMatch(one.output(), /Not A Name|dropped/);
+      assert.doesNotMatch(one.output(), /Not A (Name|Code)|dropped/);
     }
   },
 );
@@ -518,9 +629,14 @@ test("server: the database's address is never written [NFR-SEC-03]", async (t) =
   const all = [...written, ...outputs.map((output) => output())].join('\n');
   assert.match(all, /"code":"service\.stop"/);
   assert.match(all, /"status":"unavailable"/);
+  assert.match(all, /"code":"database\.unreachable","why":"ENOENT"/);
   for (const address of addresses) {
-    const { href, host, port, hostname } = new URL(address);
-    for (const secret of [address, href, host, hostname, password, token, 'rcm_application']) {
+    const { href, host, port, hostname, username, searchParams } = new URL(address);
+    const file = searchParams.get('sslrootcert') ?? href;
+    for (const secret of [
+      ...[address, href, host, hostname, username, file, 'no-such'],
+      ...[password, token, 'rcm_application'],
+    ]) {
       assert.equal(all.includes(secret), false, 'a part of the address, or a secret, was written');
     }
     // As a number of its own: five digits can also stand inside an identifier.

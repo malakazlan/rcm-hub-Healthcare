@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import * as z from 'zod';
-import { catalogue, defineOperation } from '../index.ts';
+import { catalogue, defineAction, defineOperation } from '../index.ts';
 
 const none = {
   proof: 'none',
@@ -77,9 +77,24 @@ export const noteSweep = defineOperation({
   handler: () => Promise.resolve({ removed: 0 }),
 });
 
-/** The problems of these entries. A catalogue with a problem gives no registry. */
-export function problemsOf(...entries: unknown[]): string[] {
-  const result = catalogue(entries);
+/**
+ * The actions of the entries above, and one with the longest code there is. Each may be
+ * written by a function, so that a test of an entry can leave out who names it.
+ */
+export const sampleActions = (
+  [
+    ['sample.note_viewed', 'view', []],
+    ['sample.note_added', 'change', ['replay']],
+    ['sample.notes_swept', 'change', []],
+    [`a${'b'.repeat(62)}`, 'change', ['replay']],
+  ] as const
+).map(([code, kind, detailKeys]) =>
+  defineAction({ code, class: kind, detailKeys, writtenBy: 'function' }),
+);
+
+/** The problems of these two lists. A catalogue with a problem gives no registry. */
+export function problemsIn(entries: unknown, actions: unknown): string[] {
+  const result = catalogue(entries as unknown[], actions as unknown[]);
   if (result.ok) return [];
   assert.deepEqual(Object.keys(result), ['ok', 'problems']);
   assert.ok(result.problems.length > 0);
@@ -88,6 +103,9 @@ export function problemsOf(...entries: unknown[]): string[] {
   }
   return result.problems;
 }
+
+/** The problems of these entries, beside actions that are right. */
+export const problemsOf = (...entries: unknown[]): string[] => problemsIn(entries, sampleActions);
 
 /**
  * What is wrong with `sample.note_add` after a change, beside an entry that is right.

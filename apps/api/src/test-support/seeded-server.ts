@@ -1,6 +1,6 @@
 import { setTimeout as pause } from 'node:timers/promises';
 import { serve, type ServeOptions } from '../serve.ts';
-import { sampleOperations, sampleTokenOf, waits } from './samples.ts';
+import { sampleActions, sampleOperations, sampleTokenOf, waits } from './samples.ts';
 
 const {
   TEST_STOP_LIMIT: limit,
@@ -11,12 +11,21 @@ const {
 // Windows cannot send a stop signal to another process without ending it at once.
 const signal = (name: 'SIGINT' | 'SIGTERM' = 'SIGTERM'): boolean => process.emit(name);
 let begun = 0;
+const letGo = Promise.withResolvers<undefined>();
 /** By default the server has the operations of the product, and nobody is signed in. */
 const operationsOf: Record<string, ServeOptions> = {
   none: {},
-  samples: { operations: sampleOperations, tokenOf: sampleTokenOf },
+  samples: { operations: sampleOperations, actions: sampleActions, tokenOf: sampleTokenOf },
   // Two entries that are no operations, one with a text that is not to be written.
-  wrong: { operations: [...sampleOperations, { name: 'Not A Name' }, null] },
+  wrong: {
+    operations: [...sampleOperations, { name: 'Not A Name' }, null],
+    actions: sampleActions,
+  },
+  // Two actions that are none, beside operations that are right.
+  'wrong actions': {
+    operations: sampleOperations,
+    actions: [...sampleActions, { code: 'Not A Code' }, null],
+  },
 };
 
 // The real server with a few more routes, for what no route of its own does yet.
@@ -53,6 +62,18 @@ await serve(process.env, {
     app.get('/scope', { config: { op: 'sample.scope' } }, async () => {
       begun += 1;
       return database?.inScope('of nobody', () => Promise.resolve(0));
+    });
+    // Has a connection of the database until it is told to let it go.
+    app.get('/hold', { config: { op: 'sample.hold' } }, async (request) =>
+      database?.inScope(String(request.headers.authorization), async () => {
+        begun += 1;
+        await letGo.promise;
+        return 0;
+      }),
+    );
+    app.post('/let-go', () => {
+      letGo.resolve(undefined);
+      return {};
     });
     // An act whose action the database does not know: no event of it can be written.
     app.post('/act', { config: { op: 'sample.act' } }, async (request) =>

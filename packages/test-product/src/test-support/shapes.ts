@@ -49,6 +49,16 @@ export const shapeTables: Table[] = [
   },
   {
     ...base,
+    // Some of its rows are of the whole firm: they name no practice.
+    name: 'sample.notice',
+    kind: 'editable',
+    shape: { by: 'practice', firmRows: true },
+    rights: { rcm_application: every, rcm_emergency: ['SELECT'] },
+    writableColumns: 'all',
+    text: { label: 'firm', note: 'firm' },
+  },
+  {
+    ...base,
     // The login writes one column of it, and not where a row stands.
     name: 'sample.stamp',
     kind: 'editable',
@@ -123,6 +133,15 @@ CREATE TABLE sample.desk (
   id uuid PRIMARY KEY,
   firm_id uuid NOT NULL REFERENCES identity.firm (id),
   label text NOT NULL
+);
+CREATE TABLE sample.notice (
+  id uuid PRIMARY KEY DEFAULT uuidv7(),
+  firm_id uuid NOT NULL REFERENCES identity.firm (id),
+  practice_id uuid,
+  label text NOT NULL,
+  note text NOT NULL,
+  FOREIGN KEY (firm_id, practice_id) REFERENCES identity.practice (firm_id, id),
+  CONSTRAINT notice_label UNIQUE NULLS NOT DISTINCT (firm_id, practice_id, label)
 );
 CREATE TABLE sample.stamp (
   id uuid PRIMARY KEY DEFAULT uuidv7(),

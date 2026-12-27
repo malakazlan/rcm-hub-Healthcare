@@ -2,12 +2,16 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as z from 'zod';
 import { catalogue } from './index.ts';
-import { noteAdd, wrongWith } from './test-support/samples.ts';
+import { noteRead, problemsOf, sampleActions, wrongWith } from './test-support/samples.ts';
 
 const text = z.string();
 const strict = z.strictObject;
 
-const inputProblems = (input: unknown): string[] => wrongWith({ input });
+/** What is wrong with the input of an entry that has no key. */
+const inputProblems = (input: unknown): string[] =>
+  problemsOf({ ...noteRead, input }).map((problem) => problem.replace(/^sample\.note_read: /, ''));
+/** The same of an entry with a client key. */
+const keyedProblems = (input: unknown): string[] => wrongWith({ input });
 
 const names = (path: string): string =>
   `its input names the caller in "${path}"; leave the field out: the session says who calls`;
@@ -270,6 +274,259 @@ test('catalogue: an input that is not an object, or cannot be read, is refused a
   ]);
 });
 
+const hasDefault = (path: string): string =>
+  `its input has a default at "${path}"; an entry with a client key takes none: let the handler apply it, once the key is claimed on what was sent`;
+const cannotCarry = (what: string, path: string): string =>
+  `its input holds ${what} at "${path}", which JSON cannot carry unchanged; an entry with a client key takes text, numbers, yes or no, lists and objects`;
+const canChange = (path: string): string =>
+  `its input has a function at ${path === '' ? 'the top' : `"${path}"`} that can change what comes; an entry with a client key takes what was sent: check it with refine, and let the handler change it`;
+const hasCondition = (path: string): string =>
+  `its input has a check at "${path}" with a condition of its own (when), which can change what comes; an entry with a client key takes what was sent: leave the condition out`;
+const notListed = (check: string, path: string): string =>
+  `its input has the check ${check} at "${path}", which is not on the list for an entry with a client key; leave it out`;
+
+test('catalogue: a keyed operation takes no input that differs between two sendings [ADR-040]', () => {
+  const toDate = z.codec(text, z.string(), { decode: (value) => value, encode: (value) => value });
+  const never = (): never => assert.fail('The catalogue runs no function of a schema.');
+  // Past the types, which know texts and numbers alone.
+  const ofEnum = (value: unknown): z.ZodType => z.enum({ a: 'a', b: value as string });
+  // Zod's types name it for `refine` alone, and every check takes it.
+  const when: object = { when: never };
+  const refused: [string, z.ZodType, (path: string) => string][] = [
+    ['a date', z.date(), (path) => cannotCarry('a date', path)],
+    ['a big integer', z.bigint(), (path) => cannotCarry('a big integer', path)],
+    ['a big integer of 64 bits', z.int64(), (path) => cannotCarry('a big integer', path)],
+    ['undefined', z.undefined(), (path) => cannotCarry('undefined', path)],
+    ['a literal big integer', z.literal(1n), (path) => cannotCarry('a big integer', path)],
+    ['a literal undefined', z.literal(['a', undefined]), (path) => cannotCarry('undefined', path)],
+    ['a literal without end', z.literal(Infinity), (path) => cannotCarry('no finite number', path)],
+    ['one below all', z.literal(['a', -Infinity]), (path) => cannotCarry('no finite number', path)],
+    [
+      'a literal that is no number',
+      z.literal(NaN),
+      (path) => cannotCarry('no finite number', path),
+    ],
+    ['an enum without end', ofEnum(Infinity), (path) => cannotCarry('no finite number', path)],
+    ['an enum that is no number', ofEnum(NaN), (path) => cannotCarry('no finite number', path)],
+    ['an enum of a big integer', ofEnum(1n), (path) => cannotCarry('a big integer', path)],
+    ['an enum of undefined', ofEnum(undefined), (path) => cannotCarry('undefined', path)],
+    ['a refine with a condition', text.refine(never, when), hasCondition],
+    ['a length with a condition', text.check(z.minLength(1, when)), hasCondition],
+    ['a format with a condition', text.check(z.regex(/a/, when)), hasCondition],
+    ['a schema that is a check with one', z.uuid(when), hasCondition],
+    ['a normal form', text.normalize('NFC'), canChange],
+    ['a slug', text.slugify(), canChange],
+    ['a codec', toDate, canChange],
+    ['a yes or no from a text', z.stringbool(), canChange],
+    ['an overwrite', text.overwrite(never), canChange],
+    ['an overwrite of a number', z.number().overwrite(never), canChange],
+    ['an overwrite after a trim', text.trim().overwrite(never), canChange],
+    ['a check that is given all', text.check(never), canChange],
+    ['a superRefine', text.superRefine(never), canChange],
+    ['a default given as a value', text.default('a'), hasDefault],
+    ['a default given as a function', text.default(never), hasDefault],
+    ['a prefault given as a value', text.prefault('a'), hasDefault],
+    ['a prefault given as a function', text.prefault(never), hasDefault],
+    ['a default with a check after it', text.default(never).refine(never), hasDefault],
+  ];
+  for (const [what, schema, problem] of refused) {
+    // An entry without a key takes each, as before.
+    assert.deepEqual(inputProblems(strict({ x: schema })), [], what);
+    assert.deepEqual(keyedProblems(strict({ x: schema })), [problem('x')], what);
+    for (const [holder, hold, path] of holders) {
+      const own = holder === 'a default' || holder === 'a prefault' ? [hasDefault('x')] : [];
+      // A default in a default is told twice, for each of them.
+      assert.deepEqual(
+        keyedProblems(strict({ x: hold(schema) })),
+        [...own, problem(path)].sort(),
+        `${what} in ${holder}`,
+      );
+    }
+  }
+
+  // Refused with a key and without one, and told once.
+  for (const [schema, problem] of [
+    [z.map(text, text), kind('map', 'x')],
+    [z.set(text), kind('set', 'x')],
+    [z.symbol(), kind('symbol', 'x')],
+    [z.function(), kind('function', 'x')],
+    [z.custom<string>(), kind('custom', 'x')],
+    [z.nan(), kind('nan', 'x')],
+    [z.void(), kind('void', 'x')],
+    [text.catch('a'), kind('catch', 'x')],
+    [text.transform(never), kind('transform', 'x')],
+    [z.preprocess(never, text), kind('transform', 'x')],
+    [z.coerce.string(), converts('x')],
+    [z.coerce.date(), converts('x')],
+    [z.coerce.bigint(), converts('x')],
+  ] as const) {
+    assert.deepEqual(inputProblems(strict({ x: schema })), [problem]);
+    assert.deepEqual(keyedProblems(strict({ x: schema })), [problem]);
+  }
+
+  // The top of the input is looked at as every object in it.
+  assert.deepEqual(keyedProblems(strict({ x: text }).superRefine(never)), [canChange('')]);
+  assert.deepEqual(keyedProblems(strict({ x: text }).refine(never)), []);
+  // A key of another kind is not made of what was sent.
+  const job = { callers: ['job'], idempotency: 'step_key' };
+  assert.deepEqual(wrongWith({ ...job, input: strict({ x: z.date(), y: text.default('a') }) }), []);
+});
+
+test('catalogue: a keyed operation takes every plain value, and the checks of a closed list [ADR-040]', () => {
+  const plain = {
+    whole: z.int().min(1).max(9).multipleOf(2),
+    amount: z.number().gt(0).lt(9),
+    choice: z.enum(['a', 'b']).optional(),
+    exact: z.literal(['a', 1, true, null]),
+    composed: z.templateLiteral(['a-', z.number()]),
+    id: z.uuid(),
+    day: z.iso.date().nullable(),
+    code: text.regex(/^a/).startsWith('a').length(3),
+    list: z
+      .array(strict({ yes: z.boolean(), none: z.null() }))
+      .min(1)
+      .max(5)
+      .readonly(),
+    own: text
+      .min(1)
+      .max(9)
+      .refine(() => true),
+    said: text.check(z.describe('a text'), z.meta({ title: 'a text' })),
+    // Zod's own changes of a text, that hold nothing beside it.
+    trimmed: text.trim(),
+    small: text.toLowerCase(),
+    large: text.toUpperCase(),
+    checked: text.check(z.trim(), z.minLength(1)),
+  };
+  for (const [name, schema] of Object.entries(plain)) {
+    assert.deepEqual(keyedProblems(strict({ [name]: schema })), [], name);
+  }
+  assert.deepEqual(keyedProblems(strict(plain)), []);
+
+  // What looks like one of them and is not.
+  for (const change of [
+    (input: string) => input.trimStart(),
+    (input: string) => `${input.trim()}${String(Math.random())}`,
+    String.prototype.trim.bind('a'),
+  ]) {
+    assert.deepEqual(keyedProblems(strict({ x: text.overwrite(change) })), [canChange('x')]);
+  }
+  const lying = Object.assign((input: string) => input, {
+    toString: () => '(input) => input.trim()',
+  });
+  assert.deepEqual(keyedProblems(strict({ x: text.overwrite(lying) })), [canChange('x')]);
+
+  // The code of `normalize` and of `slugify` names what stands beside it, here another thing.
+  let times = 0;
+  const util = { slugify: (input: string) => `${input}${String((times += 1))}` };
+  const form = { toString: () => ((times += 1) % 2 === 0 ? 'NFC' : 'NFD') } as unknown as string;
+  for (const change of [
+    text.overwrite((input) => util.slugify(input)),
+    text.overwrite((input) => input.normalize(form)),
+  ]) {
+    assert.deepEqual(keyedProblems(strict({ x: change })), [canChange('x')]);
+  }
+
+  // A check that Zod has and the list has not, and one that Zod does not have yet.
+  assert.deepEqual(keyedProblems(strict({ x: text.check(z.property('length', z.int())) })), [
+    notListed('"property"', 'x'),
+  ]);
+  const later = new z.core.$ZodCheck({ check: 'of a later version' });
+  later._zod.check = () => undefined;
+  assert.deepEqual(keyedProblems(strict({ x: z.array(text.check(later)) })), [
+    notListed('"of a later version"', 'x[]'),
+  ]);
+  const itself = new z.ZodString({ type: 'string', check: 'later' } as z.core.$ZodStringDef);
+  assert.deepEqual(keyedProblems(strict({ x: itself })), [notListed('"later"', 'x')]);
+  assert.deepEqual(inputProblems(strict({ x: text.check(later), y: itself })), []);
+});
+
+test('catalogue: a format of a keyed input leaves the text as it is, or makes the same of the same [ADR-040]', () => {
+  const [day, time] = ['2026-12-27', '10:30:00'];
+  /** One text of each format there is, which comes out as it went in. */
+  const kept: [z.ZodType, string][] = [
+    [z.email(), 'a.note@example.com'],
+    [z.guid(), '0193a000-0000-7000-8000-0000000000a1'],
+    [z.uuid(), '0193a000-0000-7000-8000-0000000000A1'],
+    [z.uuidv4(), '0193a000-0000-4000-8000-0000000000a1'],
+    [z.uuidv6(), '0193a000-0000-6000-8000-0000000000a1'],
+    [z.uuidv7(), '0193a000-0000-7000-8000-0000000000a1'],
+    [z.emoji(), '\u2705'],
+    [z.nanoid(), 'a'.repeat(21)],
+    [z.cuid2(), 'a12345678'],
+    [z.ulid(), '01ARZ3NDEKTSV4RRFFQ69G5FAV'],
+    [z.xid(), 'a'.repeat(20)],
+    [z.ksuid(), 'a'.repeat(27)],
+    [z.ipv4(), '192.0.2.1'],
+    [z.ipv6(), '2001:DB8:0::1'],
+    [z.mac(), '00:00:5e:00:53:01'],
+    [z.cidrv4(), '192.0.2.0/24'],
+    [z.cidrv6(), '2001:DB8::/32'],
+    [z.base64(), 'YQ=='],
+    [z.base64url(), 'YQ'],
+    [z.e164(), '+12025550100'],
+    [z.creditCard(), '4111 1111 1111 1111'],
+    [z.iban(), 'GB82WEST12345698765432'],
+    [z.jwt(), `${btoa('{"alg":"none"}')}.a.b`],
+    [z.hostname(), 'EXAMPLE.com'],
+    [z.hex(), 'aF'],
+    [z.currencyCode(), 'USD'],
+    [z.iso.date(), day],
+    [z.iso.time(), time],
+    [z.iso.datetime(), `${day}T${time}Z`],
+    [z.iso.duration(), 'P1D'],
+    [z.hash('md5'), 'a'.repeat(32)],
+    [z.stringFormat('own', () => true), ' a\n'],
+    [text.regex(/a/), ' a\n'],
+    [text.includes('a'), ' a\n'],
+    [text.startsWith(' '), ' a\n'],
+    [text.endsWith('\n'), ' a\n'],
+    [text.check(z.lowercase()), ' a\n'],
+    [text.check(z.uppercase()), ' A\n'],
+  ];
+  // It is kept in Zod for old programs only.
+  const { cuid } = z as unknown as Record<string, () => z.ZodType>;
+  assert.ok(cuid);
+  kept.push([cuid(), 'c12345678']);
+  for (const [schema, sent] of kept) {
+    assert.deepEqual(keyedProblems(strict({ x: schema })), [], sent);
+    assert.equal(z.parse(schema, sent), sent);
+  }
+  // The two that write the text anew, each the same way every time.
+  for (const [schema, sent, came] of [
+    [z.url(), ' https://EXAMPLE.com/a\n', 'https://EXAMPLE.com/a'],
+    [z.httpUrl(), ' https://EXAMPLE.com/a\tb ', 'https://EXAMPLE.com/ab'],
+    [z.url({ normalize: true }), ' https://EXAMPLE.com', 'https://example.com/'],
+  ] as const) {
+    assert.deepEqual(keyedProblems(strict({ x: schema })), []);
+    assert.deepEqual([z.parse(schema, sent), z.parse(schema, sent)], [came, came]);
+    assert.equal(z.parse(schema, came), came);
+  }
+
+  // Every function of Zod that gives a format is above: a new one has to be looked at.
+  const formatOf = (schema: unknown): string | null => {
+    if (!(schema instanceof z.core.$ZodType)) return null;
+    const { check, format } = { ...schema._zod.def } as { check?: string; format?: string };
+    return check === 'string_format' ? (format ?? null) : null;
+  };
+  const above = new Set([...kept.map(([schema]) => formatOf(schema)), 'url']);
+  let found = 0;
+  for (const [name, make] of Object.entries({ ...z, ...z.iso })) {
+    // What parses later, and fails later.
+    if (/async/i.test(name)) continue;
+    let format: string | null = null;
+    try {
+      format = formatOf((make as () => unknown)());
+    } catch {
+      // It is no function, or asks for something.
+    }
+    if (format === null) continue;
+    found += 1;
+    assert.ok(above.has(format), `${name}: ${format}`);
+  }
+  assert.ok(found >= 31, String(found));
+});
+
 test('catalogue: the input of a registered entry stays as it was checked [SR-P8-003]', () => {
   const deep = strict({ a: text });
   const input = strict({
@@ -282,14 +539,23 @@ test('catalogue: the input of a registered entry stays as it was checked [SR-P8-
     later: z.lazy(() => deep),
     maybe: deep.optional(),
     preset: text.default('p'),
+    trimmed: text.trim().optional(),
+    long: text.min(2).optional(),
+    fine: text.refine(() => true).optional(),
   });
   // Nothing was parsed before: Zod would read a change made after the check.
-  const registry = catalogue([{ ...noteAdd, input }]);
+  const registry = catalogue([{ ...noteRead, input }], sampleActions);
   assert.ok(registry.ok);
-  const held = registry.find('sample.note_add')?.input;
+  const held = registry.find('sample.note_read')?.input;
   assert.equal(held, input);
 
   const { shape } = input;
+  /** The definition of the one check of a schema. */
+  const checkOf = (schema: z.ZodType): object => {
+    const [check, ...more] = schema._zod.def.checks ?? [];
+    assert.ok(check && more.length === 0);
+    return check._zod.def;
+  };
   const changes: [string, object, string, unknown][] = [
     ['a field of the caller', shape, 'firm_id', text],
     ['another field', shape, 'practice_id', z.any()],
@@ -305,6 +571,11 @@ test('catalogue: the input of a registered entry stays as it was checked [SR-P8-
     ['what a lazy holds', shape.later._zod, 'innerType', z.any()],
     ['the function of a lazy', shape.later._zod.def, 'getter', () => z.any()],
     ['what an optional holds', shape.maybe._zod.def, 'innerType', z.any()],
+    ['the function of a trim', checkOf(shape.trimmed.unwrap()), 'tx', () => 'another'],
+    ['the length of a check', checkOf(shape.long.unwrap()), 'minimum', 0],
+    ['the condition of a check', checkOf(shape.long.unwrap()), 'when', () => false],
+    ['a condition where there was none', checkOf(shape.fine.unwrap()), 'when', () => false],
+    ['the function of a refine', checkOf(shape.fine.unwrap()), 'fn', () => true],
     ['what a text converts', shape.practice_id._zod.def, 'coerce', true],
   ];
   for (const [what, target, key, value] of changes) {
@@ -315,6 +586,9 @@ test('catalogue: the input of a registered entry stays as it was checked [SR-P8-
   const a = { a: 'a' };
   const good = { practice_id: 'p', object: a, list: [a], either: 1, pair: [a, 't'], later: a };
   assert.deepEqual(z.parse(input, good), { ...good, preset: 'p' });
+  // Each change of a check threw, and the checks do what they did.
+  assert.equal(z.parse(input, { ...good, trimmed: ' a ' }).trimmed, 'a');
+  assert.ok(!z.safeParse(input, { ...good, long: 'a' }).success);
   const extra = { a: 'a', firm_id: 'f' };
   for (const wrong of [
     { firm_id: 'f' },
@@ -340,11 +614,15 @@ test('catalogue: the input of a registered entry stays as it was checked [SR-P8-
   // What an input is made of is shared, and goes on being used elsewhere.
   assert.equal(z.parse(shape.either.describe('One or the other.'), 1), 1);
   assert.equal(z.parse(shape.whole.unwrap().min(1), 1), 1);
+  assert.equal(z.parse(shape.trimmed.unwrap().max(1).describe('One letter.'), ' a '), 'a');
   assert.ok(
-    catalogue([
-      { ...noteAdd, input },
-      { ...noteAdd, name: 'a.b', input: extended },
-    ]).ok,
+    catalogue(
+      [
+        { ...noteRead, input },
+        { ...noteRead, name: 'a.b', input: extended },
+      ],
+      sampleActions,
+    ).ok,
   );
 
   // An entry that is refused leaves its schemas as they were.

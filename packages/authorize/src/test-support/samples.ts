@@ -1,5 +1,11 @@
 import assert from 'node:assert/strict';
-import { catalogue, defineOperation, type Operation, type Registry } from '@rcm/catalogue';
+import {
+  catalogue,
+  defineAction,
+  defineOperation,
+  type Operation,
+  type Registry,
+} from '@rcm/catalogue';
 import * as z from 'zod';
 import type { Call, Subject } from '../index.ts';
 
@@ -31,12 +37,21 @@ export const noteRead = defineOperation({
   handler: ({ practice_id }) => Promise.resolve({ text: practice_id }),
 });
 
+/** The action of `noteRead`. Its class fits every kind of operation, and it may say a replay. */
+const noteViewed = defineAction({
+  code: 'sample.note_viewed',
+  class: 'other',
+  detailKeys: ['replay'],
+  // So that a change of the entry can leave it out.
+  writtenBy: 'function',
+});
+
 /** The one operation of a catalogue: `noteRead` with these fields changed. */
 export function registered(change: Partial<Operation>): {
   registry: Registry;
   operation: Operation;
 } {
-  const registry = catalogue([{ ...noteRead, ...change }]);
+  const registry = catalogue([{ ...noteRead, ...change }], [noteViewed]);
   assert.ok(registry.ok, registry.ok ? '' : registry.problems.join('\n'));
   const operation = registry.find(change.name ?? noteRead.name);
   assert.ok(operation);
@@ -53,7 +68,10 @@ export function unchecked(change: Partial<Operation>): {
 } {
   const operation: Operation = { ...registered({}).operation, ...change };
   const operations = { [operation.name]: operation };
-  return { registry: { ok: true, operations, find: (name) => operations[name] }, operation };
+  return {
+    registry: { ok: true, operations, find: (name) => operations[name], actions: {} },
+    operation,
+  };
 }
 
 /** An invented person with the permission of `noteRead` on two practices. */

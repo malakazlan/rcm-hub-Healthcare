@@ -1,4 +1,11 @@
-export { catalogue, defineOperation, type Refusal, type Registry } from './catalogue.ts';
+export type { Action } from './actions.ts';
+export {
+  catalogue,
+  defineAction,
+  defineOperation,
+  type Refusal,
+  type Registry,
+} from './catalogue.ts';
 export { operationName, toolName } from './names.ts';
 export {
   callers,
@@ -16,3 +23,4 @@ export {
   type NoAuditReason,
   type NoPermissionReason,
 } from './reasons.ts';
+export { rows, type Rows } from './rows.ts';

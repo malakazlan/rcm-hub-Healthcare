@@ -19,6 +19,8 @@ export interface Fields {
   /** What a call was answered, and why: each one word of our own lists. */
   answer?: string;
   reason?: string;
+  /** Why the database was not reached: the code of a system, or one word of ours. */
+  why?: string;
 }
 
 export interface Logger {
@@ -43,6 +45,14 @@ const isId = hasForm(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 const isDottedName = hasForm(/^[a-z][a-z0-9_]{0,31}(?:\.[a-z][a-z0-9_]{0,31}){1,3}$/);
 /** One word of our own lists, such as an answer or the reason for one: `not_found`. */
 const isWord = hasForm(/^[a-z][a-z_]{0,31}$/);
+/**
+ * A code that a system gave a failure to connect: five characters of the database, a name
+ * of the operating system (`ECONNREFUSED`) or words of the encryption (`CERT_HAS_EXPIRED`).
+ * Or one of our three words where there is no such code.
+ */
+const isReasonOfReach = hasForm(
+  /^(?=.{4,40}$)(?:late|busy|unknown|[0-9A-Z]{5}|E[A-Z0-9]+|[A-Z]+(?:_[A-Z0-9]+)+)$/,
+);
 const isService = hasForm(/^[a-z][a-z0-9-]{1,31}$/);
 /** `dev`, or the commit the program was built from. A server refuses to start by it, too. */
 export const isBuild = hasForm(/^(?:dev|[0-9a-f]{7,40})$/);
@@ -63,6 +73,7 @@ const accepts: Record<keyof Fields, (value: unknown) => boolean> = {
   status: Number.isFinite,
   answer: isWord,
   reason: isWord,
+  why: isReasonOfReach,
 };
 
 /**

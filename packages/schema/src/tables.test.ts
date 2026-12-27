@@ -313,6 +313,24 @@ test('policies: the firm’s own row, a named column and an owner’s reading gi
     generate(core('practice', { shape: { by: 'practice', column: 'id' } })).policies[0]?.using,
     `${firm} and ((select platform.scope_all()) or id = any((select platform.scope_practices())::uuid[]))`,
   );
+  // Rows of the firm beside those of its practices: an empty practice is of the whole firm,
+  // to read and to write, and a practice is of whoever holds it as in the shape without them.
+  const ofFirmToo = `${firm} and (practice_id is null or (select platform.scope_all()) or practice_id = any((select platform.scope_practices())::uuid[]))`;
+  assert.deepEqual(
+    generate(
+      core('notice', {
+        shape: { by: 'practice', firmRows: true },
+        rights: { rcm_application: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'] },
+        writableColumns: 'all',
+      }),
+    ).policies.map(({ command, using, check }) => [command, using, check]),
+    [
+      ['SELECT', ofFirmToo, null],
+      ['INSERT', null, ofFirmToo],
+      ['UPDATE', ofFirmToo, ofFirmToo],
+      ['DELETE', ofFirmToo, null],
+    ],
+  );
   // An owner reads for its functions: the columns named, every row, and the function's own
   // condition is the wall. A table no login role reads still has that policy.
   const session = core('session', {
