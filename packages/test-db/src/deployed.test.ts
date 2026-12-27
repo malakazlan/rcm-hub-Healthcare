@@ -160,8 +160,9 @@ test('db: a container of a suite ends by itself after a time, for a suite that w
 
 test('db: a container runs as it is deployed for one piece of work, and is gone after it', async () => {
   const isThere = (name: string): boolean => one.attempted(['inspect', name]).status === 0;
-  // The first process of a container, which hears a stop signal only if it listens for it.
-  const listens = "trap 'echo told; exit 7' TERM; echo $$; while :; do sleep 0.1; done";
+  // The first process of a container, which hears a signal only if it listens for it. This
+  // image is told to stop by an interrupt.
+  const listens = "trap 'echo told; exit 7' INT; echo $$; while :; do sleep 0.1; done";
   let name = '';
   const { status, seconds, log } = await one.asDeployed(
     'deployed',

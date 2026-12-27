@@ -1,5 +1,6 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { once as nextOf } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -24,6 +25,13 @@ export interface Ended {
   status: number;
   stdout: string;
   stderr: string;
+}
+
+/** How a container ended that was told to stop, how long that took, and all that it logged. */
+export interface Stopped {
+  status: number;
+  seconds: number;
+  log: string;
 }
 
 /** Runs the program of the containers and returns how it ended, whatever that was. */
@@ -90,6 +98,13 @@ export interface Containers {
   buildImage: (name: string, context: string, ...options: string[]) => string;
   start: (what: string, options: string[], image: string, ...command: string[]) => string;
   once: (options: string[], image: string, command: string[], input?: string) => Ended;
+  asDeployed: (
+    what: string,
+    options: string[],
+    image: string,
+    command: string[],
+    work: (name: string) => Promise<void>,
+  ) => Promise<Stopped>;
   logOf: (name: string) => string;
   exitOf: (name: string) => string;
   isHealthy: (name: string) => boolean;
@@ -210,6 +225,45 @@ export function containers(prefix: string, limit = secondsToLive): Containers {
     );
   }
 
+  /**
+   * Runs a container as a deployment does: its command, or that of its image, is its first
+   * process, which hears only the signals it listens for. So it has no time limit, and lives
+   * for this one piece of work: then it is told to stop, and is gone however that went.
+   */
+  async function asDeployed(
+    what: string,
+    options: string[],
+    image: string,
+    command: string[],
+    work: (name: string) => Promise<void>,
+  ): Promise<Stopped> {
+    const name = madeName('container', what);
+    const words = ['run', '--rm', `--name=${name}`, ...options, image, ...command];
+    const program = spawn(cli, words, { stdio: ['ignore', 'pipe', 'pipe'] });
+    let log = '';
+    for (const stream of [program.stdout, program.stderr]) {
+      stream.setEncoding('utf8').on('data', (text: string) => (log += text));
+    }
+    // It ends as the container does.
+    const isOver = (): boolean => program.exitCode !== null;
+    const ended = nextOf(program, 'close').then(([status]) => Number(status ?? -1));
+    const tooSoon = ended.then((status) => {
+      throw new Error(`${what} ended by itself with ${String(status)}: ${log.trim()}`);
+    });
+    tooSoon.catch(() => undefined);
+    const isThere = (): boolean => attempted(['container', 'inspect', name]).status === 0;
+    try {
+      await until(`${what} is there`, 30, () => isOver() || isThere());
+      await Promise.race([tooSoon, isOver() ? tooSoon : work(name)]);
+      const began = Date.now();
+      run(['stop', '-t', '30', name]);
+      const seconds = (Date.now() - began) / 1000;
+      return { status: await ended, seconds, log };
+    } finally {
+      attempted(['container', 'rm', '--force', '--volumes', name]);
+    }
+  }
+
   /** Both streams of a container: what it logged. */
   function logOf(name: string): string {
     const { stdout, stderr } = attempted(['logs', name]);
@@ -234,6 +288,7 @@ export function containers(prefix: string, limit = secondsToLive): Containers {
     buildImage,
     start,
     once,
+    asDeployed,
     logOf,
     exitOf,
     isHealthy,
