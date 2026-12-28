@@ -218,6 +218,8 @@ importers:
 
   packages/logger: {}
 
+  packages/object-store: {}
+
   packages/protected-field: {}
 
   packages/request-keys:
