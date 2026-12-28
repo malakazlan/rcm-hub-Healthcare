@@ -640,6 +640,39 @@ export const tables: Table[] = [
     ],
     text: { key: 'code', value: 'person', reason: 'person', written_by: 'code' },
   },
+  // Data file 03. One row for each object in the store: where it is, whose it is, what its
+  // bytes were and which key opens it. A row without a practice is of the firm. The owner of
+  // an object can be a patient's document. A row is of one object for good: its state and
+  // the time of its last check are all that changes.
+  {
+    ...ofAFirm,
+    name: 'files.stored_object',
+    kind: 'editable',
+    shape: { by: 'practice', firmRows: true },
+    rights: { rcm_application: ['SELECT', 'INSERT', 'UPDATE'] },
+    writableColumns: [
+      'firm_id',
+      'practice_id',
+      'owner_type',
+      'owner_id',
+      'object_token',
+      'size',
+      'location',
+      'content_hash',
+      'key_reference',
+    ],
+    updatableColumns: ['last_checked_at', 'state'],
+    dataClass: 'C4',
+    export: { not: 'the bytes leave with the record that owns them' },
+    text: {
+      owner_type: 'code',
+      location: 'code',
+      content_hash: 'code',
+      wrapped_by: 'code',
+      state: 'code',
+    },
+    lockPlace: { place: 5, within: 9 },
+  },
   // Data file 02, the audit trail (record 005). The operator's twins come with its roles.
   {
     ...auditList,

@@ -65,6 +65,10 @@ export const samples: Samples = {
     version: () => '1',
     replaced_version: () => '0',
   },
+  'files.stored_object': {
+    // One location for each row, in the store's form.
+    location: (n) => `ab/ab000000-0000-4000-8000-${String(n).padStart(12, '0')}`,
+  },
   'identity.location_setting': {
     // A row that names a practice is of the level of practices.
     level: () => 'practice',

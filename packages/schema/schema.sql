@@ -26,6 +26,15 @@ CREATE SCHEMA audit;
 ALTER SCHEMA audit OWNER TO rcm_owner_tables;
 
 --
+-- Name: files; Type: SCHEMA; Schema: -; Owner: rcm_owner_tables
+--
+
+CREATE SCHEMA files;
+
+
+ALTER SCHEMA files OWNER TO rcm_owner_tables;
+
+--
 -- Name: identity; Type: SCHEMA; Schema: -; Owner: rcm_owner_tables
 --
 
@@ -2841,6 +2850,41 @@ CREATE TABLE audit.record_type (
 ALTER TABLE audit.record_type OWNER TO rcm_owner_tables;
 
 --
+-- Name: stored_object; Type: TABLE; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE TABLE files.stored_object (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    firm_id uuid DEFAULT platform.scope_firm() NOT NULL,
+    practice_id uuid,
+    owner_type text NOT NULL,
+    owner_id uuid NOT NULL,
+    object_token uuid NOT NULL,
+    size bigint NOT NULL,
+    location text NOT NULL,
+    content_hash bytea NOT NULL,
+    key_reference uuid NOT NULL,
+    wrapped_by text GENERATED ALWAYS AS (
+CASE
+    WHEN (practice_id IS NULL) THEN 'firm_key'::text
+    ELSE 'practice_key'::text
+END) STORED NOT NULL,
+    stored_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
+    last_checked_at timestamp with time zone,
+    state text DEFAULT 'stored'::text NOT NULL,
+    CONSTRAINT stored_object_content_hash CHECK ((octet_length(content_hash) = 32)),
+    CONSTRAINT stored_object_location CHECK ((location ~ '^[0-9a-f]{2}/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'::text)),
+    CONSTRAINT stored_object_owner_type CHECK (((owner_type ~ '^[a-z][a-z0-9_]*$'::text) AND ((length(owner_type) >= 3) AND (length(owner_type) <= 40)))),
+    CONSTRAINT stored_object_size CHECK (((size >= 0) AND (size <= '1099511627776'::bigint))),
+    CONSTRAINT stored_object_state CHECK ((state = ANY (ARRAY['stored'::text, 'withheld'::text])))
+);
+
+ALTER TABLE ONLY files.stored_object FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE files.stored_object OWNER TO rcm_owner_tables;
+
+--
 -- Name: account; Type: TABLE; Schema: identity; Owner: rcm_owner_tables
 --
 
@@ -3563,6 +3607,38 @@ ALTER TABLE ONLY audit.reason_code
 
 ALTER TABLE ONLY audit.record_type
     ADD CONSTRAINT record_type_pkey PRIMARY KEY (code);
+
+
+--
+-- Name: stored_object stored_object_key_reference; Type: CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.stored_object
+    ADD CONSTRAINT stored_object_key_reference UNIQUE (firm_id, key_reference);
+
+
+--
+-- Name: stored_object stored_object_location_once; Type: CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.stored_object
+    ADD CONSTRAINT stored_object_location_once UNIQUE (firm_id, location);
+
+
+--
+-- Name: stored_object stored_object_object_token; Type: CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.stored_object
+    ADD CONSTRAINT stored_object_object_token UNIQUE (firm_id, object_token);
+
+
+--
+-- Name: stored_object stored_object_pkey; Type: CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.stored_object
+    ADD CONSTRAINT stored_object_pkey PRIMARY KEY (id);
 
 
 --
@@ -4310,6 +4386,22 @@ ALTER TABLE ONLY audit.identity_record
 
 
 --
+-- Name: stored_object stored_object_firm_id_fkey; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.stored_object
+    ADD CONSTRAINT stored_object_firm_id_fkey FOREIGN KEY (firm_id) REFERENCES identity.firm(id);
+
+
+--
+-- Name: stored_object stored_object_practice; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.stored_object
+    ADD CONSTRAINT stored_object_practice FOREIGN KEY (firm_id, practice_id) REFERENCES identity.practice(firm_id, id);
+
+
+--
 -- Name: account account_firm_id_fkey; Type: FK CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
 --
 
@@ -4679,6 +4771,33 @@ CREATE POLICY rcm_owner_audit_insert ON audit.identity_record FOR INSERT TO rcm_
 
 CREATE POLICY rcm_owner_audit_select ON audit.identity_record FOR SELECT TO rcm_owner_audit USING (true);
 
+
+--
+-- Name: stored_object rcm_application_insert; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_application_insert ON files.stored_object FOR INSERT TO rcm_application WITH CHECK (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND ((practice_id IS NULL) OR ( SELECT platform.scope_all() AS scope_all) OR (practice_id = ANY (( SELECT platform.scope_practices() AS scope_practices)::uuid[])))));
+
+
+--
+-- Name: stored_object rcm_application_select; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_application_select ON files.stored_object FOR SELECT TO rcm_application USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND ((practice_id IS NULL) OR ( SELECT platform.scope_all() AS scope_all) OR (practice_id = ANY (( SELECT platform.scope_practices() AS scope_practices)::uuid[])))));
+
+
+--
+-- Name: stored_object rcm_application_update; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_application_update ON files.stored_object FOR UPDATE TO rcm_application USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND ((practice_id IS NULL) OR ( SELECT platform.scope_all() AS scope_all) OR (practice_id = ANY (( SELECT platform.scope_practices() AS scope_practices)::uuid[]))))) WITH CHECK (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND ((practice_id IS NULL) OR ( SELECT platform.scope_all() AS scope_all) OR (practice_id = ANY (( SELECT platform.scope_practices() AS scope_practices)::uuid[])))));
+
+
+--
+-- Name: stored_object; Type: ROW SECURITY; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE files.stored_object ENABLE ROW LEVEL SECURITY;
 
 --
 -- Name: account; Type: ROW SECURITY; Schema: identity; Owner: rcm_owner_tables
@@ -5139,6 +5258,13 @@ ALTER TABLE settings.setting ENABLE ROW LEVEL SECURITY;
 
 GRANT USAGE ON SCHEMA audit TO rcm_application;
 GRANT USAGE ON SCHEMA audit TO rcm_owner_audit;
+
+
+--
+-- Name: SCHEMA files; Type: ACL; Schema: -; Owner: rcm_owner_tables
+--
+
+GRANT USAGE ON SCHEMA files TO rcm_application;
 
 
 --
@@ -6033,6 +6159,90 @@ GRANT SELECT ON TABLE audit.reason_code TO rcm_owner_audit;
 
 GRANT SELECT ON TABLE audit.record_type TO rcm_application;
 GRANT SELECT ON TABLE audit.record_type TO rcm_owner_audit;
+
+
+--
+-- Name: TABLE stored_object; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT SELECT ON TABLE files.stored_object TO rcm_application;
+
+
+--
+-- Name: COLUMN stored_object.firm_id; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT INSERT(firm_id) ON TABLE files.stored_object TO rcm_application;
+
+
+--
+-- Name: COLUMN stored_object.practice_id; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT INSERT(practice_id) ON TABLE files.stored_object TO rcm_application;
+
+
+--
+-- Name: COLUMN stored_object.owner_type; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT INSERT(owner_type) ON TABLE files.stored_object TO rcm_application;
+
+
+--
+-- Name: COLUMN stored_object.owner_id; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT INSERT(owner_id) ON TABLE files.stored_object TO rcm_application;
+
+
+--
+-- Name: COLUMN stored_object.object_token; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT INSERT(object_token) ON TABLE files.stored_object TO rcm_application;
+
+
+--
+-- Name: COLUMN stored_object.size; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT INSERT(size) ON TABLE files.stored_object TO rcm_application;
+
+
+--
+-- Name: COLUMN stored_object.location; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT INSERT(location) ON TABLE files.stored_object TO rcm_application;
+
+
+--
+-- Name: COLUMN stored_object.content_hash; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT INSERT(content_hash) ON TABLE files.stored_object TO rcm_application;
+
+
+--
+-- Name: COLUMN stored_object.key_reference; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT INSERT(key_reference) ON TABLE files.stored_object TO rcm_application;
+
+
+--
+-- Name: COLUMN stored_object.last_checked_at; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT UPDATE(last_checked_at) ON TABLE files.stored_object TO rcm_application;
+
+
+--
+-- Name: COLUMN stored_object.state; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT UPDATE(state) ON TABLE files.stored_object TO rcm_application;
 
 
 --

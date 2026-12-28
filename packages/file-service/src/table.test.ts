@@ -131,10 +131,14 @@ test('stored object table: each rule of a column holds [FR-P4-020]', async () =>
 
 test('stored object table: a token, a location and a key are of one object [SR-P4-024]', async () => {
   assert.equal(await tried('admin', right, another), 'taken');
-  for (const column of ['object_token', 'location', 'key_reference']) {
+  for (const [column, constraint] of [
+    ['object_token', 'stored_object_object_token'],
+    ['location', 'stored_object_location_once'],
+    ['key_reference', 'stored_object_key_reference'],
+  ] as const) {
     assert.equal(
       await tried('admin', right, { ...another, [column]: right[column] ?? null }),
-      `23505 stored_object_${column}`,
+      `23505 ${constraint}`,
     );
   }
 });
