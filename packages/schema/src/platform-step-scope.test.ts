@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import { setTimeout as pause } from 'node:timers/promises';
 import { startServer } from '@rcm/test-db';
@@ -449,11 +449,22 @@ const runScope = (of: number): Stated => ({
   purpose: 'metering',
 });
 
-/** The policies of the application that let a new or present row of a firm through a scope. */
-async function passing(on: Client, scope: Stated, row: Record<string, string>): Promise<string[]> {
+/** The policies that hold for a login: those of its own, of every role it is in, and of everybody. */
+const policiesOf = (login: string): string =>
+  `SELECT schemaname || '.' || tablename AS table, cmd AS command, coalesce(with_check, qual) AS test
+     FROM pg_policies
+    WHERE EXISTS (SELECT FROM unnest(roles) AS of (role)
+                   WHERE CASE of.role WHEN 'public' THEN true ELSE pg_has_role('${login}', of.role, 'USAGE') END)
+    ORDER BY schemaname || '.' || tablename, cmd`;
+/** The policies of a login that let a new or present row of a firm through a scope. */
+async function passing(
+  on: Client,
+  login: string,
+  scope: Stated,
+  row: Record<string, string>,
+): Promise<string[]> {
   const { rows: policies } = await on.query<{ table: string; command: string; test: string }>(
-    `SELECT schemaname || '.' || tablename AS table, cmd AS command, coalesce(with_check, qual) AS test
-       FROM pg_policies WHERE roles && ARRAY['rcm_application', 'public']::name[] ORDER BY 1, 2`,
+    policiesOf(login),
   );
   return await inTransaction(on, async () => {
     await on.query(opens(scope));
@@ -468,62 +479,75 @@ async function passing(on: Client, scope: Stated, row: Record<string, string>): 
     return through;
   });
 }
-
-test('platform step scope: the policies written for staff that would let it through are these, and no more [ADR-002, LD-197, SR-P2-014]', async () => {
+/** A database with the opener of the tests, which every login may call there. */
+async function withTestOpener(): Promise<string> {
   const database = await madeQueue(server);
   server.sql(
     database,
-    `${openerSql}
-     INSERT INTO identity.practice (id, firm_id, state)
+    `${openerSql} GRANT EXECUTE ON FUNCTION platform.scope_open_for_test TO ${logins.map(({ name }) => name).join(', ')}`,
+  );
+  return database;
+}
+
+test('platform step scope: for each login, the policies that would let it through are exactly these [ADR-002, LD-197, SR-P2-014]', async () => {
+  const database = await withTestOpener();
+  server.sql(
+    database,
+    `INSERT INTO identity.practice (id, firm_id, state)
      VALUES ('${uuid(501)}', '${firm(1)}', 'active'), ('${uuid(502)}', '${firm(1)}', 'active'),
             ('${uuid(503)}', '${firm(2)}', 'active');
      INSERT INTO settings.setting (firm_id, practice_id, key, value, version, replaced_version, weakens, reason, set_by)
      SELECT firm_id, id, 'sample.key', 'one', 1, 0, false, 'invented', firm_id FROM identity.practice`,
   );
-  await connected(server.url(database, 'rcm_application'), async (on) => {
-    // The own account of a firm has the identifier of the firm.
-    const rowOfFirm = (of: number): Record<string, string> => ({
-      id: firm(of),
-      firm_id: firm(of),
-      account_id: firm(of),
-      practice_id: uuid(501),
+  // The own account of a firm has the identifier of the firm.
+  const rowOfFirm = (of: number): Record<string, string> => ({
+    id: firm(of),
+    firm_id: firm(of),
+    account_id: firm(of),
+    practice_id: uuid(501),
+  });
+  const staff: Stated = {
+    firm: firm(1),
+    account: firm(1),
+    all: true,
+    permissions: ['firm.location.manage', 'practice.assign', 'user.role.assign'],
+  };
+  const through: Record<string, string[]> = {};
+  for (const { name } of logins) {
+    await connected(server.url(database, name), async (on) => {
+      // The control: a member of the staff with every right passes each of them.
+      const { rows: all } = await on.query<{ table: string; command: string }>(policiesOf(name));
+      assert.deepEqual(
+        await passing(on, name, staff, rowOfFirm(1)),
+        all.map(({ table, command }) => `${table} ${command}`),
+      );
+      through[name] = await passing(on, name, runScope(1), rowOfFirm(1));
+      assert.deepEqual(await passing(on, name, runScope(1), rowOfFirm(2)), [], name);
     });
-    const all = server
-      .sql(
-        database,
-        `SELECT schemaname || '.' || tablename || ' ' || cmd FROM pg_policies
-          WHERE roles && ARRAY['rcm_application', 'public']::name[] ORDER BY schemaname || '.' || tablename, cmd`,
-      )
-      .split('\n');
-    // The control: a member of the staff with every right passes each of them.
-    const staff: Stated = {
-      firm: firm(1),
-      account: firm(1),
-      all: true,
-      permissions: ['firm.location.manage', 'practice.assign', 'user.role.assign'],
-    };
-    assert.deepEqual(await passing(on, staff, rowOfFirm(1)), all);
-    // What the policies by purpose have to close before a login may open this scope.
-    assert.deepEqual(await passing(on, runScope(1), rowOfFirm(1)), [
+  }
+  // What the policies by purpose have to close before a login may open this scope.
+  assert.deepEqual(through, {
+    rcm_migration: [],
+    rcm_application: [
       'identity.firm SELECT',
       'identity.practice SELECT',
       'settings.setting INSERT',
       'settings.setting SELECT',
-    ]);
-    assert.deepEqual(await passing(on, runScope(1), rowOfFirm(2)), []);
+    ],
+    rcm_emergency: ['settings.setting SELECT'],
+  });
 
-    // The same with rows: all of its firm, and none of the other.
-    await inTransaction(on, async () => {
+  // The same with rows: all of its firm, and none of the other.
+  const seen = async (on: Client, column: string, table: string): Promise<string[]> =>
+    (
+      await on.query<{ value: string }>(`SELECT ${column}::text AS value FROM ${table} ORDER BY 1`)
+    ).rows.map(({ value }) => value);
+  await connected(server.url(database, 'rcm_application'), (on) =>
+    inTransaction(on, async () => {
       await on.query(opens(runScope(1)));
-      const seen = async (column: string, table: string): Promise<string[]> =>
-        (
-          await on.query<{ value: string }>(
-            `SELECT ${column}::text AS value FROM ${table} ORDER BY 1`,
-          )
-        ).rows.map(({ value }) => value);
-      assert.deepEqual(await seen('id', 'identity.firm'), [firm(1)]);
-      assert.deepEqual(await seen('id', 'identity.practice'), [uuid(501), uuid(502)]);
-      assert.deepEqual(await seen('practice_id', 'settings.setting'), [uuid(501), uuid(502)]);
+      assert.deepEqual(await seen(on, 'id', 'identity.firm'), [firm(1)]);
+      assert.deepEqual(await seen(on, 'id', 'identity.practice'), [uuid(501), uuid(502)]);
+      assert.deepEqual(await seen(on, 'practice_id', 'settings.setting'), [uuid(501), uuid(502)]);
       for (const table of [
         ...['account', 'location_setting', 'practice_assignment', 'role_grant', 'session'].map(
           (name) => `identity.${name}`,
@@ -540,26 +564,195 @@ test('platform step scope: the policies written for staff that would let it thro
                     VALUES ('${firm(1)}', 'sample.other', 'one', 1, 0, false, 'invented')`;
       assert.equal(await attempt(on, sets), '23514');
       assert.equal(await attempt(on, sets.replace(firm(1), firm(2))), notPermitted);
-      // Of the functions of the application those of the queue ask for the staff. The writer of
-      // audit events does not ask who acts, and writes one of nobody.
-      const { rows: jobs } = await on.query<{ answer: string }>(
-        `SELECT answer FROM queue.job_open('sample.run', true, '{}', 'sample.kind', 'sample', '${uuid(1)}', now(), 5::smallint)
-         UNION ALL
-         SELECT queue.enqueue('${firm(1)}', 'sample.kind', 'sample', '${uuid(1)}', now(), 5::smallint)`,
-      );
-      assert.deepEqual(
-        jobs.map(({ answer }) => answer),
-        ['not_allowed', 'not_allowed'],
-      );
-      const event = `SELECT platform.audit_append('setting.change', 'done')`;
-      assert.equal(await attempt(on, event), 1);
+    }),
+  );
+  await connected(server.url(database, 'rcm_emergency'), async (on) => {
+    await inTransaction(on, async () => {
+      await on.query(opens(runScope(1)));
+      assert.deepEqual(await seen(on, 'practice_id', 'settings.setting'), [uuid(501), uuid(502)]);
     });
+    // One more policy that asks for the firm alone is seen, for this login as for any.
+    server.sql(
+      database,
+      `CREATE POLICY invented ON platform.request_key FOR SELECT TO rcm_emergency
+         USING (firm_id = (SELECT platform.scope_firm()))`,
+    );
+    assert.deepEqual(await passing(on, 'rcm_emergency', runScope(1), rowOfFirm(1)), [
+      'platform.request_key SELECT',
+      'settings.setting SELECT',
+    ]);
   });
 });
 
-test('platform step scope: no login can have one [ADR-002, ADR-014, LD-197, SR-P2-014]', async () => {
+/** Every function that runs with its owner's rights and that a login may call. */
+const definersOfLogins = (database: string): string[] =>
+  server
+    .sql(
+      database,
+      `SELECT p.oid::regprocedure FROM pg_proc p
+        WHERE p.prosecdef AND p.proname <> 'scope_open_for_test'
+          AND EXISTS (SELECT FROM unnest('{${logins.map(({ name }) => name).join(',')}}'::name[]) AS of (login)
+                       WHERE has_function_privilege(of.login, p.oid, 'EXECUTE'))`,
+    )
+    .split('\n')
+    .sort();
+
+/**
+ * What each of them does under the scope of a run of the platform. One that is not here has
+ * not been judged. `none` is what it tells without a scope, and `run` with that one.
+ */
+const judged: Record<
+  string,
+  {
+    verdict: 'refuses' | 'asks no scope' | 'passes';
+    as?: string;
+    call: string;
+    none: string | null;
+    run: string | null;
+  }
+> = {
+  'platform.answering_version(text,date,date)': {
+    verdict: 'asks no scope',
+    call: `platform.answering_version('invented', '2026-01-01', '2026-01-01')`,
+    none: null,
+    run: null,
+  },
+  // The one that writes and asks only that there is a scope: its event is of nobody.
+  'platform.audit_append(text,text,uuid,text,uuid,uuid,integer,jsonb,integer,integer,bytea,uuid,text,integer,jsonb,uuid,inet,text)':
+    {
+      verdict: 'passes',
+      call: `platform.audit_append('setting.change', 'done') IS NOT NULL`,
+      none: notPermitted,
+      run: 'true',
+    },
+  'platform.holiday_day(text,date[],date)': {
+    verdict: 'asks no scope',
+    call: `(SELECT count(*) FROM platform.holiday_day('invented', '{2026-01-01}', '2026-01-01'))`,
+    none: '1',
+    run: '1',
+  },
+  // The readers tell what the scope says; that it has no account is told as nothing.
+  'platform.scope_account()': {
+    verdict: 'passes',
+    call: 'platform.scope_account()',
+    none: null,
+    run: null,
+  },
+  'platform.scope_all()': {
+    verdict: 'passes',
+    call: 'platform.scope_all()',
+    none: null,
+    run: 'true',
+  },
+  'platform.scope_begin(text)': {
+    verdict: 'refuses',
+    call: `(SELECT count(*) FROM platform.scope_begin('invented'))`,
+    none: '0',
+    run: alreadyUnderWay,
+  },
+  'platform.scope_firm()': {
+    verdict: 'passes',
+    call: 'platform.scope_firm()',
+    none: null,
+    run: firm(1),
+  },
+  'platform.scope_has(text)': {
+    verdict: 'passes',
+    call: `platform.scope_has('claim.read')`,
+    none: null,
+    run: 'false',
+  },
+  // For the migration run: a new key, whatever the scope.
+  'platform.scope_key_renew()': {
+    verdict: 'asks no scope',
+    as: 'rcm_migration',
+    call: 'platform.scope_key_renew()',
+    none: '',
+    run: '',
+  },
+  'platform.scope_kind()': {
+    verdict: 'passes',
+    call: 'platform.scope_kind()',
+    none: null,
+    run: 'platform',
+  },
+  'platform.scope_origin()': {
+    verdict: 'passes',
+    call: 'platform.scope_origin()',
+    none: null,
+    run: 'platform',
+  },
+  'platform.scope_practices()': {
+    verdict: 'passes',
+    call: 'platform.scope_practices()',
+    none: null,
+    run: '{}',
+  },
+  'platform.scope_purpose()': {
+    verdict: 'passes',
+    call: 'platform.scope_purpose()',
+    none: null,
+    run: 'metering',
+  },
+  // These two ask for a member of the staff.
+  'queue.enqueue(uuid,text,text,uuid,timestamp with time zone,smallint)': {
+    verdict: 'refuses',
+    call: `queue.enqueue('${firm(1)}', 'sample.kind', 'sample', '${uuid(1)}', now(), 5::smallint)`,
+    none: 'not_allowed',
+    run: 'not_allowed',
+  },
+  'queue.job_open(text,boolean,uuid[],text,text,uuid,timestamp with time zone,smallint)': {
+    verdict: 'refuses',
+    call: `(SELECT answer FROM queue.job_open('sample.run', true, '{}', 'sample.kind', 'sample', '${uuid(1)}', now(), 5::smallint))`,
+    none: 'not_allowed',
+    run: 'not_allowed',
+  },
+};
+
+test('platform step scope: every function with the rights of its owner that a login may call is judged under it [ADR-002, LD-197, SR-P2-014]', async () => {
+  const database = await withTestOpener();
+  assert.deepEqual(definersOfLogins(database), Object.keys(judged).sort());
+  for (const [id, { verdict, as = 'rcm_application', call: asks, none, run }] of Object.entries(
+    judged,
+  )) {
+    await connected(server.url(database, as), async (on) => {
+      const told = async (scope: Stated | null): Promise<string | null> =>
+        await inTransaction(on, async () => {
+          if (scope !== null) await on.query(opens(scope));
+          try {
+            const { rows } = await on.query<{ value: string | null }>(
+              `SELECT (${asks})::text AS value`,
+            );
+            return rows[0]?.value ?? null;
+          } catch (error) {
+            return (error as DatabaseError).code ?? 'no code';
+          }
+        });
+      assert.deepEqual([await told(null), await told(runScope(1))], [none, run], id);
+    });
+    // The verdict says what was told: a refusal is an error or the word for it.
+    const isRefusal = run === 'not_allowed' || /^[0-9A-Z]{5}$/.test(run ?? '');
+    assert.equal(verdict === 'refuses', isRefusal, id);
+    if (verdict === 'asks no scope') assert.equal(run, none, id);
+  }
+  // One that comes is seen, whichever login may call it.
+  server.sql(
+    database,
+    `CREATE FUNCTION platform.invented() RETURNS integer LANGUAGE sql SECURITY DEFINER
+       SET search_path = pg_catalog, pg_temp RETURN 1;
+     REVOKE ALL ON FUNCTION platform.invented() FROM PUBLIC;
+     GRANT EXECUTE ON FUNCTION platform.invented() TO rcm_emergency`,
+  );
+  assert.deepEqual(
+    definersOfLogins(database).filter((id) => !Object.hasOwn(judged, id)),
+    ['platform.invented()'],
+  );
+});
+
+test('platform step scope: no login has one without becoming an owner [ADR-002, ADR-014, LD-197, SR-P2-014]', async () => {
   const of = leasedRun(server, shared);
   const names = ['rcm.scope_head', 'rcm.scope_practices', 'rcm.scope_permissions'];
+  const writes = `SELECT platform.scope_write('${firm(1)}', NULL, 'platform', 'platform', true, '{}', '{}', 'metering')`;
   await inOne(shared, async (holder) => {
     assert.equal((await openRun(holder, of)).answer, 'opened');
     const { rows } = await holder.query<{ value: string }>(
@@ -570,7 +763,7 @@ test('platform step scope: no login can have one [ADR-002, ADR-014, LD-197, SR-P
     assert.ok((carried[0]?.length ?? 0) > 300);
     // Who puts the settings there by hand has no scope, with those of a real one even while
     // it is open, and with a number of the transaction or without.
-    for (const { name } of logins) {
+    for (const { name, actsAsOwners } of logins) {
       await connected(server.url(shared, name), (on) =>
         inTransaction(on, async () => {
           await on.query('SET TRANSACTION READ WRITE');
@@ -586,8 +779,23 @@ test('platform step scope: no login can have one [ADR-002, ADR-014, LD-197, SR-P
             const firms = await attempt(on, 'SELECT id FROM identity.firm');
             assert.ok(firms === 0 || firms === notPermitted, `${name} ${given}: ${String(firms)}`);
           }
-          const writes = `SELECT platform.scope_write('${firm(1)}', NULL, 'platform', 'platform', true, '{}', '{}', 'metering')`;
           assert.equal(await attempt(on, writes), notPermitted, name);
+        }),
+      );
+      // The migration login may become every owner, that of the scope too, and then writes
+      // whatever scope it likes: that is its known power, by which it makes the functions. No
+      // other login becomes one.
+      await connected(server.url(shared, name), (on) =>
+        inTransaction(on, async () => {
+          const becomes = await attempt(on, `SET LOCAL ROLE ${scopeOwner}`);
+          assert.equal(typeof becomes, actsAsOwners ? 'number' : 'string', name);
+          if (!actsAsOwners) {
+            assert.equal(becomes, notPermitted, name);
+            return;
+          }
+          await on.query(writes);
+          const { kind, firm: of } = await scopeOf(on);
+          assert.deepEqual([kind, of], ['platform', firm(1)]);
         }),
       );
     }
@@ -725,12 +933,16 @@ test('platform step scope: what changes while the opener waits for the step open
 
 test('platform step scope: a step that changes before it is held opens nothing that can be used [ADR-014, ADR-055]', async () => {
   const database = await madeQueue(server);
-  for (const [sort, given] of [
-    [ofAFirm, changedMeanwhile],
-    [ofNone, 'gone'],
+  const next = randomBytes(32);
+  for (const [sort, given, word] of [
+    [ofAFirm, changedMeanwhile, 'opened'],
+    [ofNone, 'gone', 'held'],
   ] as const) {
     for (const [what, change] of [
-      ['taken again', `UPDATE queue.platform_step SET lease_hash = sha256('of the next worker')`],
+      [
+        'taken again',
+        `UPDATE queue.platform_step SET lease_hash = sha256('\\x${next.toString('hex')}')`,
+      ],
       [
         'failed',
         `UPDATE queue.platform_step SET state = 'failed', failed_code = 'crashes_used_up', failed_at = now(),
@@ -764,9 +976,25 @@ test('platform step scope: a step that changes before it is held opens nothing t
             await on.query('ROLLBACK TO before');
           }
           assert.deepEqual(await scopeOf(on), noScope, what);
+          if (what !== 'taken again') return;
+          // A row is locked before it is judged as it has become. Where nothing was raised, who
+          // was told "gone" so keeps the next holder out until its transaction ends, which has
+          // its identifier.
+          const { rows } = await on.query<{ given: string | null }>(
+            'SELECT pg_current_xact_id_if_assigned()::text AS given',
+          );
+          assert.notEqual(rows[0]?.given, null);
+          const ofNext = await inOne(database, async (after) => {
+            await after.query("SET LOCAL lock_timeout = '50ms'");
+            return await attempt(after, call(of.id, next));
+          });
+          assert.equal(ofNext, given === 'gone' ? notInTime : 1);
         });
       });
       assert.equal(await wordOf(database, of), 'gone', what);
+      if (what === 'taken again') {
+        assert.equal(await wordOf(database, { id: of.id, token: next }), word, 'the next holder');
+      }
     }
     // A row that stays held: the opener waits as long as its caller allows, and opens nothing.
     const of = leasedRun(server, database, { of: sort });
