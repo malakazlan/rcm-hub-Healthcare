@@ -290,10 +290,7 @@ export function keyDoor({
     setImmediate(() => {
       // Gone meanwhile, it was overwritten: noughts are no answer.
       if (response.destroyed) return;
-      response.write(bytes);
-      // After the body has left, and before anything more is read: a caller that has its
-      // answer may ask again at once.
-      process.nextTick(() => response.end());
+      response.end(bytes);
     });
   }
 
