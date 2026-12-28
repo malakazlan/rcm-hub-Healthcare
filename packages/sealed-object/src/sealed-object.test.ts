@@ -93,7 +93,7 @@ test('sealed object: each vector is sealed and opened as the format says [ADR-02
       '0193a0000000700080000000000000a1', // the practice
       '00000000' + '01', // the first segment, and the last
     ].join(''),
-    tag: vectors[1].segments[0]?.tag,
+    tag: '2002eb80f15f5b3f30470bf52d0616e4',
   });
   assert.equal(vectors[0]?.segments[0]?.additionalData.slice(66, 98), '0'.repeat(32));
 });
