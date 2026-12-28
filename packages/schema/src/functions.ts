@@ -290,6 +290,23 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     definer: true,
     execute: [],
   })),
+  // How a step of a platform job ends, and how such a job ends that none of its steps can end.
+  // For the same, and so for nobody yet too.
+  ...(
+    [
+      ['platform_step_finish', 'uuid', 'bytea'],
+      ['platform_step_retry', 'uuid', 'bytea', 'integer', 'boolean'],
+      ['platform_step_fail', 'uuid', 'bytea'],
+      ['platform_job_drop', 'uuid', 'bytea'],
+      ['platform_job_settle', 'integer'],
+    ] as const
+  ).map(([name, ...types]) => ({
+    name: `queue.${name}`,
+    arguments: [...types],
+    owner: queue,
+    definer: true,
+    execute: [],
+  })),
   {
     name: 'platform.scope_key_renew',
     arguments: [],

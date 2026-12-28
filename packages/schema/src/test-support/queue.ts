@@ -256,6 +256,24 @@ export async function readsOf(client: Client): Promise<Record<string, number>> {
   return Object.fromEntries(rows.map(({ name, count }) => [name, count]));
 }
 
+/** One more run of the platform, of the firm with this number or of none, which is 0. */
+export const oneMoreRun = (
+  server: Server,
+  database: string,
+  of: number,
+  {
+    state = 'queued',
+    purpose = 'metering',
+    recurring = false,
+  }: { state?: string; purpose?: string; recurring?: boolean } = {},
+): string =>
+  server.sql(
+    database,
+    `INSERT INTO identity.platform_job (purpose, run_key, concerned_firm_id, state, recurring, finished_at)
+     VALUES ('${purpose}', sha256(uuid_send(gen_random_uuid())), ${of === 0 ? 'NULL' : `'${firm(of)}'`}, '${state}', ${String(recurring)},
+             ${['done', 'failed', 'stopped'].includes(state) ? 'now()' : 'NULL'}) RETURNING id`,
+  );
+
 export interface LeasedRun {
   id: string;
   job: string;
@@ -276,12 +294,7 @@ export function leasedRun(
   }: { of?: number; purpose?: string; state?: string; leaseUntil?: string } = {},
 ): LeasedRun {
   const token = randomBytes(32);
-  const job = server.sql(
-    database,
-    `INSERT INTO identity.platform_job (purpose, run_key, concerned_firm_id, state, recurring, finished_at)
-     VALUES ('${purpose}', sha256(uuid_send(gen_random_uuid())), ${of === 0 ? 'NULL' : `'${firm(of)}'`}, '${state}', false,
-             ${['done', 'failed', 'stopped'].includes(state) ? 'now()' : 'NULL'}) RETURNING id`,
-  );
+  const job = oneMoreRun(server, database, of, { state, purpose });
   const [id = ''] = put(server, database, {
     of,
     platform: true,
