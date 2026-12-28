@@ -780,6 +780,7 @@ test('inStep: the handle refuses to hand out, to lengthen and to queue steps, in
       `SELECT queue/* one /* inside */ another */./**/${word}($1)`,
       `SELECT queue -- a remark . x\n . -- and one\r "${word}"($1)`,
       `SELECT test.queue.${word}($1)`,
+      `SELECT 1 AS queue, queue.step_key(1), queue.${word}($1)`,
       `WITH held AS (SELECT * FROM queue.${word}($1)) SELECT * FROM held`,
       `SELECT queue.step_key(queue . ${word}($1))`,
       // What looks like a remark and stands in a text is none.
@@ -1115,6 +1116,8 @@ test('steps: an identifier that is not written as the database writes it is a de
   const { id, token } = leased(server, name);
   for (const wrong of [
     id.replaceAll('-', ''),
+    // Without any one of its hyphens.
+    ...[8, 13, 18, 23].map((at) => id.slice(0, at) + id.slice(at + 1)),
     id.toUpperCase(),
     `{${id}}`,
     ` ${id}`,
