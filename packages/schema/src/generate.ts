@@ -39,12 +39,23 @@ const plainName = /^[a-z_][a-z0-9_]*$/;
 const permissionName = /^[a-z_]+(?:\.[a-z_]+)+$/;
 
 /**
- * The condition of a shape. Every scope reader stands in a sub-select: it then runs once a
+ * The condition of every policy of a role that logs in: the rows of the table's shape, for a
+ * scope that a member of the staff opened. A scope of a job or of the platform is served by
+ * none of them (record 002 point 6). A role for another kind of scope gets a condition of its
+ * own here, with the change that adds the role.
+ */
+function condition(shape: Table['shape']): string | null {
+  const rows = rowsOf(shape);
+  return rows === null ? null : `${rows} and (select ${scope}.scope_is_of_staff())`;
+}
+
+/**
+ * The rows of a shape. Every scope reader stands in a sub-select: it then runs once a
  * statement and its result can be an index condition. The list of practices is cast to an
  * array, because PostgreSQL reads `any((select ...))` as a query of rows and would compare
  * a practice with a whole list.
  */
-function condition(shape: Table['shape']): string | null {
+function rowsOf(shape: Table['shape']): string | null {
   const firm = `firm_id = (select ${scope}.scope_firm())`;
   if (shape.by === 'tenant') return `id = (select ${scope}.scope_firm())`;
   if (shape.by === 'practice') {

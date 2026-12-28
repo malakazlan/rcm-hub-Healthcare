@@ -21,6 +21,7 @@
   "platform.scope_checked()": "0c302e9ab33b06335876dbfa857e00cd1fb7766ee17e866c98b8384cc58e12cd",
   "platform.scope_firm()": "e77096aa85b73adb4e779e96124c18232e3346f8ffa4f352e78c9e12bbc4f095",
   "platform.scope_has(text)": "7e84037b12bbf04f45da378bfa69fcf17d151ade5bc1d14c0786d04929437d44",
+  "platform.scope_is_of_staff()": "2f7da11228d14c6818f9be44d47d96e694429ff0ab8a9cc088fc364fd92e8623",
   "platform.scope_key_renew()": "6a18c1974355d0b5b3df201903ac16ce4e6e91fb4bae3b0420cfecb83ed6ee02",
   "platform.scope_kind()": "389ffda0286a57490b51a27b513aa9ebae279d7fd249aa61c054e286053324b6",
   "platform.scope_list(text)": "1a07b18d80c23ec540b214ec6cd3d0d73da6e444773ac96c161c73a731c0c96f",
@@ -35,11 +36,11 @@
   "queue.enqueue(uuid,text,text,uuid,timestamp with time zone,smallint)": "eb4a57f858c0827803dbcaa29448fecacb24308739556d1d3f0adda9539ddd0e",
   "queue.extend(uuid[],bytea[])": "ae8ca9c76a7238113db9ef948e6a0c5489889155c57d56edcdc8010d6f46ad31",
   "queue.job_open(text,boolean,uuid[],text,text,uuid,timestamp with time zone,smallint)": "4d88465da1d49bc88bff891e49809f68b8a1e015dd5df3e6b216012aa8ca41cf",
-  "queue.job_settle(integer)": "bb7d7ef6ec73e95f652e278a3edb1c68f2417cad6ff469f0cd4cf9827d2f37b4",
+  "queue.job_settle(integer)": "97fdb89a20c97ad79043d63a7b692f4ba94580f95ee28a6928be5826b743a102",
   "queue.job_stop(uuid,bytea)": "804cb7efb8ee435e38e295faf347bf726e1433813da20a727a55bca3b1330f8b",
   "queue.lease_time()": "804c7eb1763d7991f1dff848bf35e5b10d6f5a3d147cd18e25a6397c13476bea",
   "queue.platform_job_drop(uuid,bytea)": "4df8b68077dc15e9fa2bdd5a348553bb195e8bdfffc4ff6ca641c569aaa51de8",
-  "queue.platform_job_settle(integer)": "7c51f83e08b2812125fcc807d9ad4e93a3a046c8681b922722bedb1e4d802d22",
+  "queue.platform_job_settle(integer)": "0b8851d1a496b5382799f882184f3a0d56308ddb2c7b8e187aa2857a1cf5a2ba",
   "queue.platform_step_fail(uuid,bytea)": "c3f9aef9b5448f1d68c56b0dccb08ccfdddb9f88cb6bad7f597d5cc84fb7c1c4",
   "queue.platform_step_finish(uuid,bytea)": "5aaf11c2b56a8d1f292e4c4f3559015571d2c003df03962fa123618fff06e88b",
   "queue.platform_step_hold(uuid,bytea)": "e8f88cb5d7ad53e6070d5d160e6c8415a578915a7922af628d4244e373c8b91c",
@@ -52,6 +53,6 @@
   "queue.step_key(text,text,uuid,timestamp with time zone)": "7f4914e84e0e2715d9bc8792a1f4a5c8151577761ebe3e2e862d1e5858f1b0c1",
   "queue.step_retry(uuid,bytea,integer,boolean)": "e8d8615278f6a61db6d42f85dc33ade1f5ec708d56d4e29acc0202a34a33e439",
   "queue.steps_used_up(uuid[],uuid[])": "cfaff2d231826531e9ae326b7864277dcade3206e3e55caf4e3fec4d6d1ef87a",
-  "queue.sweep(integer)": "e39a3955c3bbc485b570fbbdbea2c16c1611bbc6b8cbcde5da64fb00bb9e02b2",
-  "queue.take(text,text,text[],integer,integer)": "167b1e669fdeef2ac732fdd97652b45a8ca493baaa2557bac20296c6dcaf65c6"
+  "queue.sweep(integer)": "8ba3a475d038f789ad0614ed61a3e3cceb60650b6cd36bab44190875d557610f",
+  "queue.take(text,text,text[],integer,integer)": "b85eaa8e1b02f3ec8d6001984a889207cce29a8008eb66d804f4966404beeef1"
 }
