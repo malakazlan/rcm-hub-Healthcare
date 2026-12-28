@@ -72,8 +72,12 @@ function versionsOf({ keys, newest }: LeafKeys, take: Take): Versions {
   const versions: Versions = { newest, keys: [] };
   for (let version = 1; version <= newest; version += 1) {
     const key = keys(version);
-    // The export is a copy, and is overwritten. A limit: the runtime holds the bytes inside the
-    // key object itself, out of our reach, until the object is collected.
+    // The export is a copy, and is overwritten. A limit is what is out of our reach. Until the
+    // runtime collects them, its key objects hold their bytes: this one, one for each version
+    // and fetch, and those that `@rcm/key-wrap` has the runtime make of the keys above it. The
+    // root's object stays as long as the program. After a key was opened, up to 8 bytes of it can
+    // stay on the stack of the library that opened it, until other calls write there. TLS works
+    // on a copy of the text that it sends, and the kernel gets that only encrypted.
     if (key !== undefined) versions.keys.push({ version, key: take(key.export()) });
   }
   return versions;

@@ -364,32 +364,54 @@ const onLinux = {
 };
 
 test(
-  'key program: after an answer no part of its memory holds the text of a key [NFR-KEY-09]',
+  'key program: after an answer its memory holds no text of a key, and once it has collected none of its bytes [NFR-KEY-09]',
   onLinux,
   async (t) => {
     for (const fetches of [1, 1, 1, 30]) {
-      const service = await started(t);
+      const service = await started(t, bench, {}, ['--expose-gc']);
       const firm = `0193a000-0000-7000-8000-${randomBytes(6).toString('hex')}`;
       assert.equal(reasonOf((await ask(service, api, create(firm))).body), 'ok');
-      const wanted = new Map<string, Uint8Array>([
-        // The control: the certificate of the door stays, and the search finds it.
-        ['control', Buffer.from(own.cert.split('\n')[2] ?? '')],
-      ]);
+      // The control: the certificate of the door stays, and the search finds it.
+      const control = new Map([['control', Buffer.from(own.cert.split('\n')[2] ?? '')]]);
+      const texts = new Map<string, Uint8Array>();
+      const bytes = new Map<string, Uint8Array>();
       for (let turn = 0; turn < fetches; turn += 1) {
         const leaves = (await ask(service, api, fetchLeaf(firm))).body as Leaves;
         for (const kind of ['data', 'hash'] as const) {
           const text = leaves[kind].keys[0]?.key ?? assert.fail();
           assert.equal(text.length, 44);
           // Without its last signs, and the middle of it, which a head of a block would leave.
-          wanted.set(kind, Buffer.from(text.slice(0, 42)));
-          wanted.set(`${kind} in part`, Buffer.from(text.slice(16, 40)));
+          texts.set(kind, Buffer.from(text.slice(0, 42)));
+          texts.set(`${kind} in part`, Buffer.from(text.slice(16, 40)));
+          const key = Buffer.from(text, 'base64');
+          assert.equal(key.length, 32);
+          // In quarters: memory that was given back can keep the end of what stood in it.
+          for (const at of [0, 8, 16, 24]) {
+            bytes.set(`${kind} from byte ${String(at)}`, key.subarray(at, at + 8));
+          }
         }
       }
       await pause(100);
-      const { control, ...found } = Object.fromEntries(foundIn(service.pid, wanted));
-      assert.ok(control !== undefined && control > 0, 'the search finds what is there');
-      const none = { data: 0, 'data in part': 0, hash: 0, 'hash in part': 0 };
-      assert.deepEqual(found, none, `after ${String(fetches)}`);
+      const search = (wanted: Map<string, Uint8Array>): Record<string, number> => {
+        const { control: isThere = 0, ...found } = Object.fromEntries(
+          foundIn(service.pid, new Map([...control, ...wanted])),
+        );
+        assert.ok(isThere > 0, 'the search finds what is there');
+        return found;
+      };
+      const noneOf = (wanted: Map<string, Uint8Array>): Record<string, number> =>
+        Object.fromEntries([...wanted.keys()].map((name) => [name, 0]));
+      const what = `after ${String(fetches)}`;
+      assert.deepEqual(search(texts), noneOf(texts), what);
+      // Until it collects there is one key object of each fetch, with the bytes inside it.
+      const uncollected = search(bytes);
+      for (const [name, count] of Object.entries(uncollected)) {
+        assert.ok(count <= fetches, `${what}: ${name} ${String(count)} times`);
+      }
+      service.signal('SIGUSR2');
+      await until('it has collected', () => service.codes().includes('test.collected'));
+      const all = new Map([...texts, ...bytes]);
+      assert.deepEqual(search(all), noneOf(all), what);
     }
   },
 );
