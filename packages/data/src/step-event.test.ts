@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { startServer, type Pooler } from '@rcm/test-db';
 import { productDatabase, productPooler, tables } from '@rcm/test-product';
+import { Client } from 'pg';
 import { DatabaseError } from './errors.ts';
 import {
   openDatabase,
@@ -238,17 +239,22 @@ test('actStep: a refusal or a failure is recorded in the transaction that ends t
              UNION ALL SELECT xmin FROM identity.job WHERE id = '${of.job}') AS written`),
       transaction,
     );
-    // And the event with them: when the end does not come to pass there is none.
-    const lost = leased(server, name);
-    assert.deepEqual(
-      await db.actStep(lost.id, lost.token, about, async (tx) => {
-        await tx.query('SELECT sample.take_away($1)', [lost.id]);
-        return { value: null, end: 'fail', recorded };
-      }),
-      { answer: 'gone' },
-    );
-    assert.deepEqual(eventsOf(lost), []);
   }
+  // And the event with them: when the end does not come to pass there is none.
+  const lost = leased(server, name, { failures: 2 });
+  assert.deepEqual(
+    await db.actStep(
+      lost.id,
+      lost.token,
+      about,
+      only({ ...waits, recorded: 'failed' }),
+      async (tx) => {
+        await tx.query('SELECT sample.take_away($1)', [lost.id]);
+      },
+    ),
+    { answer: 'gone' },
+  );
+  assert.deepEqual(eventsOf(lost), []);
   // A failure that is tried again later.
   const later = leased(server, name);
   assert.equal(
@@ -416,25 +422,110 @@ test('actStep: the handler of the last failure writes its event, and has to [FR-
   assert.equal((await db.actStep(waiting.id, waiting.token, act, nothing, never)).answer, 'waits');
 });
 
-test('actStep: the locks of the work are held for the handler and for the event of a refusal [ADR-055]', async () => {
-  const of = leased(server, name, { failures: 2 });
-  const error = await refused(
-    db.actStep(
+test('actStep: only a work that is recorded as done keeps what it wrote [FR-P3-004, ADR-014, LD-200]', async () => {
+  for (const [told, answer, outcomes, stands] of [
+    [{ end: 'fail', recorded: 'refused' }, 'failed', ['refused'], 'failed 3 of failed'],
+    [{ end: 'fail', recorded: 'failed' }, 'failed', ['failed'], 'failed 3 of failed'],
+    [{ ...waits, recorded: 'failed' }, 'waits', ['failed'], 'ready 1 of running'],
+    [{ end: 'finish', recorded: 'nothing' }, 'job_done', [], 'of done'],
+    [{ ...waits, recorded: 'nothing' }, 'waits', [], 'ready 1 of running'],
+    [{ end: 'fail', recorded: 'nothing' }, 'failed', [], 'failed 3 of failed'],
+  ] as const) {
+    const said = `${told.recorded} with ${told.end}`;
+    const of = leased(server, name);
+    const result = await db.actStep(of.id, of.token, act, async (tx) => {
+      await add(tx, said);
+      // One that was kept in the work goes with the work.
+      await tx.attempt((inner) => add(inner, said));
+      return { value: said, ...told };
+    });
+    assert.deepEqual(result, { answer, value: said });
+    assert.equal(notes(said), 0, said);
+    assert.deepEqual([outcomesOf(of), states(of)], [outcomes, stands], said);
+  }
+  for (const [end, stands] of [
+    [{ end: 'finish' }, 'of done'],
+    [waits, 'ready 1 of running'],
+  ] as const) {
+    const of = leased(server, name);
+    await db.actStep(of.id, of.token, act, async (tx) => {
+      await add(tx, `done with ${end.end}`);
+      return only({ ...end, recorded: 'done' }, 1)(tx);
+    });
+    assert.equal(notes(`done with ${end.end}`), 1);
+    assert.deepEqual([outcomesOf(of), states(of)], [['done'], stands]);
+  }
+
+  // What the handler of the last failure wrote is kept, and what the work wrote is not.
+  const last = leased(server, name, { failures: 2 });
+  await db.actStep(
+    last.id,
+    last.token,
+    act,
+    async (tx) => {
+      await add(tx, 'undone before the handler');
+      return { value: null, ...waits, recorded: 'nothing' };
+    },
+    async (tx) => {
+      assert.deepEqual(
+        await tx.query("SELECT id FROM sample.note WHERE body = 'undone before the handler'"),
+        [],
+      );
+      await add(tx, 'kept of the handler');
+      await tx.audit();
+    },
+  );
+  assert.deepEqual([notes('undone before the handler'), notes('kept of the handler')], [0, 1]);
+  assert.deepEqual([outcomesOf(last), states(last)], [['failed'], 'failed 3 of failed']);
+});
+
+test('actStep: the locks of a work that is kept are held for the handler, and those of one that is undone are not [ADR-055]', async () => {
+  /** Whether another transaction may have the row now: it does not wait for it. */
+  const isFree = async (table: string, id: string): Promise<boolean> => {
+    const client = new Client({ connectionString: server.url(name) });
+    await client.connect();
+    try {
+      await client.query(`SELECT FROM ${table} WHERE id = '${id}' FOR UPDATE NOWAIT`);
+      return true;
+    } catch (error) {
+      assert.equal((error as { code?: string }).code, '55P03');
+      return false;
+    } finally {
+      await client.end();
+    }
+  };
+  // The handler asks for place 3, and the work took place 5.
+  const during = (recorded: StepRecord, isHeld: boolean): { of: Step; ran: Promise<unknown> } => {
+    const of = leased(server, name, { failures: 2 });
+    const ran = db.actStep(
       of.id,
       of.token,
       act,
       async (tx) => {
         await tx.takeLocks([{ table: 'sample.item', ids: [item1] }]);
-        return { value: null, ...waits, recorded: 'failed' };
+        assert.equal(await isFree('sample.item', item1), false);
+        return only({ ...waits, recorded }, recorded === 'done' ? 1 : 0)(tx);
       },
-      // Place 3 after the place 5 that the work took, with an event between the two.
       async (tx) => {
+        assert.equal(await isFree('sample.item', item1), !isHeld);
         await tx.takeLocks([{ table: 'sample.note', ids: [note1] }]);
+        assert.equal(await isFree('sample.note', note1), false);
+        await tx.audit();
       },
-    ),
-  );
-  assert.match(String(error), /locks are taken in ascending place/);
-  assert.deepEqual(eventsOf(of), []);
+    );
+    return { of, ran };
+  };
+  const kept = during('done', true);
+  assert.match(String(await refused(kept.ran)), /locks are taken in ascending place/);
+  assert.deepEqual(eventsOf(kept.of), []);
+  for (const [recorded, outcomes] of [
+    ['failed', ['failed', 'failed']],
+    ['nothing', ['failed']],
+  ] as const) {
+    const undone = during(recorded, false);
+    await undone.ran;
+    assert.deepEqual([outcomesOf(undone.of), states(undone.of)], [outcomes, 'failed 3 of failed']);
+  }
 });
 
 test('actStep: work that throws, or whose lease is lost, leaves no event [FR-P3-004, ADR-014]', async () => {
@@ -471,11 +562,16 @@ test('actStep: work that throws, or whose lease is lost, leaves no event [FR-P3-
   // A step that does not open runs nothing, and nothing is recorded of it.
   const never = (): never => assert.fail('it ran');
   const before = allEvents();
-  for (const unsaid of [undefined, null, () => undefined]) {
-    const error = await refused(
-      db.actStep(of.id, of.token, unsaid as unknown as Act, only({ end: 'finish' })),
-    );
-    assert.ok(error instanceof TypeError);
+  const noAct = [undefined, null, {}, { action: '' }, { action: 7 }];
+  for (const unsaid of [
+    ...noAct,
+    ...noAct.map((one) => () => one),
+    // One that answers later has said nothing when the work begins.
+    () => Promise.resolve(act),
+  ]) {
+    const nothing = (): Promise<never> => assert.fail('the work ran');
+    const error = await refused(db.actStep(of.id, of.token, unsaid as unknown as Act, nothing));
+    assert.ok(error instanceof TypeError, String(error));
   }
   assert.equal(rowsOf(server, name, of), stands);
   assert.deepEqual(await db.actStep(uuid('ff'), of.token, never, never), { answer: 'gone' });
