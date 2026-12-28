@@ -677,6 +677,7 @@ const byHand: Record<string, Table['shape']['by']> = {
   'queue.turn': 'none',
   'queue.step_kind': 'platform',
   'settings.setting': 'practice',
+  'files.stored_object': 'practice',
   'audit.action': 'platform',
   'audit.record_type': 'platform',
   'audit.reason_code': 'platform',

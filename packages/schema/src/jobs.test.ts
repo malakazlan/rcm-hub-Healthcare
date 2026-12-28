@@ -1444,6 +1444,7 @@ test('locks: the envelope of a step comes first, the rows of a firm keep their o
       '1/0 identity.firm',
       '1/2 identity.practice',
       '1/3 identity.account',
+      '5/9 files.stored_object',
       '8/0 identity.job',
       '8/1 identity.platform_job',
     ],
