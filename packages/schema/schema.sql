@@ -889,6 +889,117 @@ $_$;
 ALTER FUNCTION platform.scope_begin(token text, OUT session_id uuid, OUT account_id uuid, OUT firm_id uuid, OUT firm_state text, OUT restricted_administration boolean, OUT every_practice boolean, OUT practices uuid[], OUT permissions text[], OUT marks text[], OUT abroad_firm boolean, OUT abroad_practices uuid[], OUT last_authenticated_at timestamp with time zone) OWNER TO rcm_owner_scope;
 
 --
+-- Name: scope_begin_platform_step(uuid, bytea); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
+--
+
+CREATE FUNCTION platform.scope_begin_platform_step(step uuid, token bytea) RETURNS TABLE(answer text, step_id uuid, job_id uuid, kind text, subject_kind text, subject_id uuid, purpose text, firm_id uuid, firm_state text, restricted_administration boolean)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    SET enable_seqscan TO 'off'
+    SET plan_cache_mode TO 'force_custom_plan'
+    AS $$
+-- A name without its owner is the column's, so what is handed over and what is kept here are
+-- written with theirs.
+#variable_conflict use_column
+<<opener>>
+DECLARE
+  hash constant bytea := sha256(scope_begin_platform_step.token);
+  envelope record;
+  found_now record;
+  found_before record;
+BEGIN
+  -- Once: before anything is read, so that a call after a write learns nothing.
+  IF pg_current_xact_id_if_assigned() IS NOT NULL THEN
+    RAISE EXCEPTION 'a scope is opened first in its transaction, and once'
+      USING ERRCODE = 'active_sql_transaction';
+  END IF;
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'a scope is opened in a transaction that reads what is committed'
+      USING ERRCODE = 'active_sql_transaction';
+  END IF;
+
+  -- By the token alone, whether its time is over or not. The length is asked after the read,
+  -- which is so the same for whatever is wrong.
+  SELECT s.id, s.firm_id, s.platform_job_id, s.step_kind, s.subject_kind, s.subject_id
+    INTO opener.envelope
+    FROM queue.platform_step AS s
+   WHERE s.id = scope_begin_platform_step.step AND s.lease_hash = opener.hash AND s.state = 'ready';
+  IF NOT FOUND OR octet_length(scope_begin_platform_step.token) <> 32 THEN
+    answer := 'gone';
+    RETURN NEXT;
+    RETURN;
+  END IF;
+
+  -- Read twice, before the step is held and after it: the wait for the step can be long.
+  FOR reading IN 1..2 LOOP
+    -- One statement, so that both rows are of one moment. The step and its job name the same
+    -- firm, or both none: the reference holds it, and it is asked here all the same.
+    SELECT j.state IN ('queued', 'running') AS is_open, j.purpose,
+           j.concerned_firm_id IS NOT NULL AS names_firm,
+           f.id AS firm_id, f.state AS firm_state, f.restricted_administration
+      INTO opener.found_now
+      FROM identity.platform_job AS j
+      LEFT JOIN identity.firm AS f ON f.id = j.concerned_firm_id
+     WHERE j.id = opener.envelope.platform_job_id
+       AND j.concerned_firm_id IS NOT DISTINCT FROM opener.envelope.firm_id;
+
+    answer := CASE
+      WHEN NOT FOUND THEN 'gone'
+      WHEN found_now.is_open IS NOT TRUE THEN 'ended'
+      WHEN NOT found_now.names_firm THEN 'held'
+      WHEN found_now.firm_id IS NULL THEN 'gone'
+      ELSE 'opened'
+    END;
+
+    IF reading = 2 AND envelope.firm_id IS NOT NULL AND opener.found_now IS DISTINCT FROM opener.found_before THEN
+      -- A scope is written that is not of now, and none can be written again: the error takes
+      -- it away.
+      RAISE EXCEPTION 'the job or the firm changed while the step was waited for: end the transaction'
+        USING ERRCODE = 'serialization_failure';
+    END IF;
+    -- Without a firm the second reading is the answer, whatever the first one was. The step
+    -- then stays held to the end of the transaction, which its caller ends.
+    IF answer NOT IN ('opened', 'held') THEN
+      RETURN NEXT;
+      RETURN;
+    END IF;
+    EXIT WHEN reading = 2;
+
+    IF answer = 'opened' THEN
+      -- The scope first and the lock after it: a lock gives the transaction its identifier,
+      -- and the writer refuses a transaction that has one.
+      PERFORM platform.scope_write(found_now.firm_id, NULL, 'platform', 'platform', true, '{}', '{}',
+        found_now.purpose);
+      IF queue.platform_step_hold(opener.envelope.id, opener.hash) IS NOT TRUE THEN
+        RAISE EXCEPTION 'the step changed while its scope was opened: end the transaction'
+          USING ERRCODE = 'serialization_failure';
+      END IF;
+    ELSIF queue.platform_step_hold(opener.envelope.id, opener.hash) IS NOT TRUE THEN
+      -- Nothing is written that would have to be taken away.
+      answer := 'gone';
+      RETURN NEXT;
+      RETURN;
+    END IF;
+    found_before := found_now;
+  END LOOP;
+
+  step_id := envelope.id;
+  job_id := envelope.platform_job_id;
+  kind := envelope.step_kind;
+  subject_kind := envelope.subject_kind;
+  subject_id := envelope.subject_id;
+  purpose := found_now.purpose;
+  firm_id := found_now.firm_id;
+  firm_state := found_now.firm_state;
+  restricted_administration := found_now.restricted_administration;
+  RETURN NEXT;
+END
+$$;
+
+
+ALTER FUNCTION platform.scope_begin_platform_step(step uuid, token bytea) OWNER TO rcm_owner_scope;
+
+--
 -- Name: scope_begin_step(uuid, bytea); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
 --
 
@@ -1518,6 +1629,27 @@ CREATE FUNCTION queue.lease_time() RETURNS interval
 
 
 ALTER FUNCTION queue.lease_time() OWNER TO rcm_owner_queue;
+
+--
+-- Name: platform_step_hold(uuid, bytea); Type: FUNCTION; Schema: queue; Owner: rcm_owner_queue
+--
+
+CREATE FUNCTION queue.platform_step_hold(step uuid, hash bytea) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    SET enable_seqscan TO 'off'
+    SET plan_cache_mode TO 'force_custom_plan'
+    AS $$
+BEGIN
+  PERFORM FROM queue.platform_step AS s
+    WHERE s.id = platform_step_hold.step AND s.lease_hash = platform_step_hold.hash AND s.state = 'ready'
+      FOR NO KEY UPDATE;
+  RETURN FOUND;
+END
+$$;
+
+
+ALTER FUNCTION queue.platform_step_hold(step uuid, hash bytea) OWNER TO rcm_owner_queue;
 
 --
 -- Name: step_add(uuid, uuid, text, text, uuid, timestamp with time zone, smallint); Type: FUNCTION; Schema: queue; Owner: rcm_owner_queue
@@ -4474,6 +4606,13 @@ CREATE POLICY rcm_owner_queue_update ON queue.turn FOR UPDATE TO rcm_owner_queue
 
 
 --
+-- Name: platform_step rcm_owner_scope_select; Type: POLICY; Schema: queue; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_scope_select ON queue.platform_step FOR SELECT TO rcm_owner_scope USING (true);
+
+
+--
 -- Name: step rcm_owner_scope_select; Type: POLICY; Schema: queue; Owner: rcm_owner_tables
 --
 
@@ -5036,6 +5175,13 @@ GRANT ALL ON FUNCTION platform.scope_begin(token text, OUT session_id uuid, OUT 
 
 
 --
+-- Name: FUNCTION scope_begin_platform_step(step uuid, token bytea); Type: ACL; Schema: platform; Owner: rcm_owner_scope
+--
+
+REVOKE ALL ON FUNCTION platform.scope_begin_platform_step(step uuid, token bytea) FROM PUBLIC;
+
+
+--
 -- Name: FUNCTION scope_begin_step(step uuid, token bytea); Type: ACL; Schema: platform; Owner: rcm_owner_scope
 --
 
@@ -5175,6 +5321,14 @@ GRANT ALL ON FUNCTION queue.job_open(purpose text, all_practices boolean, practi
 --
 
 REVOKE ALL ON FUNCTION queue.lease_time() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION platform_step_hold(step uuid, hash bytea); Type: ACL; Schema: queue; Owner: rcm_owner_queue
+--
+
+REVOKE ALL ON FUNCTION queue.platform_step_hold(step uuid, hash bytea) FROM PUBLIC;
+GRANT ALL ON FUNCTION queue.platform_step_hold(step uuid, hash bytea) TO rcm_owner_scope;
 
 
 --
@@ -5863,6 +6017,62 @@ GRANT SELECT,INSERT ON TABLE platform.schema_migration TO rcm_migration;
 --
 
 GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE queue.platform_step TO rcm_owner_queue;
+
+
+--
+-- Name: COLUMN platform_step.id; Type: ACL; Schema: queue; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(id) ON TABLE queue.platform_step TO rcm_owner_scope;
+
+
+--
+-- Name: COLUMN platform_step.firm_id; Type: ACL; Schema: queue; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(firm_id) ON TABLE queue.platform_step TO rcm_owner_scope;
+
+
+--
+-- Name: COLUMN platform_step.platform_job_id; Type: ACL; Schema: queue; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(platform_job_id) ON TABLE queue.platform_step TO rcm_owner_scope;
+
+
+--
+-- Name: COLUMN platform_step.step_kind; Type: ACL; Schema: queue; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(step_kind) ON TABLE queue.platform_step TO rcm_owner_scope;
+
+
+--
+-- Name: COLUMN platform_step.subject_kind; Type: ACL; Schema: queue; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(subject_kind) ON TABLE queue.platform_step TO rcm_owner_scope;
+
+
+--
+-- Name: COLUMN platform_step.subject_id; Type: ACL; Schema: queue; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(subject_id) ON TABLE queue.platform_step TO rcm_owner_scope;
+
+
+--
+-- Name: COLUMN platform_step.lease_hash; Type: ACL; Schema: queue; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(lease_hash) ON TABLE queue.platform_step TO rcm_owner_scope;
+
+
+--
+-- Name: COLUMN platform_step.state; Type: ACL; Schema: queue; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(state) ON TABLE queue.platform_step TO rcm_owner_scope;
 
 
 --

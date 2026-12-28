@@ -163,5 +163,20 @@
     "file": "20261228060100_step_end.sql",
     "rule": "definer",
     "reason": "The three functions by which a step of a firm's job ends: no role that logs in holds a right on their tables (record 014 point 2), and none may call the three yet. Each asks for the scope of a job of the step's firm and for the token of the lease, and tells nothing without them. Each is declared in functions.ts and its definition is pinned."
+  },
+  {
+    "file": "20261228080100_platform_step_hold_begin.sql",
+    "rule": "grant",
+    "reason": "The right to make things in the schema of the queue, for the owner of its functions and for the one file that makes one (20261228080200): the file after it takes the right away, and the check of the catalogue reports it where it is still held."
+  },
+  {
+    "file": "20261228080200_platform_step_hold.sql",
+    "rule": "definer",
+    "reason": "The function that holds the envelope of a platform step while its scope is opened: only the owner of the queue may lock a row of it, and only the opener of a platform step calls this (record 014 point 4). It is declared in functions.ts and its definition is pinned."
+  },
+  {
+    "file": "20261228080400_scope_begin_platform_step.sql",
+    "rule": "definer",
+    "reason": "The opener of a platform step reads the step by the hash of its token, which no role that logs in may read, and calls the writer of the scope for the firm that its job names (records 002 and 014). It is declared in functions.ts, granted to nobody, and its definition is pinned."
   }
 ]
