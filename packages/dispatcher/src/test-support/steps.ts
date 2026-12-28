@@ -17,6 +17,19 @@ interface Server {
 export const stepFixture = `
 GRANT EXECUTE ON FUNCTION platform.scope_begin_step, queue.extend, queue.step_finish,
   queue.step_retry, queue.step_fail, queue.job_stop TO rcm_application;
+-- The policies of the logins of the jobs come with the modules that add operations for jobs. Until
+-- then the role of these tests has one of its own for the one table that the samples of a job
+-- touch, and its other policy serves people alone, as those of the product do.
+ALTER POLICY rcm_application_all ON sample.note
+  USING ((SELECT platform.scope_kind()) = 'staff'
+         AND firm_id = (SELECT platform.scope_firm())
+         AND ((SELECT platform.scope_all())
+              OR practice_id = ANY ((SELECT platform.scope_practices())::uuid[])));
+CREATE POLICY of_a_job ON sample.note TO rcm_application
+  USING ((SELECT platform.scope_kind()) = 'job'
+         AND firm_id = (SELECT platform.scope_firm())
+         AND ((SELECT platform.scope_all())
+              OR practice_id = ANY ((SELECT platform.scope_practices())::uuid[])));
 -- A lock that is waited for a moment and not for the time of the login.
 CREATE FUNCTION sample.lock_soon(note uuid) RETURNS void LANGUAGE plpgsql SET lock_timeout = '50ms'
 AS $$ BEGIN PERFORM FROM sample.note WHERE id = lock_soon.note FOR UPDATE; END $$;
