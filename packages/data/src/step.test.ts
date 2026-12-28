@@ -471,7 +471,7 @@ test('inStep: rights that changed while the step was waited for are "changed", a
   assert.equal(seen(error), 'serialization 40001');
 });
 
-test('inStep: a step that waits again is kept with what was written, and is taken with another token [ADR-014, NFR-RES-04]', async () => {
+test('inStep: a step that waits again is kept with what was written, and is taken with another token [ADR-014]', async () => {
   const of = leased(server, name);
   const answer = await db.inStep(of.id, of.token, async (tx) => {
     await add(tx, 'before a wait');
@@ -504,7 +504,7 @@ test('inStep: a step that waits again is kept with what was written, and is take
   assert.equal(taken(server, name, of), null);
 });
 
-test('inStep: the last failure that is allowed fails the step, with what its handler writes [ADR-014, NFR-RES-04]', async () => {
+test('inStep: the last failure that is allowed fails the step, with what its handler writes [ADR-014]', async () => {
   const last = { end: 'retry', waitSeconds: 0, counted: true } as const;
   const of = leased(server, name, { failures: 2 });
   const handles: StepTransaction[] = [];
@@ -620,7 +620,7 @@ test('inStep: a step that fails for good fails its job [ADR-014]', async () => {
   assert.deepEqual([stepState(of), jobState(of)], ['failed failures_used_up 3', 'failed']);
 });
 
-test('inStep: a lease that is lost before the end answers "gone", and nothing of the work is kept [ADR-014, NFR-RES-04]', async () => {
+test('inStep: a lease that is lost before the end answers "gone", and nothing of the work is kept [ADR-014]', async () => {
   // Nobody else can take the step while its transaction runs, though its lease has run out.
   const held = leased(server, name);
   runOut(server, name, held.id);
@@ -907,7 +907,7 @@ test('inStep: the handle is over with the work, before the step is ended [ADR-04
   assert.equal(notes('after the work'), 0);
 });
 
-test('inStep: two at once for one lease have one effect [ADR-014, FR-P2-072]', async () => {
+test('inStep: two at once for one lease have one effect [ADR-014]', async () => {
   const of = leased(server, name);
   const touch = async (tx: StepTransaction) => {
     await tx.query('UPDATE sample.item SET touched = touched + 1 WHERE id = $1', [item2]);
@@ -1241,7 +1241,7 @@ test('steps: a token is sent as a value, and is in no text, no error and no line
   assert.deepEqual(holds(written.join('')), []);
 });
 
-test('extendLeases: each lease has its answer, in the order they were given [ADR-014, NFR-RES-04]', async () => {
+test('extendLeases: each lease has its answer, in the order they were given [ADR-014]', async () => {
   const one = database(1);
   const [alive, held, over, lost, late] = [1, 2, 3, 4, 5].map(() => leased(server, name));
   assert.ok(alive && held && over && lost && late);
