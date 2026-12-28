@@ -319,9 +319,10 @@ function problemsOf(wanted: ReleaseRows, held: ReleaseRows): string[] {
 }
 
 /**
- * The kinds that a step still waits for, or runs as, and that these rows would take away or
- * turn from a firm's into the platform's: that step could not be run any more. A failed step
- * waits for nothing. The steps are read as the owner of the queue: to the owner of the
+ * The kinds that a step still waits for, or runs as, and that these rows would take away,
+ * turn from a firm's into the platform's, or give their purpose from elsewhere: that step
+ * could not be run any more, or not for what it was queued for. A failed step waits for
+ * nothing. The steps are read as the owner of the queue: to the owner of the
  * tables, row security shows none, and it would not say so.
  */
 async function waitingProblems(
@@ -330,8 +331,17 @@ async function waitingProblems(
   held: ReleaseRows,
 ): Promise<string[]> {
   const { gone, both } = ofStepKinds(wanted, held);
-  const turned = both.filter(({ row, old }) => row.of !== old.of);
-  const codes = [...gone, ...turned.map(({ row }) => row)].map(({ code }) => code);
+  /** What is wrong with each kind if a step of it waits. */
+  const wrong = new Map<string, string[]>([
+    ...gone.map(({ code }): [string, string[]] => [code, ['it is not on the list any more']]),
+    ...both.map(({ row, old }): [string, string[]] => [
+      row.code,
+      (['of', 'purposeFrom'] as const)
+        .filter((field) => row[field] !== old[field])
+        .map((field) => `its ${field} is another than before`),
+    ]),
+  ]);
+  const codes = [...wrong].filter(([, texts]) => texts.length > 0).map(([code]) => code);
   if (codes.length === 0) return [];
   await client.query(`SET LOCAL ROLE ${queueOwner}`);
   const { rows } = await client.query<{ code: string; steps: string }>(
@@ -345,11 +355,14 @@ async function waitingProblems(
   );
   await client.query(`SET LOCAL ROLE ${owner}`);
   const isGone = new Set(gone.map(({ code }) => code));
-  return rows.map(({ code, steps }) => {
+  return rows.flatMap(({ code, steps }) => {
     const waiting = steps === '1' ? '1 step waits' : `${steps} steps wait`;
-    return isGone.has(code)
-      ? `step kind ${code}: it is not on the list any more and ${waiting}: keep it until none waits`
-      : `step kind ${code}: its of is another than before and ${waiting}: give what is new a code of its own`;
+    const advice = isGone.has(code)
+      ? 'keep it until none waits'
+      : 'give what is new a code of its own';
+    return (wrong.get(code) ?? []).map(
+      (text) => `step kind ${code}: ${text} and ${waiting}: ${advice}`,
+    );
   });
 }
 
@@ -357,7 +370,8 @@ async function waitingProblems(
  * Makes the operations, the audit actions and the step kinds of the database equal to these
  * rows, all of it or none, and says what it did. An operation or a kind keeps the release
  * that last changed it. An action is added, gets more detail keys or is retired; anything
- * else is `RowsRefused`, and so is a kind that goes or changes its side while a step waits.
+ * else is `RowsRefused`, and so is a kind that goes, or changes its
+ * side or where its purpose is from, while a step waits.
  * Only the migration login takes this step, and never beside a migration run.
  */
 export async function applyRows(

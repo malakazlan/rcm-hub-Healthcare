@@ -50,6 +50,8 @@ export const isMadeList = (list: unknown): boolean =>
 const codePattern = /^[a-z][a-z0-9_.]{0,62}$/;
 const columnPattern = /^[a-z][a-z0-9_]{0,62}$/;
 const most = 20;
+/** The schema of the envelopes. One goes at the end of its step, so none is a durable row. */
+const queue = 'queue.';
 
 type Check = (held: unknown, tables: readonly string[]) => string[];
 
@@ -75,6 +77,9 @@ function ownerProblems(held: unknown, tables: readonly string[]): string[] {
     ...(typeof table === 'string' && tables.includes(table)
       ? []
       : ['its owner names no table that the product declares; correct its name']),
+    ...(typeof table === 'string' && table.startsWith(queue)
+      ? ['its owner is a table of the queue; name the durable row of its own']
+      : []),
     ...(typeof key === 'string' && columnPattern.test(key)
       ? []
       : ['its owner names no key; name the column by which the row is found']),
