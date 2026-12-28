@@ -1162,6 +1162,7 @@ test(
 
 test('steps: a token is sent as a value, and is in no text, no error and no line [SR-P2-014, NFR-SEC-09]', async (t) => {
   const written: string[] = [];
+  // eslint-disable-next-line rcm/log-calls -- nothing is written: it listens to what is
   for (const stream of [process.stdout, process.stderr]) {
     const real = stream.write.bind(stream);
     t.mock.method(stream, 'write', ((chunk: string | Uint8Array) => {

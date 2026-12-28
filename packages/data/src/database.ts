@@ -1,9 +1,10 @@
 /**
- * The one way a request reaches the database. `inScope` takes a connection of the
- * application role, begins a transaction, makes the opener of the scope its first
- * statement, hands the work a handle, and commits or rolls back. `act` does the same for
- * work that has to leave an audit event, and sees to it that one is left. The pool, the
- * client and the driver stay in this file.
+ * The one way a request or a step of a job reaches the database. `inScope` takes a
+ * connection, begins a transaction, makes the opener of the scope its first statement,
+ * hands the work a handle, and commits or rolls back. `act` does the same for work that has
+ * to leave an audit event, and sees to it that one is left; `inStep` for a step, and ends
+ * it. Which role that is, the connection string says. The pool, the client and the driver
+ * stay in this file.
  */
 import { Pool, type PoolClient, type QueryResult } from 'pg';
 import { DatabaseError, mapped, Refused } from './errors.ts';
@@ -15,6 +16,21 @@ import {
   type LockRecord,
   type LockRequest,
 } from './locks.ts';
+import {
+  answerOf,
+  endOf,
+  extensions,
+  fails,
+  finishes,
+  mostLeases,
+  opener,
+  openings,
+  refusedInStep,
+  retries,
+  stepPrincipalOf,
+  stops,
+  type StepDatabase,
+} from './step.ts';
 
 /** Who a transaction works for: what the opener read from the rows at its first statement. */
 export interface Principal {
@@ -139,7 +155,7 @@ export interface Database {
 }
 
 export interface DatabaseOptions {
-  /** The application role, through the pooler. */
+  /** Whom it works as, through the pooler: the role is this address's to say. */
   connectionString: string;
   /** The declarations of the tables, for the lock order. */
   tables: Lockable[];
@@ -217,11 +233,11 @@ export function whyOf(error: unknown): string {
   return typeof code === 'string' && /^[A-Z0-9_]{2,40}$/.test(code) ? code : 'unknown';
 }
 
-/** The reason a text is not sent, or null. */
-export function refusal(text: string): string | null {
+/** The reason a text is not sent, or null. `also` is what this handle refuses beside the rest. */
+export function refusal(text: string, also: RegExp | null = null): string | null {
   const word = /^[(\s]*([A-Za-z]+)/.exec(text.slice(start(text)))?.[1]?.toUpperCase() ?? '';
   if (!sentWords.includes(word)) return notSent;
-  const inside = refusedInside.exec(text)?.[0].toLowerCase();
+  const inside = (refusedInside.exec(text) ?? also?.exec(text))?.[0].toLowerCase();
   return inside === undefined ? null : `a statement of the work may not hold ${inside}`;
 }
 
@@ -277,6 +293,10 @@ interface Writing {
   origin: Origin | undefined;
   outcome: 'done' | 'refused' | 'failed';
 }
+/** The same when the scope is open, whose session the events name. */
+interface WritingIn extends Writing {
+  sessionId: string;
+}
 
 /** How far the transaction of an act came. */
 interface Progress {
@@ -322,8 +342,7 @@ function recordsOf(records: NonNullable<AuditEvent['records']>): string {
 
 /** The values of `audited`: the named ones of the event and nothing else it may carry. */
 const valuesOf = (
-  { action, origin, outcome }: Writing,
-  sessionId: string,
+  { action, origin, outcome, sessionId }: WritingIn,
   event: AuditEvent,
 ): unknown[] => [
   action,
@@ -358,12 +377,33 @@ function beside(error: unknown, property: 'unrecorded' | 'outcome', value: unkno
 
 type Send = (text: string, values?: readonly unknown[]) => Promise<{ rows: unknown[] }>;
 
+/**
+ * What a handle is made with, for whomever it works. Without an act it has no `audit`, and it
+ * leaves this file as a `Transaction` or a `StepTransaction`.
+ */
+interface Handle<Who> extends Pick<ActTransaction, 'query' | 'takeLocks' | 'audit'> {
+  principal: Who;
+  attempt: <T>(work: (tx: Handle<Who>) => Promise<T>) => Promise<T>;
+}
+
+/** The transaction's own handle, and what is left when it is closed. */
+interface Made<Who> {
+  tx: Handle<Who>;
+  close: () => Promise<Closed>;
+}
+interface Closed {
+  wasBusy: boolean;
+  hasFailed: boolean;
+  events: number;
+  /** What the transaction has locked, for a second handle of it. */
+  record: LockRecord | undefined;
+}
+
 /** One handle: the transaction's own, or that of an attempt. */
-interface Frame {
-  /** Without an act it has no `audit`, and it leaves this file as a `Transaction`. */
-  tx: ActTransaction;
+interface Frame<Who> {
+  tx: Handle<Who>;
   /** The handle it was made inside; none for the transaction's own. */
-  around: Frame | null;
+  around: Frame<Who> | null;
   depth: number;
   /** What runs on it now. */
   busy: 'call' | 'attempt' | null;
@@ -374,6 +414,19 @@ interface Frame {
   wasEnded: boolean;
 }
 
+/** A connection in the hand of one call. */
+interface Line {
+  send: Send;
+  /** Ends the transaction, and gives back what the server says it did. */
+  over: (word: 'COMMIT' | 'ROLLBACK') => Promise<string>;
+  /**
+   * How the connection stands: whether what was begun on it has ended, whether its work was
+   * given up, after which nothing is sent on it, and what it reported of itself while no
+   * statement was on the way.
+   */
+  state: { isOver: boolean; isGivenUp: boolean; lost: DatabaseError | null };
+}
+
 export function openDatabase({
   connectionString,
   tables,
@@ -381,7 +434,7 @@ export function openDatabase({
   checkLockOrder = true,
   workLimit = 16_000,
   onUnrecorded = () => undefined,
-}: DatabaseOptions): Database {
+}: DatabaseOptions): StepDatabase {
   if (!Number.isInteger(workLimit) || workLimit < 1 || workLimit > longestLimit) {
     throw new Error(
       `workLimit is a whole number of milliseconds, from 1 to ${String(longestLimit)}`,
@@ -416,22 +469,14 @@ export function openDatabase({
     }
   }
 
-  /** One transaction under the scope of a token: of an act when `writing` says of which. */
-  async function transaction<T>(
-    token: string,
-    writing: Writing | null,
-    work: (tx: ActTransaction) => Promise<T>,
-    progress: Progress = { wasOpened: false, isUnanswered: false },
-  ): Promise<Opened<T>> {
+  /**
+   * Lends a connection to one call. One on which what was begun did not end for certain
+   * serves nobody after it: it is ended, not given back. One that was lost is never ended
+   * for certain, nor is one whose work was given up.
+   */
+  async function onLine<T>(call: (line: Line) => Promise<T>): Promise<T> {
     const client = await taken();
-    // How the connection stands: whether its transaction was ended, whether its work was
-    // given up, after which nothing is sent on it, and what it reported of itself while
-    // no statement was on the way.
-    const state: { isOver: boolean; isGivenUp: boolean; lost: DatabaseError | null } = {
-      isOver: false,
-      isGivenUp: false,
-      lost: null,
-    };
+    const state: Line['state'] = { isOver: false, isGivenUp: false, lost: null };
     const onError = (error: unknown): void => {
       state.lost ??= mapped(error);
     };
@@ -452,71 +497,170 @@ export function openDatabase({
     };
 
     try {
-      // Stated, not left to a default: the opener refuses every other level.
-      await send('BEGIN ISOLATION LEVEL READ COMMITTED');
-      try {
-        const { rows } = await send('SELECT * FROM platform.scope_begin($1)', [token]);
-        const [row] = rows;
-        if (row === undefined) {
-          await over('ROLLBACK');
-          return { opened: false };
-        }
-        const { tx, close } = handle(principalOf(row as unknown as OpenerRow), writing, send);
-        progress.wasOpened = true;
-        // The work, and what it left on the way, against its limit. The race takes what
-        // comes second, a rejection as well, and nobody hears of it.
-        const limit = Promise.withResolvers<never>();
-        const timer = setTimeout(() => {
-          state.isGivenUp = true;
-          limit.reject(new DatabaseError('timeout'));
-        }, workLimit);
-        let value;
-        let closed;
-        try {
-          try {
-            value = await Promise.race([work(tx), limit.promise]);
-          } catch (error) {
-            // The handles are over at once, in the turn in which the limit came.
-            await Promise.race([close(), limit.promise]).catch(() => undefined);
-            throw error;
-          }
-          closed = await Promise.race([close(), limit.promise]);
-        } finally {
-          // Before the transaction is ended: a commit that was sent is not given up.
-          clearTimeout(timer);
-        }
-        const { wasBusy, hasFailed, events } = closed;
-        if (wasBusy) throw new Error(endedEarly);
-        // A statement failed and the work went on: nothing of it is kept.
-        if (hasFailed) throw new DatabaseError('defect');
-        // Nor of an act that left no event.
-        if (writing !== null && events === 0) throw new DatabaseError('defect');
-        // Known to be lost before the commit: that one is not sent.
-        const wasThere = state.lost === null;
-        let answer;
-        try {
-          answer = await over('COMMIT');
-        } catch (error) {
-          const wasLost = state.lost !== null || mapped(error).kind === 'gone';
-          progress.isUnanswered = wasThere && wasLost;
-          throw error;
-        }
-        // A second wall, which no test reaches: a transaction that had failed answers
-        // ROLLBACK to a commit.
-        if (answer !== 'COMMIT') throw new DatabaseError('defect');
-        return { opened: true, value };
-      } catch (error) {
-        if (!state.isOver && !state.isGivenUp) await over('ROLLBACK').catch(() => undefined);
-        throw error;
-      }
+      return await call({ send, over, state });
     } finally {
       client.removeListener('error', onError);
-      // A connection whose transaction was not ended for certain serves nobody: it is
-      // ended, not given back. One that was lost is never ended for certain, nor is one
-      // whose work was given up.
       client.release(state.isOver ? undefined : true);
     }
   }
+
+  /** One transaction, which its call ends, or which is undone when the call throws. */
+  const inTransaction = <T>(call: (line: Line) => Promise<T>): Promise<T> =>
+    onLine(async (line) => {
+      // Stated, not left to a default: the openers refuse every other level.
+      await line.send('BEGIN ISOLATION LEVEL READ COMMITTED');
+      try {
+        return await call(line);
+      } catch (error) {
+        const { isOver, isGivenUp } = line.state;
+        if (!isOver && !isGivenUp) await line.over('ROLLBACK').catch(() => undefined);
+        throw error;
+      }
+    });
+
+  /** Gives what runs a promise that is refused when the limit of a work has come. */
+  async function limited<T>(
+    state: Line['state'],
+    run: (limit: Promise<never>) => Promise<T>,
+  ): Promise<T> {
+    const limit = Promise.withResolvers<never>();
+    const timer = setTimeout(() => {
+      state.isGivenUp = true;
+      limit.reject(new DatabaseError('timeout'));
+    }, workLimit);
+    try {
+      return await run(limit.promise);
+    } finally {
+      // Before the transaction is ended: a commit that was sent is not given up.
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * The work, and what it left on the way, against its limit. The race takes what comes
+   * second, a rejection as well, and nobody hears of it.
+   */
+  async function worked<Who, T>(
+    { tx, close }: Made<Who>,
+    work: (tx: Handle<Who>) => Promise<T>,
+    limit: Promise<never>,
+  ): Promise<{ value: T } & Pick<Closed, 'events' | 'record'>> {
+    let value;
+    try {
+      value = await Promise.race([work(tx), limit]);
+    } catch (error) {
+      // The handles are over at once, in the turn in which the limit came.
+      await Promise.race([close(), limit]).catch(() => undefined);
+      throw error;
+    }
+    const { wasBusy, hasFailed, events, record } = await Promise.race([close(), limit]);
+    if (wasBusy) throw new Error(endedEarly);
+    // A statement failed and the work went on: nothing of it is kept.
+    if (hasFailed) throw new DatabaseError('defect');
+    return { value, events, record };
+  }
+
+  async function commit(
+    { over, state }: Line,
+    progress: Pick<Progress, 'isUnanswered'> = { isUnanswered: false },
+  ): Promise<void> {
+    // Known to be lost before the commit: that one is not sent.
+    const wasThere = state.lost === null;
+    let answer;
+    try {
+      answer = await over('COMMIT');
+    } catch (error) {
+      const wasLost = state.lost !== null || mapped(error).kind === 'gone';
+      progress.isUnanswered = wasThere && wasLost;
+      throw error;
+    }
+    // A second wall, which no test reaches: a transaction that had failed answers
+    // ROLLBACK to a commit.
+    if (answer !== 'COMMIT') throw new DatabaseError('defect');
+  }
+
+  /** One transaction under the scope of a token: of an act when `writing` says of which. */
+  const transaction = <T>(
+    token: string,
+    writing: Writing | null,
+    work: (tx: ActTransaction) => Promise<T>,
+    progress: Progress = { wasOpened: false, isUnanswered: false },
+  ): Promise<Opened<T>> =>
+    inTransaction(async (line) => {
+      const { rows } = await line.send('SELECT * FROM platform.scope_begin($1)', [token]);
+      const row = rows[0] as OpenerRow | undefined;
+      if (row === undefined) {
+        await line.over('ROLLBACK');
+        return { opened: false };
+      }
+      const made = handle({
+        principal: principalOf(row),
+        send: line.send,
+        writing: writing && { ...writing, sessionId: row.session_id },
+      });
+      progress.wasOpened = true;
+      const { value, events } = await limited(line.state, (limit) => worked(made, work, limit));
+      // Nothing is kept of an act that left no event.
+      if (writing !== null && events === 0) throw new DatabaseError('defect');
+      await commit(line, progress);
+      return { opened: true, value };
+    });
+
+  const inStep: StepDatabase['inStep'] = async (step, given, work, whenUsedUp) => {
+    // A copy: the work may hold what the caller gave and change it.
+    const token = Buffer.from(given);
+    return inTransaction(async (line) => {
+      const { send, over, state } = line;
+      let row: unknown;
+      let opening;
+      try {
+        [row] = (await send(opener, [step, token])).rows;
+        opening = answerOf(row, openings);
+      } catch (error) {
+        const hasChanged = error instanceof DatabaseError && error.kind === 'serialization';
+        if (!hasChanged) throw error;
+        opening = 'changed' as const;
+      }
+      if (opening !== 'opened') {
+        await over('ROLLBACK');
+        return { answer: opening };
+      }
+      const its = { principal: stepPrincipalOf(row), send, refused: refusedInStep };
+
+      const { value, answer } = await limited(state, async (limit) => {
+        const { value: returned, record } = await worked(handle(its), work, limit);
+        const how = endOf(returned);
+        const { value } = returned;
+        /** An end of the step, by the package's own step and token. The limit is for it too. */
+        const ends = async <Answer extends string>(
+          text: string,
+          known: readonly Answer[],
+          more: unknown[] = [],
+        ): Promise<Answer> => {
+          const { rows } = await Promise.race([send(text, [step, token, ...more]), limit]);
+          return answerOf(rows[0], known);
+        };
+        if (how.end === 'finish') {
+          return { value, answer: await ends(finishes, ['finished', 'job_done', 'gone']) };
+        }
+        if (how.end === 'retry') {
+          const { waitSeconds, counted } = how;
+          const known = ['waits', 'used_up', 'gone'] as const;
+          const answer = await ends(retries, known, [waitSeconds, counted]);
+          if (answer !== 'used_up') return { value, answer };
+          // A handle of its own: that of the work is over, and what it locked is held.
+          if (whenUsedUp) await worked(handle({ ...its, record }), whenUsedUp, limit);
+        }
+        return { value, answer: await ends(fails, ['failed', 'gone']) };
+      });
+      if (answer === 'gone') {
+        await over('ROLLBACK');
+        return { answer };
+      }
+      await commit(line);
+      return { answer, value };
+    });
+  };
 
   /**
    * Records that an act was refused or failed, in a transaction of its own: that of the
@@ -638,19 +782,53 @@ export function openDatabase({
         throw error;
       }
     },
+
+    inStep,
+
+    async extendLeases(leases) {
+      if (leases.length === 0) return [];
+      if (leases.length > mostLeases) throw new DatabaseError('defect');
+      const steps = leases.map(({ step }) => step);
+      const tokens = leases.map(({ token }) => token);
+      const rows = await onLine(async ({ send, state }) => {
+        const answered = await send(extensions, [steps, tokens]);
+        state.isOver = true;
+        return answered.rows as { id: string }[];
+      });
+      // The rows come in the order of the steps. Those of a step that was given twice stand
+      // among them as they were given.
+      return steps.map((step) => {
+        const at = rows.findIndex(({ id }) => id === step.toLowerCase());
+        const [row] = at === -1 ? [] : rows.splice(at, 1);
+        return { step, answer: answerOf(row, ['extended', 'held', 'ended', 'gone']) };
+      });
+    },
+
+    stopJob: (step, token) =>
+      inTransaction(async (line) => {
+        const { rows } = await line.send(stops, [step, token]);
+        const answer = answerOf(rows[0], ['stopped', 'removed', 'not_stopped', 'gone']);
+        await commit(line);
+        return answer;
+      }),
   };
 
-  function handle(
-    principal: Principal,
-    writing: Writing | null,
-    send: Send,
-  ): {
-    tx: ActTransaction;
-    close: () => Promise<{ wasBusy: boolean; hasFailed: boolean; events: number }>;
-  } {
-    /** Kept apart from the principal, which the work holds and could change. */
-    const { sessionId } = principal;
-    let record: LockRecord | undefined = checkLockOrder ? lockRecord() : undefined;
+  function handle<Who>({
+    principal,
+    send,
+    writing = null,
+    refused = null,
+    record = checkLockOrder ? lockRecord() : undefined,
+  }: {
+    principal: Who;
+    send: Send;
+    /** Of an act. Kept apart from the principal, which the work holds and could change. */
+    writing?: WritingIn | null;
+    /** Words that this handle refuses beside those that every one does. */
+    refused?: RegExp | null;
+    /** What an earlier handle of the same transaction has locked. */
+    record?: LockRecord | undefined;
+  }): Made<Who> {
     /** The last statement sent. One is on the way at most: each handle carries one call. */
     let last: Promise<unknown> = Promise.resolve();
 
@@ -664,9 +842,9 @@ export function openDatabase({
      * own is around every other, so that none outlives the transaction: not one made
      * after its end either.
      */
-    const isOver = (frame: Frame): boolean =>
+    const isOver = (frame: Frame<Who>): boolean =>
       frame.wasEnded || (frame.around !== null && isOver(frame.around));
-    const over = (frame: Frame): Error =>
+    const over = (frame: Frame<Who>): Error =>
       new Error(`the ${frame.around === null ? 'transaction' : 'attempt'} of this handle is over`);
 
     /**
@@ -674,7 +852,7 @@ export function openDatabase({
      * handle around it, from its savepoint to the end of that savepoint.
      */
     async function alone<T>(
-      frame: Frame,
+      frame: Frame<Who>,
       as: 'call' | 'attempt',
       call: () => Promise<T>,
     ): Promise<T> {
@@ -693,7 +871,7 @@ export function openDatabase({
       }
     }
 
-    function frameOf(around: Frame | null): Frame {
+    function frameOf(around: Frame<Who> | null): Frame<Who> {
       /**
        * A statement of this handle, which is the one place where the work sends. Nothing
        * is sent on a handle that is over. That a statement failed is kept, however the
@@ -711,7 +889,7 @@ export function openDatabase({
         }
       };
       const depth: number = around === null ? 0 : around.depth + 1;
-      const frame: Frame = {
+      const frame: Frame<Who> = {
         around,
         depth,
         busy: null,
@@ -721,7 +899,7 @@ export function openDatabase({
         tx: {
           principal,
           async query<Row>(text: string, values?: readonly unknown[]) {
-            const why = refusal(text);
+            const why = refusal(text, refused);
             if (why !== null) throw new Error(why);
             return alone(frame, 'call', async () => (await sent(text, values)).rows as Row[]);
           },
@@ -729,7 +907,7 @@ export function openDatabase({
             alone(frame, 'call', () =>
               takeLocks({ query: ({ text, values }) => sent(text, values) }, requests, record),
             ),
-          attempt: <T>(work: (tx: ActTransaction) => Promise<T>): Promise<T> =>
+          attempt: <T>(work: (tx: Handle<Who>) => Promise<T>): Promise<T> =>
             alone(frame, 'attempt', async () => {
               // The locks held now are still held after a rollback to here; those taken
               // inside are not.
@@ -780,7 +958,7 @@ export function openDatabase({
               alone(frame, 'call', async () => {
                 let values;
                 try {
-                  values = valuesOf(writing, sessionId, event);
+                  values = valuesOf(writing, event);
                 } catch (error) {
                   // An event that cannot even be sent is one that was refused.
                   frame.hasFailed = true;
@@ -791,7 +969,7 @@ export function openDatabase({
                 return row.id;
               }),
           }),
-        } as ActTransaction,
+        } as Handle<Who>,
       };
       return frame;
     }
@@ -803,7 +981,7 @@ export function openDatabase({
         const wasBusy = root.busy !== null;
         root.wasEnded = true;
         await settled();
-        return { wasBusy, hasFailed: root.hasFailed, events: root.events };
+        return { wasBusy, hasFailed: root.hasFailed, events: root.events, record };
       },
     };
   }
