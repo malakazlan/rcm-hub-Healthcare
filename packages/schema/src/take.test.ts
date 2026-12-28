@@ -210,7 +210,10 @@ test('take: a step that is not due, not asked for, failed, leased or held is not
     // Of the kinds that are asked, one that nobody waits for beside one that somebody does.
     const [other] = put(server, database, { of: 2, more: { step_kind: "'sample.other'" } });
     assert.deepEqual(await take(client, { only: ['sample.kind', 'sample.never'] }), []);
+    // Behind a step of the same firm of another kind, which stays.
+    const [kept] = put(server, database, { of: 2, more: { priority: '0' } });
     assert.deepEqual(ids(await take(client, { only: ['sample.never', 'sample.other'] })), [other]);
+    assert.deepEqual(ids(await take(client)), [kept]);
     assert.equal((await take(client, { of: 'normal' })).length, 2);
     assert.equal((await take(client, { runtime: 'python' })).length, 2);
     assert.equal((await take(client, { runtime: 'none' })).length, 2);
@@ -1257,12 +1260,12 @@ test('take: a party with nothing to take is told by one look, and is not asked f
 });
 
 test('take: every read of the steps is of an index, and of few rows, however many wait [ADR-014, NFR-PERF]', async () => {
-  for (const known of ['as it is', 'empty', 'before the last firms came'] as const) {
-    const database = await madeQueue(server, 21);
+  for (const known of ['as it is', 'empty', 'one step a firm'] as const) {
+    const database = await madeQueue(server, 200);
     // As a superuser, for the server to say the plan of every statement inside.
     await connected(server.url(database), async (client) => {
       // What the server knows of the table is always of a moment before: here of the empty
-      // one, with the plans that a session made then, or of the first firm alone.
+      // one, with the plans that a session made then, or of many firms with a step each.
       if (known === 'empty') {
         await client.query('ANALYZE queue.step; ANALYZE queue.platform_step');
         for (let round = 0; round < 8; round += 1) {
@@ -1271,15 +1274,18 @@ test('take: every read of the steps is of an index, and of few rows, however man
           await extend(client, [{ id: uuid(999_999), token: randomBytes(32) }]);
         }
       }
+      if (known === 'one step a firm') {
+        for (let party = 1; party <= 200; party += 1) {
+          put(server, database, { of: party, more: { due_at: "now() + interval '1 day'" } });
+        }
+        server.sql(database, 'ANALYZE queue.step; ANALYZE queue.platform_step;');
+      }
       put(server, database, { of: 1, count: 1000 });
       put(server, database, {
         of: 1,
         count: 1000,
         more: { step_kind: "'sample.other'", priority: '0' },
       });
-      if (known === 'before the last firms came') {
-        server.sql(database, 'ANALYZE queue.step; ANALYZE queue.platform_step;');
-      }
       put(server, database, {
         of: 2,
         count: 1000,
