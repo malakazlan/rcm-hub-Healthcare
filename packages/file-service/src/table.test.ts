@@ -220,7 +220,7 @@ test('stored object table: its declaration and its rights [FR-P4-020, NFR-ISO, A
   assert.equal(
     server.sql(
       name,
-      `SELECT string_agg(conname || ' ' || contype, ',' ORDER BY conname) FROM pg_constraint
+      `SELECT string_agg(conname || ' ' || contype::text, ',' ORDER BY conname) FROM pg_constraint
         WHERE conrelid = 'files.stored_object'::regclass AND contype IN ('c', 'u') AND conname ~ 'location'`,
     ),
     'stored_object_location c,stored_object_location_once u',
