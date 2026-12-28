@@ -918,6 +918,11 @@ test('dispatchStep: a failure is not recorded of a step that may not open any mo
     );
     assert.deepEqual(await fails.run(step), outcome);
     assert.deepEqual(fails.calls, Array(calls).fill('actStep'));
+    // Of two errors both are told, the first of them first.
+    assert.deepEqual(
+      fails.said().map(({ error }) => error),
+      outcome.outcome === 'unknown' ? ['Error', 'DatabaseError'] : ['Error'],
+    );
     assert.equal(fails.ran(), 1);
   }
 });
