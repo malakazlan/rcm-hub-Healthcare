@@ -466,6 +466,38 @@ test('sealed object: a check of a sound object says when it was [FR-P4-081]', as
   assert.equal(rows().find(({ id }) => id === other.id)?.last_checked_at, null);
 });
 
+test('sealed object: a check locks its row in the one order, so one transaction checks one object [ADR-055]', async () => {
+  const [one, two] = [await storing('admin', text(10)), await storing('admin', text(20))];
+  const untouched = rows();
+  const checkedAfter = (table: string, id: string): Promise<unknown> =>
+    inside('admin', async (tx) => {
+      await tx.takeLocks([{ table, ids: [id] }]);
+      return files.checkObject(tx, two.id, user);
+    });
+  // No row of a job is there to lock: the place of its table is taken all the same.
+  server.sql(name, 'GRANT SELECT, UPDATE ON identity.job TO rcm_application');
+  try {
+    await assert.rejects(checkedAfter('identity.job', nowhere), {
+      message: /^files\.stored_object is asked after the last place/,
+    });
+  } finally {
+    server.sql(name, 'REVOKE SELECT, UPDATE ON identity.job FROM rcm_application');
+  }
+  await assert.rejects(checkedAfter('files.stored_object', one.id), {
+    message: /^files\.stored_object is asked a second time for other rows/,
+  });
+  await assert.rejects(
+    inside('admin', async (tx) => {
+      await files.checkObject(tx, one.id, user);
+      return files.checkObject(tx, two.id, user);
+    }),
+    { message: /^files\.stored_object is asked a second time for other rows/ },
+  );
+  assert.deepEqual(rows(), untouched);
+  // A row that is held already may be checked.
+  assert.equal(await checkedAfter('files.stored_object', two.id), 'ok');
+});
+
 test('sealed object: one that is gone from the store is lost, and its row stays as it is [FR-P4-020]', async () => {
   const stored = await storing('admin', text(100));
   const row = rows();

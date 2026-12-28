@@ -40,6 +40,9 @@ export interface FileService {
   /**
    * Seals the source under a new key, puts it in the store and writes its row, in the
    * caller's transaction. The caller writes the row of the owner after it, in the same one.
+   * The call for the key and the whole write run inside that transaction and must respect
+   * its limits (of rcm_application: 5 s idle, 15 s in all). So the source is a local file,
+   * and never a stream from the network.
    */
   storeObject: (
     tx: Transaction,
@@ -48,7 +51,10 @@ export interface FileService {
   ) => Promise<Stored>;
   /**
    * The clear bytes of an object the scope may see. They outlive the transaction. What was
-   * read is the object only when the reading ends without an error.
+   * read is the object only when the reading ends without an error. The call for the key,
+   * and the whole read of a caller that reads before it returns, run inside the caller's
+   * transaction and must respect its limits, as in `storeObject`. The check of module 41
+   * reads outside a transaction and marks within a short one.
    */
   openObject: (
     tx: Transaction,
@@ -57,7 +63,8 @@ export interface FileService {
   ) => Promise<AsyncIterable<Uint8Array>>;
   /**
    * Reads a whole object and notes when it was found sound. One that is not is withheld from
-   * then on. The row is locked at the end, in the place of its table in the lock order.
+   * then on. The row is locked at the end, in the place of its table in the lock order. One
+   * transaction checks one object: the 90-day check opens one for each.
    */
   checkObject: (tx: Transaction, id: string, actor: Why['actor']) => Promise<'ok' | 'withheld'>;
 }
