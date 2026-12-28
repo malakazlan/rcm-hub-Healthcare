@@ -1478,7 +1478,7 @@ test('job stop: no login and no other owner stops, settles or asks for a cause [
   assert.equal(
     server.sql(
       database,
-      `SELECT p.proname || ': ' || pg_get_function_result(p.oid) || ' ' || p.provolatile || ' '
+      `SELECT p.proname || ': ' || pg_get_function_result(p.oid) || ' ' || p.provolatile::text || ' '
               || p.prosecdef || ' ' || coalesce(p.proacl::text, '') || ' ' || array_to_string(p.proconfig, '; ')
          FROM pg_proc p
         WHERE p.proname IN ('job_settle', 'job_stop', 'step_cause') ORDER BY p.proname`,
@@ -1594,15 +1594,16 @@ test('job stop: a job with 10,000 steps that wait goes as a whole, and no step o
           assert.equal(await stop(client, step), 'stopped');
         }),
       );
-      assert.ok(read.length > 5);
-      for (const node of read) {
+      // The other reads are those of the opener: of the person, the firm and the practices.
+      const ofQueue = read.filter((node) => ['step', 'job'].includes(node['Relation Name'] ?? ''));
+      assert.ok(ofQueue.length > 5);
+      for (const node of ofQueue) {
         const what = `${known} ${JSON.stringify(node)}`;
         assert.match(node['Node Type'], isIndexed, what);
-        // Two were taken and 10,000 wait. Any other read is of the step, its job and its
-        // person: of a few rows.
+        // Two were taken and 10,000 wait. Any other read is of the one step or of its job.
         const isOfAll =
           node['Relation Name'] === 'step' && !(node.Filter?.includes('lease_hash') ?? false);
-        assert.ok(looked(node) <= (isOfAll ? 10_002 : 3), what);
+        assert.ok(looked(node) <= (isOfAll ? 10_002 : 1), what);
       }
 
       const started = performance.now();
