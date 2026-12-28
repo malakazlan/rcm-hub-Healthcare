@@ -9,8 +9,8 @@ const typedArray = Object.getPrototypeOf(Uint8Array.prototype) as object;
 
 /**
  * Room for bytes that stay in one place. An array made from a number or from other bytes the
- * runtime keeps in its own heap up to 64 bytes, and copies out at the first native call:
- * `fill` would overwrite the copy, and leave the first.
+ * runtime keeps in its own heap up to 64 bytes, and copies out at some native calls (`hkdfSync`
+ * is one): `fill` would then overwrite the copy, and leave the first.
  */
 const roomFor = (length: number): Uint8Array => new Uint8Array(new ArrayBuffer(length));
 
