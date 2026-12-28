@@ -66,6 +66,11 @@ const keyId = '0193a000-0000-7000-8000-000000000e04';
 const keyed = `\\x01${'cd'.repeat(32)}`;
 const plain = `\\x${'ab'.repeat(32)}`;
 
+const insertOf = (table: string, row: Record<string, string | number | null>): string =>
+  `INSERT INTO ${table} (${Object.keys(row).join(', ')})
+   VALUES (${Object.values(row)
+     .map((value) => (value === null ? 'NULL' : `'${String(value)}'`))
+     .join(', ')})`;
 const addUpload = (id = uploadId, more = {}): string => {
   const row = {
     id,
@@ -76,10 +81,7 @@ const addUpload = (id = uploadId, more = {}): string => {
     bytes_stored: '3',
     ...more,
   };
-  return `INSERT INTO files.upload (${Object.keys(row).join(', ')})
-          VALUES (${Object.values(row)
-            .map((value) => (value === null ? 'NULL' : `'${String(value)}'`))
-            .join(', ')})`;
+  return insertOf('files.upload', row);
 };
 const addObject = (id = objectId, firm: string = firmA): string =>
   `INSERT INTO files.stored_object (id, firm_id, owner_type, owner_id, object_token, size, content_hash, key_reference)
@@ -311,10 +313,7 @@ test('receipt: each rule of a column of the two tables holds [FR-P4-003, FR-P4-0
       ...more,
     };
     return `${key()}; ${addObject()};
-            INSERT INTO files.received_file (${Object.keys(row).join(', ')})
-            VALUES (${Object.values(row)
-              .map((value) => (value === null ? 'NULL' : `'${String(value)}'`))
-              .join(', ')})`;
+            ${insertOf('files.received_file', row)}`;
   };
   for (const [constraint, more] of [
     ['received_file_content_hash', { content_hash: keyed }],
