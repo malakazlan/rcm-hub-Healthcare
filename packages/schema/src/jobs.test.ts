@@ -255,8 +255,8 @@ test('jobs: no login reads or writes any of the six, by a query or in the catalo
       'identity.platform_job rcm_owner_scope SELECT',
     ].sort(),
   );
-  // No view stands on them, nothing that is made later comes with a right on it, and the
-  // schema of the queue is open to its owner alone.
+  // No view stands on them, nothing that is made later comes with a right on it, and in the
+  // schema of the queue the application finds functions, and nobody makes anything.
   assert.equal(
     server.sql(
       shared,
@@ -272,11 +272,11 @@ test('jobs: no login reads or writes any of the six, by a query or in the catalo
   assert.equal(
     server.sql(
       shared,
-      `SELECT string_agg(a.grantee::regrole || ' ' || a.privilege_type, ', ')
+      `SELECT string_agg(a.grantee::regrole || ' ' || a.privilege_type, ', ' ORDER BY a.grantee::regrole::text)
          FROM pg_namespace n, aclexplode(n.nspacl) a
         WHERE n.nspname = 'queue' AND a.grantee <> n.nspowner`,
     ),
-    `${queueOwner} USAGE`,
+    `rcm_application USAGE, ${queueOwner} USAGE`,
   );
 });
 
