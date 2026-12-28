@@ -95,7 +95,7 @@ test('sealed object: each vector is sealed and opened as the format says [ADR-02
     ].join(''),
     tag: '2002eb80f15f5b3f30470bf52d0616e4',
   });
-  assert.equal(vectors[0]?.segments[0]?.additionalData.slice(66, 98), '0'.repeat(32));
+  assert.equal(vectors[0].segments[0]?.additionalData.slice(66, 98), '0'.repeat(32));
 });
 
 // Written from the format with the platform's other interface: a mistake in the one is not
