@@ -8,6 +8,7 @@ export {
   type KeyDatabase,
   type KeyDatabaseOptions,
   type Query,
+  type Why,
 } from './database.ts';
 export {
   keyStore,

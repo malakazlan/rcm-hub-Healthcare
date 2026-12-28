@@ -60,10 +60,10 @@ const isWord = hasForm(/^[a-z][a-z_]{0,31}$/);
 /**
  * A code that a system gave a failure to connect: five characters of the database, a name
  * of the operating system (`ECONNREFUSED`) or words of the encryption (`CERT_HAS_EXPIRED`).
- * Or one of our three words where there is no such code.
+ * Or one of our own words where there is no such code, or where it is not told.
  */
 const isReasonOfReach = hasForm(
-  /^(?=.{4,40}$)(?:late|busy|unknown|[0-9A-Z]{5}|E[A-Z0-9]+|[A-Z]+(?:_[A-Z0-9]+)+)$/,
+  /^(?=.{4,40}$)(?:late|busy|unknown|not_believed|away|files|refused|[0-9A-Z]{5}|E[A-Z0-9]+|[A-Z]+(?:_[A-Z0-9]+)+)$/,
 );
 const isService = hasForm(/^[a-z][a-z0-9-]{1,31}$/);
 /** `dev`, or the commit the program was built from. A server refuses to start by it, too. */
