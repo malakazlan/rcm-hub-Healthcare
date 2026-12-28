@@ -35,9 +35,12 @@
   "queue.job_open(text,boolean,uuid[],text,text,uuid,timestamp with time zone,smallint)": "4d88465da1d49bc88bff891e49809f68b8a1e015dd5df3e6b216012aa8ca41cf",
   "queue.lease_time()": "804c7eb1763d7991f1dff848bf35e5b10d6f5a3d147cd18e25a6397c13476bea",
   "queue.step_add(uuid,uuid,text,text,uuid,timestamp with time zone,smallint)": "b0eca070ed2e9120795c19153ecdc472746e799448f26e2048669e576086df4f",
+  "queue.step_fail(uuid,bytea)": "5581b160761ee4e78666e21c9b914a20f1da8c082b30fade3904f748d2bff232",
+  "queue.step_finish(uuid,bytea)": "96612d9c521a23b06bf16f882d17a825f9f9320237e189e3ded18d379546e4c7",
   "queue.step_hold(uuid,bytea)": "929ac9b740186036e88c2c15f76dbe7a6dd12523acfd5c7905eb86d62428563c",
   "queue.step_is_right(text,text,text,uuid,timestamp with time zone,smallint)": "27199453edba75b2b8feaec9def2271a728dda3d869d02c59dbb2ab071dde355",
   "queue.step_key(text,text,uuid,timestamp with time zone)": "7f4914e84e0e2715d9bc8792a1f4a5c8151577761ebe3e2e862d1e5858f1b0c1",
+  "queue.step_retry(uuid,bytea,integer,boolean)": "e8d8615278f6a61db6d42f85dc33ade1f5ec708d56d4e29acc0202a34a33e439",
   "queue.steps_used_up(uuid[],uuid[])": "cfaff2d231826531e9ae326b7864277dcade3206e3e55caf4e3fec4d6d1ef87a",
   "queue.sweep(integer)": "e39a3955c3bbc485b570fbbdbea2c16c1611bbc6b8cbcde5da64fb00bb9e02b2",
   "queue.take(text,text,text[],integer,integer)": "167b1e669fdeef2ac732fdd97652b45a8ca493baaa2557bac20296c6dcaf65c6"

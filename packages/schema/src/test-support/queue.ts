@@ -174,3 +174,30 @@ export async function extend(
   );
   return rows;
 }
+
+/** One more job of a firm, by the firm's account, with its practices known: none. */
+export const oneMoreJob = (
+  server: Server,
+  database: string,
+  of: number,
+  state = 'queued',
+): string =>
+  server.sql(
+    database,
+    `INSERT INTO identity.job (firm_id, started_by, purpose, all_practices, practice_count, practices_resolved, state, finished_at, end_cause)
+     VALUES ('${firm(of)}', '${firm(of)}', 'sample.run', false, 0, true, '${state}',
+             ${['done', 'failed', 'stopped'].includes(state) ? 'now()' : 'NULL'}, ${state === 'stopped' ? "'user_gone'" : 'NULL'})
+     RETURNING id`,
+  );
+
+/** What the opener of a step answers: the first statement of each transaction of a step. */
+export async function openStep(
+  client: Client,
+  { id, token }: { id: string; token: Buffer },
+): Promise<string> {
+  const { rows } = await client.query<{ answer: string }>(
+    'SELECT answer FROM platform.scope_begin_step($1, $2)',
+    [id, token],
+  );
+  return rows[0]?.answer ?? '';
+}
