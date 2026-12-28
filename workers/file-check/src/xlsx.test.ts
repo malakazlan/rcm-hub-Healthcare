@@ -48,7 +48,7 @@ test('check: an XLSX with a macro part, with a DOCTYPE and with an external enti
       ],
       [{ 'xl/_rels/workbook.xml.rels': link('TargetMode="External"') }, 'xlsx_external_link'],
       [{ 'xl/_rels/workbook.xml.rels': link("TargetMode = 'External'") }, 'xlsx_external_link'],
-      [{ 'xl/_rels/workbook.xml.rels': link('TargetMode="Ext&#101;rnal"') }, 'xlsx_external_link'],
+      [{ 'xl/_rels/workbook.xml.rels': link('TargetMode="&#x45;xternal"') }, 'xlsx_external_link'],
       [{ 'xl/externalLinks/externalLink1.xml': '<x/>' }, 'xlsx_external_link'],
     ];
     for (const [parts, expected] of cases) {
