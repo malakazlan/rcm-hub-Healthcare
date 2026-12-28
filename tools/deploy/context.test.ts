@@ -263,6 +263,7 @@ test('context: every source file in the image is one that a program of it import
     'apps/api/src/release.ts',
     'apps/keys/src/main.ts',
     'apps/keys/src/init.ts',
+    'apps/keys/src/root.ts',
     'packages/schema/src/command.ts',
     'packages/shipped-tables/src/command.ts',
     'packages/key-store/src/command.ts',
