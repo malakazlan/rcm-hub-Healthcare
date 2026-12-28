@@ -134,6 +134,23 @@ const addressOf: Record<string, [variable: string, address: string]> = {
   'rcm-keycheck': ['RCM_KEYS_DATABASE_SUPERUSER_URL', onSocket('postgres', 'rcm_keys')],
   'rcm-keyinit': ['RCM_KEYS_DATABASE_URL', throughPooler('rcm_key_service', 'rcm_keys')],
 };
+/** Every setting of the programs of the keys. */
+const settingsOfKeys = {
+  RCM_KEYS_DATABASE_URL: throughPooler('rcm_key_service', 'rcm_keys'),
+  RCM_KEYS_ROOT_FILE: '/run/rcm/root/root.key',
+};
+const environmentOf: Record<string, Record<string, string>> = {
+  'rcm-keys': {
+    ...settingsOfKeys,
+    BUILD: build,
+    PORT: '4100',
+    RCM_KEYS_PORT: '4200',
+    RCM_KEYS_SERVER_CERTIFICATE: '/run/rcm/keys/server.crt',
+    RCM_KEYS_SERVER_KEY: '/run/rcm/keys/server.key',
+    RCM_KEYS_AUTHORITY: '/run/rcm/keys/authority.crt',
+  },
+  'rcm-keyinit': settingsOfKeys,
+};
 const commandOf = (name: string, word: string): string[] => [
   'node',
   `packages/${name}/src/command.ts`,
@@ -144,7 +161,12 @@ const programOf: Record<string, string[]> = {
   'rcm-database': ['rcm-database'],
   'rcm-pooler': ['rcm-pooler'],
   'rcm-keys': ['node', 'apps/keys/src/main.ts'],
-  'rcm-certificates': ['rcm-certificates'],
+  'rcm-certificates': [
+    ...['rcm-certificates', '/run/rcm/certificates', '--pooler-names', 'rcm-pooler'],
+    ...['--owner', 'rcm_application=1000', '--owner', 'rcm_emergency=1103'],
+    ...['--owner', 'rcm_key_service=1105'],
+    ...['--key-door-names', 'rcm-keys', '--identity', 'api=1000'],
+  ],
   'rcm-keyroot': ['node', 'apps/keys/src/root.ts', 'make'],
   'rcm-roles': commandOf('schema', 'roles'),
   'rcm-migrate': commandOf('schema', 'migrate'),
@@ -155,6 +177,8 @@ const programOf: Record<string, string[]> = {
   'rcm-keycheck': commandOf('key-store', 'check'),
   'rcm-keyinit': ['node', 'apps/keys/src/init.ts'],
 };
+/** Those of which every word is written down: one more makes other certificates, or another root. */
+const hasNoWordMore = ['rcm-certificates', 'rcm-keyroot'];
 /** The one that is given its words and a file when it is run: they are read by this program. */
 const takesWords = {
   name: 'rcm-tables',
@@ -175,11 +199,13 @@ const sharedOf: Record<string, string> = {
   'rcm-keys': '1m',
 };
 /**
- * The one service whose memory holds keys while it stays: it has no swap, because the second
- * limit counts both and is no larger than the first, and leaves no file of its memory.
+ * The services whose memory holds the root: they have no swap, because the second limit counts
+ * both and is no larger than the first, and leave no file of their memory.
  */
 const keepsInMemory: Record<string, Partial<Service>> = {
   'rcm-keys': { mem_limit: '192m', memswap_limit: '192m', ulimits: { core: 0 } },
+  'rcm-keyroot': { mem_limit: '128m', memswap_limit: '128m', ulimits: { core: 0 } },
+  'rcm-keyinit': { mem_limit: '256m', memswap_limit: '256m', ulimits: { core: 0 } },
 };
 /** The one setting whose name ends as that of a key does, and which holds a path. */
 const pathOfKey = {
@@ -369,6 +395,7 @@ function* faultsOfLife(name: string, service: Service): Generator<string> {
   ) {
     yield 'it waits for something else than a service that is healthy, or done';
   }
+  if ('rcm-keys' in needs) yield 'it waits for the key service, without which it has to serve';
   const stays = profiles === undefined && restart === 'unless-stopped';
   const runsOnce = isDeepStrictEqual(profiles, ['release']) && restart === 'no';
   if (!stays && !runsOnce) {
@@ -407,7 +434,8 @@ function* faultsOfWords(name: string, service: Service): Generator<string> {
 
 function* faultsOfProgram(name: string, { command, entrypoint }: Service): Generator<string> {
   const own = programOf[name];
-  if (!isDeepStrictEqual(command?.slice(0, own?.length ?? 0), own)) {
+  const first = hasNoWordMore.includes(name) ? command : command?.slice(0, own?.length ?? 0);
+  if (!isDeepStrictEqual(first, own)) {
     yield 'its program is not the one that is written down';
   }
   // A word can hand a program an address as well as a setting can: `env NAME=...` is one.
@@ -426,6 +454,10 @@ function* faultsOfAddresses(name: string, { environment = {} }: Service): Genera
   const own = addressOf[name];
   if (!isDeepStrictEqual(addresses, own === undefined ? [] : [own])) {
     yield 'it has another address of a database than its own';
+  }
+  const settings = environmentOf[name];
+  if (settings !== undefined && !isDeepStrictEqual(environment, settings)) {
+    yield 'its settings are not exactly those that are written down';
   }
 }
 

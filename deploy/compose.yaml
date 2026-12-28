@@ -228,6 +228,9 @@ services:
         source: root
         target: /run/rcm/root
     mem_limit: '128m'
+    memswap_limit: '128m'
+    ulimits:
+      core: 0
     network_mode: none
     profiles:
       - release
@@ -516,6 +519,9 @@ services:
         target: /run/rcm/root
         read_only: true
     mem_limit: '256m'
+    memswap_limit: '256m'
+    ulimits:
+      core: 0
     profiles:
       - release
     restart: 'no'

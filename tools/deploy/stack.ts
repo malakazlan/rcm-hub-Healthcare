@@ -192,6 +192,12 @@ const asKeyService = {
   image: applicationImage,
   user: `${String(owners.rcm_key_service)}:${String(owners.rcm_key_service)}`,
 } satisfies Partial<Service>;
+/**
+ * A program that holds the root in memory: nothing of that reaches a disk, as it could by swap
+ * or by a file of the memory when it breaks off.
+ */
+const heldInMemory = (limit: string) =>
+  ({ mem_limit: limit, memswap_limit: limit, ulimits: { core: 0 } }) satisfies Partial<Service>;
 const settingsOfKeys = {
   RCM_KEYS_DATABASE_URL: throughPooler('rcm_key_service', 'rcm_keys'),
   RCM_KEYS_ROOT_FILE: `${place.root}/root.key`,
@@ -279,10 +285,7 @@ export const stack: Stack = {
       volumes: [certificatesOf('rcm_key_service'), certificatesOf('keys', place.keys), rootFile()],
       shm_size: smallShared,
       read_only: true,
-      mem_limit: '192m',
-      // Its memory holds the root and keys that are open. None of it reaches a disk.
-      memswap_limit: '192m',
-      ulimits: { core: 0 },
+      ...heldInMemory('192m'),
       cpus: 0.25,
       pids_limit: 100,
       ...held,
@@ -319,7 +322,7 @@ export const stack: Stack = {
       user: 'root',
       cap_add: ['CHOWN'],
       volumes: [{ type: 'volume', source: 'root', target: place.root }],
-      mem_limit: '128m',
+      ...heldInMemory('128m'),
       ...once,
     },
     // A release runs them in this order.
@@ -350,7 +353,7 @@ export const stack: Stack = {
       networks: { door: {} },
       environment: settingsOfKeys,
       volumes: [certificatesOf('rcm_key_service'), rootFile()],
-      mem_limit: '256m',
+      ...heldInMemory('256m'),
       ...atDoorOnce,
     },
   },
