@@ -163,5 +163,25 @@
     "file": "20261228060100_step_end.sql",
     "rule": "definer",
     "reason": "The three functions by which a step of a firm's job ends: no role that logs in holds a right on their tables (record 014 point 2), and none may call the three yet. Each asks for the scope of a job of the step's firm and for the token of the lease, and tells nothing without them. Each is declared in functions.ts and its definition is pinned."
+  },
+  {
+    "file": "20261228070000_job_end_cause_firm_closed.sql",
+    "rule": "removal",
+    "reason": "The check job_end_cause is exchanged for one with a fifth cause, firm_closed, in one statement: the new list holds every word of the old one, so every row and every program that kept the old check keeps the new one."
+  },
+  {
+    "file": "20261228070400_step_cause.sql",
+    "rule": "definer",
+    "reason": "The function that says what the opener of a step would answer, for the owner of the queue alone: that owner holds no right on the firm, the person and their practices, and gets a word and no row. It is declared in functions.ts and its definition is pinned."
+  },
+  {
+    "file": "20261228071000_job_stop_begin.sql",
+    "rule": "grant",
+    "reason": "The right to make things in the schema of the queue, for the owner of its functions and for the one file that makes them (20261228071100): the file after it takes the right away, and the check of the catalogue reports it where it is still held."
+  },
+  {
+    "file": "20261228071100_job_stop.sql",
+    "rule": "definer",
+    "reason": "The two functions by which a job ends that none of its steps can end: no role that logs in holds a right on their tables (record 014 point 2), and none may call the two yet. The stop asks for the token of a lease and reads the cause itself. Each is declared in functions.ts and its definition is pinned."
   }
 ]

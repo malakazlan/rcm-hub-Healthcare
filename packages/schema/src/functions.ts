@@ -153,6 +153,14 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     definer: true,
     execute: [],
   },
+  // What that opener would answer, for the owner of the queue, who stops a job by it.
+  {
+    name: 'platform.step_cause',
+    arguments: ['uuid', 'bytea'],
+    owner: scope,
+    definer: true,
+    execute: [queue],
+  },
   // The one writer of audit events, and the helper that names a subject for it.
   {
     name: 'platform.audit_identifier',
@@ -252,6 +260,20 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
       ['step_finish', 'uuid', 'bytea'],
       ['step_retry', 'uuid', 'bytea', 'integer', 'boolean'],
       ['step_fail', 'uuid', 'bytea'],
+    ] as const
+  ).map(([name, ...types]) => ({
+    name: `queue.${name}`,
+    arguments: [...types],
+    owner: queue,
+    definer: true,
+    execute: [],
+  })),
+  // How a job ends that none of its steps can end. For the workers and the process that
+  // sweeps, and so for nobody yet.
+  ...(
+    [
+      ['job_stop', 'uuid', 'bytea'],
+      ['job_settle', 'integer'],
     ] as const
   ).map(([name, ...types]) => ({
     name: `queue.${name}`,
