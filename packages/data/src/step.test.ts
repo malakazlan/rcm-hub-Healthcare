@@ -437,8 +437,6 @@ test('inStep: a refusal of the opener is an answer, runs no work and leaves the 
     firmIs(firmA, 'active');
   }
 
-  // An identifier that is none is a mistake of the caller; the database says so.
-  assert.equal(seen(await refused(one.inStep('no uuid', served.token, work))), 'defect 22P02');
   assert.equal(ran, 0);
 });
 
@@ -765,6 +763,70 @@ test('inStep: the handle refuses the ends of a step, the stop of a job and an op
   assert.match(heard, /may not hold step_finish/);
 });
 
+test('inStep: the handle refuses to hand out, to lengthen and to queue steps, in every way they are written [ADR-014, LD-199]', async () => {
+  const of = leased(server, name);
+  const other = leased(server, name, { person: adminB, practices: [b1] });
+  const ofB = rowsOf(server, name, other);
+  const plain = ['take', 'extend', 'sweep'].map((word) => [word, `queue.${word}`]);
+  const names = ['job_settle', 'job_open', 'enqueue'].map((word) => [word, word]);
+  const calls = [...plain, ...names].flatMap(([word = '', said = '']) =>
+    [
+      `SELECT * FROM queue.${word}($1)`,
+      `select queue.${word}($1)`,
+      `SELECT QUEUE.${word.toUpperCase()}($1)`,
+      `SELECT "queue"."${word}"($1)`,
+      `SELECT "queue" . "${word}" ($1)`,
+      `SELECT queue\n\t.\r\n${word}($1)`,
+      `SELECT queue/* one /* inside */ another */./**/${word}($1)`,
+      `SELECT queue -- a remark . x\n . -- and one\r "${word}"($1)`,
+      `SELECT test.queue.${word}($1)`,
+      `WITH held AS (SELECT * FROM queue.${word}($1)) SELECT * FROM held`,
+      `SELECT queue.step_key(queue . ${word}($1))`,
+      // What looks like a remark and stands in a text is none.
+      `SELECT '/*' AS a, queue/**/.${word}($1), '*/' AS b`,
+      `SELECT '--' AS a, queue. ${word}($1)`,
+    ].map((text) => [said, text]),
+  );
+  const others = [
+    // The two that were shown to work: a lease of another firm, and an end past the words.
+    [
+      'queue.take',
+      `SELECT id, token FROM queue.take('normal', 'none', '{sample.kind}', 100, 1000)`,
+    ],
+    [
+      'ts_stat',
+      `SELECT * FROM ts_stat('SELECT to_tsvector(queue.step_' || 'finish(''${of.id}'', ''\\x${of.token.toString('hex')}''))')`,
+    ],
+    ['ts_stat', `SELECT * FROM pg_catalog."TS_STAT"('SELECT 1', 'a')`],
+    // It runs a text as a statement too.
+    ['ts_rewrite', `SELECT Ts_Rewrite('a'::tsquery, 'SELECT queue.step_' || 'finish()')`],
+    ['enqueue', `SELECT queue.enqueue_platform($1)`],
+  ];
+  const answer = await db.inStep(of.id, of.token, async (tx) => {
+    for (const on of [tx, null]) {
+      const walk = async (handle: StepTransaction): Promise<void> => {
+        for (const [word = '', text = ''] of [...calls, ...others]) {
+          const error = await refused(handle.query(text));
+          assert.ok(error instanceof Error && !(error instanceof DatabaseError), text);
+          assert.equal(error.message, `a statement of the work may not hold ${word}`, text);
+        }
+      };
+      await (on ? walk(on) : tx.attempt(walk));
+    }
+    // The three plain words are ordinary ones anywhere else.
+    assert.deepEqual(
+      await tx.query(
+        `SELECT take, extend, work_queue.sweep, queue.taken, 'we take. queue' AS said, 1 AS queue
+           FROM (VALUES (1, 2, 3)) AS work_queue (take, extend, sweep), (VALUES (4)) AS queue (taken)`,
+      ),
+      [{ take: 1, extend: 2, sweep: 3, taken: 4, said: 'we take. queue', queue: 1 }],
+    );
+    return finish();
+  });
+  assert.equal(answer.answer, 'job_done');
+  assert.equal(rowsOf(server, name, other), ofB);
+});
+
 test('inStep: an end that is none is a defect before anything of it is sent [ADR-014]', async () => {
   const of = leased(server, name);
   const stands = rowsOf(server, name, of);
@@ -974,6 +1036,107 @@ test('inStep: what the work does to the token it was started with changes nothin
     return finish();
   });
   assert.equal(answer.answer, 'job_done');
+});
+
+test('steps: a token is copied when it is given, into memory of its own that is cleared after the call [SR-P2-014, NFR-SEC-09]', async (t) => {
+  const real = Buffer.alloc.bind(Buffer);
+  const made: Buffer[] = [];
+  t.mock.method(Buffer, 'alloc', ((size: number) => {
+    const buffer = real(size);
+    made.push(buffer);
+    return buffer;
+  }) as typeof Buffer.alloc);
+  /** The copy there is of a token, which must be the only thing in its memory. */
+  const copyOf = (token: Buffer): Buffer => {
+    const [copy, ...more] = made.filter((buffer) => buffer.equals(token));
+    assert.ok(copy && more.length === 0);
+    assert.equal(copy.buffer.byteLength, 32);
+    assert.notEqual(copy.buffer, Buffer.from('x').buffer);
+    return copy;
+  };
+  const empty = real(32);
+  const stop = new Error('the work stops');
+  const of = leased(server, name);
+  for (const how of ['ends', 'throws'] as const) {
+    let copy: Buffer | undefined;
+    const call = db.inStep(of.id, of.token, () => {
+      copy = copyOf(of.token);
+      if (how === 'throws') throw stop;
+      return only({ end: 'retry', waitSeconds: 0, counted: false })();
+    });
+    if (how === 'throws') assert.equal(await refused(call), stop);
+    else assert.equal((await call).answer, 'waits');
+    assert.ok(copy?.equals(empty), how);
+    assert.ok(!of.token.equals(empty), 'what the caller gave is his');
+    const again = taken(server, name, of);
+    if (again) of.token = again.token;
+  }
+
+  // The caller clears what he gave as soon as he has called.
+  const givesAndClears = async <T>(call: (token: Buffer) => Promise<T>): Promise<T> => {
+    const token = real(32);
+    of.token.copy(token);
+    const answer = call(token);
+    const copy = copyOf(of.token);
+    token.fill(0);
+    try {
+      return await answer;
+    } finally {
+      assert.ok(copy.equals(empty));
+    }
+  };
+  runOut(server, name, of.id);
+  const fresh = taken(server, name, of);
+  assert.ok(fresh);
+  of.token = fresh.token;
+  assert.deepEqual(await givesAndClears((token) => db.extendLeases([{ step: of.id, token }])), [
+    { step: of.id, answer: 'extended' },
+  ]);
+  assert.equal(await givesAndClears((token) => db.stopJob(of.id, token)), 'not_stopped');
+  assert.equal(
+    (await givesAndClears((token) => db.inStep(of.id, token, finish))).answer,
+    'job_done',
+  );
+  // And when the database refuses.
+  const two = [
+    { step: of.id, token: of.token },
+    { step: of.id, token: Buffer.from('short') },
+  ];
+  assert.equal(seen(await refused(db.extendLeases(two))), 'defect 22023');
+  assert.deepEqual(
+    made.filter((buffer) => buffer.equals(of.token)),
+    [],
+  );
+});
+
+test('steps: an identifier that is not written as the database writes it is a defect, and is not sent [ADR-014]', async () => {
+  // Nobody is there to be asked.
+  const nowhere = database(1, { url: `postgres://${role}@127.0.0.1:1/none` });
+  const { id, token } = leased(server, name);
+  for (const wrong of [
+    id.replaceAll('-', ''),
+    id.toUpperCase(),
+    `{${id}}`,
+    ` ${id}`,
+    `${id}\n`,
+    id.slice(0, 35),
+    'no uuid',
+    '',
+    undefined as unknown as string,
+  ]) {
+    for (const call of [
+      () => nowhere.inStep(wrong, token, () => assert.fail('the work ran')),
+      () => nowhere.stopJob(wrong, token),
+      () =>
+        nowhere.extendLeases([
+          { step: id, token },
+          { step: wrong, token },
+        ]),
+    ]) {
+      assert.equal(seen(await refused(call())), 'defect null', inspect(wrong));
+    }
+  }
+  assert.equal(seen(await refused(nowhere.stopJob(id, token))), 'gone null');
 });
 
 test('inStep: a lock that comes too late and a deadlock are thrown, and nothing is left open [ADR-055, NFR-RES-08]', async () => {
@@ -1268,15 +1431,15 @@ test('extendLeases: each lease has its answer, in the order they were given [ADR
     ),
     't',
   );
-  // One step twice, by a token that is not its own and by its own; and written otherwise.
+  // One step twice, by a token that is not its own and by its own.
   const twice = [
     { step: alive.id, token: lost.token },
-    { step: alive.id.toUpperCase(), token: alive.token },
+    { step: alive.id, token: alive.token },
   ];
   const before = logins();
   assert.deepEqual(await one.extendLeases(twice), [
     { step: alive.id, answer: 'gone' },
-    { step: alive.id.toUpperCase(), answer: 'extended' },
+    { step: alive.id, answer: 'extended' },
   ]);
   assert.equal(logins(), before, 'the connection was kept');
 
@@ -1286,10 +1449,15 @@ test('extendLeases: each lease has its answer, in the order they were given [ADR
   const many = (count: number) => Array.from({ length: count }, () => twice[1] ?? assert.fail());
   assert.equal(seen(await refused(nowhere.extendLeases(many(201)))), 'defect null');
   assert.equal((await one.extendLeases(many(200))).length, 200);
-  // The database refuses what is no token, and the connection serves on.
-  const short = { step: alive.id, token: alive.token.subarray(1) };
-  assert.equal(seen(await refused(one.extendLeases([short]))), 'defect 22023');
+  // One that is no token among those that are: the database refuses the whole call and
+  // extends none. That connection is ended, and the pool makes another.
+  const short = { step: held.id, token: held.token.subarray(1) };
+  const until = sql(`SELECT lease_until FROM queue.step WHERE id = '${alive.id}'`);
+  const mixed = [{ step: alive.id, token: alive.token }, short];
+  assert.equal(seen(await refused(one.extendLeases(mixed))), 'defect 22023');
+  assert.equal(sql(`SELECT lease_until FROM queue.step WHERE id = '${alive.id}'`), until);
   assert.equal((await one.extendLeases(many(1)))[0]?.answer, 'extended');
+  assert.equal(logins(), before + 1);
 });
 
 test('stopJob: the job of a step that opens no more is stopped, and each answer is told [ADR-014, SR-P2-038]', async () => {
