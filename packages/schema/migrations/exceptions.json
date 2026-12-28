@@ -98,5 +98,25 @@
     "file": "20261228031300_job_open_and_enqueue.sql",
     "rule": "definer",
     "reason": "The three functions by which a job or a step comes to be: no role that logs in holds a right on their tables (record 014 point 2). Two are for the application and take the firm and the person from the scope; the third is for no login yet. Each is declared in functions.ts and its definition is pinned."
+  },
+  {
+    "file": "20261228050000_no_long_purpose.sql",
+    "rule": "not-listed",
+    "reason": "One DO block that reads whether a job, a step or an operation holds a name of more than 63 characters and ends the run when one does. It changes nothing."
+  },
+  {
+    "file": "20261228050100_job_purpose_narrow.sql",
+    "rule": "removal",
+    "reason": "The check job_purpose is exchanged for the same one with 63 characters in place of 80, in one statement: the head of a scope holds no more (record 002). The file 20261228050000 ends the run when a longer name is there, and the catalogue refuses one, so no program writes what the old check still took."
+  },
+  {
+    "file": "20261228050200_step_purpose_narrow.sql",
+    "rule": "removal",
+    "reason": "The check step_purpose is exchanged for the same one with 63 characters in place of 80, in one statement: the head of a scope holds no more (record 002). The file 20261228050000 ends the run when a longer name is there, and the catalogue refuses one, so no program writes what the old check still took."
+  },
+  {
+    "file": "20261228050300_operation_name_narrow.sql",
+    "rule": "removal",
+    "reason": "The check operation_name is exchanged for the same one with 63 characters in place of 80, in one statement: the head of a scope holds no more (record 002). The file 20261228050000 ends the run when a longer name is there, and the catalogue refuses one, so no program writes what the old check still took."
   }
 ]

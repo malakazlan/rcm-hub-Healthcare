@@ -1,6 +1,7 @@
 /** The name of an operation, and the form of every permission: `area.verb`. */
 export const codePattern = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
-const longest = 80;
+/** As many as the signed head of a scope holds: an operation is the purpose of a job. */
+const longest = 63;
 /** The form in which a log line takes a name: one that is longer would be dropped from it. */
 const mostParts = 4;
 const longestPart = 32;
