@@ -992,7 +992,7 @@ test('audit: under a job, no job, a job of another and a session are refused ali
   // No job has a person of another firm: the table does not take one.
   assert.throws(
     () => server.sql(name, jobRow(uuid('77'), firmB, biller)),
-    /job_started_by|foreign key/,
+    /violates foreign key constraint "job_started_by"/,
   );
 });
 
@@ -1065,7 +1065,7 @@ test('catalogue: the function of audit events that is changed or given away is r
   const id =
     'platform.audit_append(text,text,uuid,text,uuid,uuid,integer,jsonb,integer,integer,bytea,uuid,text,integer,jsonb,uuid,uuid,inet,text)';
   assert.deepEqual(await differences(), [
-    'identity.job: rcm_owner_audit SELECT (purpose) is held and not declared',
+    'identity.job: rcm_owner_audit SELECT(purpose) is held and not declared',
     `${id}: its definition is not the one in function-bodies.json`,
     `${id}: rcm_emergency may execute it, and functions.ts does not say so`,
   ]);

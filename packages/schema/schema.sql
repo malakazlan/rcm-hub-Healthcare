@@ -150,10 +150,10 @@ $$;
 ALTER FUNCTION platform.audit_action_kept() OWNER TO rcm_owner_tables;
 
 --
--- Name: audit_append(text, text, uuid, text, uuid, uuid, integer, jsonb, integer, integer, bytea, uuid, text, integer, jsonb, uuid, inet, text); Type: FUNCTION; Schema: platform; Owner: rcm_owner_audit
+-- Name: audit_append(text, text, uuid, text, uuid, uuid, integer, jsonb, integer, integer, bytea, uuid, text, integer, jsonb, uuid, uuid, inet, text); Type: FUNCTION; Schema: platform; Owner: rcm_owner_audit
 --
 
-CREATE FUNCTION platform.audit_append(action text, outcome text, practice uuid DEFAULT NULL::uuid, record_type text DEFAULT NULL::text, record uuid DEFAULT NULL::uuid, patient uuid DEFAULT NULL::uuid, page_number integer DEFAULT NULL::integer, records jsonb DEFAULT NULL::jsonb, version_before integer DEFAULT NULL::integer, version_after integer DEFAULT NULL::integer, content_hash bytea DEFAULT NULL::bytea, second_person uuid DEFAULT NULL::uuid, reason_code text DEFAULT NULL::text, record_count integer DEFAULT NULL::integer, detail jsonb DEFAULT NULL::jsonb, session uuid DEFAULT NULL::uuid, source_address inet DEFAULT NULL::inet, country text DEFAULT NULL::text) RETURNS uuid
+CREATE FUNCTION platform.audit_append(action text, outcome text, practice uuid DEFAULT NULL::uuid, record_type text DEFAULT NULL::text, record uuid DEFAULT NULL::uuid, patient uuid DEFAULT NULL::uuid, page_number integer DEFAULT NULL::integer, records jsonb DEFAULT NULL::jsonb, version_before integer DEFAULT NULL::integer, version_after integer DEFAULT NULL::integer, content_hash bytea DEFAULT NULL::bytea, second_person uuid DEFAULT NULL::uuid, reason_code text DEFAULT NULL::text, record_count integer DEFAULT NULL::integer, detail jsonb DEFAULT NULL::jsonb, session uuid DEFAULT NULL::uuid, job uuid DEFAULT NULL::uuid, source_address inet DEFAULT NULL::inet, country text DEFAULT NULL::text) RETURNS uuid
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $_$
@@ -174,6 +174,19 @@ DECLARE
 BEGIN
   IF append.firm IS NULL THEN
     RAISE EXCEPTION 'an audit event is written under a scope'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  -- The job: in the scope of a job its own firm's and its own person's, who is not there and
+  -- has no session. In any other scope there is none. Under the platform nothing is written.
+  IF (CASE platform.scope_kind()
+        WHEN 'job' THEN audit_append.session IS NULL
+          AND EXISTS (SELECT FROM identity.job AS j
+                       WHERE j.firm_id = append.firm AND j.id = audit_append.job
+                         AND j.started_by = platform.scope_account())
+        WHEN 'platform' THEN false
+        ELSE audit_append.job IS NULL
+      END) IS NOT TRUE THEN
+    RAISE EXCEPTION 'the job or the session is not one of the scope'
       USING ERRCODE = 'insufficient_privilege';
   END IF;
   SELECT a.class, a.detail_keys INTO listed FROM audit.action AS a WHERE a.code = audit_append.action;
@@ -297,7 +310,7 @@ BEGIN
   INSERT INTO audit.event
          (id, firm_id, practice_id, practice_identifier, occurred_at, actor_identifier,
           on_behalf, action, record_type, record_identifier, patient_identifier, page_number,
-          outcome, session_id, source_address, country, reason_code, record_version_before,
+          outcome, session_id, job_id, source_address, country, reason_code, record_version_before,
           record_version_after, content_hash, second_person_identifier, record_count,
           part_count, detail)
   VALUES (append.event, append.firm, audit_append.practice,
@@ -312,7 +325,8 @@ BEGIN
           platform.audit_identifier(append.firm, audit_append.practice, 'patient',
                                     audit_append.patient),
           audit_append.page_number, audit_append.outcome, audit_append.session,
-          audit_append.source_address, audit_append.country, audit_append.reason_code,
+          audit_append.job, audit_append.source_address, audit_append.country,
+          audit_append.reason_code,
           audit_append.version_before, audit_append.version_after, audit_append.content_hash,
           platform.audit_identifier(append.firm, NULL, 'account', audit_append.second_person),
           audit_append.record_count, append.parts, audit_append.detail);
@@ -323,7 +337,7 @@ END
 $_$;
 
 
-ALTER FUNCTION platform.audit_append(action text, outcome text, practice uuid, record_type text, record uuid, patient uuid, page_number integer, records jsonb, version_before integer, version_after integer, content_hash bytea, second_person uuid, reason_code text, record_count integer, detail jsonb, session uuid, source_address inet, country text) OWNER TO rcm_owner_audit;
+ALTER FUNCTION platform.audit_append(action text, outcome text, practice uuid, record_type text, record uuid, patient uuid, page_number integer, records jsonb, version_before integer, version_after integer, content_hash bytea, second_person uuid, reason_code text, record_count integer, detail jsonb, session uuid, job uuid, source_address inet, country text) OWNER TO rcm_owner_audit;
 
 --
 -- Name: audit_identifier(uuid, uuid, text, uuid); Type: FUNCTION; Schema: platform; Owner: rcm_owner_audit
@@ -4771,6 +4785,13 @@ CREATE POLICY rcm_application_select ON identity.role_grant FOR SELECT TO rcm_ap
 
 
 --
+-- Name: job rcm_owner_audit_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_audit_select ON identity.job FOR SELECT TO rcm_owner_audit USING (true);
+
+
+--
 -- Name: practice rcm_owner_audit_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
 --
 
@@ -5512,11 +5533,11 @@ REVOKE ALL ON FUNCTION platform.audit_action_kept() FROM PUBLIC;
 
 
 --
--- Name: FUNCTION audit_append(action text, outcome text, practice uuid, record_type text, record uuid, patient uuid, page_number integer, records jsonb, version_before integer, version_after integer, content_hash bytea, second_person uuid, reason_code text, record_count integer, detail jsonb, session uuid, source_address inet, country text); Type: ACL; Schema: platform; Owner: rcm_owner_audit
+-- Name: FUNCTION audit_append(action text, outcome text, practice uuid, record_type text, record uuid, patient uuid, page_number integer, records jsonb, version_before integer, version_after integer, content_hash bytea, second_person uuid, reason_code text, record_count integer, detail jsonb, session uuid, job uuid, source_address inet, country text); Type: ACL; Schema: platform; Owner: rcm_owner_audit
 --
 
-REVOKE ALL ON FUNCTION platform.audit_append(action text, outcome text, practice uuid, record_type text, record uuid, patient uuid, page_number integer, records jsonb, version_before integer, version_after integer, content_hash bytea, second_person uuid, reason_code text, record_count integer, detail jsonb, session uuid, source_address inet, country text) FROM PUBLIC;
-GRANT ALL ON FUNCTION platform.audit_append(action text, outcome text, practice uuid, record_type text, record uuid, patient uuid, page_number integer, records jsonb, version_before integer, version_after integer, content_hash bytea, second_person uuid, reason_code text, record_count integer, detail jsonb, session uuid, source_address inet, country text) TO rcm_application;
+REVOKE ALL ON FUNCTION platform.audit_append(action text, outcome text, practice uuid, record_type text, record uuid, patient uuid, page_number integer, records jsonb, version_before integer, version_after integer, content_hash bytea, second_person uuid, reason_code text, record_count integer, detail jsonb, session uuid, job uuid, source_address inet, country text) FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.audit_append(action text, outcome text, practice uuid, record_type text, record uuid, patient uuid, page_number integer, records jsonb, version_before integer, version_after integer, content_hash bytea, second_person uuid, reason_code text, record_count integer, detail jsonb, session uuid, job uuid, source_address inet, country text) TO rcm_application;
 
 
 --
@@ -5700,6 +5721,7 @@ REVOKE ALL ON FUNCTION platform.scope_kind() FROM PUBLIC;
 GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_application;
 GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_emergency;
 GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_owner_queue;
+GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_owner_audit;
 
 
 --
@@ -6104,6 +6126,27 @@ GRANT SELECT(restricted_administration) ON TABLE identity.firm TO rcm_owner_scop
 
 GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE identity.job TO rcm_owner_queue;
 GRANT SELECT ON TABLE identity.job TO rcm_owner_scope;
+
+
+--
+-- Name: COLUMN job.id; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(id) ON TABLE identity.job TO rcm_owner_audit;
+
+
+--
+-- Name: COLUMN job.firm_id; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(firm_id) ON TABLE identity.job TO rcm_owner_audit;
+
+
+--
+-- Name: COLUMN job.started_by; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(started_by) ON TABLE identity.job TO rcm_owner_audit;
 
 
 --
