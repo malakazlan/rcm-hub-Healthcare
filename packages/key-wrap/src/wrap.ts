@@ -4,6 +4,7 @@ import {
   createSecretKey,
   hkdfSync,
   randomBytes,
+  type DecipherGCM,
   type KeyObject,
 } from 'node:crypto';
 import { types } from 'node:util';
@@ -33,20 +34,34 @@ const tagLength = 16;
 const nonceFrom = headerLength + saltLength;
 const sealedFrom = nonceFrom + nonceLength;
 const wrappedLength = sealedFrom + keyLength + tagLength;
+/**
+ * How much of a key is opened at once. The platform puts what it opens in memory of its own
+ * first, and gives that back as it is: no more than this of a key stands there together.
+ */
+const pieceLength = 8;
 
 const secretKeys = Object.getPrototypeOf(createSecretKey(new Uint8Array(keyLength))) as object;
+
+/** Overwrites copies of a key that are the package's own. Those that it was given it leaves. */
+function wipe(...copies: readonly (Uint8Array | null | undefined)[]): void {
+  for (const copy of copies) copy?.fill(0);
+}
 
 /**
  * The bytes of a secret key object in truth, whatever it says of itself. Nothing else may
  * reach the platform as a key: it ends the whole process when it is given some of them.
  */
 function exported(key: unknown): Uint8Array | null {
+  let bytes;
   try {
     if (types.isProxy(key) || Object.getPrototypeOf(key) !== secretKeys) return null;
     if (Reflect.get(secretKeys, 'type', key) !== 'secret') return null;
-    return copyOf(Reflect.apply(Reflect.get(secretKeys, 'export') as () => unknown, key, []));
+    bytes = Reflect.apply(Reflect.get(secretKeys, 'export') as () => Uint8Array, key, []);
+    return copyOf(bytes);
   } catch {
     return null;
+  } finally {
+    wipe(bytes);
   }
 }
 
@@ -54,9 +69,12 @@ function exported(key: unknown): Uint8Array | null {
 const isKey = (bytes: Uint8Array | null): bytes is Uint8Array =>
   bytes?.length === keyLength && bytes.some((byte) => byte !== 0);
 
+/** A copy of the key that wraps, for the caller to overwrite. */
 function wrappingBytes(key: unknown): Uint8Array {
   const bytes = copyOf(key) ?? exported(key);
-  return isKey(bytes) ? bytes : refuse('wrapping key', 'not a key of 32 bytes');
+  if (isKey(bytes)) return bytes;
+  wipe(bytes);
+  return refuse('wrapping key', 'not a key of 32 bytes');
 }
 
 function readWrapping(wrapping: Wrapping): { level: unknown; version: number; key: Uint8Array } {
@@ -117,12 +135,15 @@ function sealed(
   salt: Uint8Array,
   nonce: Uint8Array,
 ): Uint8Array {
-  const cipher = createCipheriv('aes-256-gcm', subKeyOf(wrappingKey, salt), nonce, {
-    authTagLength: tagLength,
-  });
-  cipher.setAAD(associatedData(header, about));
-  const ciphertext = [cipher.update(key), cipher.final()];
-  return joined(header, salt, nonce, ...ciphertext, cipher.getAuthTag());
+  const subKey = subKeyOf(wrappingKey, salt);
+  try {
+    const cipher = createCipheriv('aes-256-gcm', subKey, nonce, { authTagLength: tagLength });
+    cipher.setAAD(associatedData(header, about));
+    const ciphertext = [cipher.update(key), cipher.final()];
+    return joined(header, salt, nonce, ...ciphertext, cipher.getAuthTag());
+  } finally {
+    wipe(subKey);
+  }
 }
 
 /** A copy of what is stored and what its header says, once it has the form of format 1. */
@@ -144,6 +165,17 @@ function storedForm(stored: Uint8Array): {
   return { bytes, kind, level, version };
 }
 
+/** The bytes that were opened, once the tag has vouched for them. */
+function authentic(decipher: DecipherGCM, pieces: readonly Uint8Array[]): Uint8Array {
+  try {
+    decipher.final();
+  } catch {
+    // Not which of the wrapping key, the binding and the bytes was wrong.
+    throw new KeyWrapError('not_this_key');
+  }
+  return joined(...pieces);
+}
+
 function opened(keys: WrappingKeys, about: Known, stored: Uint8Array): Uint8Array {
   const { bytes, kind, level, version } = storedForm(stored);
   // What the bytes say is asked before any key is: they can be another's.
@@ -151,18 +183,23 @@ function opened(keys: WrappingKeys, about: Known, stored: Uint8Array): Uint8Arra
   const given: unknown = keys(level, version);
   if (given === undefined) throw new KeyWrapError('no_key');
 
-  const subKey = subKeyOf(wrappingBytes(given), bytes.subarray(headerLength, nonceFrom));
-  const nonce = bytes.subarray(nonceFrom, sealedFrom);
-  const decipher = createDecipheriv('aes-256-gcm', subKey, nonce, { authTagLength: tagLength });
-  decipher.setAAD(associatedData(bytes.subarray(0, headerLength), about));
-  decipher.setAuthTag(bytes.subarray(-tagLength));
-  const start = decipher.update(bytes.subarray(sealedFrom, -tagLength));
+  const wrappingKey = wrappingBytes(given);
+  const pieces: Uint8Array[] = [];
+  let subKey;
   let key: Uint8Array;
   try {
-    key = joined(start, decipher.final());
-  } catch {
-    // Not which of the wrapping key, the binding and the bytes was wrong.
-    throw new KeyWrapError('not_this_key');
+    subKey = subKeyOf(wrappingKey, bytes.subarray(headerLength, nonceFrom));
+    const nonce = bytes.subarray(nonceFrom, sealedFrom);
+    const decipher = createDecipheriv('aes-256-gcm', subKey, nonce, { authTagLength: tagLength });
+    decipher.setAAD(associatedData(bytes.subarray(0, headerLength), about));
+    decipher.setAuthTag(bytes.subarray(-tagLength));
+    const sealedKey = bytes.subarray(sealedFrom, -tagLength);
+    for (let at = 0; at < keyLength; at += pieceLength) {
+      pieces.push(decipher.update(sealedKey.subarray(at, at + pieceLength)));
+    }
+    key = authentic(decipher, pieces);
+  } finally {
+    wipe(wrappingKey, subKey, ...pieces);
   }
   if (!isKey(key)) throw new KeyWrapError('malformed');
   return key;
@@ -177,10 +214,15 @@ export function wrapWith(
   nonce: Uint8Array,
 ): Uint8Array {
   const by = readWrapping(wrapping);
-  const known = readAbout(about);
-  const inside = copyOf(key);
-  if (!isKey(inside)) return refuse('key', 'not 32 bytes of a key');
-  return sealed(by.key, headerOf(by, known), known, inside, salt, nonce);
+  let inside;
+  try {
+    const known = readAbout(about);
+    inside = copyOf(key);
+    if (!isKey(inside)) return refuse('key', 'not 32 bytes of a key');
+    return sealed(by.key, headerOf(by, known), known, inside, salt, nonce);
+  } finally {
+    wipe(by.key, inside);
+  }
 }
 
 /** The 81 bytes to store for this key, under this wrapping key. */
@@ -218,12 +260,18 @@ export function rewrapWith(
   nonce: Uint8Array,
 ): Uint8Array {
   const by = readWrapping(wrapping);
-  const old = readAbout(about);
-  const known = readAbout(aboutNew);
-  // All that the caller asks is judged before a key is opened for it.
-  if (!staysTheKey(old, known)) throw new KeyWrapError('not_allowed');
-  const header = headerOf(by, known);
-  return sealed(by.key, header, known, opened(keys, old, stored), salt, nonce);
+  let key;
+  try {
+    const old = readAbout(about);
+    const known = readAbout(aboutNew);
+    // All that the caller asks is judged before a key is opened for it.
+    if (!staysTheKey(old, known)) throw new KeyWrapError('not_allowed');
+    const header = headerOf(by, known);
+    key = opened(keys, old, stored);
+    return sealed(by.key, header, known, key, salt, nonce);
+  } finally {
+    wipe(by.key, key);
+  }
 }
 
 /**
