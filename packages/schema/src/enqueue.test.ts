@@ -820,6 +820,7 @@ test('queue functions: the application opens and queues; nobody but the owner qu
       'queue.extend(uuid[],bytea[]) nobody',
       'queue.job_open(text,boolean,uuid[],text,text,uuid,timestamp with time zone,smallint) rcm_application',
       'queue.lease_time() nobody',
+      'queue.platform_step_hold(uuid,bytea) rcm_owner_scope',
       'queue.step_add(uuid,uuid,text,text,uuid,timestamp with time zone,smallint) nobody',
       'queue.step_fail(uuid,bytea) nobody',
       'queue.step_finish(uuid,bytea) nobody',

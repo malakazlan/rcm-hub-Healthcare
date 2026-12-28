@@ -255,6 +255,7 @@ test('jobs: no login reads or writes any of the six, by a query or in the catalo
       'identity.job rcm_owner_scope SELECT',
       'identity.job_practice rcm_owner_scope SELECT',
       'identity.platform_job rcm_owner_scope SELECT',
+      'queue.platform_step rcm_owner_scope SELECT',
       'queue.step rcm_owner_scope SELECT',
     ].sort(),
   );
