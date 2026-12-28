@@ -1037,7 +1037,7 @@ test('step scope: no login and no other owner opens one or holds an envelope [AD
   }
   assert.deepEqual(
     functions
-      .filter(({ name }) => /step_hold|scope_begin_step/.test(name))
+      .filter(({ name }) => /\.(step_hold|scope_begin_step)$/.test(name))
       .map(({ name, arguments: types, owner, definer, execute }) =>
         [name, ...types, owner, definer, ...execute].join(' '),
       )
@@ -1071,7 +1071,10 @@ test('step scope: its owner reads what it asks and changes nothing of the queue 
       ['code', 'purpose_from'],
       ['firm_id', 'job_id', 'practice_id'],
       ['id', 'firm_id', 'state'],
-      undefined,
+      [
+        ...['id', 'firm_id', 'platform_job_id', 'step_kind', 'subject_kind', 'subject_id'],
+        ...['lease_hash', 'state'],
+      ],
       undefined,
     ],
   );

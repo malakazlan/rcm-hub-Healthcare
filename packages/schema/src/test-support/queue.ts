@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { setTimeout as pause } from 'node:timers/promises';
 import type { Client } from 'pg';
 import { renderBootstrap } from '../bootstrap.ts';
@@ -253,4 +254,69 @@ export async function readsOf(client: Client): Promise<Record<string, number>> {
         AND pg_stat_get_xact_numscans(c.oid) > 0`,
   );
   return Object.fromEntries(rows.map(({ name, count }) => [name, count]));
+}
+
+export interface LeasedRun {
+  id: string;
+  job: string;
+  token: Buffer;
+}
+/**
+ * A run of the platform with one step whose lease is out, as a take would leave them. It is
+ * of the firm with this number, or of none, which is 0.
+ */
+export function leasedRun(
+  server: Server,
+  database: string,
+  {
+    of = 1,
+    purpose = 'metering',
+    state = 'queued',
+    leaseUntil = "now() + interval '90 seconds'",
+  }: { of?: number; purpose?: string; state?: string; leaseUntil?: string } = {},
+): LeasedRun {
+  const token = randomBytes(32);
+  const job = server.sql(
+    database,
+    `INSERT INTO identity.platform_job (purpose, run_key, concerned_firm_id, state, recurring, finished_at)
+     VALUES ('${purpose}', sha256(uuid_send(gen_random_uuid())), ${of === 0 ? 'NULL' : `'${firm(of)}'`}, '${state}', false,
+             ${['done', 'failed', 'stopped'].includes(state) ? 'now()' : 'NULL'}) RETURNING id`,
+  );
+  const [id = ''] = put(server, database, {
+    of,
+    platform: true,
+    more: {
+      platform_job_id: `'${job}'`,
+      crashes: '1',
+      lease_until: leaseUntil,
+      lease_hash: `sha256('\\x${token.toString('hex')}')`,
+    },
+  });
+  return { id, job, token };
+}
+
+/** What the opener of a platform step answers, in one row whatever it is. */
+export interface RunAnswer {
+  answer: string;
+  step_id: string | null;
+  job_id: string | null;
+  kind: string | null;
+  subject_kind: string | null;
+  subject_id: string | null;
+  purpose: string | null;
+  firm_id: string | null;
+  firm_state: string | null;
+  restricted_administration: boolean | null;
+}
+export async function openRun(
+  client: Client,
+  { id, token }: { id: string | null; token: Buffer | null },
+): Promise<RunAnswer> {
+  const { rows } = await client.query<RunAnswer>(
+    'SELECT * FROM platform.scope_begin_platform_step($1, $2)',
+    [id, token],
+  );
+  const [row] = rows;
+  if (row === undefined || rows.length !== 1) throw new Error('the opener answers in one row');
+  return row;
 }

@@ -161,6 +161,14 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     definer: true,
     execute: [queue],
   },
+  // And the one of a platform step, by the same proof, for nobody yet too.
+  {
+    name: 'platform.scope_begin_platform_step',
+    arguments: ['uuid', 'bytea'],
+    owner: scope,
+    definer: true,
+    execute: [],
+  },
   // The one writer of audit events, and the helper that names a subject for it.
   {
     name: 'platform.audit_identifier',
@@ -245,14 +253,14 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     definer: false,
     execute: [],
   })),
-  // Holds the envelope of a step while its scope is opened: the lock is the queue's.
-  {
-    name: 'queue.step_hold',
+  // Hold the envelope of a step while its scope is opened: the lock is the queue's.
+  ...['step_hold', 'platform_step_hold'].map((name) => ({
+    name: `queue.${name}`,
     arguments: ['uuid', 'bytea'],
     owner: queue,
     definer: true,
     execute: [scope],
-  },
+  })),
   // How a step of a firm's job ends, in the scope of the job. Each is for the workers, whose
   // logins are not there yet, and so for nobody.
   ...(

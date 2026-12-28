@@ -52,6 +52,12 @@ const rootFileOf = (key: Uint8Array): string =>
   shop.write(`root-${String((roots += 1))}`, rootText(key));
 
 const program = join(import.meta.dirname, 'test-support/program.ts');
+/** Has a program say how many listen on when one that heard a stop signal is taken away. */
+const tellingOfRemoved = `data:text/javascript,${encodeURIComponent(`
+  process.on('removeListener', (name) => {
+    const code = 'removed ' + name + ', left ' + process.listenerCount(name);
+    if (name.startsWith('SIG')) console.log(JSON.stringify({ code }));
+  });`)}`;
 interface Service extends Program, Place {
   health: string;
 }
@@ -536,7 +542,7 @@ test('key program: a call that does not end is cut after five seconds, and a sec
   assert.ok(took > 4900 && took < 8000, `it took ${String(took)} ms`);
 });
 
-test('key program: a signal opens it to no debugger, and its name is fixed [LD-187, NFR-KEY-09]', async (t) => {
+test('key program: a signal opens it to no debugger, its name is fixed, and a stop is heard all the time [LD-187, NFR-KEY-09, NFR-AVL]', async (t) => {
   const service = await started(t);
   service.signal('SIGUSR1');
   await pause(500);
@@ -551,7 +557,7 @@ test('key program: a signal opens it to no debugger, and its name is fixed [LD-1
       PORT: String(await freePort()),
       RCM_KEYS_PORT: String(await freePort()),
     },
-    [join(import.meta.dirname, 'main.ts')],
+    ['--import', tellingOfRemoved, join(import.meta.dirname, 'main.ts')],
   );
   // Its database is a pooler that is not there: it lives, and says so once.
   await until('it has started', () => main.codes().includes('database.unreachable'));
@@ -560,6 +566,12 @@ test('key program: a signal opens it to no debugger, and its name is fixed [LD-1
   }
   assert.ok(!main.isOver());
   assert.match(main.output(), /"code":"database\.unreachable","why":"away"/);
+  // Each signal was heard all the time: what listens now was there before the other went.
+  const removed = main.codes().filter((code) => code.startsWith('removed'));
+  assert.deepEqual(removed, ['removed SIGTERM, left 1', 'removed SIGINT, left 1']);
+  main.signal();
+  assert.equal(await main.ended, 0);
+  assert.equal(main.codes().filter((code) => code === 'service.stop').length, 1);
 });
 
 test('key program: two hundred calls in a second over kept connections are each answered [NFR-KEY-05]', async (t) => {
