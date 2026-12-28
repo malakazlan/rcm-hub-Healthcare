@@ -621,7 +621,7 @@ test('key door: a caller that goes between the head and the body of its answer h
     turn += 1;
     return Promise.resolve(turn === 1 ? answer : { ok: true });
   });
-  const flush = Reflect.get(ServerResponse.prototype, 'flushHeaders') as () => void;
+  const flush = Reflect.get(ServerResponse.prototype, 'flushHeaders');
   const cutting = function (this: ServerResponse): void {
     Reflect.apply(flush, this, []);
     this.socket?.destroy();
