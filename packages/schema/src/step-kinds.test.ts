@@ -552,6 +552,50 @@ test('step kinds: a kind whose step waits keeps its side, and may change in all 
   assert.deepEqual(await rowDifferences(url, withKinds(...changed)), []);
 });
 
+test('step kinds: a kind whose step waits keeps where its purpose is from [ADR-014, SR-P2-038]', async () => {
+  const database = await made();
+  const url = asMigration(database);
+  const ofStep = { purposeFrom: 'step' };
+  await applyRows(url, withKinds(kind('sample.job'), kind('sample.agent', ofStep)), first);
+  const other = [kind('sample.job', ofStep), kind('sample.agent')];
+  // Failed steps wait for nothing: both turn, and turn back.
+  queue(database, 'sample.job', { id: '01', failed: true });
+  queue(database, 'sample.agent', { id: '02', of: jobB, failed: true });
+  assert.equal((await applyRows(url, withKinds(...other), second)).stepKinds.changed, 2);
+  const start = [kind('sample.job'), kind('sample.agent', ofStep)];
+  assert.equal((await applyRows(url, withKinds(...start), first)).stepKinds.changed, 2);
+
+  queue(database, 'sample.job', { id: '03' });
+  queue(database, 'sample.agent', { id: '04', of: jobB }, { id: '05', leased: true });
+  const before = everything(database);
+  const told = (code: string, field: string, waiting: string): string =>
+    `step kind ${code}: its ${field} is another than before and ${waiting}: give what is new a code of its own`;
+  await assert.rejects(
+    applyRows(url, withKinds(...other), second),
+    refusedWith(
+      told('sample.agent', 'purposeFrom', '2 steps wait'),
+      told('sample.job', 'purposeFrom', '1 step waits'),
+    ),
+  );
+  // Both fields of one kind, each by its name.
+  await assert.rejects(
+    applyRows(url, withKinds(kind('sample.job'), kind('sample.agent', ofPlatform)), second),
+    refusedWith(
+      told('sample.agent', 'of', '2 steps wait'),
+      told('sample.agent', 'purposeFrom', '2 steps wait'),
+    ),
+  );
+  assert.deepEqual(everything(database), before);
+
+  // All else may change.
+  const changed = [
+    kind('sample.job', { class: 'reading', runtime: 'node', role: 'job_bulk', maxCrashes: 1 }),
+    kind('sample.agent', { ...ofStep, maxFailures: 1, ownerTable: 'sample.run', ownerKey: 'id' }),
+  ];
+  assert.equal((await applyRows(url, withKinds(...changed), second)).stepKinds.changed, 2);
+  assert.deepEqual(await rowDifferences(url, withKinds(...changed)), []);
+});
+
 test('step kinds: nobody but the migration login brings them in [ADR-003]', async () => {
   const database = await made();
   const rows = withKinds(kind('sample.kind'));

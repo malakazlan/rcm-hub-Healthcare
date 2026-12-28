@@ -500,6 +500,39 @@ test('release rows: a kind of step that is wrong or whose step waits stops the r
   assert.deepEqual(await release(['check'], environment, without), same);
 });
 
+test('step kinds: the durable row of every kind of the product is found by a column that is there [ADR-014]', async () => {
+  const database = await productDatabase(server);
+  /** The kinds whose table does not have the column that they name. */
+  const withoutColumn = (kinds: readonly StepKind[]): string[] =>
+    kinds
+      .filter(
+        ({ owner }) =>
+          server.sql(
+            database,
+            `SELECT count(*) FROM information_schema.columns
+              WHERE table_schema || '.' || table_name = '${owner.table}'
+                AND column_name = '${owner.key}'`,
+          ) !== '1',
+      )
+      .map(({ code }) => code);
+  const named = (code: string, table: string, key: string): StepKind => ({
+    ...sampleKind,
+    code,
+    owner: { table, key },
+  });
+  assert.deepEqual(
+    withoutColumn([
+      sampleKind,
+      named('sample.no_column', 'identity.job', 'step_key'),
+      named('sample.of_another', 'identity.job', 'run_key'),
+      named('sample.run', 'identity.platform_job', 'run_key'),
+      named('sample.no_table', 'identity.jobs', 'id'),
+    ]),
+    ['sample.no_column', 'sample.of_another', 'sample.no_table'],
+  );
+  assert.deepEqual(withoutColumn(productStepKinds), []);
+});
+
 test('step kinds: every kind of the product is declared right [ADR-014]', () => {
   // The command says how many problems there are, and this which.
   const names = tables.map(({ name }) => name);

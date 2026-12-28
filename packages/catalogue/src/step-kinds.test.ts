@@ -152,6 +152,15 @@ test('step kinds: a kind without a durable row of its owner does not build [ADR-
     ]);
   }
   assert.deepEqual(wrongWith({ owner: { table: 'sample.page', key: `a${'b'.repeat(62)}` } }), []);
+  // An envelope goes at the end of its step: it is not the durable row, declared or not.
+  for (const table of ['queue.step', 'queue.platform_step', 'queue.other']) {
+    const wrong = { ...reading, owner: { table, key: 'id' } };
+    assert.deepEqual(problemsIn([wrong], [...tables, table]), [
+      'step kind sample.page_reading: its owner is a table of the queue; name the durable row of its own',
+    ]);
+  }
+  const alike = { ...reading, owner: { table: 'queued.page', key: 'id' } };
+  assert.deepEqual(problemsIn([alike], ['queued.page']), []);
   // The tables are those that it is given, and no others.
   assert.deepEqual(problemsIn([reading], ['sample.run']), [
     'step kind sample.page_reading: its owner names no table that the product declares; correct its name',
