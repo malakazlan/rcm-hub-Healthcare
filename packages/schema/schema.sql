@@ -1566,6 +1566,8 @@ BEGIN
   -- cannot be locked: its own transaction is alive and holds it.
   -- Asked first: which kinds each party waits with, and of those the caller can run,
   -- whether one step could be taken now. A party without one is not asked again.
+  -- A kind is asked for as a range of one and is in the order, here and below: so only the
+  -- index that holds the kinds gives the order, and never one that reads every other kind.
   WITH RECURSIVE
   firms (party, code) AS (
     (SELECT s.firm_id, s.step_kind FROM queue.step AS s
@@ -1598,17 +1600,17 @@ BEGIN
      WHERE f.code = ANY (kinds)
        AND (SELECT true FROM queue.step AS s
              WHERE s.state = 'ready' AND s.class = of_class AND s.runtime = of_runtime
-               AND s.firm_id = f.party AND s.step_kind = f.code
+               AND s.firm_id = f.party AND s.step_kind BETWEEN f.code AND f.code
                AND s.due_at <= now() AND (s.lease_until IS NULL OR s.lease_until <= now())
-             ORDER BY s.priority, s.due_at LIMIT 1)
+             ORDER BY s.step_kind, s.priority, s.due_at LIMIT 1)
     UNION
     SELECT r.party FROM runs AS r
      WHERE r.code = ANY (kinds)
        AND (SELECT true FROM queue.platform_step AS s
              WHERE s.state = 'ready' AND s.class = of_class AND s.runtime = of_runtime
-               AND s.concerns = r.party AND s.step_kind = r.code
+               AND s.concerns = r.party AND s.step_kind BETWEEN r.code AND r.code
                AND s.due_at <= now() AND (s.lease_until IS NULL OR s.lease_until <= now())
-             ORDER BY s.priority, s.due_at LIMIT 1)
+             ORDER BY s.step_kind, s.priority, s.due_at LIMIT 1)
   ),
   free_steps AS (
     SELECT s.id FROM queue.step AS s
@@ -1672,10 +1674,10 @@ BEGIN
                     SELECT s.id, s.job_id AS job, s.step_kind, s.crashes, s.max_crashes, s.priority, s.due_at
                       FROM queue.step AS s
                      WHERE s.state = 'ready' AND s.class = of_class AND s.runtime = of_runtime
-                       AND s.firm_id = parties[at] AND s.step_kind = k.code
+                       AND s.firm_id = parties[at] AND s.step_kind BETWEEN k.code AND k.code
                        AND s.due_at <= now() AND (s.lease_until IS NULL OR s.lease_until <= now())
                        AND (s.crashes < s.max_crashes OR ended_in_all < most_ended)
-                     ORDER BY s.priority, s.due_at LIMIT wanted
+                     ORDER BY s.step_kind, s.priority, s.due_at LIMIT wanted
                        FOR NO KEY UPDATE SKIP LOCKED) AS s
             UNION ALL
             SELECT 'platform', s.*
@@ -1695,10 +1697,10 @@ BEGIN
                     SELECT s.id, s.platform_job_id, s.step_kind, s.crashes, s.max_crashes, s.priority, s.due_at
                       FROM queue.platform_step AS s
                      WHERE s.state = 'ready' AND s.class = of_class AND s.runtime = of_runtime
-                       AND s.concerns = parties[at] AND s.step_kind = k.code
+                       AND s.concerns = parties[at] AND s.step_kind BETWEEN k.code AND k.code
                        AND s.due_at <= now() AND (s.lease_until IS NULL OR s.lease_until <= now())
                        AND (s.crashes < s.max_crashes OR ended_in_all < most_ended)
-                     ORDER BY s.priority, s.due_at LIMIT wanted
+                     ORDER BY s.step_kind, s.priority, s.due_at LIMIT wanted
                        FOR NO KEY UPDATE SKIP LOCKED) AS s
           ) AS ready
          ORDER BY ready.priority, ready.due_at LIMIT wanted

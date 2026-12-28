@@ -38,5 +38,5 @@
   "queue.step_key(text,text,uuid,timestamp with time zone)": "7f4914e84e0e2715d9bc8792a1f4a5c8151577761ebe3e2e862d1e5858f1b0c1",
   "queue.steps_used_up(uuid[],uuid[])": "cfaff2d231826531e9ae326b7864277dcade3206e3e55caf4e3fec4d6d1ef87a",
   "queue.sweep(integer)": "e39a3955c3bbc485b570fbbdbea2c16c1611bbc6b8cbcde5da64fb00bb9e02b2",
-  "queue.take(text,text,text[],integer,integer)": "eeb3b12c1a843a6103cd3b76fd24f16f50241b2276614ae7f066608c28e44c2d"
+  "queue.take(text,text,text[],integer,integer)": "167b1e669fdeef2ac732fdd97652b45a8ca493baaa2557bac20296c6dcaf65c6"
 }

@@ -1207,6 +1207,27 @@ interface Node {
 }
 const nodesOf = (node: Node): Node[] => [node, ...(node.Plans ?? []).flatMap(nodesOf)];
 
+/** One step for each firm but the one with the highest number, in one statement. */
+const everyFirm = (database: string, more: Record<string, string>): void => {
+  const row = {
+    firm_id: 'id',
+    job_id: 'id',
+    class: "'bulk'",
+    runtime: "'node'",
+    step_kind: "'sample.kind'",
+    due_at: 'now()',
+    crashes: '0',
+    ...more,
+  };
+  server.sql(
+    database,
+    `INSERT INTO queue.step (${Object.keys(row).join(', ')}, subject_kind, subject_id, step_key,
+                             priority, failures, max_crashes, max_failures, state)
+     SELECT ${Object.values(row).join(', ')}, 'sample', id, sha256(uuid_send(uuidv7())), 5, 0, 5, 3, 'ready'
+       FROM identity.firm WHERE id < (SELECT max(id::text)::uuid FROM identity.firm)`,
+  );
+};
+
 test('take: a party with nothing to take is told by one look, and is not asked for its steps [ADR-014, NFR-PERF]', async () => {
   const database = await madeQueue(server, 201);
   await connected(server.url(database), async (client) => {
@@ -1225,31 +1246,12 @@ test('take: a party with nothing to take is told by one look, and is not asked f
       assert.equal(taken.length, taken.filter(({ job }) => job === firm(201)).length);
       return texts.filter((text) => text.includes('ORDER BY ready.priority')).length;
     };
-    const everyFirm = (more: Record<string, string>): void => {
-      const row = {
-        firm_id: 'id',
-        job_id: 'id',
-        class: "'bulk'",
-        runtime: "'node'",
-        step_kind: "'sample.kind'",
-        due_at: 'now()',
-        crashes: '0',
-        ...more,
-      };
-      server.sql(
-        database,
-        `INSERT INTO queue.step (${Object.keys(row).join(', ')}, subject_kind, subject_id, step_key,
-                                 priority, failures, max_crashes, max_failures, state)
-         SELECT ${Object.values(row).join(', ')}, 'sample', id, sha256(uuid_send(uuidv7())), 5, 0, 5, 3, 'ready'
-           FROM identity.firm WHERE id <> '${firm(201)}'`,
-      );
-    };
     for (const more of [
       { due_at: "now() + interval '1 day'" },
       { step_kind: "'sample.other'" },
       { crashes: '1', lease_until: "now() + interval '1 hour'", lease_hash: "sha256('invented')" },
     ]) {
-      everyFirm(more);
+      everyFirm(database, more);
       assert.equal(await asked(10), 0, JSON.stringify(more));
     }
     // The one that has a step beside them is asked, once.
@@ -1275,9 +1277,7 @@ test('take: every read of the steps is of an index, and of few rows, however man
         }
       }
       if (known === 'one step a firm') {
-        for (let party = 1; party <= 200; party += 1) {
-          put(server, database, { of: party, more: { due_at: "now() + interval '1 day'" } });
-        }
+        everyFirm(database, { due_at: "now() + interval '1 day'" });
         server.sql(database, 'ANALYZE queue.step; ANALYZE queue.platform_step;');
       }
       put(server, database, { of: 1, count: 1000 });
