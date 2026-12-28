@@ -1,0 +1,15 @@
+{
+  "name": "@rcm/sandbox",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The one way a child that opens a file is started, bounded and ended",
+  "license": "UNLICENSED",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "rcm": {
+    "kind": "core"
+  },
+  "dependencies": {
+    "@rcm/file-child-contract": "workspace:*"
+  }
+}
