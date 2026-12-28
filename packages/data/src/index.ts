@@ -22,3 +22,14 @@ export {
   type LockRecord,
   type LockRequest,
 } from './locks.ts';
+export type {
+  Lease,
+  LeaseAnswer,
+  StepDatabase,
+  StepEnd,
+  StepPrincipal,
+  StepRefusal,
+  StepResult,
+  StepTransaction,
+  StopAnswer,
+} from './step.ts';
