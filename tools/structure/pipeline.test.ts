@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { gitFiles, readText } from './repo-files.ts';
 
 const install = 'pnpm install --frozen-lockfile';
-const check = 'pnpm check --all --shard "$SHARD/2"';
+const check = 'pnpm check --all --shard "$SHARD/3"';
 const gate = 'exit 1';
 
 const publish = 'pnpm deploy:publish';
@@ -50,7 +50,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3]
     runs-on: ubuntu-24.04
     timeout-minutes: 25${setUp}
       - run: ${check}
@@ -337,25 +337,34 @@ test("publish: the job has the registry's right and no other, on main alone [08-
   });
 });
 
-test('pipeline: the tests run in two shards, each file in one of them, and none ends the other [NFR-MNT-02]', () => {
+test('pipeline: the tests run in three shards, each file in one of them, and none ends the other [NFR-MNT-02]', () => {
   const [workflow = ''] = workflows();
   assert.equal(difference(workflow), null);
-  const shards = 'shard: [1, 2]';
+  const shards = 'shard: [1, 2, 3]';
   const command = `      - run: ${check}\n`;
-  const matrix = '          SHARD: ${{ matrix.shard }}\n';
+  // The matrix and the number the command divides by agree: shards 1 to n, each of n.
+  const matrix = (text: string): number[] =>
+    JSON.parse(valuesOf('shard', text)[0] ?? '') as number[];
+  const total = Number(/--shard "\$SHARD\/(\d)"/.exec(workflow)?.[1]);
+  assert.deepEqual(
+    matrix(workflow),
+    Array.from({ length: total }, (_, at) => at + 1),
+  );
+  const number = '          SHARD: ${{ matrix.shard }}\n';
   refused({
     'a shard that fails ends the other': ['      fail-fast: false\n', ''],
     'the same, in words': ['fail-fast: false', 'fail-fast: true'],
-    'a third shard of two': [shards, 'shard: [1, 2, 3]'],
-    'the first shard twice': [shards, 'shard: [1, 1]'],
+    'a fourth shard of three': [shards, 'shard: [1, 2, 3, 4]'],
+    'the third shard never run': [shards, 'shard: [1, 2]'],
+    'the first shard twice': [shards, 'shard: [1, 1, 3]'],
     'the first shard alone': [shards, 'shard: [1]'],
     'a shard taken out': [shards, `${shards}\n        exclude:\n          - shard: 2`],
     'no matrix': [`    strategy:\n      fail-fast: false\n      matrix:\n        ${shards}\n`, ''],
-    'the first shard in every job': ['--shard "$SHARD/2"', '--shard 1/2'],
-    'the same, by the environment': [matrix, '          SHARD: 1\n'],
-    'a part of three': ['$SHARD/2', '$SHARD/3'],
-    'a shard without its number': [`        env:\n${matrix}`, ''],
-    'the matrix written into the command': ['$SHARD/2', '${{ matrix.shard }}/2'],
+    'the first shard in every job': ['--shard "$SHARD/3"', '--shard 1/3'],
+    'the same, by the environment': [number, '          SHARD: 1\n'],
+    'a part of two': ['$SHARD/3', '$SHARD/2'],
+    'a shard without its number': [`        env:\n${number}`, ''],
+    'the matrix written into the command': ['$SHARD/3', '${{ matrix.shard }}/3'],
     'the command passed over': [command, `      - run: ${check} || true\n`],
     'a failure that counts as a success': [
       '    strategy:\n',

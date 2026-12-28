@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { dealTests } from './deal-tests.ts';
 import { repoFiles } from './scope.ts';
 import { realRoot, throwawayRepo } from './test-support/throwaway-repo.ts';
 
@@ -66,25 +67,30 @@ test('check: shard 1 runs all steps, another one the tests only, and neither lea
   assert.equal(existsSync(join(repo.dir, '.git/check-passed')), false);
 });
 
-test('check: the two shards together run every test file of the repository once [NFR-MNT-02]', async (t) => {
+test('check: the three shards together run every test file of the repository once [NFR-MNT-02]', async (t) => {
   const files = repoFiles(realRoot).filter((path) => path.endsWith('.test.ts'));
   const repo = throwawayRepo(
     t,
     Object.fromEntries(files.map((path) => [path, recorded(path)] as const)),
   );
-  const ran = async (shard: string): Promise<string[]> => {
+  const isStructure = (path: string): boolean => path.startsWith('tools/structure/');
+  const tests = files.filter((path) => !isStructure(path));
+  const all: string[] = [];
+  for (const index of [1, 2, 3]) {
     repo.write('.git/ran', '');
+    const shard = `${String(index)}/3`;
     const { output } = await repo.node('tools/check/main.ts', '--all', '--shard', shard);
     assert.match(output, /^PASS tests/m, output);
-    return readFileSync(join(repo.dir, '.git/ran'), 'utf8').trim().split('\n');
-  };
-  const [first, second] = [await ran('1/2'), await ran('2/2')];
-  assert.deepEqual([...first, ...second].sort(), [...files].sort());
-
-  const isStructure = (path: string): boolean => path.startsWith('tools/structure/');
-  assert.equal(second.some(isStructure), false, 'the structure step is of shard 1');
-  const difference = first.filter((path) => !isStructure(path)).length - second.length;
-  assert.ok(difference === 0 || difference === 1, `${String(difference)} files apart`);
+    const ran = readFileSync(join(repo.dir, '.git/ran'), 'utf8').trim().split('\n');
+    assert.deepEqual(
+      ran.filter((path) => !isStructure(path)).sort(),
+      dealTests({ index, total: 3 }, tests).sort(),
+      shard,
+    );
+    assert.equal(ran.some(isStructure), index === 1, 'the structure step is of shard 1');
+    all.push(...ran);
+  }
+  assert.deepEqual(all.sort(), [...files].sort());
 });
 
 test('check: a shard without a test file fails', async (t) => {
