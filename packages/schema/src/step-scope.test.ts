@@ -908,6 +908,14 @@ test('step scope: a right that is lost while the opener waits for the step opens
   assert.equal(await afterWaiting(withdraws, withdrawn), changedMeanwhile, 'a permission');
   const after = await answerOf(database, withdraws);
   assert.deepEqual([after.answer, after.permissions], ['opened', ['claim.read']]);
+  // Its mark alone, which is not in the scope but is told beside it.
+  const marked = leased(database);
+  const wider = `UPDATE identity.role_permission SET scope_mark = 'firm' WHERE scope_mark = 'assigned'`;
+  assert.equal(await afterWaiting(marked, wider), changedMeanwhile, 'a mark');
+  assert.deepEqual((await answerOf(database, marked)).marks, ['firm']);
+  const leaves = leased(database);
+  assert.equal(await afterWaiting(leaves, firm('leaving', 'false')), changedMeanwhile);
+  assert.equal((await answerOf(database, leaves)).firm_state, 'leaving');
   const restricts = leased(database);
   assert.equal(await afterWaiting(restricts, firm('active', 'true')), changedMeanwhile);
   assert.equal((await answerOf(database, restricts)).restricted_administration, true);
