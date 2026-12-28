@@ -220,17 +220,82 @@
     "reason": "The function that writes an audit event, made again with one argument more and the same owner and rights (record 005, FR-P3-005). It is declared in functions.ts and its definition is pinned."
   },
   {
-    "file": "20261229020200_upload_and_receipt.sql",
+    "file": "20261229015000_scope_is_of_staff.sql",
+    "rule": "definer",
+    "reason": "One more reader of the scope, with the rights of its owner as the others: it says whether the staff opened the scope, takes no argument and tells nothing else (record 002). It is declared in functions.ts and its definition is pinned."
+  },
+  {
+    "file": "20261229020000_request_key_for_staff.sql",
+    "rule": "not-listed",
+    "reason": "ALTER POLICY on platform.request_key: the condition of each policy of a role that logs in stays and gets one more, that the scope is of the staff, so it lets through what it did for the scopes that such a role opens and nothing for another. It is one statement a policy and locks one table; the check of the catalogue compares each with the generated one."
+  },
+  {
+    "file": "20261229020100_request_key_outcome_for_staff.sql",
+    "rule": "not-listed",
+    "reason": "ALTER POLICY on platform.request_key_outcome: the condition of each policy of a role that logs in stays and gets one more, that the scope is of the staff, so it lets through what it did for the scopes that such a role opens and nothing for another. It is one statement a policy and locks one table; the check of the catalogue compares each with the generated one."
+  },
+  {
+    "file": "20261229020200_firm_for_staff.sql",
+    "rule": "not-listed",
+    "reason": "ALTER POLICY on identity.firm: the condition of each policy of a role that logs in stays and gets one more, that the scope is of the staff, so it lets through what it did for the scopes that such a role opens and nothing for another. It is one statement a policy and locks one table; the check of the catalogue compares each with the generated one."
+  },
+  {
+    "file": "20261229020300_practice_for_staff.sql",
+    "rule": "not-listed",
+    "reason": "ALTER POLICY on identity.practice: the condition of each policy of a role that logs in stays and gets one more, that the scope is of the staff, so it lets through what it did for the scopes that such a role opens and nothing for another. It is one statement a policy and locks one table; the check of the catalogue compares each with the generated one."
+  },
+  {
+    "file": "20261229020400_account_for_staff.sql",
+    "rule": "not-listed",
+    "reason": "ALTER POLICY on identity.account: the condition of each policy of a role that logs in stays and gets one more, that the scope is of the staff, so it lets through what it did for the scopes that such a role opens and nothing for another. It is one statement a policy and locks one table; the check of the catalogue compares each with the generated one."
+  },
+  {
+    "file": "20261229020500_role_grant_for_staff.sql",
+    "rule": "not-listed",
+    "reason": "ALTER POLICY on identity.role_grant: the condition of each policy of a role that logs in stays and gets one more, that the scope is of the staff, so it lets through what it did for the scopes that such a role opens and nothing for another. It is one statement a policy and locks one table; the check of the catalogue compares each with the generated one."
+  },
+  {
+    "file": "20261229020600_practice_assignment_for_staff.sql",
+    "rule": "not-listed",
+    "reason": "ALTER POLICY on identity.practice_assignment: the condition of each policy of a role that logs in stays and gets one more, that the scope is of the staff, so it lets through what it did for the scopes that such a role opens and nothing for another. It is one statement a policy and locks one table; the check of the catalogue compares each with the generated one."
+  },
+  {
+    "file": "20261229020700_location_setting_for_staff.sql",
+    "rule": "not-listed",
+    "reason": "ALTER POLICY on identity.location_setting: the condition of each policy of a role that logs in stays and gets one more, that the scope is of the staff, so it lets through what it did for the scopes that such a role opens and nothing for another. It is one statement a policy and locks one table; the check of the catalogue compares each with the generated one."
+  },
+  {
+    "file": "20261229020800_setting_for_staff.sql",
+    "rule": "not-listed",
+    "reason": "ALTER POLICY on settings.setting: the condition of each policy of a role that logs in stays and gets one more, that the scope is of the staff, so it lets through what it did for the scopes that such a role opens and nothing for another. It is one statement a policy and locks one table; the check of the catalogue compares each with the generated one."
+  },
+  {
+    "file": "20261229020900_stored_object_for_staff.sql",
+    "rule": "not-listed",
+    "reason": "ALTER POLICY on files.stored_object: the condition of each policy of a role that logs in stays and gets one more, that the scope is of the staff, so it lets through what it did for the scopes that such a role opens and nothing for another. It is one statement a policy and locks one table; the check of the catalogue compares each with the generated one."
+  },
+  {
+    "file": "20261229030000_no_scope_at_the_queue_begin.sql",
+    "rule": "grant",
+    "reason": "The right to make things in the schema of the queue, for the owner of its functions and for the one file that replaces four of them (20261229030100): the file after it takes the right away, and the check of the catalogue reports it where it is still held."
+  },
+  {
+    "file": "20261229030100_no_scope_at_the_queue.sql",
+    "rule": "definer",
+    "reason": "The take, the sweep and the two settlings of jobs, each replaced with the same arguments, owner, settings and rights, and two refusals more: that of an open scope and that of a transaction that has written (record 002 point 4, record 014 points 3 and 7). No role that logs in may call one yet, and no code does. Each is declared in functions.ts and its definition is pinned."
+  },
+  {
+    "file": "20261229040200_upload_and_receipt.sql",
     "rule": "rows",
     "reason": "The two kinds of record that the events of an upload name are new rows of a list that ships with a release (audit.record_type): no old row is changed."
   },
   {
-    "file": "20261229020300_receive_file_begin.sql",
+    "file": "20261229040300_receive_file_begin.sql",
     "rule": "grant",
-    "reason": "The right to make things in the schema of files, for the owner of the functions of received files and for the one file that makes them (20261229020400): the file after it takes the right away, and the check of the catalogue reports it where it is still held."
+    "reason": "The right to make things in the schema of files, for the owner of the functions of received files and for the one file that makes them (20261229040400): the file after it takes the right away, and the check of the catalogue reports it where it is still held."
   },
   {
-    "file": "20261229020400_receive_file.sql",
+    "file": "20261229040400_receive_file.sql",
     "rule": "definer",
     "reason": "The function that makes a received file, whose tables no role that logs in holds a right on (SR-P4-029), and the one that counts what all open uploads of the firm still bring, of which a person sees their own alone (ST-P4-006). Both take the firm from the scope. Each is declared in functions.ts and its definition is pinned."
   }

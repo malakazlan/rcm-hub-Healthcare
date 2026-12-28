@@ -522,25 +522,19 @@ test('platform step scope: for each login, the policies that would let it throug
         all.map(({ table, command }) => `${table} ${command}`),
       );
       through[name] = await passing(on, name, runScope(1), rowOfFirm(1));
+      // Also with an account and with every permission, which no opener gives such a scope.
+      assert.deepEqual(
+        await passing(on, name, { ...staff, kind: 'platform', origin: 'platform' }, rowOfFirm(1)),
+        [],
+        name,
+      );
       assert.deepEqual(await passing(on, name, runScope(1), rowOfFirm(2)), [], name);
     });
   }
-  // What the policies by purpose have to close before a login may open this scope.
-  assert.deepEqual(through, {
-    rcm_migration: [],
-    rcm_application: [
-      'files.stored_object INSERT',
-      'files.stored_object SELECT',
-      'files.stored_object UPDATE',
-      'identity.firm SELECT',
-      'identity.practice SELECT',
-      'settings.setting INSERT',
-      'settings.setting SELECT',
-    ],
-    rcm_emergency: ['settings.setting SELECT'],
-  });
+  // Every policy of a login asks whether the scope is of a member of the staff.
+  assert.deepEqual(through, { rcm_migration: [], rcm_application: [], rcm_emergency: [] });
 
-  // The same with rows: all of its firm, and none of the other.
+  // The same with rows: none, of its own firm neither.
   const seen = async (on: Client, column: string, table: string): Promise<string[]> =>
     (
       await on.query<{ value: string }>(`SELECT ${column}::text AS value FROM ${table} ORDER BY 1`)
@@ -548,9 +542,9 @@ test('platform step scope: for each login, the policies that would let it throug
   await connected(server.url(database, 'rcm_application'), (on) =>
     inTransaction(on, async () => {
       await on.query(opens(runScope(1)));
-      assert.deepEqual(await seen(on, 'id', 'identity.firm'), [firm(1)]);
-      assert.deepEqual(await seen(on, 'id', 'identity.practice'), [uuid(501), uuid(502)]);
-      assert.deepEqual(await seen(on, 'practice_id', 'settings.setting'), [uuid(501), uuid(502)]);
+      assert.deepEqual(await seen(on, 'id', 'identity.firm'), []);
+      assert.deepEqual(await seen(on, 'id', 'identity.practice'), []);
+      assert.deepEqual(await seen(on, 'practice_id', 'settings.setting'), []);
       for (const table of [
         ...['account', 'location_setting', 'practice_assignment', 'role_grant', 'session'].map(
           (name) => `identity.${name}`,
@@ -561,18 +555,16 @@ test('platform step scope: for each login, the policies that would let it throug
         const told = await attempt(on, `SELECT FROM ${table}`);
         assert.ok(told === 0 || told === notPermitted, table);
       }
-      // The policy lets a new setting through. A rule of the table stops it: a value that a
-      // person sets has its person, and here is none.
       const sets = `INSERT INTO settings.setting (firm_id, key, value, version, replaced_version, weakens, reason)
                     VALUES ('${firm(1)}', 'sample.other', 'one', 1, 0, false, 'invented')`;
-      assert.equal(await attempt(on, sets), '23514');
+      assert.equal(await attempt(on, sets), notPermitted);
       assert.equal(await attempt(on, sets.replace(firm(1), firm(2))), notPermitted);
     }),
   );
   await connected(server.url(database, 'rcm_emergency'), async (on) => {
     await inTransaction(on, async () => {
       await on.query(opens(runScope(1)));
-      assert.deepEqual(await seen(on, 'practice_id', 'settings.setting'), [uuid(501), uuid(502)]);
+      assert.deepEqual(await seen(on, 'practice_id', 'settings.setting'), []);
     });
     // One more policy that asks for the firm alone is seen, for this login as for any.
     server.sql(
@@ -582,7 +574,6 @@ test('platform step scope: for each login, the policies that would let it throug
     );
     assert.deepEqual(await passing(on, 'rcm_emergency', runScope(1), rowOfFirm(1)), [
       'platform.request_key SELECT',
-      'settings.setting SELECT',
     ]);
   });
 });
@@ -688,6 +679,12 @@ const judged: Record<
     call: 'platform.scope_key_renew()',
     none: '',
     run: '',
+  },
+  'platform.scope_is_of_staff()': {
+    verdict: 'passes',
+    call: 'platform.scope_is_of_staff()',
+    none: null,
+    run: 'false',
   },
   'platform.scope_kind()': {
     verdict: 'passes',

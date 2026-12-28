@@ -11,14 +11,18 @@ import { migrate } from './migrate.ts';
 import { renderPooler, renderPoolerUsers } from './pooler.ts';
 import { logins, owners } from './roles.ts';
 import { attempt, connected, inTransaction } from './test-support/client.ts';
+import { kinds as scopeKinds } from './test-support/scope.ts';
 import {
   asQueue,
   extend,
   firm,
   kinds,
   madeQueue,
+  oneMoreJob,
+  oneMoreRun,
   put,
   queueOwner,
+  readsOf,
   runOf,
   take,
   uuid,
@@ -32,6 +36,7 @@ after(() => {
 
 const notPermitted = '42501';
 const wrongArgument = '22023';
+const underWay = '25001';
 const sha256 = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex');
 const ids = (steps: { id: string }[]): string[] => steps.map(({ id }) => id);
 const inOrder = (names: string[]): string[] => [...names].sort();
@@ -129,12 +134,12 @@ test('take: a due step is handed out once, with a lease of 90 seconds and a toke
         { id: second, crashes: 0, failures: 0, state: 'ready', lease: null, hash: null },
       ],
     );
+    await client.query('COMMIT');
+    // Each take is of a transaction of its own.
     const [next] = await take(client);
     assert.ok(next);
     assert.equal(next.id, second);
     assert.notDeepEqual(next.token, step.token);
-    assert.deepEqual(await take(client), []);
-    await client.query('COMMIT');
     assert.deepEqual(await take(client), []);
     // Nobody finds the token anywhere: neither as it is nor as text.
     const kept = all(database);
@@ -222,25 +227,27 @@ test('take: a step that is not due, not asked for, failed, leased or held is not
 
 test('take: a step that is due just now, or whose lease ends just now, is handed out [ADR-014]', async () => {
   await withQueue(async (client, database) => {
-    put(server, database, { of: 1, count: 2 });
-    await client.query('BEGIN');
-    const [due, leased] = await told<{ id: string }>(client, 'SELECT id FROM queue.step');
-    await client.query('UPDATE queue.step SET due_at = now()');
-    await client.query(
-      "UPDATE queue.step SET lease_until = now(), lease_hash = sha256('invented') WHERE id = $1",
-      [leased?.id],
+    const [due, leased] = put(server, database, { of: 1, count: 2 });
+    // The take writes first in its transaction, so another one sets the rows, to the instant
+    // that this one has for now or to so much later.
+    const takenAt = async (later: string): Promise<Taken[]> =>
+      await inTransaction(client, async () => {
+        const [now] = await told<{ at: string }>(client, 'SELECT now()::text AS at');
+        const instant = `'${String(now?.at)}'::timestamptz + interval '${later}'`;
+        server.sql(
+          database,
+          `UPDATE queue.step SET due_at = ${instant} WHERE id = '${String(due)}';
+           UPDATE queue.step SET due_at = '2026-01-01', lease_until = ${instant}, lease_hash = sha256('invented')
+            WHERE id = '${String(leased)}'`,
+        );
+        return await take(client);
+      });
+    assert.deepEqual(
+      inOrder(ids(await takenAt('0 seconds'))),
+      inOrder([String(due), String(leased)]),
     );
-    assert.deepEqual(inOrder(ids(await take(client))), inOrder(ids([due, leased] as Taken[])));
     // One microsecond more, and both wait.
-    await client.query(
-      `UPDATE queue.step SET lease_until = now() + interval '1 microsecond' WHERE id = '${String(leased?.id)}'`,
-    );
-    await client.query(
-      `UPDATE queue.step SET lease_until = NULL, lease_hash = NULL, due_at = now() + interval '1 microsecond'
-        WHERE id = '${String(due?.id)}'`,
-    );
-    assert.deepEqual(await take(client), []);
-    await client.query('ROLLBACK');
+    assert.deepEqual(await takenAt('1 microsecond'), []);
   });
 });
 
@@ -967,6 +974,204 @@ test('take, extend, sweep: what is not of its form is an error and changes nothi
     assert.equal(all(database), before);
     // A kind that is named twice is one.
     assert.equal((await take(client, { only: ['sample.kind', 'sample.kind'] })).length, 1);
+  });
+});
+
+/** A scope of the first firm that no opener derived, as a superuser alone can write it. */
+const writeScope = (client: Client, kind: string) =>
+  client.query(
+    `SELECT platform.scope_write('${firm(1)}', NULL, '${kind}', 'platform', true, '{}', '{}', 'sample.run')`,
+  );
+
+test('take, sweep: with a scope open nothing is handed out, ended, read or waited for, whatever its kind [ADR-014, ADR-002, SR-P2-014, LD-202]', async () => {
+  const database = await madeQueue(server);
+  // Steps to hand out and steps to end, of the firm of the scope, of another and of none.
+  for (const party of [1, 2, 0]) {
+    put(server, database, { of: party, count: 2 });
+    put(server, database, { of: party, more: { crashes: '5' } });
+  }
+  const before = all(database);
+  const takes = `SELECT * FROM queue.take('bulk', 'node', '{${kinds.join(',')}}', 10, 100)`;
+  const calls = [
+    [takes, 'a take runs where no scope is open'],
+    ['SELECT queue.sweep(10)', 'a sweep runs where no scope is open'],
+  ] as const;
+  // Another take is under way until the end: one that asks for its lock waits, and is told so.
+  await connected(server.url(database), (other) =>
+    inTransaction(other, async () => {
+      await other.query('SELECT pg_advisory_xact_lock(14, 3)');
+      await connected(server.url(database), async (client) => {
+        await client.query("SET lock_timeout = '1s'");
+        for (const kind of scopeKinds) {
+          await inTransaction(client, async () => {
+            await writeScope(client, kind);
+            const start = await readsOf(client);
+            for (const [text, message] of calls) {
+              await client.query('SAVEPOINT asked');
+              await assert.rejects(client.query(text), { code: underWay, message }, kind);
+              await client.query('ROLLBACK TO asked');
+            }
+            assert.deepEqual(await readsOf(client), start, 'no step was read');
+          });
+        }
+        // The control: without a scope the take asks for the lock.
+        await inTransaction(client, async () => {
+          assert.equal(await attempt(client, takes), '55P03');
+        });
+      });
+    }),
+  );
+  assert.equal(all(database), before);
+  // Without a scope both do what they did: on a connection that was refused before, too.
+  await connected(server.url(database), async (client) => {
+    await inTransaction(client, async () => {
+      await writeScope(client, 'job');
+      assert.equal(await attempt(client, 'SELECT queue.sweep(10)'), underWay);
+    });
+    assert.deepEqual(await told(client, 'SELECT queue.sweep(10) AS ended'), [{ ended: 3 }]);
+    assert.equal((await take(client)).length, 6);
+  });
+});
+
+/** The four that work across the firms, each with what it would do in a database of `busy`. */
+const ofTheTaker = [
+  [`SELECT * FROM queue.take('bulk', 'node', '{${kinds.join(',')}}', 10, 100)`, 3],
+  ['SELECT queue.sweep(10) AS count', 3],
+  ['SELECT queue.job_settle(10) AS count', 2],
+  ['SELECT queue.platform_job_settle(10) AS count', 3],
+] as const;
+/** Steps to hand out, steps to end and jobs to settle, of two firms and of none. */
+async function busy(): Promise<string> {
+  const database = await madeQueue(server);
+  for (const party of [1, 2, 0]) {
+    const more = { state: "'failed'", failed_code: "'crashes_used_up'", failed_at: 'now()' };
+    if (party > 0) put(server, database, { of: party, more });
+    put(server, database, { of: party, platform: true, more });
+    // Of jobs of their own: a job with a step that waits is not settled.
+    const [job, run] = [
+      party > 0 ? oneMoreJob(server, database, party) : '',
+      oneMoreRun(server, database, party),
+    ];
+    const own = party > 0 ? { job_id: `'${job}'` } : { platform_job_id: `'${run}'` };
+    put(server, database, { of: party, more: own });
+    put(server, database, { of: party, more: { ...own, crashes: '5' } });
+  }
+  return database;
+}
+const everything = (database: string): string =>
+  all(database) +
+  server.sql(
+    database,
+    'SELECT j FROM identity.job j ORDER BY id; SELECT j FROM identity.platform_job j ORDER BY id',
+  );
+const notFirst = { code: underWay, message: /is the first of its transaction that writes$/ };
+
+test('take, sweep, settle: a scope whose holder empties its head hands nothing out either [ADR-002, ADR-014, SR-P2-014, LD-202]', async () => {
+  const database = await busy();
+  const before = everything(database);
+  await connected(server.url(database), async (client) => {
+    for (const [text] of ofTheTaker) {
+      await inTransaction(client, async () => {
+        await writeScope(client, 'job');
+        // The head is a setting, so whoever has the scope can change it: no reader finds one.
+        await client.query("SELECT set_config('rcm.scope_head', '', true)");
+        assert.deepEqual(await told(client, 'SELECT platform.scope_kind() AS kind'), [
+          { kind: null },
+        ]);
+        const start = await readsOf(client);
+        await client.query('SAVEPOINT asked');
+        await assert.rejects(client.query(text), notFirst, text);
+        await client.query('ROLLBACK TO asked');
+        assert.deepEqual(await readsOf(client), start, 'nothing was read');
+      });
+    }
+  });
+  assert.equal(everything(database), before);
+});
+
+test('take, sweep, settle: after a write of its transaction each is refused, also when the write was undone [ADR-002, ADR-014, LD-202]', async () => {
+  const database = await busy();
+  const before = everything(database);
+  await connected(server.url(database), async (client) => {
+    for (const [text] of ofTheTaker) {
+      await inTransaction(client, async () => {
+        await client.query('SAVEPOINT written');
+        await client.query("UPDATE identity.firm SET state = 'active'");
+        await client.query('SAVEPOINT asked');
+        await assert.rejects(client.query(text), notFirst, text);
+        await client.query('ROLLBACK TO written');
+        await assert.rejects(client.query(text), notFirst, text);
+      });
+    }
+    assert.equal(everything(database), before);
+    // The control: each does its work in a transaction of its own, and only once in it.
+    for (const [text, count] of ofTheTaker) {
+      await inTransaction(client, async () => {
+        const rows = await told<{ count?: number }>(client, text);
+        assert.equal(rows[0]?.count ?? rows.length, count, text);
+        assert.equal(await attempt(client, text), underWay, text);
+      });
+    }
+  });
+});
+
+test('take: one that found nothing may be asked again in its transaction, unless it held a row on the way [ADR-014, LD-202]', async () => {
+  await withQueue(async (client, database) => {
+    const isMarked = async (): Promise<unknown> =>
+      (
+        await told<{ is: boolean }>(
+          client,
+          'SELECT pg_current_xact_id_if_assigned() IS NOT NULL AS is',
+        )
+      )[0]?.is;
+    await inTransaction(client, async () => {
+      assert.deepEqual(await take(client), []);
+      // It has the lock of its class, and that gives a transaction no identifier.
+      assert.equal(await isMarked(), false);
+      put(server, database, { of: 1 });
+      assert.equal((await take(client)).length, 1);
+      assert.equal(await isMarked(), true);
+    });
+    // A row that it holds does. Here the firm is at its cap, and to count what runs a step is
+    // held whose lease has run out: nothing is handed out, and the next take is refused.
+    const leased = (until: string): Record<string, string> => ({
+      crashes: '1',
+      lease_until: until,
+      lease_hash: "sha256('invented')",
+    });
+    put(server, database, { of: 2 });
+    put(server, database, { of: 2, more: leased("now() + interval '1 hour'") });
+    put(server, database, { of: 2, more: leased("'2026-01-01'") });
+    server.sql(database, `DELETE FROM queue.step WHERE firm_id = '${firm(1)}'`);
+    await inTransaction(client, async () => {
+      assert.deepEqual(await take(client, { cap: 1 }), []);
+      assert.equal(await isMarked(), true);
+      await assert.rejects(take(client, { cap: 1 }), notFirst);
+    });
+  });
+});
+
+test('extend: under a scope of any kind it answers as without one, for the tokens that it is given [ADR-014, LD-202]', async () => {
+  const database = await madeQueue(server);
+  put(server, database, { of: 1 });
+  put(server, database, { of: 2 });
+  const [one, two] = await asQueue(server.url(database), (client) => take(client));
+  assert.ok(one && two);
+  await connected(server.url(database), async (client) => {
+    for (const kind of [null, ...scopeKinds]) {
+      await inTransaction(client, async () => {
+        if (kind !== null) await writeScope(client, kind);
+        const answers = await extend(client, [one, { id: two.id, token: one.token }]);
+        assert.deepEqual(
+          new Map(answers.map(({ id, answer }) => [id, answer])),
+          new Map([
+            [one.id, 'extended'],
+            [two.id, 'gone'],
+          ]),
+          String(kind),
+        );
+      });
+    }
   });
 });
 

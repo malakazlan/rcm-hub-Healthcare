@@ -18,7 +18,8 @@ DECLARE
   firm constant uuid := platform.scope_firm();
   person constant uuid := platform.scope_account();
 BEGIN
-  IF firm IS NULL OR person IS NULL THEN
+  -- The owner passes by the policies that ask this of a login, so it is asked here.
+  IF platform.scope_is_of_staff() IS NOT TRUE OR firm IS NULL OR person IS NULL THEN
     RAISE EXCEPTION 'a file is received under the scope of a person'
       USING ERRCODE = 'insufficient_privilege';
   END IF;
@@ -68,7 +69,7 @@ CREATE FUNCTION files.upload_bytes_awaited() RETURNS bigint
   LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
   RETURN (SELECT coalesce(sum(u.declared_size - u.bytes_stored), 0)::bigint
             FROM files.upload AS u
-           WHERE u.firm_id = platform.scope_firm() AND u.state = 'open'
+           WHERE u.firm_id = platform.scope_firm() AND platform.scope_is_of_staff() AND u.state = 'open'
              AND u.expires_at > clock_timestamp());
 
 GRANT EXECUTE ON FUNCTION

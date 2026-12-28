@@ -37,9 +37,9 @@ CREATE UNIQUE INDEX upload_received_file_once ON files.upload (firm_id, received
 -- What a new upload has to leave room for.
 CREATE INDEX upload_open ON files.upload (firm_id) WHERE state = 'open';
 ALTER TABLE files.upload ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
-CREATE POLICY rcm_application_select ON files.upload FOR SELECT TO rcm_application USING (firm_id = (select platform.scope_firm()) and account_id = (select platform.scope_account()));
-CREATE POLICY rcm_application_insert ON files.upload FOR INSERT TO rcm_application WITH CHECK (firm_id = (select platform.scope_firm()) and account_id = (select platform.scope_account()));
-CREATE POLICY rcm_application_update ON files.upload FOR UPDATE TO rcm_application USING (firm_id = (select platform.scope_firm()) and account_id = (select platform.scope_account())) WITH CHECK (firm_id = (select platform.scope_firm()) and account_id = (select platform.scope_account()));
+CREATE POLICY rcm_application_select ON files.upload FOR SELECT TO rcm_application USING (firm_id = (select platform.scope_firm()) and account_id = (select platform.scope_account()) and (select platform.scope_is_of_staff()));
+CREATE POLICY rcm_application_insert ON files.upload FOR INSERT TO rcm_application WITH CHECK (firm_id = (select platform.scope_firm()) and account_id = (select platform.scope_account()) and (select platform.scope_is_of_staff()));
+CREATE POLICY rcm_application_update ON files.upload FOR UPDATE TO rcm_application USING (firm_id = (select platform.scope_firm()) and account_id = (select platform.scope_account()) and (select platform.scope_is_of_staff())) WITH CHECK (firm_id = (select platform.scope_firm()) and account_id = (select platform.scope_account()) and (select platform.scope_is_of_staff()));
 CREATE POLICY rcm_owner_files_select ON files.upload FOR SELECT TO rcm_owner_files USING (true);
 GRANT SELECT ON files.upload TO rcm_application;
 GRANT INSERT (firm_id, account_id, practice_id, declared_size) ON files.upload TO rcm_application;

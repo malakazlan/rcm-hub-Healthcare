@@ -1365,15 +1365,12 @@ test('platform job settle: a run whose only step crashed for good fails, by the 
     assert.equal(await settle(client), 0, 'once');
     assert.deepEqual(jobRow(database, job), now);
 
-    // One that runs, and ended by the sweep. No scope is asked and none matters.
+    // One that runs, and ended by the sweep. No scope is asked.
     const next = oneMoreRun(server, database, of, { state: 'running' });
     putIn(database, of, next, 1, { crashes: '5' });
     const { rows } = await client.query<{ swept: number }>('SELECT queue.sweep(10) AS swept');
     assert.equal(rows[0]?.swept, 1);
-    await client.query('BEGIN');
-    await writeScope(client, 'staff', 2);
     assert.equal(await settle(client), 1);
-    await client.query('COMMIT');
     assert.equal(jobOf(database, next), 'failed and over');
   });
 });
@@ -1408,6 +1405,30 @@ test('platform job settle: a run that ended, one without a step and one with a s
     }
     assert.equal(await settle(client), 1);
     assert.equal(jobOf(database, mixed), 'failed and over');
+  });
+});
+
+test('platform job settle: with a scope open no run is settled, read or told of, whatever its kind [ADR-014, ADR-002, SR-P2-014, LD-202]', async () => {
+  await eachSort(async (of, database, client) => {
+    putIn(database, of, runOf(of), 1, crashedAlready);
+    const before = all(database);
+    for (const kind of ['job', 'staff', 'portal', 'operator', 'platform', 'link']) {
+      await inTransaction(client, async () => {
+        await writeScope(client, kind);
+        const start = await readsOf(client);
+        await client.query('SAVEPOINT asked');
+        await assert.rejects(
+          client.query('SELECT queue.platform_job_settle(10)'),
+          { code: underWay, message: 'jobs are settled where no scope is open' },
+          kind,
+        );
+        await client.query('ROLLBACK TO asked');
+        assert.deepEqual(await readsOf(client), start, 'no run was read');
+      });
+    }
+    assert.deepEqual(all(database), before);
+    const { rows } = await client.query('SELECT queue.platform_job_settle(10) AS settled');
+    assert.deepEqual(rows, [{ settled: 1 }], 'the control');
   });
 });
 

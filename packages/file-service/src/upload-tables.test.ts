@@ -271,6 +271,32 @@ test('receipt: the function receives for the person of the scope, and only a who
   );
 });
 
+test('receipt: the functions serve a scope that the staff opened, and no other [SR-P4-029, LD-202]', () => {
+  server.sql(name, `${addUpload()}; ${addObject()};`);
+  // The scope of the biller in every way, but of this kind. A superuser writes it.
+  const under = (kind: string, asks: string): string =>
+    server.sql(
+      name,
+      `BEGIN;
+       DO $$ BEGIN PERFORM platform.scope_write('${firmA}', '${people.biller.account}', '${kind}', 'person', true, '{}', '{}', 'sample.run'); END $$;
+       SET LOCAL ROLE rcm_application;
+       SELECT ${asks};
+       ROLLBACK;`,
+    );
+  const receives = `(files.receive_file('${uploadId}', '${fileId}', '${objectId}', '${keyed}', '${plain}', 3, 'x')).outcome`;
+  assert.match(under('staff', receives), /received/);
+  for (const kind of ['portal', 'operator', 'job', 'platform', 'link']) {
+    assert.throws(
+      () => under(kind, receives),
+      /a file is received under the scope of a person/,
+      kind,
+    );
+  }
+  server.sql(name, 'UPDATE files.upload SET bytes_stored = 1');
+  assert.match(under('staff', 'files.upload_bytes_awaited()'), /\b2\b/);
+  assert.match(under('job', 'files.upload_bytes_awaited()'), /\b0\b/);
+});
+
 test('receipt: an object of another firm makes no received file [FR-P4-050, NFR-ISO]', async () => {
   server.sql(name, `${addUpload()}; ${addObject(objectId, firmB)};`);
   assert.equal(await codeOf(receive('biller')), '23503 received_file_stored_object');
