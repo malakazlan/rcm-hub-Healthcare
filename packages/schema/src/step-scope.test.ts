@@ -498,6 +498,13 @@ test('step scope: a practice that the person lost ends the work, and is not left
   const named = leased(database, { person: admin, practices: [a1, a4] });
   for (const one of [three, wide, named]) assert.equal(await wordOf(database, one), 'opened');
   // One that was never the person's beside one that is; and all, for a person who has some.
+  // That a colleague is assigned to it by name changes nothing.
+  server.sql(
+    database,
+    `INSERT INTO identity.account (id, firm_id, kind, state) VALUES ('${uuid('c6')}', '${firmA}', 'firm_user', 'active');
+     INSERT INTO identity.practice_assignment (firm_id, account_id, all_practices, practice_id, state)
+     VALUES ('${firmA}', '${uuid('c6')}', false, '${a4}', 'in_force')`,
+  );
   for (const practices of [[a1, a4], null]) {
     assert.equal(await wordOf(database, leased(database, { practices })), 'rights_gone');
   }
@@ -719,6 +726,13 @@ test('step scope, two firms: a step of one firm never opens a scope of the other
   const strayed = leased(database);
   planted(`UPDATE identity.job_practice SET firm_id = '${firmB}' WHERE ${second(strayed.job)}`);
   assert.equal(await wordOf(database, strayed), 'rights_gone');
+  // And one more that is written down in B is not added.
+  const added = leased(database, { practices: [a1] });
+  planted(
+    `INSERT INTO identity.job_practice (firm_id, job_id, practice_id) VALUES ('${firmB}', '${added.job}', '${b1}')`,
+  );
+  const given = await answerOf(database, added);
+  assert.deepEqual([given.answer, given.practices], ['opened', [a1]]);
 });
 
 test('step scope: the purpose is of the job, or of the step where its kind says so [ADR-014, LD-192]', async () => {
