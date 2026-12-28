@@ -1231,34 +1231,90 @@ test('platform job drop: with a scope open nothing goes, and nothing is told of 
   });
 });
 
-test('platform job drop: what became of the run while it waited for it decides, and one that is undone changes nothing [ADR-014, ADR-055, LD-198]', async () => {
+test('platform job drop: one that removes nothing keeps nobody from the other steps of the run, nor from the run [ADR-014, ADR-055, LD-198]', async () => {
   await eachSort((of, database, client) =>
     on(database, async (other) => {
-      for (const isOver of [true, false]) {
+      const job = runOf(of);
+      const [step, leased] = await taken(client, database, of, 2, { job });
+      assert.ok(step && leased);
+      const [due = ''] = putIn(database, of, job);
+      const [later = ''] = putIn(database, of, job, 1, late);
+      // The run is another's: a drop that has nothing to remove does not wait for it.
+      await other.query('BEGIN');
+      await other.query(`SELECT FROM identity.platform_job WHERE id = '${job}' FOR UPDATE`);
+      await client.query('BEGIN');
+      await client.query("SET LOCAL lock_timeout = '50ms'");
+      assert.equal(await drop(client, step), 'not_ended');
+      await other.query('ROLLBACK');
+      // It is still open, and holds its own step alone.
+      assert.equal(await canLock(server, database, 'identity.platform_job', job), true);
+      assert.equal(await canLock(server, database, 'queue.platform_step', step.id), false);
+      assert.deepEqual(
+        (await take(other)).map(({ id }) => id),
+        [due],
+      );
+      assert.deepEqual(await extend(other, [leased]), [{ id: leased.id, answer: 'extended' }]);
+      assert.equal(await inStep(other, of, leased, () => fail(other, leased)), 'failed');
+      for (const id of [due, later]) {
+        assert.equal(stepOf(database, id)?.failed_code, 'job_ended');
+      }
+      assert.deepEqual(stepsLeft(database, "state = 'ready'"), [step.id]);
+      await client.query('COMMIT');
+      assert.equal(await drop(client, step), 'removed');
+    }),
+  );
+});
+
+test('platform job drop: whether the run has ended is read as it is committed, and once more when it is held [ADR-014, ADR-055, LD-198]', async () => {
+  await eachSort((of, database, client) =>
+    on(database, async (other) => {
+      const ends = (job: string): string =>
+        `UPDATE identity.platform_job SET state = 'failed', finished_at = now() WHERE id = '${job}'`;
+      for (const isKept of [true, false]) {
         const job = oneMoreRun(server, database, of);
         const [step] = await taken(client, database, of, 2, { job });
         assert.ok(step);
+        const before = stepsLeft(database);
+        // An end that is not committed is none yet, and is not waited for.
         await other.query('BEGIN');
-        await other.query(
-          `UPDATE identity.platform_job SET state = 'failed', finished_at = now() WHERE id = '${job}'`,
-        );
-        const dropped = drop(client, step);
-        await waitingFor(server, database);
-        await other.query(isOver ? 'COMMIT' : 'ROLLBACK');
-        assert.equal(await dropped, isOver ? 'removed' : 'not_ended');
-        assert.equal(stepsLeft(database).length, isOver ? 0 : 2);
+        await other.query(ends(job));
+        assert.equal(await drop(client, step), 'not_ended');
+        await other.query(isKept ? 'COMMIT' : 'ROLLBACK');
+        assert.deepEqual(stepsLeft(database), before);
+        assert.equal(await drop(client, step), isKept ? 'removed' : 'not_ended');
+        assert.deepEqual(stepsLeft(database), isKept ? [] : before);
         noSteps(database);
       }
+      // No role but a superuser opens an ended run again. Should one do so while the drop waits
+      // for the run, its steps are work that is to be done.
       const job = oneMoreRun(server, database, of, { state: 'failed' });
       const [step] = await taken(client, database, of, 3, { job });
       assert.ok(step);
-      const before = all(database);
-      await inTransaction(client, async () => {
-        assert.equal(await drop(client, step), 'removed');
-      });
-      assert.deepEqual(all(database), before);
+      const before = stepsLeft(database);
+      await other.query('BEGIN');
+      await other.query(
+        `UPDATE identity.platform_job SET state = 'running', finished_at = NULL WHERE id = '${job}'`,
+      );
+      const dropped = drop(client, step);
+      await waitingFor(server, database);
+      await other.query('COMMIT');
+      assert.equal(await dropped, 'not_ended');
+      assert.deepEqual(stepsLeft(database), before);
     }),
   );
+});
+
+test('platform job drop: one that is undone changes nothing [ADR-014, LD-198]', async () => {
+  await eachSort(async (of, database, client) => {
+    const job = oneMoreRun(server, database, of, { state: 'failed' });
+    const [step] = await taken(client, database, of, 3, { job });
+    assert.ok(step);
+    const before = all(database);
+    await inTransaction(client, async () => {
+      assert.equal(await drop(client, step), 'removed');
+    });
+    assert.deepEqual(all(database), before);
+  });
 });
 
 test('platform job drop: many steps of an ended run that go at once leave nothing, in many rounds [ADR-014, ADR-055, LD-198]', async () => {
@@ -1501,12 +1557,32 @@ const ending =
     },
     (client) => end(client, step),
   ];
-const acts: [string, Act][] = [
+/** The acts of this file. Those after them are here for what they do beside one of these. */
+const own: [string, Act][] = [
   ['finish', ending(finish)],
   ['retry', ending(retry)],
   ['fail', ending(fail)],
-  ['drop', (_, __, step) => [(client) => drop(client, step)]],
+  // Of a run that ended a moment before, whatever the other act had begun by then: of one that
+  // has not, a drop holds no more than its step.
+  [
+    'drop',
+    (_, __, step) => [
+      (client) =>
+        client.query(
+          `UPDATE identity.platform_job SET state = 'stopped', finished_at = now()
+            WHERE id = $1 AND state IN ('queued', 'running')`,
+          [step.job],
+        ),
+      (client) => client.query('COMMIT; BEGIN'),
+      async (client) => {
+        assert.match(String(await drop(client, step)), /^(?:removed|gone)$/);
+      },
+    ],
+  ],
   ['settle', () => [(client) => settle(client)]],
+];
+const acts: [string, Act][] = [
+  ...own,
   ['take', () => [(client) => take(client)]],
   ['extend', (_, __, step) => [(client) => extend(client, [step])]],
   ['sweep', () => [(client) => client.query('SELECT queue.sweep(10)')]],
@@ -1582,6 +1658,7 @@ test('platform step end: whatever two do in one run at once, neither waits for e
           let pairs = 0;
           for (const [at, [firstName, first]] of acts.entries()) {
             for (const [secondAt, [secondName, second]] of acts.entries()) {
+              if (at >= own.length && secondAt >= own.length) continue;
               // Each goes on by itself as far as it can, in both orders; or both come to wait for the
               // run with whatever they hold by then.
               for (const isHeld of secondAt < at ? [false] : [false, true]) {
