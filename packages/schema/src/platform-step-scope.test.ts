@@ -247,6 +247,9 @@ async function reads(on: Client): Promise<Record<string, number>> {
 
 test('platform step scope: whoever does not hold the token is told "gone" and nothing else [ADR-014, SR-P2-014]', async () => {
   const database = await madeQueue(server);
+  // Among so many that a step is looked for by its id.
+  put(server, database, { of: 2, platform: true, count: 2000 });
+  server.sql(database, 'ANALYZE queue.platform_step');
   for (const [sort, word] of [
     [ofAFirm, 'opened'],
     [ofNone, 'held'],
@@ -537,14 +540,19 @@ test('platform step scope: the policies written for staff that would let it thro
                     VALUES ('${firm(1)}', 'sample.other', 'one', 1, 0, false, 'invented')`;
       assert.equal(await attempt(on, sets), '23514');
       assert.equal(await attempt(on, sets.replace(firm(1), firm(2))), notPermitted);
-      // The functions of the application that open a job and queue a step ask for the staff.
-      assert.equal(
-        await attempt(
-          on,
-          `SELECT queue.job_open('sample.run', true, '{}', 'sample.kind', 'sample', '${uuid(1)}', now(), 5::smallint)`,
-        ),
-        notPermitted,
+      // Of the functions of the application those of the queue ask for the staff. The writer of
+      // audit events does not ask who acts, and writes one of nobody.
+      const { rows: jobs } = await on.query<{ answer: string }>(
+        `SELECT answer FROM queue.job_open('sample.run', true, '{}', 'sample.kind', 'sample', '${uuid(1)}', now(), 5::smallint)
+         UNION ALL
+         SELECT queue.enqueue('${firm(1)}', 'sample.kind', 'sample', '${uuid(1)}', now(), 5::smallint)`,
       );
+      assert.deepEqual(
+        jobs.map(({ answer }) => answer),
+        ['not_allowed', 'not_allowed'],
+      );
+      const event = `SELECT platform.audit_append('setting.change', 'done')`;
+      assert.equal(await attempt(on, event), 1);
     });
   });
 });
