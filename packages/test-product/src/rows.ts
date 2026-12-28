@@ -64,7 +64,10 @@ export interface Seeded {
 export const literal = (value: Value): string =>
   value === null ? 'NULL' : `'${value.replaceAll("'", "''")}'`;
 
-/** What the database holds about the named tables: one answer, as JSON. */
+/**
+ * What the database holds about the named tables: one answer, as JSON. By name: the order
+ * in which its catalogue lists them can change from run to run, and the rows follow it.
+ */
 function describedBy(server: Server, database: string, names: string[]): Described[] {
   const columnNames = (of: string, relation: string): string =>
     `(SELECT json_agg(a.attname ORDER BY k.ord)
@@ -72,7 +75,7 @@ function describedBy(server: Server, database: string, names: string[]): Describ
         JOIN pg_attribute a ON a.attrelid = ${relation} AND a.attnum = k.attnum)`;
   const answer = server.sql(
     database,
-    `SELECT coalesce(json_agg(t), '[]') FROM (
+    `SELECT coalesce(json_agg(t ORDER BY t.name), '[]') FROM (
        SELECT n.nspname || '.' || c.relname AS name,
               (SELECT json_agg(json_build_object(
                         'name', a.attname,
