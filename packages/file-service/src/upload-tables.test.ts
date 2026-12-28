@@ -280,6 +280,24 @@ test('receipt: an object of another firm makes no received file [FR-P4-050, NFR-
   );
 });
 
+test('receipt: a duplicate is told of the firm of the scope alone [FR-P4-039, NFR-ISO]', async () => {
+  const more = { firm_id: firmB, account_id: people.elsewhere.account, practice_id: b1 };
+  const [ofB, objectOfB, fileOfB] = [nowhere, a2, b1];
+  server.sql(
+    name,
+    `${addUpload()}; ${addObject()}; ${addUpload(ofB, more)}; ${addObject(objectOfB, firmB)};`,
+  );
+  // One keyed hash in two firms: no two keys give it, and the wall does not rest on that.
+  const given = { upload: ofB, received_file: fileOfB, object: objectOfB };
+  assert.equal((await receive('biller'))[0]?.outcome, 'received');
+  assert.equal((await receive('elsewhere', given))[0]?.outcome, 'received');
+  const [again] = await receive('elsewhere', { ...given, received_file: a1 });
+  assert.deepEqual(
+    [again?.outcome, again?.earlier_account],
+    ['duplicate', people.elsewhere.account],
+  );
+});
+
 test('receipt: each rule of a column of the two tables holds [FR-P4-003, FR-P4-005, FR-P4-006]', () => {
   const key = (more = ''): string =>
     `INSERT INTO files.received_file_live_key (id, firm_id, content_hash${more === '' ? '' : ', is_live'})

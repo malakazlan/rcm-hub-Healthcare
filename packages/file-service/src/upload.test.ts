@@ -12,6 +12,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, beforeEach, test } from 'node:test';
+import { setTimeout } from 'node:timers/promises';
 import { catalogue, rows, type Registry } from '@rcm/catalogue';
 import { openDatabase, type Database } from '@rcm/data';
 import { dispatcher, unrecordedTo, type Dispatcher, type Result } from '@rcm/dispatcher';
@@ -168,7 +169,7 @@ const rowsOf = (table: string, order = 'id'): Row[] =>
       `SELECT coalesce(json_agg(t ORDER BY t.${order}), '[]') FROM files.${table} t`,
     ),
   ) as Row[];
-const fromPairs = (pairs: Row[string][][]): Record<string, unknown> =>
+const fromPairs = (pairs: unknown[][]): Record<string, unknown> =>
   Object.fromEntries(pairs.map(([key, value]) => [String(key), value]));
 /** An upload as the superuser reads it. */
 const uploadRow = (id: string): Row =>
@@ -424,6 +425,29 @@ test('upload: a second user with the identifier, and two chunks at once, are ref
   assert.deepEqual(answers[1 - first], no('conflict'));
   assert.deepEqual(stateOf(upload), ['open', false, 4]);
   assert.equal(readFileSync(chunkFile(upload), 'latin1'), `ab${both[first] ?? ''}`);
+});
+
+test('upload: a chunk writes nothing while another act holds the upload, and then finds its place taken [SR-P4-022]', async () => {
+  const upload = await begun('biller', 6);
+  await sent('biller', upload, 0, Buffer.from('ab'));
+  let second: Promise<Answer> | undefined;
+  const first = await db.inScope(tokenOf('biller'), async (tx) => {
+    await tx.takeLocks([{ table: 'files.upload', ids: [upload] }]);
+    second = sent('biller', upload, 2, Buffer.from('xx'));
+    const until = Date.now() + 4000;
+    while (
+      server.sql(name, `SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'`) !==
+      '1'
+    ) {
+      assert.ok(Date.now() < until, 'the second chunk does not wait');
+      await setTimeout(20);
+    }
+    assert.equal(readFileSync(chunkFile(upload), 'latin1'), 'ab');
+    await tx.query('UPDATE files.upload SET bytes_stored = 4 WHERE id = $1', [upload]);
+  });
+  assert.ok(first.opened);
+  assert.deepEqual(await second, no('conflict'));
+  assert.equal(readFileSync(chunkFile(upload), 'latin1'), 'ab');
 });
 
 test('upload: 200 MB + 1 is refused at begin, and a chunk past the declared size cancels the upload [FR-P4-003]', async () => {
