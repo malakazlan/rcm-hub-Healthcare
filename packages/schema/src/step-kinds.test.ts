@@ -110,9 +110,10 @@ interface Queued {
   of?: string;
   failed?: boolean;
   leased?: boolean;
+  purpose?: string;
 }
 const queue = (database: string, code: string, ...steps: Queued[]): void => {
-  for (const { id, of = jobA, failed = false, leased = false } of steps) {
+  for (const { id, of = jobA, failed = false, leased = false, purpose } of steps) {
     const [into, column, firm] = {
       [jobA]: ['queue.step', 'job_id', `'${firmA}'`],
       [jobB]: ['queue.step', 'job_id', `'${firmB}'`],
@@ -124,11 +125,11 @@ const queue = (database: string, code: string, ...steps: Queued[]): void => {
       `INSERT INTO ${into}
          (id, firm_id, ${column}, class, runtime, step_kind, subject_kind, subject_id, step_key,
           priority, due_at, crashes, failures, max_crashes, max_failures, state,
-          failed_code, failed_at, lease_until, lease_hash)
+          failed_code, failed_at, lease_until, lease_hash${purpose === undefined ? '' : ', purpose'})
        VALUES ('${uuid(id)}', ${firm}, '${of}', 'normal', 'none', '${code}', 'sample', '${uuid('51')}',
                '\\x${id.repeat(32)}', 5, '2027-01-04T12:00:00Z', 0, 0, 5, 3,
                ${failed ? "'failed', 'gave_up', '2027-01-04T13:00:00Z'" : "'ready', NULL, NULL"},
-               ${leased ? `'2027-01-04T12:01:30Z', '\\x${'0c'.repeat(32)}'` : 'NULL, NULL'})`,
+               ${leased ? `'2027-01-04T12:01:30Z', '\\x${'0c'.repeat(32)}'` : 'NULL, NULL'}${purpose === undefined ? '' : `, '${purpose}'`})`,
     );
   }
 };
@@ -570,7 +571,13 @@ test('step kinds: a kind whose step waits keeps where its purpose is from [ADR-0
   assert.equal((await applyRows(url, withKinds(...start), first)).stepKinds.changed, 2);
 
   queue(database, 'sample.job', { id: '03' });
-  queue(database, 'sample.agent', { id: '04', of: jobB }, { id: '05', leased: true });
+  const own = { purpose: 'sample.run' };
+  queue(
+    database,
+    'sample.agent',
+    { id: '04', of: jobB, ...own },
+    { id: '05', leased: true, ...own },
+  );
   const before = everything(database);
   const told = (code: string, field: string, waiting: string): string =>
     `step kind ${code}: its ${field} is another than before and ${waiting}: give what is new a code of its own`;
@@ -736,9 +743,9 @@ test('step kinds: a waiting step holds its kind by a reference, and a failed one
     for (const envelopes of ['queue.step', 'queue.platform_step']) {
       const { rows } = await client.query(
         `UPDATE ${envelopes} SET state = 'failed', failed_code = 'gave_up', failed_at = now(),
-                lease_until = NULL, lease_hash = NULL RETURNING waits_kind, waits_of`,
+                lease_until = NULL, lease_hash = NULL RETURNING waits_kind, waits_of, waits_from`,
       );
-      assert.deepEqual(rows, [{ waits_kind: null, waits_of: null }]);
+      assert.deepEqual(rows, [{ waits_kind: null, waits_of: null, waits_from: null }]);
     }
   });
   server.sql(database, removes('sample.firm'));
@@ -769,6 +776,8 @@ test('step kinds: a step in an open transaction holds its kind: the release wait
     [addPlatformStep('sample.platform'), withKinds(ofFirm)],
     // One that changes its side.
     [addStep('sample.firm'), withKinds(kind('sample.firm', ofPlatform), ofRun)],
+    // And one that changes where its purpose is from, and nothing else.
+    [addStep('sample.firm'), withKinds(kind('sample.firm', { purposeFrom: 'step' }), ofRun)],
   ] as const) {
     await connected(server.url(database), async (client) => {
       await client.query('BEGIN');
@@ -784,7 +793,7 @@ test('step kinds: a step in an open transaction holds its kind: the release wait
       }
       await client.query('COMMIT');
       refusedWith(
-        'step kinds: while this ran, a step was queued of a kind that goes or changes its side: run it again to read which',
+        'step kinds: while this ran, a step was queued of a kind that goes, or changes its side or where its purpose is from: run it again to read which',
       )(await release);
     });
     assert.deepEqual(everything(database), before);

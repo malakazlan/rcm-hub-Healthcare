@@ -10,13 +10,21 @@ import { migrationsFolder } from './files.ts';
 import { migrate } from './migrate.ts';
 import {
   applyRows,
+  rowDifferences,
+  RowsRefused,
   type OperationRow,
   type ReleaseRows,
   type StepKindRow,
 } from './release-rows.ts';
 import { logins, owners } from './roles.ts';
 import { attempt, connected, inTransaction } from './test-support/client.ts';
-import { kinds as scopeKinds, openerSql, opens, type Stated } from './test-support/scope.ts';
+import {
+  kinds as scopeKinds,
+  openerSql,
+  opens,
+  origins,
+  type Stated,
+} from './test-support/scope.ts';
 
 const server = startServer();
 after(() => {
@@ -316,6 +324,10 @@ test('job_open: each refusal in its order, with its word, and nothing written [A
       await refused('not_allowed', { ...personA, kind: one }, {});
     }
     await refused('not_allowed', { ...personA, account: null }, {});
+    // In the name of a person is not by the person.
+    for (const origin of origins.filter((name) => name !== 'person')) {
+      await refused('not_allowed', { ...personA, origin }, {});
+    }
     // 2: for what. An unknown purpose looks like one without the right to it, and before
     // what it asks for besides.
     for (const purpose of ['sample.never', 'sample.unasked', '', null, 'SAMPLE.RUN']) {
@@ -535,6 +547,7 @@ test('two firms: a job of another firm, of a colleague, one that ended and one t
       ...scopeKinds
         .filter((one) => one !== 'staff')
         .map((one) => [{ ...personA, kind: one }, mine]),
+      ...origins.filter((one) => one !== 'person').map((origin) => [{ ...personA, origin }, mine]),
     ] as [Stated | null, string | null][]) {
       assert.equal(await under(database, scope, (client) => enqueue(client, job)), 'not_allowed');
     }
@@ -594,6 +607,44 @@ test('enqueue: the same step of a job is there once, and is told so [ADR-014, LD
          FROM queue.step WHERE job_id = '${job}'`,
     ),
     `${firmA}|bulk|node|0|0|7|4|ready|||||`,
+  );
+});
+
+test('queue functions: a step that has failed is told so, and is not queued again [ADR-014]', async () => {
+  const database = await made();
+  const job = await opened(database, personA);
+  const { job: run } = await asQueue(database, (client) => platform(client));
+  const both = async (): Promise<[string, Opened]> => [
+    await under(database, personA, (client) => enqueue(client, job)),
+    await asQueue(database, (client) => platform(client)),
+  ];
+  await writesNothing(database, async () => {
+    assert.deepEqual(await both(), ['there', { answer: 'there', job: run }]);
+    // One that a worker holds.
+    for (const table of ['queue.step', 'queue.platform_step']) {
+      server.sql(
+        database,
+        `UPDATE ${table} SET lease_until = now(), lease_hash = sha256('invented')`,
+      );
+    }
+    assert.deepEqual(await both(), ['there', { answer: 'there', job: run }]);
+    for (const table of ['queue.step', 'queue.platform_step']) {
+      server.sql(
+        database,
+        `UPDATE ${table} SET state = 'failed', failed_code = 'gave_up', failed_at = now(),
+                lease_until = NULL, lease_hash = NULL`,
+      );
+    }
+    assert.deepEqual(await both(), ['failed', { answer: 'failed', job: run }]);
+  });
+  // Another step of the same job is not touched by it.
+  assert.equal(
+    await under(database, personA, (client) => enqueue(client, job, { due_at: later })),
+    'queued',
+  );
+  assert.equal(
+    (await asQueue(database, (client) => platform(client, { due_at: later }))).answer,
+    'queued',
   );
 });
 
@@ -1063,6 +1114,43 @@ test('job_open: a kind that a release takes away meanwhile queues nothing [ADR-0
   assert.equal((await under(database, personA, (two) => jobOpen(two))).answer, 'bad_step');
 });
 
+test('job_open: a release that changes where the purpose is from waits for an open act, and is refused [ADR-014, SR-P2-038]', async () => {
+  const database = await made();
+  const url = server.url(database, 'rcm_migration');
+  const turned: ReleaseRows = {
+    ...release,
+    stepKinds: release.stepKinds.map((one) =>
+      one.code === 'sample.kind' ? { ...one, purposeFrom: 'step' } : one,
+    ),
+  };
+  const refusedWith = (problem: string) => (error: unknown) => {
+    assert.ok(error instanceof RowsRefused, String(error));
+    assert.deepEqual(error.problems, [problem]);
+    return true;
+  };
+  await connected(server.url(database, 'rcm_application'), async (client) => {
+    await client.query('BEGIN');
+    await client.query(opens(personA));
+    assert.equal((await jobOpen(client)).answer, 'opened');
+    const step = applyRows(url, turned, 'bbbbbbb').then(
+      () => 'done',
+      (error: unknown) => error,
+    );
+    await waiting(database, 1);
+    await client.query('COMMIT');
+    refusedWith(
+      'step kinds: while this ran, a step was queued of a kind that goes, or changes its side or where its purpose is from: run it again to read which',
+    )(await step);
+  });
+  await assert.rejects(
+    applyRows(url, turned, 'bbbbbbb'),
+    refusedWith(
+      'step kind sample.kind: its purposeFrom is another than before and 1 step waits: give what is new a code of its own',
+    ),
+  );
+  assert.deepEqual(await rowDifferences(url, release), []);
+});
+
 test('catalogue: a function of the queue that is changed, given away or gone is reported [ADR-014, ADR-005]', async () => {
   const database = server.createDatabase();
   server.sql(database, renderBootstrap(owners, logins));
@@ -1135,6 +1223,7 @@ test('queue functions: with 100,000 steps waiting every read is of an index [ADR
       assert.deepEqual([...new Set(read.map((node) => node['Relation Name']))].sort(), [
         'job',
         'practice',
+        'step',
       ]);
       for (const node of read) {
         assert.match(node['Node Type'], /^(?:Index (?:Only )?Scan|Bitmap Heap Scan)$/);

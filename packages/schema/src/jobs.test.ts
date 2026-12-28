@@ -118,6 +118,7 @@ VALUES ('${runA}', 'deletion', '${bytes('0a')}', '${firmA}', 'queued', false),
 INSERT INTO queue.step_kind (code, of, class, runtime, role, max_crashes, max_failures,
                              purpose_from, owner_table, owner_key, release)
 VALUES ('sample.kind', 'firm', 'normal', 'none', 'job_normal', 5, 3, 'job', 'sample.page', 'page_key', 'a1b2c3d'),
+       ('sample.own_kind', 'firm', 'normal', 'none', 'job_normal', 5, 3, 'step', 'sample.page', 'page_key', 'a1b2c3d'),
        ('sample.run_kind', 'platform', 'normal', 'none', 'job_platform', 5, 3, 'job', 'sample.page', 'page_key', 'a1b2c3d');`;
 
 async function made(): Promise<string> {
@@ -650,7 +651,10 @@ test('queue: a step takes a right row and no other, and is of the firm of its jo
     [{ firm_id: firmB, job_id: jobB }, 1],
     [{ job_id: nowhere }, '23503 step_job'],
     [{ job_id: runA }, '23503 step_job'],
-    [{ purpose: 'sample.other' }, 1],
+    // A step names a purpose where its kind says so, and nowhere else.
+    [{ step_kind: 'sample.own_kind', purpose: 'sample.other' }, 1],
+    [{ step_kind: 'sample.own_kind' }, '23503 step_waits_for_kind'],
+    [{ purpose: 'sample.other' }, '23503 step_waits_for_kind'],
     [{ purpose: 'other' }, '23514 step_purpose'],
     [{ purpose: 'sample.other__run' }, '23514 step_purpose'],
     [{ purpose: 'sample.other\n' }, '23514 step_purpose'],
@@ -986,7 +990,12 @@ test('queue: a step keeps all but its due time, its counts, its lease and its fa
   await tried(async (told, client) => {
     const id = uuid('f1');
     await client.query(
-      insertion('queue.step', { ...right['queue.step'], id, purpose: 'sample.run' }),
+      insertion('queue.step', {
+        ...right['queue.step'],
+        id,
+        step_kind: 'sample.own_kind',
+        purpose: 'sample.run',
+      }),
     );
     const change = changer(told, 'queue.step', id);
     assert.equal(await change({ purpose: 'sample.other' }), neverChanged);
