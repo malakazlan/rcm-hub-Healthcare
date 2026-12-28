@@ -222,9 +222,10 @@ test('db: a call after one that failed has its own answer', () => {
 });
 
 test('db: an error early in a long text is named, though the rest of the text is not read', () => {
-  // A program of its own can say here that Docker is not there: it ends while it is written to.
   const { ask, started } = opened();
   const text = `SELECT 1 / 0;\n${'SELECT 1;\n'.repeat(2 ** 17)}`;
+  const once = (): string => psqlOnce(docker, container, asSuperuser('postgres'), text);
+  assert.throws(once, /^Error: \S+ exec failed: ERROR: {2}division by zero$/);
   assert.throws(() => ask(text), /exec failed: ERROR: {2}division by zero$/);
   assert.equal(ask('SELECT 3'), '3');
   assert.equal(started(), 1);
@@ -361,6 +362,48 @@ test('db: a marker that comes in two pieces ends the answer', () => {
   const pieces = 'head=${marker%????}; printf %s "$head"; sleep 0.3; echo "${marker#"$head"} 0"';
   const { ask } = opened({ toStart: 60, toAnswer: 10 }, answering('in-pieces', pieces));
   assert.equal(ask(''), '1');
+});
+
+/** Longer than what waits unread between two programs: a write to one that has gone fails. */
+const long = `SELECT 1; -- ${'x'.repeat(2 ** 20)}`;
+
+test('db: a long text for a container that is not there is refused with the reason', () => {
+  const session = openSession(docker, 'rcm-test-not-there', new Set());
+  sessions.push(session);
+  assert.throws(
+    () => session.psql(asSuperuser('postgres'), long),
+    /exec failed: Error.*No such container: rcm-test-not-there$/,
+  );
+});
+
+test('db: a held program that takes no text leaves the call to a program of its own', () => {
+  const deaf = join(folder, 'deaf');
+  const script = `#!/bin/sh
+echo "$1 $$" >>'${heard}'
+case "$*" in *' sh -c '*) exec 0<&-; sleep 0.5; exit 1 ;; esac
+exec ${docker} "$@"
+`;
+  writeFileSync(deaf, script, { mode: 0o755 });
+  const { ask, started } = opened(undefined, deaf);
+  assert.equal(ask(long), '1');
+  assert.equal(started(), 2);
+});
+
+test('db: a held program that is gone when the text is told to run is an error, and no other runs it', () => {
+  const gone = join(folder, 'gone');
+  // It closes its input before it says that the text lies ready, so the next write to it fails.
+  const script = `#!/bin/sh
+echo "$1 $$" >>'${heard}'
+read -r marker rest
+exec 0<&-
+echo "$marker ready"
+sleep 0.5
+exit 1
+`;
+  writeFileSync(gone, script, { mode: 0o755 });
+  const { ask, started } = opened({ toStart: 60, toAnswer: 10 }, gone);
+  assert.throws(() => ask(''), /^Error: \S+ exec was cut off$/);
+  assert.equal(started(), 1);
 });
 
 test('db: what a text can print does not end its answer', () => {
