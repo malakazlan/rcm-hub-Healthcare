@@ -527,6 +527,8 @@ test('two firms: a job of another firm, of a colleague, one that ended and one t
     for (const [scope, job] of [
       [personB, mine],
       [colleague, mine],
+      // The person alone is not enough: the firm of the scope is asked too.
+      [{ ...personB, account: userA }, mine],
       [personA, null],
       [null, mine],
       [{ ...personA, account: null }, mine],
