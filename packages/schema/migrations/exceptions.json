@@ -98,5 +98,15 @@
     "file": "20261228031300_job_open_and_enqueue.sql",
     "rule": "definer",
     "reason": "The three functions by which a job or a step comes to be: no role that logs in holds a right on their tables (record 014 point 2). Two are for the application and take the firm and the person from the scope; the third is for no login yet. Each is declared in functions.ts and its definition is pinned."
+  },
+  {
+    "file": "20261228040000_no_turn_yet.sql",
+    "rule": "not-listed",
+    "reason": "It reads whether the table of turns holds a row, and changes nothing: the next file builds its key again and is for an empty table alone."
+  },
+  {
+    "file": "20261228040100_turn_of_no_firm.sql",
+    "rule": "removal",
+    "reason": "No function writes a turn yet, and the file before this one ends the run when one is there: the key goes and the new one is built on an empty table. A key cannot hold the turn of the steps that are of no firm. No program reads the table."
   }
 ]

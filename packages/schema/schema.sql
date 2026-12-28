@@ -2042,6 +2042,7 @@ END) STORED,
     CONSTRAINT platform_step_enqueued_at CHECK (((enqueued_at >= '2000-01-01 00:00:00+00'::timestamp with time zone) AND (enqueued_at < '2100-01-01 00:00:00+00'::timestamp with time zone))),
     CONSTRAINT platform_step_failed_at CHECK (((failed_at >= '2000-01-01 00:00:00+00'::timestamp with time zone) AND (failed_at < '2100-01-01 00:00:00+00'::timestamp with time zone))),
     CONSTRAINT platform_step_failed_code CHECK ((failed_code ~ '^[a-z][a-z0-9_]{0,62}$'::text)),
+    CONSTRAINT platform_step_failed_code_listed CHECK ((failed_code = ANY (ARRAY['crashes_used_up'::text, 'failures_used_up'::text, 'job_ended'::text, 'cancelled'::text]))),
     CONSTRAINT platform_step_failed_with_code CHECK (((state = 'failed'::text) = (failed_code IS NOT NULL))),
     CONSTRAINT platform_step_failed_with_instant CHECK (((state = 'failed'::text) = (failed_at IS NOT NULL))),
     CONSTRAINT platform_step_failed_without_lease CHECK (((state = 'ready'::text) OR (lease_until IS NULL))),
@@ -2117,6 +2118,7 @@ END) STORED,
     CONSTRAINT step_enqueued_at CHECK (((enqueued_at >= '2000-01-01 00:00:00+00'::timestamp with time zone) AND (enqueued_at < '2100-01-01 00:00:00+00'::timestamp with time zone))),
     CONSTRAINT step_failed_at CHECK (((failed_at >= '2000-01-01 00:00:00+00'::timestamp with time zone) AND (failed_at < '2100-01-01 00:00:00+00'::timestamp with time zone))),
     CONSTRAINT step_failed_code CHECK ((failed_code ~ '^[a-z][a-z0-9_]{0,62}$'::text)),
+    CONSTRAINT step_failed_code_listed CHECK ((failed_code = ANY (ARRAY['crashes_used_up'::text, 'failures_used_up'::text, 'job_ended'::text, 'cancelled'::text]))),
     CONSTRAINT step_failed_with_code CHECK (((state = 'failed'::text) = (failed_code IS NOT NULL))),
     CONSTRAINT step_failed_with_instant CHECK (((state = 'failed'::text) = (failed_at IS NOT NULL))),
     CONSTRAINT step_failed_without_lease CHECK (((state = 'ready'::text) OR (lease_until IS NULL))),
@@ -2146,8 +2148,9 @@ ALTER TABLE queue.step OWNER TO rcm_owner_tables;
 
 CREATE TABLE queue.turn (
     class text NOT NULL,
-    firm_id uuid NOT NULL,
+    firm_id uuid,
     served_at timestamp with time zone NOT NULL,
+    id uuid DEFAULT uuidv7() NOT NULL,
     CONSTRAINT turn_class CHECK ((class = ANY (ARRAY['interactive'::text, 'normal'::text, 'bulk'::text, 'import'::text, 'reading'::text]))),
     CONSTRAINT turn_served_at CHECK (((served_at >= '2000-01-01 00:00:00+00'::timestamp with time zone) AND (served_at < '2100-01-01 00:00:00+00'::timestamp with time zone)))
 );
@@ -2623,11 +2626,19 @@ ALTER TABLE ONLY queue.step
 
 
 --
+-- Name: turn turn_party; Type: CONSTRAINT; Schema: queue; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY queue.turn
+    ADD CONSTRAINT turn_party UNIQUE NULLS NOT DISTINCT (class, firm_id);
+
+
+--
 -- Name: turn turn_pkey; Type: CONSTRAINT; Schema: queue; Owner: rcm_owner_tables
 --
 
 ALTER TABLE ONLY queue.turn
-    ADD CONSTRAINT turn_pkey PRIMARY KEY (class, firm_id);
+    ADD CONSTRAINT turn_pkey PRIMARY KEY (id);
 
 
 --
@@ -2724,10 +2735,31 @@ CREATE INDEX request_key_by_time ON platform.request_key USING btree (firm_id, a
 
 
 --
+-- Name: platform_step_leased; Type: INDEX; Schema: queue; Owner: rcm_owner_tables
+--
+
+CREATE INDEX platform_step_leased ON queue.platform_step USING btree (class, lease_until) WHERE (lease_until IS NOT NULL);
+
+
+--
+-- Name: platform_step_next; Type: INDEX; Schema: queue; Owner: rcm_owner_tables
+--
+
+CREATE INDEX platform_step_next ON queue.platform_step USING btree (class, runtime, concerns, step_kind, priority, due_at) WHERE (state = 'ready'::text);
+
+
+--
 -- Name: platform_step_ready; Type: INDEX; Schema: queue; Owner: rcm_owner_tables
 --
 
 CREATE INDEX platform_step_ready ON queue.platform_step USING btree (class, runtime, firm_id, priority, due_at) WHERE (state = 'ready'::text);
+
+
+--
+-- Name: platform_step_used_up; Type: INDEX; Schema: queue; Owner: rcm_owner_tables
+--
+
+CREATE INDEX platform_step_used_up ON queue.platform_step USING btree (lease_until) WHERE ((state = 'ready'::text) AND (crashes = max_crashes));
 
 
 --
@@ -2738,10 +2770,31 @@ CREATE INDEX platform_step_waiting ON queue.platform_step USING btree (waits_kin
 
 
 --
+-- Name: step_leased; Type: INDEX; Schema: queue; Owner: rcm_owner_tables
+--
+
+CREATE INDEX step_leased ON queue.step USING btree (class, lease_until) WHERE (lease_until IS NOT NULL);
+
+
+--
+-- Name: step_next; Type: INDEX; Schema: queue; Owner: rcm_owner_tables
+--
+
+CREATE INDEX step_next ON queue.step USING btree (class, runtime, firm_id, step_kind, priority, due_at) WHERE (state = 'ready'::text);
+
+
+--
 -- Name: step_ready; Type: INDEX; Schema: queue; Owner: rcm_owner_tables
 --
 
 CREATE INDEX step_ready ON queue.step USING btree (class, runtime, firm_id, priority, due_at) WHERE (state = 'ready'::text);
+
+
+--
+-- Name: step_used_up; Type: INDEX; Schema: queue; Owner: rcm_owner_tables
+--
+
+CREATE INDEX step_used_up ON queue.step USING btree (lease_until) WHERE ((state = 'ready'::text) AND (crashes = max_crashes));
 
 
 --
