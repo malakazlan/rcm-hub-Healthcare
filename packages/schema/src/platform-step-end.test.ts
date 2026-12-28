@@ -1435,6 +1435,10 @@ test('platform job settle: a step that was queued, or an end, between its look a
 test('platform job settle: as many as it is told, each by one call alone [ADR-014, ADR-055, LD-198]', async () => {
   await eachSort((of, database, client) =>
     on(database, async (other) => {
+      // The first in the order still has a step that waits, and takes nobody's place.
+      const mixed = oneMoreRun(server, database, of);
+      putIn(database, of, mixed, 1, crashedAlready);
+      putIn(database, of, mixed, 1, late);
       const runs = Array.from({ length: 7 }, () => oneMoreRun(server, database, of));
       for (const run of runs) putIn(database, of, run, 1, crashedAlready);
       const failed = (): number =>
@@ -1449,6 +1453,7 @@ test('platform job settle: as many as it is told, each by one call alone [ADR-01
       assert.equal(failed(), 4);
       assert.equal(await settle(other, 1000), 3);
       assert.equal(failed(), 7);
+      assert.equal(jobOf(database, mixed), 'queued');
     }),
   );
 });
