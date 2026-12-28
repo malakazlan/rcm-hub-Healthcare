@@ -15,7 +15,12 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  check:
+  # Shard 1 also runs the other steps of the check. No shard ends the other when it fails.
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -29,7 +34,20 @@ jobs:
           node-version-file: package.json
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm check --all
+      - run: pnpm check --all --shard "$SHARD/2"
+        env:
+          SHARD: ${{ matrix.shard }}
+
+  # The gate: publishing waits for it. It always runs, and fails unless every shard
+  # succeeded: a check that is skipped would count as one that passed.
+  check:
+    needs: tests
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - if: always() && needs.tests.result != 'success'
+        run: exit 1
 
   # Only this job may write, and only packages. Its token stands in its last step alone.
   publish:
