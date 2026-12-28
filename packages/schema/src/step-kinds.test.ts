@@ -184,7 +184,8 @@ test('step kinds: no login holds a right on the list, and the owner of the queue
          LEFT JOIN pg_roles g ON g.oid = a.grantee
         WHERE c.oid = '${table}'::regclass AND a.grantee <> c.relowner`,
     ),
-    `${queueOwner} SELECT`,
+    // The owner of the scope reads two columns, and each is a right of its own.
+    [queueOwner, 'rcm_owner_scope', 'rcm_owner_scope'].map((name) => `${name} SELECT`).join('\n'),
   );
   // And a right that somebody gives by hand is reported.
   const opened = await made();
