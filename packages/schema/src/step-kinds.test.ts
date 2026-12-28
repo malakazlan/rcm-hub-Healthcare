@@ -128,7 +128,7 @@ const queue = (database: string, code: string, ...steps: Queued[]): void => {
           failed_code, failed_at, lease_until, lease_hash${purpose === undefined ? '' : ', purpose'})
        VALUES ('${uuid(id)}', ${firm}, '${of}', 'normal', 'none', '${code}', 'sample', '${uuid('51')}',
                '\\x${id.repeat(32)}', 5, '2027-01-04T12:00:00Z', 0, 0, 5, 3,
-               ${failed ? "'failed', 'gave_up', '2027-01-04T13:00:00Z'" : "'ready', NULL, NULL"},
+               ${failed ? "'failed', 'failures_used_up', '2027-01-04T13:00:00Z'" : "'ready', NULL, NULL"},
                ${leased ? `'2027-01-04T12:01:30Z', '\\x${'0c'.repeat(32)}'` : 'NULL, NULL'}${purpose === undefined ? '' : `, '${purpose}'`})`,
     );
   }
@@ -742,7 +742,7 @@ test('step kinds: a waiting step holds its kind by a reference, and a failed one
     await client.query(`SET ROLE ${queueOwner}`);
     for (const envelopes of ['queue.step', 'queue.platform_step']) {
       const { rows } = await client.query(
-        `UPDATE ${envelopes} SET state = 'failed', failed_code = 'gave_up', failed_at = now(),
+        `UPDATE ${envelopes} SET state = 'failed', failed_code = 'failures_used_up', failed_at = now(),
                 lease_until = NULL, lease_hash = NULL RETURNING waits_kind, waits_of, waits_from`,
       );
       assert.deepEqual(rows, [{ waits_kind: null, waits_of: null, waits_from: null }]);

@@ -1,0 +1,163 @@
+import type { Client } from 'pg';
+import { renderBootstrap } from '../bootstrap.ts';
+import { migrationsFolder } from '../files.ts';
+import { migrate } from '../migrate.ts';
+import { applyRows, type ReleaseRows, type StepKindRow } from '../release-rows.ts';
+import { logins, owners } from '../roles.ts';
+import { connected } from './client.ts';
+
+/** What is asked of the server of a test. */
+interface Server {
+  createDatabase: () => string;
+  sql: (database: string, text: string) => string;
+  url: (database: string, role?: string) => string;
+}
+
+export const queueOwner = 'rcm_owner_queue';
+/** An identifier with a number at its end that a test chooses. */
+export const uuid = (n: number): string => `0193a000-0000-7000-8000-${String(n).padStart(12, '0')}`;
+/** Firms are 1 and on; a firm's own account and its one job have the identifier of the firm. */
+export const firm = (n: number): string => uuid(n);
+/** The run of a firm. The run that is of no firm is that of 0. */
+export const runOf = (n: number): string => uuid(1000 + n);
+
+const kind = (code: string, more: Partial<StepKindRow> = {}): StepKindRow => ({
+  code,
+  of: 'firm',
+  class: 'bulk',
+  runtime: 'node',
+  role: 'job_bulk',
+  maxCrashes: 5,
+  maxFailures: 3,
+  purposeFrom: 'job',
+  ownerTable: 'sample.page',
+  ownerKey: 'page_key',
+  ...more,
+});
+export const release: ReleaseRows = {
+  operations: [],
+  actions: [
+    {
+      code: 'setting.change',
+      class: 'change',
+      detailKeys: ['key', 'version', 'replaced_version', 'weakens'],
+      retired: false,
+    },
+  ],
+  stepKinds: [
+    kind('sample.kind'),
+    kind('sample.other'),
+    kind('sample.run_kind', { of: 'platform', role: 'job_platform' }),
+  ],
+};
+export const kinds = ['sample.kind', 'sample.other', 'sample.run_kind'];
+
+/** A database after a release, with so many firms, each with a job and a run. */
+export async function madeQueue(server: Server, firms = 2): Promise<string> {
+  const database = server.createDatabase();
+  server.sql(database, renderBootstrap(owners, logins));
+  await migrate({ url: server.url(database, 'rcm_migration'), folder: migrationsFolder });
+  await applyRows(server.url(database, 'rcm_migration'), release, 'a1b2c3d');
+  const each = (start: number): string =>
+    `(SELECT n, ('0193a000-0000-7000-8000-' || lpad(n::text, 12, '0'))::uuid AS id,
+             ('0193a000-0000-7000-8000-' || lpad((1000 + n)::text, 12, '0'))::uuid AS run
+        FROM generate_series(${String(start)}, ${String(firms)}) n) AS f`;
+  server.sql(
+    database,
+    `INSERT INTO identity.firm (id, state, restricted_administration)
+     SELECT id, 'active', false FROM ${each(1)};
+     INSERT INTO identity.account (id, firm_id, kind, state) SELECT id, id, 'firm_user', 'active' FROM ${each(1)};
+     INSERT INTO identity.job (id, firm_id, started_by, purpose, all_practices, practice_count, practices_resolved, state)
+     SELECT id, id, id, 'sample.run', false, 0, false, 'queued' FROM ${each(1)};
+     INSERT INTO identity.platform_job (id, purpose, run_key, concerned_firm_id, state, recurring)
+     SELECT run, 'metering', sha256(uuid_send(run)), CASE WHEN n > 0 THEN id END, 'queued', false FROM ${each(0)};`,
+  );
+  return database;
+}
+
+interface Step {
+  /** The number of its firm; a step of the platform may be of none, which is 0. */
+  of: number;
+  platform?: boolean;
+  /** How many of them, each due one second after the one before. */
+  count?: number;
+  /** A value of SQL for each column that differs; `n` counts the steps from 1. */
+  more?: Record<string, string>;
+}
+
+/** Puts ready steps in, due since a day, and returns their identifiers in the order they are due. */
+export function put(
+  server: Server,
+  database: string,
+  { of, platform = of === 0, count = 1, more = {} }: Step,
+): string[] {
+  const row: Record<string, string> = {
+    firm_id: of === 0 ? 'NULL' : `'${firm(of)}'`,
+    [platform ? 'platform_job_id' : 'job_id']: platform ? `'${runOf(of)}'` : `'${firm(of)}'`,
+    class: "'bulk'",
+    runtime: "'node'",
+    step_kind: platform ? "'sample.run_kind'" : "'sample.kind'",
+    subject_kind: "'sample'",
+    subject_id: 'uuidv7()',
+    priority: '5',
+    due_at: "now() - interval '1 day' + n * interval '1 second'",
+    crashes: '0',
+    failures: '0',
+    max_crashes: '5',
+    max_failures: '3',
+    state: "'ready'",
+    ...more,
+  };
+  return server
+    .sql(
+      database,
+      `INSERT INTO queue.${platform ? 'platform_step' : 'step'} (step_key, ${Object.keys(row).join(', ')})
+       SELECT sha256(uuid_send(gen_random_uuid())), ${Object.values(row).join(', ')} FROM generate_series(1, ${String(count)}) n RETURNING id`,
+    )
+    .split('\n');
+}
+
+/** Work as the owner of the queue, whom a superuser becomes here. */
+export const asQueue = <T>(url: string, work: (client: Client) => Promise<T>): Promise<T> =>
+  connected(url, async (client) => {
+    await client.query(`SET ROLE ${queueOwner}`);
+    return await work(client);
+  });
+
+export interface Taken {
+  id: string;
+  side: string;
+  job: string;
+  class: string;
+  kind: string;
+  token: Buffer;
+}
+export async function take(
+  client: Client,
+  {
+    of = 'bulk',
+    runtime = 'node',
+    only = kinds,
+    n = 10,
+    cap = 100,
+  }: { of?: string; runtime?: string; only?: string[]; n?: number; cap?: number } = {},
+): Promise<Taken[]> {
+  const { rows } = await client.query<Taken>('SELECT * FROM queue.take($1, $2, $3, $4, $5)', [
+    of,
+    runtime,
+    only,
+    n,
+    cap,
+  ]);
+  return rows;
+}
+export async function extend(
+  client: Client,
+  pairs: { id: string; token: Buffer }[],
+): Promise<{ id: string; answer: string }[]> {
+  const { rows } = await client.query<{ id: string; answer: string }>(
+    'SELECT * FROM queue.extend($1, $2)',
+    [pairs.map(({ id }) => id), pairs.map(({ token }) => token)],
+  );
+  return rows;
+}

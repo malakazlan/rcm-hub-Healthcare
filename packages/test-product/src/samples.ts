@@ -48,7 +48,7 @@ export const samples: Samples = {
   'queue.platform_step': {
     ...step,
     state: () => 'failed',
-    failed_code: () => 'generated',
+    failed_code: () => 'cancelled',
     failed_at: () => '2027-01-15T00:00:00Z',
   },
   'queue.step_kind': {

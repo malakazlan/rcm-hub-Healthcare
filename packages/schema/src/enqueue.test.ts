@@ -631,7 +631,7 @@ test('queue functions: a step that has failed is told so, and is not queued agai
     for (const table of ['queue.step', 'queue.platform_step']) {
       server.sql(
         database,
-        `UPDATE ${table} SET state = 'failed', failed_code = 'gave_up', failed_at = now(),
+        `UPDATE ${table} SET state = 'failed', failed_code = 'failures_used_up', failed_at = now(),
                 lease_until = NULL, lease_hash = NULL`,
       );
     }
