@@ -91,6 +91,12 @@ services:
         read_only: true
         volume:
           subpath: rcm_application
+      - type: volume
+        source: certificates
+        target: /run/rcm/identity
+        read_only: true
+        volume:
+          subpath: id_api
     tmpfs:
       - '/tmp:size=16m'
     shm_size: '1m'
@@ -108,6 +114,62 @@ services:
         max-size: '10m'
         max-file: '3'
     stop_grace_period: '30s'
+  rcm-keys:
+    image: '${RCM_APPLICATION_IMAGE:?the application image, as <registry>/<name>@sha256:<digest>}'
+    user: '1105:1105'
+    command:
+      - node
+      - apps/keys/src/main.ts
+    restart: unless-stopped
+    depends_on:
+      rcm-pooler:
+        condition: service_healthy
+    networks:
+      door: {}
+    environment:
+      BUILD: '${RCM_BUILD:?the commit that the images are built from}'
+      PORT: '4100'
+      RCM_KEYS_PORT: '4200'
+      RCM_KEYS_DATABASE_URL: 'postgres://rcm_key_service@rcm-pooler:6432/rcm_keys?sslmode=verify-full&sslrootcert=/run/rcm/certificates/authority.crt&sslcert=/run/rcm/certificates/client.crt&sslkey=/run/rcm/certificates/client.key'
+      RCM_KEYS_ROOT_FILE: /run/rcm/root/root.key
+      RCM_KEYS_SERVER_CERTIFICATE: /run/rcm/keys/server.crt
+      RCM_KEYS_SERVER_KEY: /run/rcm/keys/server.key
+      RCM_KEYS_AUTHORITY: /run/rcm/keys/authority.crt
+    volumes:
+      - type: volume
+        source: certificates
+        target: /run/rcm/certificates
+        read_only: true
+        volume:
+          subpath: rcm_key_service
+      - type: volume
+        source: certificates
+        target: /run/rcm/keys
+        read_only: true
+        volume:
+          subpath: keys
+      - type: volume
+        source: root
+        target: /run/rcm/root
+        read_only: true
+    shm_size: '1m'
+    read_only: true
+    mem_limit: '192m'
+    memswap_limit: '192m'
+    ulimits:
+      core: 0
+    cpus: 0.25
+    pids_limit: 100
+    cap_drop:
+      - ALL
+    security_opt:
+      - 'no-new-privileges:true'
+    ipc: private
+    logging:
+      options:
+        max-size: '10m'
+        max-file: '3'
+    stop_grace_period: '10s'
   rcm-certificates:
     image: '${RCM_DATABASE_IMAGE:?the database image, as <registry>/<name>@sha256:<digest>}'
     command:
@@ -121,6 +183,10 @@ services:
       - 'rcm_emergency=1103'
       - '--owner'
       - 'rcm_key_service=1105'
+      - '--key-door-names'
+      - rcm-keys
+      - '--identity'
+      - 'api=1000'
     user: root
     cap_add:
       - CHOWN
@@ -132,10 +198,43 @@ services:
     tmpfs:
       - '/var/lib/postgresql:size=4k,ro'
     mem_limit: '128m'
+    network_mode: none
     profiles:
       - release
     restart: 'no'
+    read_only: true
+    cpus: 0.5
+    pids_limit: 100
+    cap_drop:
+      - ALL
+    security_opt:
+      - 'no-new-privileges:true'
+    ipc: private
+    logging:
+      options:
+        max-size: '10m'
+        max-file: '3'
+  rcm-keyroot:
+    image: '${RCM_APPLICATION_IMAGE:?the application image, as <registry>/<name>@sha256:<digest>}'
+    command:
+      - node
+      - apps/keys/src/root.ts
+      - make
+    user: root
+    cap_add:
+      - CHOWN
+    volumes:
+      - type: volume
+        source: root
+        target: /run/rcm/root
+    mem_limit: '128m'
+    memswap_limit: '128m'
+    ulimits:
+      core: 0
     network_mode: none
+    profiles:
+      - release
+    restart: 'no'
     read_only: true
     cpus: 0.5
     pids_limit: 100
@@ -163,10 +262,10 @@ services:
         target: /run/rcm/socket
         read_only: true
     mem_limit: '256m'
+    network_mode: none
     profiles:
       - release
     restart: 'no'
-    network_mode: none
     read_only: true
     cpus: 0.5
     pids_limit: 100
@@ -194,10 +293,10 @@ services:
         target: /run/rcm/socket
         read_only: true
     mem_limit: '256m'
+    network_mode: none
     profiles:
       - release
     restart: 'no'
-    network_mode: none
     read_only: true
     cpus: 0.5
     pids_limit: 100
@@ -226,10 +325,10 @@ services:
         target: /run/rcm/socket
         read_only: true
     mem_limit: '256m'
+    network_mode: none
     profiles:
       - release
     restart: 'no'
-    network_mode: none
     read_only: true
     cpus: 0.5
     pids_limit: 100
@@ -257,10 +356,10 @@ services:
         target: /run/rcm/socket
         read_only: true
     mem_limit: '256m'
+    network_mode: none
     profiles:
       - release
     restart: 'no'
-    network_mode: none
     read_only: true
     cpus: 0.5
     pids_limit: 100
@@ -288,10 +387,10 @@ services:
         target: /run/rcm/socket
         read_only: true
     mem_limit: '256m'
+    network_mode: none
     profiles:
       - release
     restart: 'no'
-    network_mode: none
     read_only: true
     cpus: 0.5
     pids_limit: 100
@@ -319,10 +418,10 @@ services:
         target: /run/rcm/socket
         read_only: true
     mem_limit: '256m'
+    network_mode: none
     profiles:
       - release
     restart: 'no'
-    network_mode: none
     read_only: true
     cpus: 0.5
     pids_limit: 100
@@ -350,10 +449,10 @@ services:
         target: /run/rcm/socket
         read_only: true
     mem_limit: '256m'
+    network_mode: none
     profiles:
       - release
     restart: 'no'
-    network_mode: none
     read_only: true
     cpus: 0.5
     pids_limit: 100
@@ -381,10 +480,51 @@ services:
         target: /run/rcm/socket
         read_only: true
     mem_limit: '256m'
+    network_mode: none
     profiles:
       - release
     restart: 'no'
-    network_mode: none
+    read_only: true
+    cpus: 0.5
+    pids_limit: 100
+    cap_drop:
+      - ALL
+    security_opt:
+      - 'no-new-privileges:true'
+    ipc: private
+    logging:
+      options:
+        max-size: '10m'
+        max-file: '3'
+  rcm-keyinit:
+    image: '${RCM_APPLICATION_IMAGE:?the application image, as <registry>/<name>@sha256:<digest>}'
+    user: '1105:1105'
+    command:
+      - node
+      - apps/keys/src/init.ts
+    networks:
+      door: {}
+    environment:
+      RCM_KEYS_DATABASE_URL: 'postgres://rcm_key_service@rcm-pooler:6432/rcm_keys?sslmode=verify-full&sslrootcert=/run/rcm/certificates/authority.crt&sslcert=/run/rcm/certificates/client.crt&sslkey=/run/rcm/certificates/client.key'
+      RCM_KEYS_ROOT_FILE: /run/rcm/root/root.key
+    volumes:
+      - type: volume
+        source: certificates
+        target: /run/rcm/certificates
+        read_only: true
+        volume:
+          subpath: rcm_key_service
+      - type: volume
+        source: root
+        target: /run/rcm/root
+        read_only: true
+    mem_limit: '256m'
+    memswap_limit: '256m'
+    ulimits:
+      core: 0
+    profiles:
+      - release
+    restart: 'no'
     read_only: true
     cpus: 0.5
     pids_limit: 100
@@ -402,6 +542,7 @@ volumes:
   data: {}
   socket: {}
   certificates: {}
+  root: {}
 
 networks:
   door:

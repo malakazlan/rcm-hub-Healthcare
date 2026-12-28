@@ -29,6 +29,6 @@ export const describeFinding = ({ file, line, shape }: Finding): string =>
 function matches({ pattern, accepts }: SecretShape, content: string): boolean {
   if (!accepts) return pattern.test(content);
   return [...content.matchAll(new RegExp(pattern, 'gi'))].some((match) =>
-    accepts(match[1] ?? match[2] ?? ''),
+    accepts(match[1] ?? match[2] ?? '', content.slice(match.index + match[0].length)),
   );
 }

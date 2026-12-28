@@ -55,7 +55,7 @@ test('stack: the file is what the data gives, and says nothing that the data doe
   assert.doesNotMatch(text, /latest|password|secret|token|ports|privileged|docker\.sock/i);
   // An image is named once a service, and only by a value that is given.
   const images = text.match(/^ {4}image: .*$/gm) ?? [];
-  assert.equal(images.length, 12);
+  assert.equal(images.length, 15);
   for (const image of images) {
     assert.match(
       image,
@@ -130,6 +130,7 @@ test('stack: Compose reads in the file what the data says, and nothing more [LD-
 
   const filled = (text: string): string =>
     text.replace(/\$\{(\w+):\?[^}]*\}/g, (_, name: string) => right[name as keyof typeof right]);
+  const bytesOf = (limit: string): string => String(Number(limit.replace(/m$/, '')) * 1024 ** 2);
   /** The data in the words that Compose answers with. */
   const understood = (service: Service): object => {
     const { read_only: isClosed, depends_on: needs, networks: joined, command, ...more } = service;
@@ -139,8 +140,11 @@ test('stack: Compose reads in the file what the data says, and nothing more [LD-
       image: filled(more.image),
       command: command ?? null,
       entrypoint: more.entrypoint ?? null,
-      mem_limit: String(Number(more.mem_limit.replace(/m$/, '')) * 1024 ** 2),
+      mem_limit: bytesOf(more.mem_limit),
       ...(more.shm_size !== undefined && { shm_size: String(1024 ** 2) }),
+      ...(more.memswap_limit !== undefined && { memswap_limit: bytesOf(more.memswap_limit) }),
+      // Compose leaves a nought out here. That it reaches the container is a test of the stack.
+      ...(more.ulimits !== undefined && { ulimits: { core: {} } }),
       ...(isClosed && { read_only: true }),
       ...(period !== undefined && { stop_grace_period: period }),
       ...(more.environment && {
@@ -174,11 +178,12 @@ test('stack: Compose reads in the file what the data says, and nothing more [LD-
     proxy: { name: right.RCM_PROXY_NETWORK, ipam: {}, external: true },
   });
 
-  // Without the profile, the three that stay and nothing else.
+  // Without the profile, the four that stay and nothing else.
   const plain = compose(right, 'config', '--services');
   assert.deepEqual(plain.stdout.trim().split('\n').sort(), [
     'rcm-api',
     'rcm-database',
+    'rcm-keys',
     'rcm-pooler',
   ]);
 });

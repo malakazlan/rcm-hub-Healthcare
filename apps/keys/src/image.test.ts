@@ -272,7 +272,7 @@ test('key image: the service runs from it as the first process, is healthy, give
   assert.deepEqual([whys[0], whys.includes('not_believed')], ['away', true], whys.join());
 });
 
-test('key image: it holds what the two programs run and nothing of their tests [LD-187, NFR-SEC-03]', () => {
+test('key image: it holds what the three programs run and nothing of their tests [LD-187, NFR-SEC-03]', () => {
   const listed = once([], image, [
     'find',
     'apps/keys',
@@ -286,16 +286,17 @@ test('key image: it holds what the two programs run and nothing of their tests [
     'apps/keys/package.json',
     ...[
       ...['answer', 'door', 'health', 'identities', 'init-run', 'init', 'main', 'request'],
-      ...['root-file', 'serve', 'service', 'settings', 'sink'],
+      ...['root-file', 'root-run', 'root', 'serve', 'service', 'settings', 'sink'],
     ].map((name) => `apps/keys/src/${name}.ts`),
   ]);
-  // Without their settings both say so and end.
+  // Without their settings, or their word, they say so and end.
   for (const [program, said] of [
     ['main', /"code":"setting\.rcm_keys_database_url"/],
     ['init', /^init: set RCM_KEYS_DATABASE_URL/],
+    ['root', /^root: give the one word make\n$/],
   ] as const) {
     const { status, stdout } = once(confined, image, ['node', `apps/keys/src/${program}.ts`]);
-    assert.equal(status, 1);
+    assert.equal(status, program === 'root' ? 2 : 1);
     assert.match(stdout, said);
   }
   assert.equal(attempted(['container', 'inspect', pooler]).status, 0, 'the control');
