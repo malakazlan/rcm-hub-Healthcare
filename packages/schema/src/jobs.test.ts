@@ -253,7 +253,9 @@ test('jobs: no login reads or writes any of the six, by a query or in the catalo
         ['SELECT', 'INSERT', 'UPDATE', 'DELETE'].map((one) => `${table} ${queueOwner} ${one}`),
       ),
       'identity.job rcm_owner_scope SELECT',
+      'identity.job_practice rcm_owner_scope SELECT',
       'identity.platform_job rcm_owner_scope SELECT',
+      'queue.step rcm_owner_scope SELECT',
     ].sort(),
   );
   // No view stands on them, nothing that is made later comes with a right on it, and in the
@@ -277,7 +279,7 @@ test('jobs: no login reads or writes any of the six, by a query or in the catalo
          FROM pg_namespace n, aclexplode(n.nspacl) a
         WHERE n.nspname = 'queue' AND a.grantee <> n.nspowner`,
     ),
-    `rcm_application USAGE, ${queueOwner} USAGE`,
+    `rcm_application USAGE, ${queueOwner} USAGE, rcm_owner_scope USAGE`,
   );
 });
 
@@ -360,8 +362,8 @@ const ends = (table: string): Cases => [
 ];
 
 test('jobs: a job takes a right row and no other [FR-P2-067, SR-P2-012]', async () => {
-  const longest = `${'a'.repeat(32)}.${'b'.repeat(32)}.${'c'.repeat(14)}`;
-  assert.equal(longest.length, 80);
+  const longest = `${'a'.repeat(32)}.${'b'.repeat(20)}.${'c'.repeat(9)}`;
+  assert.equal(longest.length, 63);
   await taken(
     'identity.job',
     [

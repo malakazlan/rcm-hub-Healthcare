@@ -86,11 +86,11 @@ const empty = '23502';
 
 const part = (letter: string, length = 32): string => letter.repeat(length);
 /** As long as a name may be, in as many parts as it may have. */
-const longest = [part('a'), part('b'), 'c', part('d', 12)].join('.');
+const longest = [part('a'), part('b', 16), 'c', part('d', 11)].join('.');
 
 test('operation: the table takes a right row and no other [ADR-006]', async () => {
   const database = await released();
-  assert.equal(longest.length, 80);
+  assert.equal(longest.length, 63);
   const ten = Array.from({ length: 10 }, (_, index) => `sample.may_${String(index)}`);
   const right = {
     name: 'sample.note_read',
@@ -789,7 +789,7 @@ test('release rows: a row of a wrong form is told before anything is sent [ADR-0
   await told(operations(right, words), 'operation 2 is not a row');
   await told(
     operations(right, { ...right, name: words }),
-    'operation 2: its name is not area.verb of at most 80 characters',
+    'operation 2: its name is not area.verb of at most 63 characters',
   );
   await told(
     operations({ ...right, permissions: [words] }),

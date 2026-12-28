@@ -375,8 +375,9 @@ export const tables: Table[] = [
     shape: { by: 'practice', column: 'id' },
     rights: { rcm_application: ['SELECT'] },
     // The function of audit events and the one that opens a job ask whether a practice is of
-    // the scope's firm.
+    // the scope's firm; the one that opens a step's scope whether it is still worked in.
     ownerReads: [
+      { owner: scopeOwner, columns: ['id', 'firm_id', 'state'] },
       { owner: auditOwner, columns: ['id', 'firm_id'] },
       { owner: queueOwner, columns: ['id', 'firm_id'] },
     ],
@@ -517,6 +518,10 @@ export const tables: Table[] = [
     ...ofTheQueue,
     name: 'identity.job_practice',
     kind: 'editable',
+    ownerReads: [
+      { owner: queueOwner, columns: 'all' },
+      { owner: scopeOwner, columns: ['firm_id', 'job_id', 'practice_id'] },
+    ],
     text: {},
     triggers: {
       ...unchangedBy('identity.job_practice', 'job_practice_kept'),
@@ -534,6 +539,24 @@ export const tables: Table[] = [
   {
     ...envelope,
     name: 'queue.step',
+    // The function that opens the scope of a step finds it here, by the hash of its token.
+    ownerReads: [
+      { owner: queueOwner, columns: 'all' },
+      {
+        owner: scopeOwner,
+        columns: [
+          'id',
+          'firm_id',
+          'job_id',
+          'step_kind',
+          'purpose',
+          'subject_kind',
+          'subject_id',
+          'lease_hash',
+          'state',
+        ],
+      },
+    ],
     text: { ...textOfAnEnvelope, purpose: 'code' },
     triggers: unchangedBy('queue.step', 'step_kept'),
     // The first of a transaction: the step's own envelope.
@@ -548,7 +571,7 @@ export const tables: Table[] = [
   },
   { ...ofTheQueue, name: 'queue.turn', kind: 'technical', text: { class: 'code' } },
   // What a kind of step is. Whoever queues one does not choose it: the functions of the
-  // queue read it here.
+  // queue read it here, and the one that opens a step's scope where its purpose is from.
   {
     name: 'queue.step_kind',
     kind: 'key',
@@ -557,7 +580,10 @@ export const tables: Table[] = [
       reason: 'the kinds of step the code can run, shipped with a release; no firm has a row in it',
     },
     rights: {},
-    ownerReads: [{ owner: queueOwner, columns: 'all' }],
+    ownerReads: [
+      { owner: queueOwner, columns: 'all' },
+      { owner: scopeOwner, columns: ['code', 'purpose_from'] },
+    ],
     dataClass: 'C2',
     erase: { kept: 'it is shipped with the release and holds nothing of a customer' },
     export: { not: 'nothing of a firm is in it' },

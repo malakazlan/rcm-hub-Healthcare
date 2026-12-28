@@ -31,6 +31,8 @@ const allowed: Record<string, string[]> = {
     'FOR NO KEY UPDATE',
     'pg_advisory',
   ],
+  // The one function that holds the envelope of a step for the opener of its scope.
+  'packages/schema/migrations/20261228052100_step_hold.sql': ['FOR NO KEY UPDATE'],
   'packages/schema/schema.sql': ['FOR NO KEY UPDATE', 'FOR SHARE', 'pg_advisory'],
   'packages/key-store/bootstrap.sql': ['pg_advisory'],
   // The scanner names what it looks for.

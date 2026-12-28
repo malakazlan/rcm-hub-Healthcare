@@ -118,5 +118,40 @@
     "file": "20261228041100_take_extend_sweep.sql",
     "rule": "definer",
     "reason": "The three functions by which steps are handed out, kept and swept: no role that logs in holds a right on their tables (record 014 point 2), and none may call the three yet. They tell no firm, no subject and no purpose. Each is declared in functions.ts and its definition is pinned."
+  },
+  {
+    "file": "20261228050000_no_long_purpose.sql",
+    "rule": "not-listed",
+    "reason": "One DO block that reads whether a job, a step or an operation holds a name of more than 63 characters and ends the run when one does. It changes nothing."
+  },
+  {
+    "file": "20261228050100_job_purpose_narrow.sql",
+    "rule": "removal",
+    "reason": "The check job_purpose is exchanged for the same one with 63 characters in place of 80, in one statement: the head of a scope holds no more (record 002). The file 20261228050000 ends the run when a longer name is there, and the catalogue refuses one, so no program writes what the old check still took."
+  },
+  {
+    "file": "20261228050200_step_purpose_narrow.sql",
+    "rule": "removal",
+    "reason": "The check step_purpose is exchanged for the same one with 63 characters in place of 80, in one statement: the head of a scope holds no more (record 002). The file 20261228050000 ends the run when a longer name is there, and the catalogue refuses one, so no program writes what the old check still took."
+  },
+  {
+    "file": "20261228050300_operation_name_narrow.sql",
+    "rule": "removal",
+    "reason": "The check operation_name is exchanged for the same one with 63 characters in place of 80, in one statement: the head of a scope holds no more (record 002). The file 20261228050000 ends the run when a longer name is there, and the catalogue refuses one, so no program writes what the old check still took."
+  },
+  {
+    "file": "20261228052000_step_hold_begin.sql",
+    "rule": "grant",
+    "reason": "The right to make things in the schema of the queue, for the owner of its functions and for the one file that makes one (20261228052100): the file after it takes the right away, and the check of the catalogue reports it where it is still held."
+  },
+  {
+    "file": "20261228052100_step_hold.sql",
+    "rule": "definer",
+    "reason": "The function that holds the envelope of a step while its scope is opened: only the owner of the queue may lock a row of it, and only the opener of a step's scope calls this (record 014 point 4). It is declared in functions.ts and its definition is pinned."
+  },
+  {
+    "file": "20261228053000_scope_begin_step.sql",
+    "rule": "definer",
+    "reason": "The opener of a firm's step reads the step by the hash of its token, which no role that logs in may read, and calls the writer of the scope (records 002 and 014). It is declared in functions.ts, granted to nobody, and its definition is pinned."
   }
 ]

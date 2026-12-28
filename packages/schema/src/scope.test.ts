@@ -485,7 +485,7 @@ test('scope: every reader answers null for a head whose signature is wrong [ADR-
        FROM pg_proc p
       WHERE p.pronamespace = 'platform'::regnamespace AND p.prosecdef
         AND pg_get_userbyid(p.proowner) = 'rcm_owner_scope'
-        AND p.proname !~ '^scope_(key_renew|begin|open_for_test)$'`,
+        AND p.proname !~ '^scope_(key_renew|begin(_step)?|open_for_test)$'`,
   );
   assert.equal(
     definitions,
