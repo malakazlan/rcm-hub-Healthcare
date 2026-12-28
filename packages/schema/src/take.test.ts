@@ -150,7 +150,8 @@ test('take: from the strong source of the server and no other [ADR-014, LD-191]'
     database,
     "SELECT prosrc FROM pg_proc WHERE oid = 'queue.take(text,text,text[],integer,integer)'::regprocedure",
   );
-  assert.match(body, /gen_random_uuid\(\)/);
+  // Three for each token: one alone has fewer random bits than a token has.
+  assert.equal([...body.matchAll(/uuid_send\(gen_random_uuid\(\)\)/g)].length, 3);
   assert.doesNotMatch(body, /\brandom(?:_normal)?\s*\(|md5|setseed|uuidv7/);
 });
 
@@ -244,6 +245,7 @@ test('take: two at once hand out no step twice, and one waits for the other [ADR
   await withQueue(async (one, database) => {
     const steps = put(server, database, { of: 1, count: 6 });
     await asQueue(server.url(database), async (two) => {
+      await two.query("SET lock_timeout = '5s'");
       await one.query('BEGIN');
       const first = await take(one, { n: 3, cap: 4 });
       const second = take(two, { n: 3, cap: 4 });
@@ -271,7 +273,7 @@ test('take: two takers in many rounds hand out every step once and never pass th
     const work = async (client: Client): Promise<void> => {
       for (;;) {
         await client.query('BEGIN');
-        const taken = await take(client, { n: 3, cap: 4 });
+        const taken = await take(client, { n: 12, cap: 4 });
         const running = await told<{ party: string; count: number }>(
           client,
           `SELECT party, count(*)::integer AS count
@@ -425,6 +427,18 @@ test('take: a firm at its cap gets nothing while it stays there, and the others 
     runOut(database, [String(lost?.id)]);
     assert.equal((await take(client, { cap: 4 })).length, 1);
     assert.deepEqual(await take(client, { cap: 4 }), []);
+  });
+});
+
+test('take: a firm that has room for more than its share never gets more than its cap [ADR-014, NFR-PERF-05]', async () => {
+  await withQueue(async (client, database) => {
+    put(server, database, { of: 1, count: 20 });
+    put(server, database, { of: 0, count: 20 });
+    put(server, database, { of: 2, count: 1 });
+    // 13 for three: 4, 4 and 1. What the third leaves goes round again, as far as the cap.
+    assert.deepEqual(countOf(await take(client, { n: 13, cap: 5 })), { 0: 5, 1: 5, 2: 1 });
+    assert.deepEqual(await take(client, { n: 13, cap: 5 }), []);
+    assert.deepEqual(countOf(await take(client, { n: 13, cap: 6 })), { 0: 1, 1: 1 });
   });
 });
 
@@ -846,6 +860,8 @@ test('take, extend, sweep: what is not of its form is an error and changes nothi
           [null, null],
           [[id], null],
           [null, [token]],
+          [[], null],
+          [[id], [token, token]],
           [[id], []],
           [[id, id], [token]],
           [[id], [randomBytes(31)]],
@@ -1106,6 +1122,7 @@ test('take: every read of the steps is of an index, and of few rows, however man
     await connected(server.url(database), async (client) => {
       // A session that made its plans while the queue was empty.
       if (!analysed) {
+        await client.query('ANALYZE queue.step; ANALYZE queue.platform_step');
         for (let round = 0; round < 8; round += 1) {
           await take(client);
           await swept(client, 1);

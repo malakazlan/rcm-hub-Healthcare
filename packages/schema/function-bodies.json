@@ -30,7 +30,7 @@
   "platform.uuid7_floor(timestamp with time zone)": "7b7156a3e806aadde7818ff79db818a13e4c3d8441384e1a5bec158c9d9a55fd",
   "queue.enqueue_platform(text,text,uuid,boolean,text,text,uuid,timestamp with time zone,smallint)": "fcc4d09d92566bc8d7cb42553084dba8bff93952ac15584c557bac32773b987e",
   "queue.enqueue(uuid,text,text,uuid,timestamp with time zone,smallint)": "eb4a57f858c0827803dbcaa29448fecacb24308739556d1d3f0adda9539ddd0e",
-  "queue.extend(uuid[],bytea[])": "d26c22ea160d99dc00681e080fb80f4d63921454f6b63ba0a0b94f84c4dfad2e",
+  "queue.extend(uuid[],bytea[])": "3f23bbf5d2c17bcc1b8929ff8b9b38acbbb4673dd3ef4b6b0a9dbfa7d57d7df8",
   "queue.job_open(text,boolean,uuid[],text,text,uuid,timestamp with time zone,smallint)": "4d88465da1d49bc88bff891e49809f68b8a1e015dd5df3e6b216012aa8ca41cf",
   "queue.lease_time()": "804c7eb1763d7991f1dff848bf35e5b10d6f5a3d147cd18e25a6397c13476bea",
   "queue.step_add(uuid,uuid,text,text,uuid,timestamp with time zone,smallint)": "b0eca070ed2e9120795c19153ecdc472746e799448f26e2048669e576086df4f",

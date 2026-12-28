@@ -249,7 +249,8 @@ DECLARE
   mine record;
   is_over boolean;
 BEGIN
-  IF (cardinality(ids) <= 200 AND cardinality(ids) = cardinality(tokens)) IS NOT TRUE
+  -- Of two lengths, the shorter is filled up with nothing, which is refused.
+  IF (cardinality(ids) <= 200 AND tokens IS NOT NULL) IS NOT TRUE
      OR EXISTS (SELECT FROM unnest(ids, tokens) AS pair (step, token)
                  WHERE pair.step IS NULL OR (octet_length(pair.token) = 32) IS NOT TRUE) THEN
     RAISE EXCEPTION 'an extension names at most 200 steps, each with its token of 32 bytes'
