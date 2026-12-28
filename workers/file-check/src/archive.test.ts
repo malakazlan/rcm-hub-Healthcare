@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { crc32, deflateRawSync } from 'node:zlib';
 import {
@@ -12,7 +14,10 @@ import {
   type ZipEntry,
   type ZipOptions,
 } from '../test-support/build.ts';
-import { checked, verdict } from '../test-support/run.ts';
+import { checked, inDirectories, readOutput, verdict } from '../test-support/run.ts';
+import { check } from './check.ts';
+import { Refusal } from './refusal.ts';
+import { findData, readDirectory, unpack } from './zip.ts';
 
 const text = 'a,b\nc,d\n';
 const good: ZipEntry = { name: 'good.csv', data: text };
@@ -61,6 +66,19 @@ test('check: a ZIP with a link, with an absolute name and with .. is refused who
     assert.equal(await verdictOf([bad]), expected, name);
     assert.equal(await verdictOf([good, good, bad]), expected, name);
   }
+  // The whole directory is read before a write: here the first write would fail.
+  await inDirectories(async (input, output) => {
+    const archive = zip([good, good, { name: '../x', data: text }]);
+    writeFileSync(join(input, 'file'), archive);
+    writeFileSync(
+      join(input, 'request.json'),
+      JSON.stringify({ version: 1, declaredSize: archive.length }),
+    );
+    writeFileSync(join(output, 'entries'), 'in the way');
+    await check(input, output);
+    const { answer } = readOutput(output);
+    assert.equal(answer.outcome === 'refused' && answer.reason, 'archive_path_leaves');
+  });
   // Two dots inside a name lead nowhere.
   assert.equal(await verdictOf([{ name: 'a..b/..c', data: text }]), 'accepted zip');
 });
@@ -109,11 +127,26 @@ test('check: a ZIP whose structure does not agree with itself is refused [SR-P4-
     ['no name', zip([{ name: '', data: text }])],
     ['more entries than it says', zip([good, good], { count: 1 })],
     ['fewer entries than it says', zip([good], { count: 2 })],
+    ['a directory of another length', zip([good], { directoryBytes: 10 })],
     ['no end', zip([good]).subarray(0, -1)],
     ['no directory', Buffer.from('PK\u0003\u0004 and nothing')],
     ['a broken extra field', zip([{ ...good, extra: Buffer.from([9, 9, 200, 0, 1]) }])],
   ];
   for (const [name, bytes] of cases) assert.equal(await verdict(bytes), 'broken', name);
+});
+
+test('check: an entry is unpacked no further than the size it claims [FR-P4-003]', async () => {
+  const bytes = zip([
+    { ...good, data: Buffer.alloc(50_000_000, 'a'), deflate: true, claimedSize: 1_000 },
+  ]);
+  const { entries, start } = readDirectory(bytes);
+  const [entry] = findData(bytes, entries, start);
+  assert.ok(entry);
+  let unpacked = 0;
+  await assert.rejects(async () => {
+    for await (const piece of unpack(entry)) unpacked += piece.length;
+  }, Refusal);
+  assert.equal(unpacked, 0);
 });
 
 test('check: the entries of a ZIP do not share their bytes [SR-P4-007]', async () => {

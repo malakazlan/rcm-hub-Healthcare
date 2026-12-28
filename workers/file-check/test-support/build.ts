@@ -145,6 +145,8 @@ export interface ZipOptions {
   comment?: string;
   /** What the end record says, when it is not the number of the entries. */
   count?: number;
+  /** What the end record says of the directory's length, when it is not the right one. */
+  directoryBytes?: number;
 }
 
 /** A ZIP archive with the faults that each entry asks for. */
@@ -214,7 +216,7 @@ export function zip(entries: ZipEntry[], options: ZipOptions = {}): Buffer {
   }
   const [records, bytes, where] = zip64
     ? [0xffff, 0xffffffff, 0xffffffff]
-    : [count, directory.length, start];
+    : [count, options.directoryBytes ?? directory.length, start];
   add(
     Buffer.concat([
       ...[u32(0x06054b50), u16(0), u16(0), u16(records), u16(records), u32(bytes), u32(where)],
