@@ -975,7 +975,10 @@ BEGIN
           USING ERRCODE = 'serialization_failure';
       END IF;
     ELSIF queue.platform_step_hold(opener.envelope.id, opener.hash) IS NOT TRUE THEN
-      -- Nothing is written that would have to be taken away.
+      -- No scope is written that would have to be taken away. But a row is locked before it is
+      -- judged as it has become: who waited here for a step that another holds by now has its
+      -- lock all the same, and an identifier. The next holder's opener waits until this
+      -- transaction ends, so whoever is told "gone" ends it.
       answer := 'gone';
       RETURN NEXT;
       RETURN;
