@@ -15,6 +15,7 @@
   "platform.platform_job_kept()": "8b74dd511ed76b6108e4c53f521908460f26cf9310297ed24e5467d8fb30eeb1",
   "platform.scope_account()": "6f407baef3bd6e85cb340c247d5c83f0860d86fc3769777c4dc872d41e407d24",
   "platform.scope_all()": "a1be01aaf314ceb0aa01ea0842926c5b93400934549adcd8317fc949dc567b06",
+  "platform.scope_begin_step(uuid,bytea)": "73bee7efafa81518199e278dcef5eb937df164595f5ebe8c8b517bf6abfea7cc",
   "platform.scope_begin(text)": "9d6d9eb1066b26e64df99baacb7a701a1752427f3c4232da30db3963af9b72d2",
   "platform.scope_checked()": "0c302e9ab33b06335876dbfa857e00cd1fb7766ee17e866c98b8384cc58e12cd",
   "platform.scope_firm()": "e77096aa85b73adb4e779e96124c18232e3346f8ffa4f352e78c9e12bbc4f095",
@@ -30,8 +31,14 @@
   "platform.uuid7_floor(timestamp with time zone)": "7b7156a3e806aadde7818ff79db818a13e4c3d8441384e1a5bec158c9d9a55fd",
   "queue.enqueue_platform(text,text,uuid,boolean,text,text,uuid,timestamp with time zone,smallint)": "fcc4d09d92566bc8d7cb42553084dba8bff93952ac15584c557bac32773b987e",
   "queue.enqueue(uuid,text,text,uuid,timestamp with time zone,smallint)": "eb4a57f858c0827803dbcaa29448fecacb24308739556d1d3f0adda9539ddd0e",
+  "queue.extend(uuid[],bytea[])": "ae8ca9c76a7238113db9ef948e6a0c5489889155c57d56edcdc8010d6f46ad31",
   "queue.job_open(text,boolean,uuid[],text,text,uuid,timestamp with time zone,smallint)": "4d88465da1d49bc88bff891e49809f68b8a1e015dd5df3e6b216012aa8ca41cf",
+  "queue.lease_time()": "804c7eb1763d7991f1dff848bf35e5b10d6f5a3d147cd18e25a6397c13476bea",
   "queue.step_add(uuid,uuid,text,text,uuid,timestamp with time zone,smallint)": "b0eca070ed2e9120795c19153ecdc472746e799448f26e2048669e576086df4f",
+  "queue.step_hold(uuid,bytea)": "929ac9b740186036e88c2c15f76dbe7a6dd12523acfd5c7905eb86d62428563c",
   "queue.step_is_right(text,text,text,uuid,timestamp with time zone,smallint)": "27199453edba75b2b8feaec9def2271a728dda3d869d02c59dbb2ab071dde355",
-  "queue.step_key(text,text,uuid,timestamp with time zone)": "7f4914e84e0e2715d9bc8792a1f4a5c8151577761ebe3e2e862d1e5858f1b0c1"
+  "queue.step_key(text,text,uuid,timestamp with time zone)": "7f4914e84e0e2715d9bc8792a1f4a5c8151577761ebe3e2e862d1e5858f1b0c1",
+  "queue.steps_used_up(uuid[],uuid[])": "cfaff2d231826531e9ae326b7864277dcade3206e3e55caf4e3fec4d6d1ef87a",
+  "queue.sweep(integer)": "e39a3955c3bbc485b570fbbdbea2c16c1611bbc6b8cbcde5da64fb00bb9e02b2",
+  "queue.take(text,text,text[],integer,integer)": "167b1e669fdeef2ac732fdd97652b45a8ca493baaa2557bac20296c6dcaf65c6"
 }

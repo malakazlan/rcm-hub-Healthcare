@@ -1,4 +1,5 @@
 import type { Client } from 'pg';
+import { revokedFunctions, systemRights } from './bootstrap.ts';
 import { productRoles, type DeclaredRoles } from './check-roles.ts';
 import { askDatabase, openClient } from './connection.ts';
 import {
@@ -195,12 +196,21 @@ export async function catalogueDifferences(
         .filter(({ name }) => !divided.some((table) => table.name === name))
         .map((table) => notByItsKey(table)),
     ];
+    const system = systemDifferences(await liveSystemRights(client), roles);
     const routines = functionDifferences(
       await liveFunctionsOf(client),
       functions,
       names.tablesOwner,
     );
-    return [...perTable, ...missing, ...policies, ...elsewhere, ...monthly, ...routines].sort();
+    return [
+      ...perTable,
+      ...missing,
+      ...policies,
+      ...elsewhere,
+      ...monthly,
+      ...routines,
+      ...system,
+    ].sort();
   } finally {
     await client.end();
   }
@@ -656,6 +666,40 @@ const functionRights = `
            LEFT JOIN pg_catalog.pg_roles g ON g.oid = a.grantee
           WHERE a.is_grantable AND a.grantee <> p.proowner) w
    WHERE ${ours}`;
+
+/**
+ * Who may execute the functions of PostgreSQL that work across firms, in both directions: a
+ * right too many opens a lock or a file to a login, and one too few stops the queue.
+ */
+const liveSystemRights = async (client: Client): Promise<string[]> => {
+  const { rows } = await client.query<{ held: string }>(
+    `SELECT p.oid::pg_catalog.regprocedure || ': ' || ${grantText()} AS held
+       FROM pg_catalog.pg_proc p
+      CROSS JOIN LATERAL pg_catalog.aclexplode(
+            coalesce(p.proacl, pg_catalog.acldefault('f', p.proowner))) a
+       LEFT JOIN pg_catalog.pg_roles g ON g.oid = a.grantee
+      WHERE p.pronamespace = 'pg_catalog'::pg_catalog.regnamespace
+        AND p.proname ~ $1 AND a.grantee <> p.proowner`,
+    [revokedFunctions],
+  );
+  return rows.map(({ held }) => held);
+};
+function systemDifferences(
+  held: string[],
+  { owners, logins }: Pick<DeclaredRoles, 'owners' | 'logins'>,
+): string[] {
+  const declared = systemRights(owners, logins).flatMap(({ role, functions }) =>
+    functions.map((one) => `${one}: ${role} EXECUTE`),
+  );
+  return [
+    ...held
+      .filter((one) => !declared.includes(one))
+      .map((one) => `${one} is held and not declared in bootstrap.ts`),
+    ...declared
+      .filter((one) => !held.includes(one))
+      .map((one) => `${one} is declared in bootstrap.ts and not held`),
+  ];
+}
 
 interface LiveFunction {
   id: string;

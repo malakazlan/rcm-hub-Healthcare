@@ -253,7 +253,9 @@ test('jobs: no login reads or writes any of the six, by a query or in the catalo
         ['SELECT', 'INSERT', 'UPDATE', 'DELETE'].map((one) => `${table} ${queueOwner} ${one}`),
       ),
       'identity.job rcm_owner_scope SELECT',
+      'identity.job_practice rcm_owner_scope SELECT',
       'identity.platform_job rcm_owner_scope SELECT',
+      'queue.step rcm_owner_scope SELECT',
     ].sort(),
   );
   // No view stands on them, nothing that is made later comes with a right on it, and in the
@@ -277,7 +279,7 @@ test('jobs: no login reads or writes any of the six, by a query or in the catalo
          FROM pg_namespace n, aclexplode(n.nspacl) a
         WHERE n.nspname = 'queue' AND a.grantee <> n.nspowner`,
     ),
-    `rcm_application USAGE, ${queueOwner} USAGE`,
+    `rcm_application USAGE, ${queueOwner} USAGE, rcm_owner_scope USAGE`,
   );
 });
 
@@ -360,8 +362,8 @@ const ends = (table: string): Cases => [
 ];
 
 test('jobs: a job takes a right row and no other [FR-P2-067, SR-P2-012]', async () => {
-  const longest = `${'a'.repeat(32)}.${'b'.repeat(32)}.${'c'.repeat(14)}`;
-  assert.equal(longest.length, 80);
+  const longest = `${'a'.repeat(32)}.${'b'.repeat(20)}.${'c'.repeat(9)}`;
+  assert.equal(longest.length, 63);
   await taken(
     'identity.job',
     [
@@ -546,7 +548,7 @@ test('jobs: a platform job is one of twelve runs, and a run is there once [FR-P2
   ]);
 });
 
-const failedOnce = { state: 'failed', failed_code: 'no_answer', failed_at: noon };
+const failedOnce = { state: 'failed', failed_code: 'failures_used_up', failed_at: noon };
 
 /** What an envelope holds, of a firm's job and of a platform job alike. */
 const envelopes = (table: 'step' | 'platform_step'): Cases => [
@@ -600,16 +602,16 @@ const envelopes = (table: 'step' | 'platform_step'): Cases => [
     `23514 ${table}_lease_until`,
   ]),
   // A failed one says why and since when, and a waiting one says neither.
-  [{ state: 'failed', failed_code: 'no_answer', failed_at: noon }, 1],
+  [{ state: 'failed', failed_code: 'failures_used_up', failed_at: noon }, 1],
   [{ state: 'failed', failed_at: noon }, `23514 ${table}_failed_with_code`],
-  [{ state: 'failed', failed_code: 'no_answer' }, `23514 ${table}_failed_with_instant`],
-  [{ failed_code: 'no_answer' }, `23514 ${table}_failed_with_code`],
+  [{ state: 'failed', failed_code: 'failures_used_up' }, `23514 ${table}_failed_with_instant`],
+  [{ failed_code: 'failures_used_up' }, `23514 ${table}_failed_with_code`],
   [{ failed_at: noon }, `23514 ${table}_failed_with_instant`],
   // And it is in nobody's hands.
   [
     {
       state: 'failed',
-      failed_code: 'no_answer',
+      failed_code: 'failures_used_up',
       failed_at: noon,
       lease_until: noon,
       lease_hash: bytes('02'),
@@ -624,7 +626,7 @@ const envelopes = (table: 'step' | 'platform_step'): Cases => [
     ],
   ),
   ...strange.map((at): [object, string] => [
-    { state: 'failed', failed_code: 'no_answer', failed_at: at },
+    { state: 'failed', failed_code: 'failures_used_up', failed_at: at },
     `23514 ${table}_failed_at`,
   ]),
 ];
@@ -704,14 +706,14 @@ test('queue: a platform step is of the firm its job concerns, and of none where 
 
 test('queue: a turn is one row for each class and firm [ADR-014]', async () => {
   await taken('queue.turn', [
-    ...missing('queue.turn'),
+    ...missing('queue.turn', ['firm_id']),
     [{ class: 'urgent' }, '23514 turn_class'],
     [{ firm_id: nowhere }, '23503 turn_firm_id_fkey'],
     ...strange.map((at): [object, string] => [{ served_at: at }, '23514 turn_served_at']),
   ]);
   await tried(async (told) => {
     assert.equal(await told(insertion('queue.turn', right['queue.turn'])), 1);
-    assert.equal(await told(insertion('queue.turn', right['queue.turn'])), '23505 turn_pkey');
+    assert.equal(await told(insertion('queue.turn', right['queue.turn'])), '23505 turn_party');
     for (const more of [{ class: 'bulk' }, { firm_id: firmB }]) {
       assert.equal(await told(insertion('queue.turn', { ...right['queue.turn'], ...more })), 1);
     }
@@ -941,7 +943,7 @@ test('queue: a step keeps all but its due time, its counts, its lease and its fa
     { lease_until: later, lease_hash: bytes('02') },
     { lease_until: null, lease_hash: null },
     { crashes: 0, failures: 0 },
-    { state: 'failed', failed_code: 'no_answer', failed_at: noon },
+    { state: 'failed', failed_code: 'failures_used_up', failed_at: noon },
   ];
   for (const [table, own] of [
     ['queue.step', { firm_id: firmB, job_id: laterA, purpose: 'sample.other' }],
@@ -980,7 +982,7 @@ test('queue: a step keeps all but its due time, its counts, its lease and its fa
         insertion(table, { ...right[table], id, lease_until: later, lease_hash: bytes('02') }),
       );
       const change = changer(told, table, id);
-      const failed = { state: 'failed', failed_code: 'no_answer', failed_at: noon };
+      const failed = { state: 'failed', failed_code: 'failures_used_up', failed_at: noon };
       const constraint = `${table.slice('queue.'.length)}_failed_without_lease`;
       assert.equal(await change(failed), `23514 ${constraint}`);
       assert.equal(await change({ ...failed, lease_until: null, lease_hash: null }), 1);

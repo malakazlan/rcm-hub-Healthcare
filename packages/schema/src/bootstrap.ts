@@ -7,6 +7,27 @@ export const revokedFunctions =
   '^(pg_(try_)?advisory_|lo_|loread$|lowrite$|pg_notify$|pg_cancel_backend$|pg_terminate_backend$)';
 
 /**
+ * What is given of these all the same, by role. The take of the queue holds one lock for each
+ * class to the end of its transaction, and no lock of a session (record 014 point 3).
+ */
+const ownersExecute = new Map([['rcm_owner_queue', ['pg_advisory_xact_lock(integer,integer)']]]);
+/** A login that acts as the owners lets one migration run at a time. */
+const actorsExecute = ['pg_advisory_lock(bigint)', 'pg_advisory_unlock(bigint)'];
+
+/** Who may execute which of them: the bootstrap gives it, and the check asks for it. */
+export const systemRights = (
+  owners: Owner[],
+  logins: Pick<Login, 'name' | 'actsAsOwners'>[],
+): { role: string; functions: string[] }[] =>
+  [
+    ...owners.map(({ name }) => ({ role: name, functions: ownersExecute.get(name) ?? [] })),
+    ...logins.map(({ name, actsAsOwners }) => ({
+      role: name,
+      functions: actsAsOwners ? actorsExecute : [],
+    })),
+  ].filter(({ functions }) => functions.length > 0);
+
+/**
  * How often, in milliseconds, PostgreSQL looks whether the caller of a running statement
  * is still there. Without it a statement runs to its end after the pooler hung up on its
  * caller, and holds one of the role's connections all that time. Like every limit of a
@@ -116,7 +137,9 @@ BEGIN
   END LOOP;
 END
 $$;
-REVOKE ALL ON SCHEMA public FROM PUBLIC;
+${systemRights(owners, [])
+  .map((one) => `${renderSystemRight(one)}\n`)
+  .join('')}REVOKE ALL ON SCHEMA public FROM PUBLIC;
 REVOKE USAGE ON LANGUAGE plpgsql FROM PUBLIC;
 -- An owner writes functions in it; a role that logs in could run any block of it.
 GRANT USAGE ON LANGUAGE plpgsql TO ${ownerNames.join(', ')};
@@ -140,12 +163,15 @@ ${ownerNames
 ${actors
   .map(
     (actor) => `GRANT USAGE ON SCHEMA platform TO ${actor};
-GRANT SELECT, INSERT ON platform.schema_migration TO ${actor};
-GRANT EXECUTE ON FUNCTION pg_catalog.pg_advisory_lock(bigint), pg_catalog.pg_advisory_unlock(bigint) TO ${actor};`,
+GRANT SELECT, INSERT ON platform.schema_migration TO ${actor};`,
   )
   .join('\n')}
+${systemRights([], logins).map(renderSystemRight).join('\n')}
 `;
 }
+
+const renderSystemRight = ({ role, functions }: { role: string; functions: string[] }): string =>
+  `GRANT EXECUTE ON FUNCTION ${functions.map((one) => `pg_catalog.${one}`).join(', ')} TO ${role};`;
 
 function renderLogin(login: Login): string {
   const { name, connections } = login;
