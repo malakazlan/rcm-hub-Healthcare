@@ -4,7 +4,8 @@ import { limits } from '../limits.ts';
 const over: Record<string, number> = {
   StreamMaxLength: limits.file,
   MaxFileSize: limits.file,
-  MaxScanSize: limits.archiveExpanded,
+  // The scanner counts an archive and all that is in it.
+  MaxScanSize: limits.file + limits.archiveExpanded,
   MaxFiles: limits.archiveEntries,
   // An archive, what is in it, and what is in that.
   MaxRecursion: 2,

@@ -117,7 +117,8 @@ test('scanner: a configuration with a limit that is too low, no alert or a netwo
     // Exactly the limit is not above it.
     [line('StreamMaxLength', '200M'), 'StreamMaxLength must be over 209715200'],
     [line('MaxFileSize', '209715200'), 'MaxFileSize must be over 209715200'],
-    [line('MaxScanSize', '2G'), 'MaxScanSize must be over 2147483648'],
+    [line('MaxScanSize', '2200M'), 'MaxScanSize must be over 2357198848'],
+    [line('MaxScanSize', '2357198848'), 'MaxScanSize must be over 2357198848'],
     [line('MaxFiles', '1000'), 'MaxFiles must be over 1000'],
     [line('MaxRecursion', '2'), 'MaxRecursion must be over 2'],
     [line('MaxFiles', 'many'), 'MaxFiles must be over 1000'],
