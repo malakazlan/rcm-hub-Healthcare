@@ -1,7 +1,9 @@
 import { secondsToLive } from './deployed.ts';
 import { image } from './image.ts';
 import { fetchPackage, poolerPackages, poolerPlace, poolerVersion } from './pooler.ts';
-import { forget, made, runToEnd, wasCutOff, type Made } from './removal.ts';
+import { forget, made, type Made } from './removal.ts';
+import { CutOff, needsRuntime, run } from './run.ts';
+import { asRole, asSuperuser, openSession, superuser } from './session.ts';
 
 export {
   containers,
@@ -56,10 +58,7 @@ export interface Server {
   stop: () => void;
 }
 
-const superuser = 'postgres';
 const secondsToWait = 60;
-const needsRuntime =
-  'this test needs a database in a container: start Docker (or set CONTAINER_CLI), then run the test again';
 /** The containers this process started, by their names. Nothing else is ever stopped. */
 const started = new Map<string, Made>();
 
@@ -114,19 +113,9 @@ export function startServer({ cli = process.env.CONTAINER_CLI ?? 'docker' } = {}
 
   const inContainer = (args: string[], input?: string | Buffer, user = 'root'): string =>
     run(cli, ['exec', '--interactive', `--user=${user}`, name, ...args], input);
+  const session = openSession(cli, name, server.programs);
   const psql = (database: string, text: string): string =>
-    inContainer(
-      [
-        'psql',
-        '--username',
-        superuser,
-        '--host=127.0.0.1',
-        '--dbname',
-        database,
-        '--no-psqlrc',
-      ].concat(['--quiet', '--tuples-only', '--no-align', '--set=ON_ERROR_STOP=1']),
-      text,
-    ).trim();
+    session.psql(asSuperuser(database), text).trim();
 
   waitUntilReady(() => inContainer(['pg_isready', '--host=127.0.0.1', '--quiet']), name);
   const published = (inside: number): string => {
@@ -148,12 +137,7 @@ export function startServer({ cli = process.env.CONTAINER_CLI ?? 'docker' } = {}
     url: (database, role = superuser) => `postgres://${role}@127.0.0.1:${port}/${database}`,
     sql: psql,
     script: (database, role, text, pooled = false) =>
-      inContainer(
-        ['psql', '--username', role, '--host=127.0.0.1', '--dbname', database, '--no-psqlrc']
-          .concat([`--port=${String(pooled ? poolerPlace.listen.port : poolerPlace.server.port)}`])
-          .concat(['--quiet', '--tuples-only', '--no-align']),
-        text,
-      ).trim(),
+      session.psql(asRole(database, role, pooled), text).trim(),
     dumpSchema: (database) =>
       inContainer([
         'pg_dump',
@@ -195,6 +179,7 @@ export function startServer({ cli = process.env.CONTAINER_CLI ?? 'docker' } = {}
       };
     },
     stop: () => {
+      session.end();
       removeContainer(cli, name);
     },
   };
@@ -224,15 +209,4 @@ function waitUntilReady(probe: () => unknown, name: string): void {
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
     }
   }
-}
-
-/** A program of the containers that was ended by a signal: what it asked for can still come. */
-class CutOff extends Error {}
-
-function run(cli: string, args: string[], input?: string | Buffer): string {
-  const { status, stdout, stderr, error } = runToEnd(cli, args, { input });
-  if (error) throw new Error(needsRuntime, { cause: error });
-  if (wasCutOff(status)) throw new CutOff(`${cli} ${args[0] ?? ''} was cut off`);
-  if (status !== 0) throw new Error(`${cli} ${args[0] ?? ''} failed: ${stderr.trim()}`);
-  return stdout;
 }
