@@ -46,7 +46,7 @@ pnpm dev
 | `pnpm dev`            | Starts the interface server and the web application; ends both when one ends                                          |
 | `pnpm screens`        | With `pnpm dev` running, takes pictures of each page into `screens/`                                                  |
 | `pnpm check`          | Checks what changed since `origin/main`; types and structure are always whole                                         |
-| `pnpm check --all`    | Checks everything, as the pipeline does; `--shard 1/2` runs a part of the tests and does not open a push              |
+| `pnpm check --all`    | Checks everything, as the pipeline does; `--shard 1/3` runs a part of the tests and does not open a push              |
 | `pnpm check --fix`    | Writes the format and lint fixes, then checks                                                                         |
 | `pnpm schema`         | Builds the database from nothing and rewrites `packages/schema/schema.sql` and `function-bodies.json`                 |
 | `pnpm deploy:context` | Fetches and checks what an image pins, and writes the folder it is built from: `pnpm deploy:context <image> [folder]` |
@@ -81,7 +81,7 @@ The steps of `pnpm check` are format, lint, types, tests, structure and secrets.
 1. Create a branch from an up-to-date `main`. Commits and pushes to `main` are refused.
 2. Write the test first, then the code.
 3. Commit, then run `pnpm check`. A push is refused until the commit has passed.
-4. Open a pull request. The pipeline runs `pnpm check --all` in two jobs, each with one half of the tests; a change is merged only when it is green and reviewed.
+4. Open a pull request. The pipeline runs `pnpm check --all` in three jobs, each with a part of the tests; a change is merged only when it is green and reviewed.
 
 After a change is on `main` and its check has passed, the pipeline publishes the images of the database and of the application, each under the commit as its one tag, to the repository's packages (`ghcr.io`). The summary of that run names each by its digest, which is the name a deployment uses.
 

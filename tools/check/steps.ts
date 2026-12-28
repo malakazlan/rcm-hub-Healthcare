@@ -1,19 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { dealTests, shardName, type Shard } from './deal-tests.ts';
 import { describePastFinding, findSecretsInHistory } from './history.ts';
 import { runNode, runTool, type Outcome } from './run-tool.ts';
 import { repoFiles, type Scope } from './scope.ts';
 import { describeFinding, findSecrets, secretsFix } from './secrets.ts';
 import { typeProjects } from './type-projects.ts';
-
-/** One part of the tests, counted from 1. */
-export interface Shard {
-  index: number;
-  total: number;
-}
-
-export const shardName = ({ index, total }: Shard): string => `${String(index)}/${String(total)}`;
 
 export interface Step {
   name: string;
@@ -44,7 +37,15 @@ export const steps: Step[] = [
   {
     name: 'tests',
     fix: 'correct the code, not the test, unless the specification changed; `node --test <file>` runs one file',
-    run: (root, scope, shard) => nodeTests(root, testsOf(root, scope), shard),
+    run: (root, scope, shard) => {
+      const tests = testsOf(root, scope);
+      if (!shard) return nodeTests(root, tests);
+      const own = dealTests(shard, tests);
+      // Nothing to run is no success here: it would say that a part passed that is not there.
+      return own.length === 0
+        ? { passed: false, output: `no test file is in shard ${shardName(shard)}` }
+        : nodeTests(root, own);
+    },
   },
   {
     name: 'structure',
@@ -53,7 +54,6 @@ export const steps: Step[] = [
       nodeTests(
         root,
         testFiles(root).filter((path) => path.startsWith(structureTests)),
-        null,
       ),
   },
   {
@@ -112,16 +112,10 @@ function typeCheck(root: string): Outcome {
 
 const failedTestsReporter = pathToFileURL(join(import.meta.dirname, 'failed-tests.ts')).href;
 
-function nodeTests(root: string, files: string[], shard: Shard | null): Outcome {
-  if (files.length === 0 && !shard) return nothingToDo;
+function nodeTests(root: string, files: string[]): Outcome {
+  if (files.length === 0) return nothingToDo;
   // Dots, then each failed test with its file and its error.
-  const options = ['--test', `--test-reporter=${failedTestsReporter}`];
-  if (!shard) return runNode(root, [...options, ...files]);
-  // Node sorts the files by name and deals them out in turn, so each is of one shard.
-  if (files.length < shard.index) {
-    return { passed: false, output: `no test file is in shard ${shardName(shard)}` };
-  }
-  return runNode(root, [...options, `--test-shard=${shardName(shard)}`, ...files]);
+  return runNode(root, ['--test', `--test-reporter=${failedTestsReporter}`, ...files]);
 }
 
 const testFiles = (root: string): string[] =>

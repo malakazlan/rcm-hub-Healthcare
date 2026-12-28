@@ -1,10 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
+import { shardName, type Shard } from './deal-tests.ts';
 import { repoRoot } from './git.ts';
 import { changed, everything } from './scope.ts';
 import { cleanTree, writeStamp } from './stamp.ts';
-import { shardName, steps, writeFixes, type Shard, type Step } from './steps.ts';
+import { steps, writeFixes, type Step } from './steps.ts';
 import { versionWarnings, type VersionLine } from './versions.ts';
 
 const shownLines = 60;
