@@ -328,7 +328,7 @@ test('scanner: the canary is judged by the name of our own signature [ADR-042]',
   assert.deepEqual(await none.canary(), { ok: false, reason: 'unavailable' });
 });
 
-test('scanner: the age of the signatures is that of the newest signature file [ST-P4-002]', async (t) => {
+test('scanner: the age of the signatures is that of the newest file of the feed, and our own files do not hide an old one [ST-P4-002]', async (t) => {
   const folder = await folderOf(t);
   const client = scanner({ socket: join(folder, 'none.sock'), databaseDirectory: folder });
   const now = new Date('2026-12-29T12:00:00Z');
@@ -339,15 +339,14 @@ test('scanner: the age of the signatures is that of the newest signature file [S
     await writeFile(join(folder, name), 'invented');
     await utimes(join(folder, name), new Date(written), new Date(written));
   };
-  await put('rcm.ndb.sha256', '2026-12-29T11:59:00Z');
-  await put('notes.txt', '2026-12-29T11:59:00Z');
-  assert.deepEqual(await client.signatureAge(now), none);
-  await put('rcm.ndb', '2026-12-26T12:00:00Z');
-  assert.deepEqual(await client.signatureAge(now), { ok: true, ageSeconds: 259_200 });
+  for (const own of ['rcm.ndb', 'own.hdb', 'rcm.ndb.sha256', 'notes.txt']) {
+    await put(own, '2026-12-29T11:59:00Z');
+    assert.deepEqual(await client.signatureAge(now), none, own);
+  }
   for (const [name, written, ageSeconds] of [
-    ['own.hdb', '2026-12-29T09:00:00Z', 10_800],
+    ['daily.cld', '2026-12-25T12:00:00Z', 345_600],
     ['main.cvd', '2026-12-29T10:00:00Z', 7200],
-    ['daily.cld', '2026-12-29T11:00:00Z', 3600],
+    ['bytecode.cld', '2026-12-29T11:00:00Z', 3600],
     ['old.cvd', '2026-12-01T00:00:00Z', 3600],
   ] as const) {
     await put(name, written);

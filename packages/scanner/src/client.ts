@@ -25,14 +25,15 @@ export interface Scanner {
   >;
   /** Sends a file with our own test signature: a scanner that calls it clean is captured. */
   canary: () => Promise<{ ok: true } | { ok: false; reason: 'captured' | ScanAnswer['outcome'] }>;
-  /** The age of the newest signature file. */
+  /** The age of the newest signature file of the feed. Our own files do not count. */
   signatureAge: (
     now: Date,
   ) => Promise<{ ok: true; ageSeconds: number } | { ok: false; reason: 'no_database' }>;
 }
 
 const frameLimit = 1_048_576;
-const signatureFile = /\.(?:ndb|hdb|cvd|cld)$/;
+/** The files of the feed. Our own signatures are of another kind and say nothing of its age. */
+const feedFile = /\.(?:cvd|cld)$/;
 /** A command that starts with z ends in a zero byte, and so does its answer. */
 const command = (name: string): Uint8Array => new TextEncoder().encode(`z${name}\0`);
 
@@ -83,7 +84,7 @@ export function scanner({
       const files = await readdir(databaseDirectory).catch(() => []);
       const written = await Promise.all(
         files
-          .filter((file) => signatureFile.test(file))
+          .filter((file) => feedFile.test(file))
           .map(async (file) => (await stat(join(databaseDirectory, file))).mtimeMs),
       );
       return written.length === 0

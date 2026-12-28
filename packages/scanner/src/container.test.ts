@@ -159,8 +159,8 @@ test('scanner: the database directory holds our signature files and their checks
 test('scanner: with the container stopped the client answers unavailable within its time, and the signature age is read from the directory [ST-P4-002]', async (t) => {
   const container = await started(t);
   const client = scanner(container);
-  const age = await client.signatureAge(new Date());
-  assert.ok(age.ok && age.ageSeconds >= -1 && age.ageSeconds < 60, JSON.stringify(age));
+  // Our own signature is there, and none of the feed.
+  assert.deepEqual(await client.signatureAge(new Date()), { ok: false, reason: 'no_database' });
 
   // The scanner goes in the middle of a stream.
   let stopped = Promise.resolve();
@@ -182,6 +182,10 @@ test('scanner: with the container stopped the client answers unavailable within 
   assert.equal(answer.outcome, 'unavailable');
   assert.ok(performance.now() - before < 2000);
   assert.equal((await client.ping()).ok, false);
+
+  await writeFile(join(container.databaseDirectory, 'daily.cld'), 'invented');
+  const age = await client.signatureAge(new Date());
+  assert.ok(age.ok && age.ageSeconds >= -1 && age.ageSeconds < 60, JSON.stringify(age));
 });
 
 test('scanner: the canary file is found; a scanner that answers clean to the canary is reported as captured [ADR-042]', async (t) => {
