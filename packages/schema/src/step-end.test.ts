@@ -1161,6 +1161,7 @@ interface Node {
   'Node Type': string;
   'Relation Name'?: string;
   'Index Name'?: string;
+  Filter?: string;
   'Actual Rows': number;
   'Actual Loops': number;
   'Rows Removed by Filter'?: number;
@@ -1185,7 +1186,8 @@ test('step end: a job with 10,000 steps that wait fails as a whole, and no end r
           });
         }
       }
-      const [failed, back, finished] = await taken(client, database, 3);
+      // None of the three is the first of its firm, which any index finds by one look.
+      const [, failed, back, finished] = await taken(client, database, 4);
       assert.ok(failed && back && finished);
       const other = oneMoreJob(server, database, 1);
       for (const job of [firm(1), other]) {
@@ -1220,8 +1222,8 @@ test('step end: a job with 10,000 steps that wait fails as a whole, and no end r
       for (const [step, end, answer, most] of [
         [finished, finish, 'finished', 1],
         [back, retry, 'waits', 1],
-        // Three were taken, one of which fails by itself.
-        [failed, fail, 'failed', 10_003],
+        // Four were taken, one of which fails by itself.
+        [failed, fail, 'failed', 10_004],
       ] as const) {
         assert.equal(await watched(step, end), answer);
         const read = plans
@@ -1234,20 +1236,21 @@ test('step end: a job with 10,000 steps that wait fails as a whole, and no end r
           assert.match(node['Node Type'], /^(?:Index (?:Only )?Scan|Bitmap Heap Scan)$/, what);
           const count =
             (node['Actual Rows'] + (node['Rows Removed by Filter'] ?? 0)) * node['Actual Loops'];
-          assert.ok(count <= most, what);
+          // The envelope of the step itself is one row, whatever else is read.
+          assert.ok(count <= (node.Filter?.includes('lease_hash') === true ? 1 : most), what);
         }
       }
 
       const started = performance.now();
       assert.equal(await inStep(client, failed, () => fail(client, failed)), 'failed');
-      t.diagnostic(`${known}: 10,002 others in ${(performance.now() - started).toFixed(0)} ms`);
+      t.diagnostic(`${known}: 10,003 others in ${(performance.now() - started).toFixed(0)} ms`);
     });
     assert.equal(
       server.sql(
         database,
         `SELECT job_id = '${firm(1)}', state, failed_code, count(*) FROM queue.step GROUP BY 1, 2, 3 ORDER BY 4, 3`,
       ),
-      ['t|failed|failures_used_up|1', 'f|ready||10000', 't|failed|job_ended|10002'].join('\n'),
+      ['t|failed|failures_used_up|1', 'f|ready||10000', 't|failed|job_ended|10003'].join('\n'),
     );
   }
 });
