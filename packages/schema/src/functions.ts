@@ -144,6 +144,15 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     definer: true,
     execute: ['rcm_application'],
   },
+  // The opener of a firm's step: it takes the raw token of a lease. Nobody may call it until
+  // the logins of the jobs exist (record 014).
+  {
+    name: 'platform.scope_begin_step',
+    arguments: ['uuid', 'bytea'],
+    owner: scope,
+    definer: true,
+    execute: [],
+  },
   // The one writer of audit events, and the helper that names a subject for it.
   {
     name: 'platform.audit_identifier',
@@ -206,6 +215,14 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     definer: false,
     execute: [],
   })),
+  // Holds the envelope of a step while its scope is opened: the lock is the queue's.
+  {
+    name: 'queue.step_hold',
+    arguments: ['uuid', 'bytea'],
+    owner: queue,
+    definer: true,
+    execute: [scope],
+  },
   {
     name: 'platform.scope_key_renew',
     arguments: [],

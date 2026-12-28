@@ -359,7 +359,13 @@ test('step scope: whoever does not hold the token is told "gone" and nothing els
       WHERE id = '${failedWithLease.step}';
      UPDATE queue.step SET lease_hash = sha256('of the next worker'), crashes = 2 WHERE id = '${takenAgain.step}';
      UPDATE queue.step SET lease_hash = NULL, lease_until = NULL WHERE id = '${waits.step}';
-     UPDATE queue.step SET lease_hash = decode('${hexOf(short)}', 'hex') WHERE id = '${planted.step}'`,
+     UPDATE queue.step SET lease_hash = decode('${hexOf(short)}', 'hex') WHERE id = '${planted.step}';
+     -- Among so many that the step is looked for by its id.
+     INSERT INTO queue.step (firm_id, job_id, class, runtime, step_kind, subject_kind, subject_id, step_key,
+                             priority, due_at, crashes, failures, max_crashes, max_failures, state)
+     SELECT '${firmA}', '${of.job}', 'normal', 'none', 'sample.kind', 'sample', uuidv7(), sha256(int4send(n)),
+            5, now(), 0, 0, 5, 3, 'ready' FROM generate_series(1, 2000) n;
+     ANALYZE queue.step`,
   );
   // A step of a run of the platform is not opened here, with whatever token.
   const run = server.sql(
@@ -1028,8 +1034,8 @@ test('step scope: the check reports a right that was given and a body that was c
   );
   assert.deepEqual(await catalogueDifferences(server.url(database)), [
     'platform.scope_begin_step(uuid,bytea): its definition is not the one in function-bodies.json',
-    "platform.scope_begin_step(uuid,bytea): it runs with its caller's rights, and functions.ts says otherwise",
     'platform.scope_begin_step(uuid,bytea): rcm_application may execute it, and functions.ts does not say so',
+    "platform.scope_begin_step(uuid,bytea): runs with its caller's rights, and functions.ts says its owner's",
     'queue.step: rcm_owner_scope SELECT(step_key) is held and not declared',
     'queue.step: rcm_owner_scope UPDATE(lease_hash) is held and not declared',
     'queue.step_hold(uuid,bytea): its definition is not the one in function-bodies.json',
