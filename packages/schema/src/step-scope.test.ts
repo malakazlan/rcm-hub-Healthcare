@@ -175,6 +175,7 @@ const untold = (answer: string) => ({
   account_id: null,
   firm_id: null,
   firm_state: null,
+  restricted_administration: null,
   every_practice: null,
   practices: null,
   permissions: null,
@@ -271,6 +272,7 @@ test('step scope: a live lease opens the scope that its job and its person give 
       account_id: biller,
       firm_id: firmA,
       firm_state: 'active',
+      restricted_administration: false,
       every_practice: false,
       practices: [a1, a2],
       permissions: ['claim.read', 'claim.work'],
@@ -607,6 +609,23 @@ test('step scope: the permissions are those the person holds now, read as the st
     );
     return pairs(given);
   };
+  // Whether the administration of the firm is restricted, too, in both of its values.
+  for (const value of [true, false]) {
+    server.sql(
+      database,
+      `UPDATE identity.firm SET restricted_administration = ${String(value)} WHERE id = '${firmA}'`,
+    );
+    const ofStaff = await connected(server.url(database, 'rcm_application'), (on) =>
+      inTransaction(on, () =>
+        on.query<Answer>('SELECT * FROM platform.scope_begin($1)', [session]),
+      ),
+    );
+    const given = await answerOf(database, of);
+    assert.deepEqual(
+      [ofStaff.rows[0]?.restricted_administration, given.restricted_administration],
+      [value, value],
+    );
+  }
   const heldAfter = async (statement: string): Promise<string[]> => {
     server.sql(database, statement);
     return await held();
@@ -828,6 +847,83 @@ test('step scope: a step that changes before it is held opens nothing that can b
     });
     await other.query('ROLLBACK');
   });
+});
+
+test('step scope: a right that is lost while the opener waits for the step opens nothing [FR-P2-069, LD-192]', async () => {
+  const database = await made();
+  /** The opener waits for the step, `change` is committed, and the step is let go. */
+  const afterWaiting = async (of: Leased, change: string): Promise<unknown> =>
+    await connected(server.url(database), async (other) => {
+      await other.query('BEGIN');
+      await other.query(`SELECT FROM queue.step WHERE id = '${of.step}' FOR NO KEY UPDATE`);
+      return await inOne(database, async (on) => {
+        await on.query('SAVEPOINT before');
+        const opening = begin(on, of).then(
+          ({ answer }) => answer,
+          (error: unknown) => (error as DatabaseError).code,
+        );
+        await waiting(database);
+        server.sql(database, change);
+        await other.query('COMMIT');
+        const given = await opening;
+        if (given !== 'opened') {
+          await on.query('ROLLBACK TO before');
+          assert.deepEqual(await scopeOf(on), noScope);
+        }
+        return given;
+      });
+    });
+  const account = (state: string): string =>
+    `UPDATE identity.account SET state = '${state}' WHERE id = '${biller}'`;
+  const firm = (state: string, restricted: string): string =>
+    `UPDATE identity.firm SET state = '${state}', restricted_administration = ${restricted} WHERE id = '${firmA}'`;
+  const assignment = (state: string): string =>
+    `UPDATE identity.practice_assignment SET state = '${state}',
+            ended_at = ${state === 'ended' ? 'clock_timestamp()' : 'NULL'}
+      WHERE account_id = '${biller}' AND practice_id = '${a2}'`;
+  const practice = (state: string): string =>
+    `UPDATE identity.practice SET state = '${state}' WHERE id = '${a2}'`;
+  for (const [what, change, next, back] of [
+    ['the person is suspended', account('suspended'), 'person_stopped', account('active')],
+    ['an assignment ends', assignment('ended'), 'rights_gone', assignment('in_force')],
+    ['a practice is archived', practice('archived'), 'rights_gone', practice('active')],
+    ['the firm is closed', firm('closed', 'NULL'), 'firm_closed', firm('active', 'false')],
+  ] as const) {
+    const of = leased(database);
+    assert.equal(await afterWaiting(of, change), changedMeanwhile, what);
+    assert.equal(await wordOf(database, of), next, what);
+    server.sql(database, back);
+    assert.equal(await wordOf(database, of), 'opened', what);
+  }
+  const ended = leased(database);
+  const stops = `UPDATE identity.job SET state = 'stopped', end_cause = 'user_gone', finished_at = now()
+                  WHERE id = '${ended.job}'`;
+  assert.equal(await afterWaiting(ended, stops), changedMeanwhile, 'the job is stopped');
+  assert.equal(await wordOf(database, ended), 'ended');
+
+  // What does not refuse the scope but is in it, or beside it: signed as it was, it would be
+  // more than the person holds.
+  const withdraws = leased(database);
+  const withdrawn = `UPDATE identity.permission SET state = 'withdrawn' WHERE name = 'claim.work'`;
+  assert.equal(await afterWaiting(withdraws, withdrawn), changedMeanwhile, 'a permission');
+  const after = await answerOf(database, withdraws);
+  assert.deepEqual([after.answer, after.permissions], ['opened', ['claim.read']]);
+  const restricts = leased(database);
+  assert.equal(await afterWaiting(restricts, firm('active', 'true')), changedMeanwhile);
+  assert.equal((await answerOf(database, restricts)).restricted_administration, true);
+
+  // A wait alone, and a change that touches nothing of this scope, take nothing away: the
+  // job begins to run, a colleague is stopped, and the person gains a practice.
+  const still = leased(database);
+  for (const change of [
+    'SELECT 1',
+    `UPDATE identity.job SET state = 'running' WHERE id = '${still.job}'`,
+    `UPDATE identity.account SET state = 'suspended' WHERE id = '${admin}'`,
+    `INSERT INTO identity.practice_assignment (firm_id, account_id, all_practices, practice_id, state)
+     VALUES ('${firmA}', '${biller}', false, '${a4}', 'in_force')`,
+  ]) {
+    assert.equal(await afterWaiting(still, change), 'opened', change);
+  }
 });
 
 test('step scope: it is opened first in its transaction, and once [ADR-002]', async () => {
