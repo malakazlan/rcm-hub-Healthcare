@@ -11,6 +11,9 @@ export interface Rows {
     permissions: string[];
     /** No operation is a tool of the agent yet. */
     agentToolKind: null;
+    /** What it asks for besides a permission, in the words of the catalogue. */
+    proof: Operation['proof'];
+    secondPerson: Operation['secondPerson'];
   }[];
   actions: { code: string; class: Action['class']; detailKeys: string[]; retired: boolean }[];
 }
@@ -42,6 +45,8 @@ export function rows(catalogue: Registry): Rows {
       name: operation.name,
       permissions: permissionsOf(operation),
       agentToolKind: null,
+      proof: operation.proof,
+      secondPerson: operation.secondPerson,
     })),
     actions: inOrder(catalogue.actions).map((action) => ({
       code: action.code,

@@ -39,6 +39,8 @@ const operation = (name: string, more: Partial<OperationRow> = {}): OperationRow
   name,
   permissions: ['sample.note.read'],
   agentToolKind: null,
+  proof: 'none',
+  secondPerson: 'none',
   ...more,
 });
 const action = (code: string, more: Partial<ActionRow> = {}): ActionRow => ({
@@ -327,10 +329,10 @@ test('release rows: after the step the database holds the list, and nothing else
   });
   const actions = ['(note.gone,view,{},t)', '(note.viewed,view,{},f)', shippedLine];
   assert.deepEqual(listed(database), [
-    '(sample.note_add,"{sample.note.add,sample.note.read}",light_change,aaaaaaa)',
-    '(sample.note_old,{sample.note.read},,aaaaaaa)',
-    '(sample.note_open,{},,aaaaaaa)',
-    '(sample.note_read,{sample.note.read},,aaaaaaa)',
+    '(sample.note_add,"{sample.note.add,sample.note.read}",light_change,aaaaaaa,none,none)',
+    '(sample.note_old,{sample.note.read},,aaaaaaa,none,none)',
+    '(sample.note_open,{},,aaaaaaa,none,none)',
+    '(sample.note_read,{sample.note.read},,aaaaaaa,none,none)',
     ...actions,
   ]);
   assert.deepEqual(await rowDifferences(url, rows), []);
@@ -355,10 +357,10 @@ test('release rows: after the step the database holds the list, and nothing else
     stepKinds: noKinds,
   });
   assert.deepEqual(listed(database), [
-    '(sample.note_add,"{sample.note.add,sample.note.read}",work_change,bbbbbbb)',
-    '(sample.note_new,{sample.note.read},,bbbbbbb)',
-    '(sample.note_open,{},,aaaaaaa)',
-    '(sample.note_read,{sample.note.see},,bbbbbbb)',
+    '(sample.note_add,"{sample.note.add,sample.note.read}",work_change,bbbbbbb,none,none)',
+    '(sample.note_new,{sample.note.read},,bbbbbbb,none,none)',
+    '(sample.note_open,{},,aaaaaaa,none,none)',
+    '(sample.note_read,{sample.note.see},,bbbbbbb,none,none)',
     ...actions,
   ]);
 
@@ -377,7 +379,7 @@ test('release rows: after the step the database holds the list, and nothing else
   });
   assert.equal(
     listed(database)[0],
-    '(sample.note_add,"{sample.note.read,sample.note.add}",,ccccccc)',
+    '(sample.note_add,"{sample.note.read,sample.note.add}",,ccccccc,none,none)',
   );
 
   // And a list without an operation leaves none.
@@ -744,6 +746,9 @@ test('release rows: a row of a wrong form is told before anything is sent [ADR-0
     ['a hole among them', operations({ ...right, permissions: holed })],
     ['another kind of tool', operations({ ...right, agentToolKind: 'change' })],
     ['a tool that is left out', operations({ ...right, agentToolKind: undefined })],
+    ['another proof', operations({ ...right, proof: 'recent' })],
+    ['a proof that is no text', operations({ ...right, proof: false })],
+    ['another second person', operations({ ...right, secondPerson: 'change_request' })],
     ['no action', actions(fine, 7)],
     ['an action twice', actions(fine, fine)],
     ['a code with a capital', actions({ ...fine, code: 'Note.viewed' })],
@@ -793,6 +798,11 @@ test('release rows: a row of a wrong form is told before anything is sent [ADR-0
   await told(
     operations({ ...right, agentToolKind: words }),
     'operation 1: its agentToolKind is not null, read, light_change or work_change',
+  );
+  await told(operations({ ...right, proof: words }), 'operation 1: its proof is not null or none');
+  await told(
+    operations({ ...right, secondPerson: words }),
+    'operation 1: its secondPerson is not null or none',
   );
   await told(
     actions(fine, { ...fine, code: words }),
@@ -894,4 +904,90 @@ test('release rows: the check sees the lists as of one moment, and cannot write 
   );
   await assert.rejects(rowDifferences(url, rows), { code: '25006' });
   assert.equal(server.sql(database, 'SELECT release FROM platform.operation_kept'), first);
+});
+
+test('operation: a proof and a second person are none, or not known [ADR-014, LD-189]', async () => {
+  const database = await released();
+  await connected(server.url(database), (client) =>
+    inTransaction(client, async () => {
+      const taken = (name: string, proof: string | null, second: string | null) =>
+        attempt(client, {
+          text: `INSERT INTO platform.operation (name, permissions, release, proof, second_person)
+                 VALUES ($1, '{}', 'a1b2c3d', $2, $3)`,
+          values: [name, proof, second],
+        });
+      assert.equal(await taken('a.b', 'none', 'none'), 1);
+      assert.equal(await taken('a.c', null, null), 1);
+      for (const word of ['', 'None', 'recent', 'new', 'change_request', 'none\n']) {
+        assert.equal(await taken('a.d', word, 'none'), notAllowed, word);
+        assert.equal(await taken('a.d', 'none', word), notAllowed, word);
+      }
+    }),
+  );
+  assert.equal(
+    server.sql(
+      database,
+      `SELECT count(*) FROM pg_constraint
+        WHERE conname IN ('operation_proof', 'operation_second_person') AND convalidated`,
+    ),
+    '2',
+  );
+});
+
+test('release rows: the step fills the proof and the second person, and the check names a row that differs [ADR-014, LD-189]', async () => {
+  const database = await released();
+  const url = asMigration(database);
+  const asOwner = (sql: string): Promise<void> =>
+    connected(url, async (client) => {
+      await client.query(`BEGIN; SET LOCAL ROLE rcm_owner_tables; ${sql}; COMMIT`);
+    });
+  // What the step of the release before this one sends: it knows neither column.
+  await asOwner(
+    `INSERT INTO platform.operation (name, permissions, agent_tool_kind, release)
+     VALUES ('sample.a', '{sample.note.read}', NULL, '${first}'),
+            ('sample.b', '{sample.note.read}', NULL, '${first}')`,
+  );
+  const lines = (): string[] => listed(database).filter((line) => line.startsWith('(sample.'));
+  assert.deepEqual(lines(), [
+    '(sample.a,{sample.note.read},,aaaaaaa,,)',
+    '(sample.b,{sample.note.read},,aaaaaaa,,)',
+  ]);
+  const wanted: ReleaseRows = {
+    stepKinds: [],
+    operations: [operation('sample.a'), operation('sample.b')],
+    actions: [shipped],
+  };
+  assert.deepEqual(await rowDifferences(url, wanted), [
+    { kind: 'operation differs', name: 'sample.a' },
+    { kind: 'operation differs', name: 'sample.b' },
+  ]);
+  assert.deepEqual((await applyRows(url, wanted, second)).operations, {
+    ...{ added: 0, changed: 2, removed: 0, left: 0 },
+  });
+  const filled = [
+    '(sample.a,{sample.note.read},,bbbbbbb,none,none)',
+    '(sample.b,{sample.note.read},,bbbbbbb,none,none)',
+  ];
+  assert.deepEqual(lines(), filled);
+  for (const column of ['proof', 'second_person']) {
+    server.sql(database, `UPDATE platform.operation SET ${column} = NULL WHERE name = 'sample.b'`);
+    assert.deepEqual(
+      await rowDifferences(url, wanted),
+      [{ kind: 'operation differs', name: 'sample.b' }],
+      column,
+    );
+    assert.equal((await applyRows(url, wanted, second)).operations.changed, 1);
+    assert.deepEqual(lines(), filled);
+  }
+  // On rows that are filled, that older step leaves what it does not know.
+  await asOwner(
+    "UPDATE platform.operation SET permissions = '{sample.other}' WHERE name = 'sample.a'",
+  );
+  assert.equal(lines()[0], '(sample.a,{sample.other},,bbbbbbb,none,none)');
+  // A row that does not say is kept as one that does not say.
+  const { name, permissions, agentToolKind } = operation('sample.a');
+  const silent = { ...wanted, operations: [{ name, permissions, agentToolKind }] };
+  await applyRows(url, silent, third);
+  assert.deepEqual(lines(), ['(sample.a,{sample.note.read},,ccccccc,,)']);
+  assert.deepEqual(await rowDifferences(url, silent), []);
 });

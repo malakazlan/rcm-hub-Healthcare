@@ -32,10 +32,10 @@ const timeLimit = 'RCM_DATABASE_TIME_LIMIT_SECONDS';
 const [first, second] = ['a1b2c3d4e5f6', '0123456789abcdef0123456789abcdef01234567'];
 const sampleKind: StepKind = {
   code: 'sample.note_reading',
-  of: 'firm',
+  of: 'platform',
   class: 'reading',
   runtime: 'python',
-  role: 'job_normal',
+  role: 'job_platform',
   maxCrashes: 5,
   maxFailures: 3,
   purposeFrom: 'job',

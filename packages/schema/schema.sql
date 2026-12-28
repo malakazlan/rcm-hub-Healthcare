@@ -1075,9 +1075,10 @@ CREATE FUNCTION platform.step_kept() RETURNS trigger
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
 DECLARE
-  -- The generated column is not computed yet in the new row; it follows the firm.
+  -- The generated columns are not computed yet in the new row; they follow the firm, the
+  -- kind, the purpose and the state.
   written constant text[] :=
-    '{due_at,crashes,failures,lease_until,lease_hash,state,failed_code,failed_at,concerns}';
+    '{due_at,crashes,failures,lease_until,lease_hash,state,failed_code,failed_at,concerns,waits_kind,waits_of,waits_from}';
 BEGIN
   IF NOT (SELECT r.rolsuper FROM pg_roles AS r WHERE r.rolname = current_user) THEN
     IF OLD.state = 'failed' THEN
@@ -1112,6 +1113,268 @@ ALTER FUNCTION platform.uuid7_floor(instant timestamp with time zone) OWNER TO r
 
 COMMENT ON FUNCTION platform.uuid7_floor(instant timestamp with time zone) IS 'The smallest version 7 id of a millisecond: where a month of a monthly table begins';
 
+
+--
+-- Name: enqueue(uuid, text, text, uuid, timestamp with time zone, smallint); Type: FUNCTION; Schema: queue; Owner: rcm_owner_queue
+--
+
+CREATE FUNCTION queue.enqueue(job uuid, step_kind text, subject_kind text, subject_id uuid, due_at timestamp with time zone, priority smallint) RETURNS text
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  firm constant uuid := platform.scope_firm();
+  person constant uuid := platform.scope_account();
+BEGIN
+  IF platform.scope_kind() IS DISTINCT FROM 'staff' OR platform.scope_origin() IS DISTINCT FROM 'person'
+     OR firm IS NULL OR person IS NULL THEN
+    RETURN 'not_allowed';
+  END IF;
+  -- Shared: whoever ends the job waits for the step, or this waits and finds the job ended.
+  PERFORM FROM identity.job AS j
+    WHERE j.firm_id = firm AND j.id = enqueue.job AND j.started_by = person
+      AND j.state IN ('queued', 'running')
+      FOR SHARE;
+  IF NOT FOUND THEN
+    RETURN 'not_allowed';
+  ELSIF NOT queue.step_is_right('firm', step_kind, subject_kind, subject_id, due_at, priority) THEN
+    RETURN 'bad_step';
+  END IF;
+  RETURN queue.step_add(firm, job, step_kind, subject_kind, subject_id, due_at, priority);
+END
+$$;
+
+
+ALTER FUNCTION queue.enqueue(job uuid, step_kind text, subject_kind text, subject_id uuid, due_at timestamp with time zone, priority smallint) OWNER TO rcm_owner_queue;
+
+--
+-- Name: enqueue_platform(text, text, uuid, boolean, text, text, uuid, timestamp with time zone, smallint); Type: FUNCTION; Schema: queue; Owner: rcm_owner_queue
+--
+
+CREATE FUNCTION queue.enqueue_platform(purpose text, run text, concerned_firm uuid, recurring boolean, step_kind text, subject_kind text, subject_id uuid, due_at timestamp with time zone, priority smallint) RETURNS TABLE(answer text, job uuid)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  named bytea;
+  key bytea;
+  held record;
+BEGIN
+  IF purpose IS NULL OR recurring IS NULL OR (length(run) BETWEEN 1 AND 200) IS NOT TRUE
+     OR NOT queue.step_is_right('platform', step_kind, subject_kind, subject_id, due_at, priority) THEN
+    RETURN QUERY SELECT 'bad_step', NULL::uuid;
+    RETURN;
+  END IF;
+  named := sha256(
+    int4send(octet_length(convert_to(purpose, 'UTF8'))) || convert_to(purpose, 'UTF8')
+    || int4send(octet_length(convert_to(run, 'UTF8'))) || convert_to(run, 'UTF8'));
+  INSERT INTO identity.platform_job (purpose, run_key, concerned_firm_id, state, recurring)
+  VALUES (enqueue_platform.purpose, named, concerned_firm, 'queued', enqueue_platform.recurring)
+  ON CONFLICT (run_key) DO NOTHING;
+  -- Shared, as the job of a firm: a run does not end between this and its step.
+  SELECT j.id, j.concerned_firm_id, j.state INTO STRICT held
+    FROM identity.platform_job AS j WHERE j.run_key = named
+     FOR SHARE;
+  -- The step would be of the firm of the run, and not of the one that is named.
+  IF held.concerned_firm_id IS DISTINCT FROM concerned_firm THEN
+    RETURN QUERY SELECT 'bad_step', NULL::uuid;
+    RETURN;
+  END IF;
+  job := held.id;
+  IF held.state NOT IN ('queued', 'running') THEN
+    answer := 'ended';
+    RETURN NEXT;
+    RETURN;
+  END IF;
+  key := queue.step_key(step_kind, subject_kind, subject_id, due_at);
+  INSERT INTO queue.platform_step (firm_id, platform_job_id, class, runtime, step_kind, subject_kind, subject_id,
+                                   step_key, priority, due_at, crashes, failures, max_crashes, max_failures, state)
+  SELECT held.concerned_firm_id, held.id, k.class, k.runtime, k.code,
+         enqueue_platform.subject_kind, enqueue_platform.subject_id,
+         key, enqueue_platform.priority, enqueue_platform.due_at, 0, 0, k.max_crashes, k.max_failures, 'ready'
+    FROM queue.step_kind AS k
+   WHERE k.code = enqueue_platform.step_kind
+  ON CONFLICT ON CONSTRAINT platform_step_key_of_job DO NOTHING;
+  answer := CASE
+    WHEN FOUND THEN 'queued'
+    WHEN EXISTS (SELECT FROM queue.platform_step AS s
+                  WHERE s.platform_job_id = held.id AND s.step_key = key AND s.state = 'failed') THEN 'failed'
+    ELSE 'there'
+  END;
+  RETURN NEXT;
+END
+$$;
+
+
+ALTER FUNCTION queue.enqueue_platform(purpose text, run text, concerned_firm uuid, recurring boolean, step_kind text, subject_kind text, subject_id uuid, due_at timestamp with time zone, priority smallint) OWNER TO rcm_owner_queue;
+
+--
+-- Name: job_open(text, boolean, uuid[], text, text, uuid, timestamp with time zone, smallint); Type: FUNCTION; Schema: queue; Owner: rcm_owner_queue
+--
+
+CREATE FUNCTION queue.job_open(purpose text, all_practices boolean, practices uuid[], step_kind text, subject_kind text, subject_id uuid, due_at timestamp with time zone, priority smallint) RETURNS TABLE(answer text, job uuid)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  firm constant uuid := platform.scope_firm();
+  person constant uuid := platform.scope_account();
+  asked record;
+  listed integer;
+BEGIN
+  -- A person of a firm, by their own act: no operator, no job, no agent in the name of a
+  -- person, and nobody without a scope.
+  IF platform.scope_kind() IS DISTINCT FROM 'staff' OR platform.scope_origin() IS DISTINCT FROM 'person'
+     OR firm IS NULL OR person IS NULL THEN
+    RETURN QUERY SELECT 'not_allowed', NULL::uuid;
+    RETURN;
+  END IF;
+  -- One of the permissions is enough, as everywhere. An operation that asks for none is not
+  -- open here: work in the background is never everybody's. An operation that is not there
+  -- looks like one without the right to it.
+  SELECT o.proof, o.second_person INTO asked
+    FROM platform.operation AS o
+   WHERE o.name = job_open.purpose
+     AND EXISTS (SELECT FROM unnest(o.permissions) AS needed (code) WHERE platform.scope_has(needed.code));
+  IF NOT FOUND THEN
+    RETURN QUERY SELECT 'not_allowed', NULL::uuid;
+    RETURN;
+  END IF;
+  -- A proof or a second person is not tested here yet, so what asks for one is not opened;
+  -- and neither is what does not say.
+  IF asked.proof IS DISTINCT FROM 'none' OR asked.second_person IS DISTINCT FROM 'none' THEN
+    RETURN QUERY SELECT 'not_yet', NULL::uuid;
+    RETURN;
+  END IF;
+  -- All, for a scope of all and with no name beside it; or 1 to 500 names, each once and each
+  -- one that the scope holds. A scope of all holds the practices of its firm.
+  listed := cardinality(practices);
+  IF (CASE
+        WHEN all_practices THEN listed = 0 AND platform.scope_all()
+        ELSE NOT all_practices AND listed BETWEEN 1 AND 500
+             AND listed = (SELECT count(DISTINCT named.id) FROM unnest(practices) AS named (id))
+             AND CASE
+                   WHEN platform.scope_all() THEN listed = (
+                     SELECT count(*) FROM identity.practice AS p
+                      WHERE p.firm_id = firm AND p.id = ANY (practices))
+                   ELSE practices <@ platform.scope_practices()
+                 END
+      END) IS NOT TRUE THEN
+    RETURN QUERY SELECT 'not_allowed', NULL::uuid;
+    RETURN;
+  END IF;
+  IF NOT queue.step_is_right('firm', step_kind, subject_kind, subject_id, due_at, priority) THEN
+    RETURN QUERY SELECT 'bad_step', NULL::uuid;
+    RETURN;
+  END IF;
+
+  -- A job begins with practices that are not known; they are added, and then they are known.
+  INSERT INTO identity.job AS j (firm_id, started_by, purpose, all_practices, practice_count, practices_resolved, state)
+  VALUES (firm, person, job_open.purpose, job_open.all_practices, 0, false, 'queued')
+  RETURNING j.id INTO STRICT job;
+  INSERT INTO identity.job_practice (firm_id, job_id, practice_id)
+  SELECT firm, job, named.id FROM unnest(practices) AS named (id) ORDER BY named.id;
+  UPDATE identity.job AS j SET practices_resolved = true, practice_count = listed
+   WHERE j.firm_id = firm AND j.id = job;
+  PERFORM queue.step_add(firm, job, step_kind, subject_kind, subject_id, due_at, priority);
+  answer := 'opened';
+  RETURN NEXT;
+END
+$$;
+
+
+ALTER FUNCTION queue.job_open(purpose text, all_practices boolean, practices uuid[], step_kind text, subject_kind text, subject_id uuid, due_at timestamp with time zone, priority smallint) OWNER TO rcm_owner_queue;
+
+--
+-- Name: step_add(uuid, uuid, text, text, uuid, timestamp with time zone, smallint); Type: FUNCTION; Schema: queue; Owner: rcm_owner_queue
+--
+
+CREATE FUNCTION queue.step_add(firm uuid, job uuid, step_kind text, subject_kind text, subject_id uuid, due_at timestamp with time zone, priority smallint) RETURNS text
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  key constant bytea := queue.step_key(step_kind, subject_kind, subject_id, due_at);
+BEGIN
+  INSERT INTO queue.step (firm_id, job_id, class, runtime, step_kind, subject_kind, subject_id, step_key,
+                          priority, due_at, crashes, failures, max_crashes, max_failures, state)
+  SELECT step_add.firm, step_add.job, k.class, k.runtime, k.code, step_add.subject_kind, step_add.subject_id,
+         key, step_add.priority, step_add.due_at, 0, 0, k.max_crashes, k.max_failures, 'ready'
+    FROM queue.step_kind AS k
+   WHERE k.code = step_add.step_kind
+  ON CONFLICT ON CONSTRAINT step_key_of_job DO NOTHING;
+  IF FOUND THEN
+    RETURN 'queued';
+  END IF;
+  RETURN CASE WHEN EXISTS (SELECT FROM queue.step AS s
+                            WHERE s.firm_id = step_add.firm AND s.job_id = step_add.job
+                              AND s.step_key = key AND s.state = 'failed')
+              THEN 'failed' ELSE 'there' END;
+END
+$$;
+
+
+ALTER FUNCTION queue.step_add(firm uuid, job uuid, step_kind text, subject_kind text, subject_id uuid, due_at timestamp with time zone, priority smallint) OWNER TO rcm_owner_queue;
+
+--
+-- Name: step_kind; Type: TABLE; Schema: queue; Owner: rcm_owner_tables
+--
+
+CREATE TABLE queue.step_kind (
+    code text NOT NULL,
+    of text NOT NULL,
+    class text NOT NULL,
+    runtime text NOT NULL,
+    role text NOT NULL,
+    max_crashes smallint NOT NULL,
+    max_failures smallint NOT NULL,
+    purpose_from text NOT NULL,
+    owner_table text NOT NULL,
+    owner_key text NOT NULL,
+    release text NOT NULL,
+    CONSTRAINT step_kind_class CHECK ((class = ANY (ARRAY['interactive'::text, 'normal'::text, 'bulk'::text, 'import'::text, 'reading'::text]))),
+    CONSTRAINT step_kind_code CHECK ((code ~ '^[a-z][a-z0-9_.]{0,62}$'::text)),
+    CONSTRAINT step_kind_import CHECK (((class = 'import'::text) = (role = 'import'::text))),
+    CONSTRAINT step_kind_max_crashes CHECK (((max_crashes >= 1) AND (max_crashes <= 20))),
+    CONSTRAINT step_kind_max_failures CHECK (((max_failures >= 1) AND (max_failures <= 20))),
+    CONSTRAINT step_kind_of CHECK ((of = ANY (ARRAY['firm'::text, 'platform'::text]))),
+    CONSTRAINT step_kind_of_platform CHECK (((of = 'platform'::text) = (role = 'job_platform'::text))),
+    CONSTRAINT step_kind_owner_key CHECK ((owner_key ~ '^[a-z][a-z0-9_]{0,62}$'::text)),
+    CONSTRAINT step_kind_owner_table CHECK ((owner_table ~ '^[a-z][a-z0-9_]{0,62}\.[a-z][a-z0-9_]{0,62}$'::text)),
+    CONSTRAINT step_kind_purpose_from CHECK ((purpose_from = ANY (ARRAY['job'::text, 'step'::text]))),
+    CONSTRAINT step_kind_purpose_of_platform CHECK (((of = 'firm'::text) OR (purpose_from = 'job'::text))),
+    CONSTRAINT step_kind_reading CHECK (((class <> 'reading'::text) OR (runtime <> 'none'::text))),
+    CONSTRAINT step_kind_release CHECK ((release ~ '^[0-9a-f]{7,40}$'::text)),
+    CONSTRAINT step_kind_role CHECK ((role = ANY (ARRAY['job_interactive'::text, 'job_normal'::text, 'job_platform'::text, 'job_bulk'::text, 'import'::text]))),
+    CONSTRAINT step_kind_runtime CHECK ((runtime = ANY (ARRAY['none'::text, 'node'::text, 'python'::text])))
+);
+
+
+ALTER TABLE queue.step_kind OWNER TO rcm_owner_tables;
+
+--
+-- Name: step_is_right(text, text, text, uuid, timestamp with time zone, smallint); Type: FUNCTION; Schema: queue; Owner: rcm_owner_queue
+--
+
+CREATE FUNCTION queue.step_is_right(side text, step_kind text, subject_kind text, subject_id uuid, due_at timestamp with time zone, priority smallint) RETURNS boolean
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN COALESCE(((subject_kind ~ '^[a-z][a-z0-9_.]{0,62}$'::text) AND (subject_id IS NOT NULL) AND (due_at >= '2000-01-01 00:00:00+00'::timestamp with time zone) AND (due_at <= (now() + '1 year'::interval)) AND ((priority >= 0) AND (priority <= 9)) AND (EXISTS (SELECT FROM queue.step_kind k WHERE ((k.code = step_is_right.step_kind) AND (k.of = step_is_right.side) AND (k.purpose_from = 'job'::text))))), false);
+
+
+ALTER FUNCTION queue.step_is_right(side text, step_kind text, subject_kind text, subject_id uuid, due_at timestamp with time zone, priority smallint) OWNER TO rcm_owner_queue;
+
+--
+-- Name: step_key(text, text, uuid, timestamp with time zone); Type: FUNCTION; Schema: queue; Owner: rcm_owner_queue
+--
+
+CREATE FUNCTION queue.step_key(step_kind text, subject_kind text, subject_id uuid, due_at timestamp with time zone) RETURNS bytea
+    LANGUAGE sql STABLE STRICT
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN sha256((((((((int4send(octet_length(convert_to(step_kind, 'UTF8'::name))) || convert_to(step_kind, 'UTF8'::name)) || int4send(octet_length(convert_to(subject_kind, 'UTF8'::name)))) || convert_to(subject_kind, 'UTF8'::name)) || int4send(octet_length(uuid_send(subject_id)))) || uuid_send(subject_id)) || int4send(octet_length(timestamptz_send(due_at)))) || timestamptz_send(due_at)));
+
+
+ALTER FUNCTION queue.step_key(step_kind text, subject_kind text, subject_id uuid, due_at timestamp with time zone) OWNER TO rcm_owner_queue;
 
 --
 -- Name: action; Type: TABLE; Schema: audit; Owner: rcm_owner_tables
@@ -1622,10 +1885,14 @@ CREATE TABLE platform.operation (
     permissions text[] NOT NULL,
     agent_tool_kind text,
     release text NOT NULL,
+    proof text,
+    second_person text,
     CONSTRAINT operation_agent_tool_kind CHECK ((agent_tool_kind = ANY (ARRAY['read'::text, 'light_change'::text, 'work_change'::text]))),
     CONSTRAINT operation_name CHECK (((name ~ '^[a-z][a-z0-9_]{0,31}(\.[a-z][a-z0-9_]{0,31}){1,3}$'::text) AND (name !~ '__'::text) AND (length(name) <= 80))),
     CONSTRAINT operation_permissions CHECK (((cardinality(permissions) <= 10) AND ((cardinality(permissions) = 0) OR ((array_to_string(permissions, ','::text) ~ '^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+(,[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+)*$'::text) AND (cardinality(string_to_array(array_to_string(permissions, ','::text), ','::text)) = cardinality(permissions)) AND (array_to_string(permissions, ','::text) !~ '(^|,)([^,]+),(.*,)?\2(,|$)'::text))))),
-    CONSTRAINT operation_release CHECK ((release ~ '^[0-9a-f]{7,40}$'::text))
+    CONSTRAINT operation_proof CHECK ((proof = 'none'::text)),
+    CONSTRAINT operation_release CHECK ((release ~ '^[0-9a-f]{7,40}$'::text)),
+    CONSTRAINT operation_second_person CHECK ((second_person = 'none'::text))
 );
 
 
@@ -1754,6 +2021,21 @@ CREATE TABLE queue.platform_step (
     failed_code text,
     failed_at timestamp with time zone,
     concerns uuid GENERATED ALWAYS AS (COALESCE(firm_id, '00000000-0000-0000-0000-000000000000'::uuid)) STORED NOT NULL,
+    waits_kind text GENERATED ALWAYS AS (
+CASE
+    WHEN (state = 'ready'::text) THEN step_kind
+    ELSE NULL::text
+END) STORED,
+    waits_of text GENERATED ALWAYS AS (
+CASE
+    WHEN (state = 'ready'::text) THEN 'platform'::text
+    ELSE NULL::text
+END) STORED,
+    waits_from text GENERATED ALWAYS AS (
+CASE
+    WHEN (state = 'ready'::text) THEN 'job'::text
+    ELSE NULL::text
+END) STORED,
     CONSTRAINT platform_step_class CHECK ((class = ANY (ARRAY['interactive'::text, 'normal'::text, 'bulk'::text, 'import'::text, 'reading'::text]))),
     CONSTRAINT platform_step_crashes CHECK (((crashes >= 0) AND (crashes <= max_crashes))),
     CONSTRAINT platform_step_due_at CHECK (((due_at >= '2000-01-01 00:00:00+00'::timestamp with time zone) AND (due_at < '2100-01-01 00:00:00+00'::timestamp with time zone))),
@@ -1810,6 +2092,25 @@ CREATE TABLE queue.step (
     state text NOT NULL,
     failed_code text,
     failed_at timestamp with time zone,
+    waits_kind text GENERATED ALWAYS AS (
+CASE
+    WHEN (state = 'ready'::text) THEN step_kind
+    ELSE NULL::text
+END) STORED,
+    waits_of text GENERATED ALWAYS AS (
+CASE
+    WHEN (state = 'ready'::text) THEN 'firm'::text
+    ELSE NULL::text
+END) STORED,
+    waits_from text GENERATED ALWAYS AS (
+CASE
+    WHEN (state = 'ready'::text) THEN
+    CASE
+        WHEN (purpose IS NULL) THEN 'job'::text
+        ELSE 'step'::text
+    END
+    ELSE NULL::text
+END) STORED,
     CONSTRAINT step_class CHECK ((class = ANY (ARRAY['interactive'::text, 'normal'::text, 'bulk'::text, 'import'::text, 'reading'::text]))),
     CONSTRAINT step_crashes CHECK (((crashes >= 0) AND (crashes <= max_crashes))),
     CONSTRAINT step_due_at CHECK (((due_at >= '2000-01-01 00:00:00+00'::timestamp with time zone) AND (due_at < '2100-01-01 00:00:00+00'::timestamp with time zone))),
@@ -1838,42 +2139,6 @@ ALTER TABLE ONLY queue.step FORCE ROW LEVEL SECURITY;
 
 
 ALTER TABLE queue.step OWNER TO rcm_owner_tables;
-
---
--- Name: step_kind; Type: TABLE; Schema: queue; Owner: rcm_owner_tables
---
-
-CREATE TABLE queue.step_kind (
-    code text NOT NULL,
-    of text NOT NULL,
-    class text NOT NULL,
-    runtime text NOT NULL,
-    role text NOT NULL,
-    max_crashes smallint NOT NULL,
-    max_failures smallint NOT NULL,
-    purpose_from text NOT NULL,
-    owner_table text NOT NULL,
-    owner_key text NOT NULL,
-    release text NOT NULL,
-    CONSTRAINT step_kind_class CHECK ((class = ANY (ARRAY['interactive'::text, 'normal'::text, 'bulk'::text, 'import'::text, 'reading'::text]))),
-    CONSTRAINT step_kind_code CHECK ((code ~ '^[a-z][a-z0-9_.]{0,62}$'::text)),
-    CONSTRAINT step_kind_import CHECK (((class = 'import'::text) = (role = 'import'::text))),
-    CONSTRAINT step_kind_max_crashes CHECK (((max_crashes >= 1) AND (max_crashes <= 20))),
-    CONSTRAINT step_kind_max_failures CHECK (((max_failures >= 1) AND (max_failures <= 20))),
-    CONSTRAINT step_kind_of CHECK ((of = ANY (ARRAY['firm'::text, 'platform'::text]))),
-    CONSTRAINT step_kind_of_platform CHECK (((of = 'platform'::text) = (role = 'job_platform'::text))),
-    CONSTRAINT step_kind_owner_key CHECK ((owner_key ~ '^[a-z][a-z0-9_]{0,62}$'::text)),
-    CONSTRAINT step_kind_owner_table CHECK ((owner_table ~ '^[a-z][a-z0-9_]{0,62}\.[a-z][a-z0-9_]{0,62}$'::text)),
-    CONSTRAINT step_kind_purpose_from CHECK ((purpose_from = ANY (ARRAY['job'::text, 'step'::text]))),
-    CONSTRAINT step_kind_purpose_of_platform CHECK (((of = 'firm'::text) OR (purpose_from = 'job'::text))),
-    CONSTRAINT step_kind_reading CHECK (((class <> 'reading'::text) OR (runtime <> 'none'::text))),
-    CONSTRAINT step_kind_release CHECK ((release ~ '^[0-9a-f]{7,40}$'::text)),
-    CONSTRAINT step_kind_role CHECK ((role = ANY (ARRAY['job_interactive'::text, 'job_normal'::text, 'job_platform'::text, 'job_bulk'::text, 'import'::text]))),
-    CONSTRAINT step_kind_runtime CHECK ((runtime = ANY (ARRAY['none'::text, 'node'::text, 'python'::text])))
-);
-
-
-ALTER TABLE queue.step_kind OWNER TO rcm_owner_tables;
 
 --
 -- Name: turn; Type: TABLE; Schema: queue; Owner: rcm_owner_tables
@@ -2334,6 +2599,14 @@ ALTER TABLE ONLY queue.step
 
 
 --
+-- Name: step_kind step_kind_held; Type: CONSTRAINT; Schema: queue; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY queue.step_kind
+    ADD CONSTRAINT step_kind_held UNIQUE (code, of, purpose_from);
+
+
+--
 -- Name: step_kind step_kind_pkey; Type: CONSTRAINT; Schema: queue; Owner: rcm_owner_tables
 --
 
@@ -2458,10 +2731,24 @@ CREATE INDEX platform_step_ready ON queue.platform_step USING btree (class, runt
 
 
 --
+-- Name: platform_step_waiting; Type: INDEX; Schema: queue; Owner: rcm_owner_tables
+--
+
+CREATE INDEX platform_step_waiting ON queue.platform_step USING btree (waits_kind, waits_of, waits_from) WHERE (waits_kind IS NOT NULL);
+
+
+--
 -- Name: step_ready; Type: INDEX; Schema: queue; Owner: rcm_owner_tables
 --
 
 CREATE INDEX step_ready ON queue.step USING btree (class, runtime, firm_id, priority, due_at) WHERE (state = 'ready'::text);
+
+
+--
+-- Name: step_waiting; Type: INDEX; Schema: queue; Owner: rcm_owner_tables
+--
+
+CREATE INDEX step_waiting ON queue.step USING btree (waits_kind, waits_of, waits_from) WHERE (waits_kind IS NOT NULL);
 
 
 --
@@ -2882,6 +3169,14 @@ ALTER TABLE ONLY queue.platform_step
 
 
 --
+-- Name: platform_step platform_step_waits_for_kind; Type: FK CONSTRAINT; Schema: queue; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY queue.platform_step
+    ADD CONSTRAINT platform_step_waits_for_kind FOREIGN KEY (waits_kind, waits_of, waits_from) REFERENCES queue.step_kind(code, of, purpose_from);
+
+
+--
 -- Name: step step_firm_id_fkey; Type: FK CONSTRAINT; Schema: queue; Owner: rcm_owner_tables
 --
 
@@ -2895,6 +3190,14 @@ ALTER TABLE ONLY queue.step
 
 ALTER TABLE ONLY queue.step
     ADD CONSTRAINT step_job FOREIGN KEY (firm_id, job_id) REFERENCES identity.job(firm_id, id);
+
+
+--
+-- Name: step step_waits_for_kind; Type: FK CONSTRAINT; Schema: queue; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY queue.step
+    ADD CONSTRAINT step_waits_for_kind FOREIGN KEY (waits_kind, waits_of, waits_from) REFERENCES queue.step_kind(code, of, purpose_from);
 
 
 --
@@ -3154,6 +3457,13 @@ CREATE POLICY rcm_owner_queue_select ON identity.job_practice FOR SELECT TO rcm_
 --
 
 CREATE POLICY rcm_owner_queue_select ON identity.platform_job FOR SELECT TO rcm_owner_queue USING (true);
+
+
+--
+-- Name: practice rcm_owner_queue_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_queue_select ON identity.practice FOR SELECT TO rcm_owner_queue USING (true);
 
 
 --
@@ -3456,6 +3766,7 @@ REVOKE USAGE ON SCHEMA public FROM PUBLIC;
 --
 
 GRANT USAGE ON SCHEMA queue TO rcm_owner_queue;
+GRANT USAGE ON SCHEMA queue TO rcm_application;
 
 
 --
@@ -3905,6 +4216,7 @@ REVOKE ALL ON FUNCTION platform.scope_account() FROM PUBLIC;
 GRANT ALL ON FUNCTION platform.scope_account() TO rcm_application;
 GRANT ALL ON FUNCTION platform.scope_account() TO rcm_emergency;
 GRANT ALL ON FUNCTION platform.scope_account() TO rcm_owner_audit;
+GRANT ALL ON FUNCTION platform.scope_account() TO rcm_owner_queue;
 
 
 --
@@ -3915,6 +4227,7 @@ REVOKE ALL ON FUNCTION platform.scope_all() FROM PUBLIC;
 GRANT ALL ON FUNCTION platform.scope_all() TO rcm_application;
 GRANT ALL ON FUNCTION platform.scope_all() TO rcm_emergency;
 GRANT ALL ON FUNCTION platform.scope_all() TO rcm_owner_audit;
+GRANT ALL ON FUNCTION platform.scope_all() TO rcm_owner_queue;
 
 
 --
@@ -3933,6 +4246,7 @@ REVOKE ALL ON FUNCTION platform.scope_firm() FROM PUBLIC;
 GRANT ALL ON FUNCTION platform.scope_firm() TO rcm_application;
 GRANT ALL ON FUNCTION platform.scope_firm() TO rcm_emergency;
 GRANT ALL ON FUNCTION platform.scope_firm() TO rcm_owner_audit;
+GRANT ALL ON FUNCTION platform.scope_firm() TO rcm_owner_queue;
 
 
 --
@@ -3942,6 +4256,7 @@ GRANT ALL ON FUNCTION platform.scope_firm() TO rcm_owner_audit;
 REVOKE ALL ON FUNCTION platform.scope_has(code text) FROM PUBLIC;
 GRANT ALL ON FUNCTION platform.scope_has(code text) TO rcm_application;
 GRANT ALL ON FUNCTION platform.scope_has(code text) TO rcm_emergency;
+GRANT ALL ON FUNCTION platform.scope_has(code text) TO rcm_owner_queue;
 
 
 --
@@ -3959,6 +4274,7 @@ GRANT ALL ON FUNCTION platform.scope_key_renew() TO rcm_migration;
 REVOKE ALL ON FUNCTION platform.scope_kind() FROM PUBLIC;
 GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_application;
 GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_emergency;
+GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_owner_queue;
 
 
 --
@@ -3976,6 +4292,7 @@ REVOKE ALL ON FUNCTION platform.scope_origin() FROM PUBLIC;
 GRANT ALL ON FUNCTION platform.scope_origin() TO rcm_application;
 GRANT ALL ON FUNCTION platform.scope_origin() TO rcm_emergency;
 GRANT ALL ON FUNCTION platform.scope_origin() TO rcm_owner_audit;
+GRANT ALL ON FUNCTION platform.scope_origin() TO rcm_owner_queue;
 
 
 --
@@ -3986,6 +4303,7 @@ REVOKE ALL ON FUNCTION platform.scope_practices() FROM PUBLIC;
 GRANT ALL ON FUNCTION platform.scope_practices() TO rcm_application;
 GRANT ALL ON FUNCTION platform.scope_practices() TO rcm_emergency;
 GRANT ALL ON FUNCTION platform.scope_practices() TO rcm_owner_audit;
+GRANT ALL ON FUNCTION platform.scope_practices() TO rcm_owner_queue;
 
 
 --
@@ -4016,6 +4334,57 @@ REVOKE ALL ON FUNCTION platform.step_kept() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION platform.uuid7_floor(instant timestamp with time zone) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION enqueue(job uuid, step_kind text, subject_kind text, subject_id uuid, due_at timestamp with time zone, priority smallint); Type: ACL; Schema: queue; Owner: rcm_owner_queue
+--
+
+REVOKE ALL ON FUNCTION queue.enqueue(job uuid, step_kind text, subject_kind text, subject_id uuid, due_at timestamp with time zone, priority smallint) FROM PUBLIC;
+GRANT ALL ON FUNCTION queue.enqueue(job uuid, step_kind text, subject_kind text, subject_id uuid, due_at timestamp with time zone, priority smallint) TO rcm_application;
+
+
+--
+-- Name: FUNCTION enqueue_platform(purpose text, run text, concerned_firm uuid, recurring boolean, step_kind text, subject_kind text, subject_id uuid, due_at timestamp with time zone, priority smallint); Type: ACL; Schema: queue; Owner: rcm_owner_queue
+--
+
+REVOKE ALL ON FUNCTION queue.enqueue_platform(purpose text, run text, concerned_firm uuid, recurring boolean, step_kind text, subject_kind text, subject_id uuid, due_at timestamp with time zone, priority smallint) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION job_open(purpose text, all_practices boolean, practices uuid[], step_kind text, subject_kind text, subject_id uuid, due_at timestamp with time zone, priority smallint); Type: ACL; Schema: queue; Owner: rcm_owner_queue
+--
+
+REVOKE ALL ON FUNCTION queue.job_open(purpose text, all_practices boolean, practices uuid[], step_kind text, subject_kind text, subject_id uuid, due_at timestamp with time zone, priority smallint) FROM PUBLIC;
+GRANT ALL ON FUNCTION queue.job_open(purpose text, all_practices boolean, practices uuid[], step_kind text, subject_kind text, subject_id uuid, due_at timestamp with time zone, priority smallint) TO rcm_application;
+
+
+--
+-- Name: FUNCTION step_add(firm uuid, job uuid, step_kind text, subject_kind text, subject_id uuid, due_at timestamp with time zone, priority smallint); Type: ACL; Schema: queue; Owner: rcm_owner_queue
+--
+
+REVOKE ALL ON FUNCTION queue.step_add(firm uuid, job uuid, step_kind text, subject_kind text, subject_id uuid, due_at timestamp with time zone, priority smallint) FROM PUBLIC;
+
+
+--
+-- Name: TABLE step_kind; Type: ACL; Schema: queue; Owner: rcm_owner_tables
+--
+
+GRANT SELECT ON TABLE queue.step_kind TO rcm_owner_queue;
+
+
+--
+-- Name: FUNCTION step_is_right(side text, step_kind text, subject_kind text, subject_id uuid, due_at timestamp with time zone, priority smallint); Type: ACL; Schema: queue; Owner: rcm_owner_queue
+--
+
+REVOKE ALL ON FUNCTION queue.step_is_right(side text, step_kind text, subject_kind text, subject_id uuid, due_at timestamp with time zone, priority smallint) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION step_key(step_kind text, subject_kind text, subject_id uuid, due_at timestamp with time zone); Type: ACL; Schema: queue; Owner: rcm_owner_queue
+--
+
+REVOKE ALL ON FUNCTION queue.step_key(step_kind text, subject_kind text, subject_id uuid, due_at timestamp with time zone) FROM PUBLIC;
 
 
 --
@@ -4261,6 +4630,7 @@ GRANT SELECT ON TABLE identity.practice TO rcm_application;
 --
 
 GRANT SELECT(id) ON TABLE identity.practice TO rcm_owner_audit;
+GRANT SELECT(id) ON TABLE identity.practice TO rcm_owner_queue;
 
 
 --
@@ -4268,6 +4638,7 @@ GRANT SELECT(id) ON TABLE identity.practice TO rcm_owner_audit;
 --
 
 GRANT SELECT(firm_id) ON TABLE identity.practice TO rcm_owner_audit;
+GRANT SELECT(firm_id) ON TABLE identity.practice TO rcm_owner_queue;
 
 
 --
@@ -4450,6 +4821,34 @@ GRANT SELECT ON TABLE platform.operation TO rcm_emergency;
 
 
 --
+-- Name: COLUMN operation.name; Type: ACL; Schema: platform; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(name) ON TABLE platform.operation TO rcm_owner_queue;
+
+
+--
+-- Name: COLUMN operation.permissions; Type: ACL; Schema: platform; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(permissions) ON TABLE platform.operation TO rcm_owner_queue;
+
+
+--
+-- Name: COLUMN operation.proof; Type: ACL; Schema: platform; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(proof) ON TABLE platform.operation TO rcm_owner_queue;
+
+
+--
+-- Name: COLUMN operation.second_person; Type: ACL; Schema: platform; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(second_person) ON TABLE platform.operation TO rcm_owner_queue;
+
+
+--
 -- Name: TABLE operator_table; Type: ACL; Schema: platform; Owner: rcm_owner_tables
 --
 
@@ -4559,13 +4958,6 @@ GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE queue.platform_step TO rcm_owner_queu
 --
 
 GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE queue.step TO rcm_owner_queue;
-
-
---
--- Name: TABLE step_kind; Type: ACL; Schema: queue; Owner: rcm_owner_tables
---
-
-GRANT SELECT ON TABLE queue.step_kind TO rcm_owner_queue;
 
 
 --
