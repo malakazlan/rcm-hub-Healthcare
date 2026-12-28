@@ -30,6 +30,8 @@ const lines = new Set(
       'shm_size',
       'read_only',
       'mem_limit',
+      'memswap_limit',
+      'ulimits',
       'cpus',
       'pids_limit',
     ])
@@ -42,15 +44,20 @@ const held: Partial<Record<keyof Service, unknown>> = {
   ipc: 'private',
   logging: { options: { 'max-size': '10m', 'max-file': '3' } },
 };
-/** The one container that is root, and the one whose files are not closed. */
-const setsOwners = { name: 'rcm-certificates', capabilities: ['CHOWN', 'DAC_OVERRIDE'] };
+/** The containers that are root, which set owners, and the one whose files are not closed. */
+const setsOwners: Record<string, string[]> = {
+  'rcm-certificates': ['CHOWN', 'DAC_OVERRIDE'],
+  'rcm-keyroot': ['CHOWN'],
+};
 const writes = 'rcm-database';
 /** The one user of each: a command runs with the right of its number, and with no other. */
 const userOf: Record<string, string> = {
   'rcm-database': 'postgres',
   'rcm-pooler': 'pgbouncer',
   'rcm-api': 'node',
+  'rcm-keys': '1105:1105',
   'rcm-certificates': 'root',
+  'rcm-keyroot': 'root',
   'rcm-roles': '999:1100',
   'rcm-migrate': '1102:1100',
   'rcm-operations': '1102:1100',
@@ -59,12 +66,19 @@ const userOf: Record<string, string> = {
   'rcm-keyroles': '999:1100',
   'rcm-keymigrate': '1104:1100',
   'rcm-keycheck': '999:1100',
+  'rcm-keyinit': '1105:1105',
 };
 /** Where a volume may stand in a container. */
 const targetsOf: Record<Mount['source'], string[]> = {
   data: ['/var/lib/postgresql'],
   socket: ['/run/rcm/socket'],
-  certificates: ['/run/rcm/certificates', '/run/rcm/certificates/pooler'],
+  certificates: [
+    '/run/rcm/certificates',
+    '/run/rcm/certificates/pooler',
+    '/run/rcm/identity',
+    '/run/rcm/keys',
+  ],
+  root: ['/run/rcm/root'],
 };
 const wordsOfMount = ['type', 'source', 'target', 'read_only', 'volume'];
 const waitsFor = ['service_healthy', 'service_completed_successfully'];
@@ -72,12 +86,19 @@ const waitsFor = ['service_healthy', 'service_completed_successfully'];
 const networksOf: Record<string, string[]> = {
   'rcm-pooler': ['door'],
   'rcm-api': ['door', 'proxy'],
+  'rcm-keys': ['door'],
+  'rcm-keyinit': ['door'],
 };
-/** The one folder of certificates that a service sees. */
-const certificatesOf: Record<string, string> = {
-  'rcm-pooler': 'pooler',
-  'rcm-api': 'rcm_application',
+/** The folders of certificates that a service sees, each at its one place. */
+const certificatesOf: Record<string, Record<string, string>> = {
+  'rcm-pooler': { '/run/rcm/certificates/pooler': 'pooler' },
+  'rcm-api': { '/run/rcm/certificates': 'rcm_application', '/run/rcm/identity': 'id_api' },
+  'rcm-keys': { '/run/rcm/certificates': 'rcm_key_service', '/run/rcm/keys': 'keys' },
+  'rcm-keyinit': { '/run/rcm/certificates': 'rcm_key_service' },
 };
+/** Who makes the root, and who reads it: nobody else sees it. */
+const makesRoot = 'rcm-keyroot';
+const readsRoot = ['rcm-keys', 'rcm-keyinit'];
 const knocks = [
   'rcm-pooler',
   'rcm-roles',
@@ -89,6 +110,10 @@ const knocks = [
   'rcm-keymigrate',
   'rcm-keycheck',
 ];
+const throughPooler = (role: string, database: string): string =>
+  `postgres://${role}@rcm-pooler:6432/${database}?sslmode=verify-full` +
+  '&sslrootcert=/run/rcm/certificates/authority.crt' +
+  '&sslcert=/run/rcm/certificates/client.crt&sslkey=/run/rcm/certificates/client.key';
 const onSocket = (role: string, database: string): string =>
   `postgres://${role}@localhost/${database}?host=/run/rcm/socket`;
 /**
@@ -97,12 +122,8 @@ const onSocket = (role: string, database: string): string =>
  * socket is let into every database, so a service of it is also tied to its program below.
  */
 const addressOf: Record<string, [variable: string, address: string]> = {
-  'rcm-api': [
-    'RCM_DATABASE_URL',
-    'postgres://rcm_application@rcm-pooler:6432/rcm?sslmode=verify-full' +
-      '&sslrootcert=/run/rcm/certificates/authority.crt' +
-      '&sslcert=/run/rcm/certificates/client.crt&sslkey=/run/rcm/certificates/client.key',
-  ],
+  'rcm-api': ['RCM_DATABASE_URL', throughPooler('rcm_application', 'rcm')],
+  'rcm-keys': ['RCM_KEYS_DATABASE_URL', throughPooler('rcm_key_service', 'rcm_keys')],
   'rcm-roles': ['RCM_DATABASE_SUPERUSER_URL', onSocket('postgres', 'rcm')],
   'rcm-migrate': ['RCM_DATABASE_MIGRATION_URL', onSocket('rcm_migration', 'rcm')],
   'rcm-operations': ['RCM_DATABASE_MIGRATION_URL', onSocket('rcm_migration', 'rcm')],
@@ -111,6 +132,7 @@ const addressOf: Record<string, [variable: string, address: string]> = {
   'rcm-keyroles': ['RCM_KEYS_DATABASE_SUPERUSER_URL', onSocket('postgres', 'postgres')],
   'rcm-keymigrate': ['RCM_KEYS_DATABASE_MIGRATION_URL', onSocket('rcm_keys_migration', 'rcm_keys')],
   'rcm-keycheck': ['RCM_KEYS_DATABASE_SUPERUSER_URL', onSocket('postgres', 'rcm_keys')],
+  'rcm-keyinit': ['RCM_KEYS_DATABASE_URL', throughPooler('rcm_key_service', 'rcm_keys')],
 };
 const commandOf = (name: string, word: string): string[] => [
   'node',
@@ -121,7 +143,9 @@ const commandOf = (name: string, word: string): string[] => [
 const programOf: Record<string, string[]> = {
   'rcm-database': ['rcm-database'],
   'rcm-pooler': ['rcm-pooler'],
+  'rcm-keys': ['node', 'apps/keys/src/main.ts'],
   'rcm-certificates': ['rcm-certificates'],
+  'rcm-keyroot': ['node', 'apps/keys/src/root.ts', 'make'],
   'rcm-roles': commandOf('schema', 'roles'),
   'rcm-migrate': commandOf('schema', 'migrate'),
   'rcm-operations': ['node', 'apps/api/src/release.ts', 'apply'],
@@ -129,6 +153,7 @@ const programOf: Record<string, string[]> = {
   'rcm-keyroles': commandOf('key-store', 'roles'),
   'rcm-keymigrate': commandOf('key-store', 'migrate'),
   'rcm-keycheck': commandOf('key-store', 'check'),
+  'rcm-keyinit': ['node', 'apps/keys/src/init.ts'],
 };
 /** The one that is given its words and a file when it is run: they are read by this program. */
 const takesWords = {
@@ -144,13 +169,35 @@ const memoryOf: Record<string, string[]> = {
   'rcm-certificates': [noData],
 };
 /** What a service has at /dev/shm; any other has what Docker gives. */
-const sharedOf: Record<string, string> = { 'rcm-pooler': '1m', 'rcm-api': '1m' };
+const sharedOf: Record<string, string> = {
+  'rcm-pooler': '1m',
+  'rcm-api': '1m',
+  'rcm-keys': '1m',
+};
+/**
+ * The one service whose memory holds keys while it stays: it has no swap, because the second
+ * limit counts both and is no larger than the first, and leaves no file of its memory.
+ */
+const keepsInMemory: Record<string, Partial<Service>> = {
+  'rcm-keys': { mem_limit: '192m', memswap_limit: '192m', ulimits: { core: 0 } },
+};
+/** The one setting whose name ends as that of a key does, and which holds a path. */
+const pathOfKey = {
+  service: 'rcm-keys',
+  variable: 'RCM_KEYS_SERVER_KEY',
+  path: '/run/rcm/keys/server.key',
+};
 /** The longest that each program takes to stop by itself, in seconds. */
-const stopsIn: Record<string, number> = { 'rcm-database': 30, 'rcm-pooler': 10, 'rcm-api': 23 };
+const stopsIn: Record<string, number> = {
+  'rcm-database': 30,
+  'rcm-pooler': 10,
+  'rcm-api': 23,
+  'rcm-keys': 6,
+};
 /** In megabytes, for the containers that stay: the server has a neighbour. */
-const memoryInAll = 1600;
+const memoryInAll = 1800;
 /** Of the two processors of the server. */
-const processorsInAll = 1.75;
+const processorsInAll = 2;
 
 const number = (form: RegExp, value: unknown): number | null => {
   const found = typeof value === 'string' ? form.exec(value)?.[1] : undefined;
@@ -169,8 +216,8 @@ export function faultsOf(stack: Stack): string[] {
       faults.push(`"${part}" is not a part of the file`);
     }
   }
-  if (!isDeepStrictEqual(stack.volumes, { data: {}, socket: {}, certificates: {} })) {
-    faults.push('the volumes are not the three that are named, each without a word more');
+  if (!isDeepStrictEqual(stack.volumes, { data: {}, socket: {}, certificates: {}, root: {} })) {
+    faults.push('the volumes are not the four that are named, each without a word more');
   }
   const networks = { door: { internal: true }, proxy: { external: true, name: proxyNetwork } };
   if (!isDeepStrictEqual(stack.networks, networks)) {
@@ -209,13 +256,12 @@ function* faultsOfService(name: string, service: Service): Generator<string> {
   if (image !== databaseImage && image !== applicationImage) {
     yield 'its image is not one of the two that are given';
   }
-  const isRoot = name === setsOwners.name && user === 'root';
+  const isRoot = name in setsOwners && user === 'root';
   const isNobodySpecial =
     typeof user === 'string' && /^(?:(?!root$)[a-z_]+|[1-9]\d*:[1-9]\d*)$/.test(user);
   if (!isRoot && !isNobodySpecial) yield 'it runs as root, or as nobody that is named';
   if ((userOf[name] ?? user) !== user) yield 'it runs as another user than its own';
-  const own = name === setsOwners.name ? setsOwners.capabilities : undefined;
-  if (!isDeepStrictEqual(capabilities, own)) {
+  if (!isDeepStrictEqual(capabilities, setsOwners[name])) {
     yield 'it has a capability that is not its own';
   }
   for (const [line, value] of Object.entries(held)) {
@@ -224,6 +270,15 @@ function* faultsOfService(name: string, service: Service): Generator<string> {
     }
   }
   if (megabytes(service) === null) yield 'its memory has no limit in megabytes';
+  const { mem_limit: memory, memswap_limit: withSwap, ulimits } = service;
+  const inMemory = keepsInMemory[name];
+  if (
+    inMemory === undefined
+      ? withSwap !== undefined || ulimits !== undefined
+      : !isDeepStrictEqual({ mem_limit: memory, memswap_limit: withSwap, ulimits }, inMemory)
+  ) {
+    yield 'its memory can reach the disk, or it has a line for this that is not its own';
+  }
   if (!Number.isFinite(service.cpus) || service.cpus <= 0) {
     yield 'it has no share of the processors';
   }
@@ -239,7 +294,7 @@ function* faultsOfService(name: string, service: Service): Generator<string> {
   yield* faultsOfMounts(name, service);
   yield* faultsOfNetworks(name, service);
   yield* faultsOfLife(name, service);
-  yield* faultsOfWords(service);
+  yield* faultsOfWords(name, service);
   const isGiven = name === takesWords.name;
   if (!isDeepStrictEqual(service.entrypoint, isGiven ? takesWords.entrypoint : undefined)) {
     yield 'its entry is not the one that is written down';
@@ -257,12 +312,14 @@ function* faultsOfMounts(name: string, service: Service): Generator<string> {
     data: () => name === 'rcm-database',
     socket: ({ read_only: isClosed }) =>
       name === 'rcm-database' || (knocks.includes(name) && isClosed === true),
-    certificates: ({ read_only: isClosed, volume }) =>
+    root: ({ read_only: isClosed }) =>
+      name === makesRoot || (readsRoot.includes(name) && isClosed === true),
+    certificates: ({ target, read_only: isClosed, volume }) =>
       name === 'rcm-certificates'
         ? volume === undefined
         : isClosed === true &&
-          name in certificatesOf &&
-          isDeepStrictEqual(volume, { subpath: certificatesOf[name] }),
+          certificatesOf[name]?.[target] !== undefined &&
+          isDeepStrictEqual(volume, { subpath: certificatesOf[name][target] }),
   };
   for (const mount of volumes) {
     const isAllowed = allowed[mount.source];
@@ -325,16 +382,18 @@ function* faultsOfLife(name: string, service: Service): Generator<string> {
   }
 }
 
-function* faultsOfWords(service: Service): Generator<string> {
+function* faultsOfWords(name: string, service: Service): Generator<string> {
   const { command = [], environment = {} } = service;
   if (!Array.isArray(command) || command.some((word) => word.includes('$'))) {
     yield 'its command is not a list of plain words';
   }
   const secret = /pass|secret|token|credential/i;
-  const isPlain = ([name, value]: [string, unknown]): boolean =>
+  const isPath = (variable: string, value: string): boolean =>
+    isDeepStrictEqual({ service: name, variable, path: value }, pathOfKey);
+  const isPlain = ([variable, value]: [string, unknown]): boolean =>
     typeof value === 'string' &&
-    !secret.test(name) &&
-    !name.endsWith('KEY') &&
+    !secret.test(variable) &&
+    (!variable.endsWith('KEY') || isPath(variable, value)) &&
     !secret.test(value) &&
     !/:\/\/[^/@]*:[^/@]*@/.test(value) &&
     (value === build || !value.includes('$'));

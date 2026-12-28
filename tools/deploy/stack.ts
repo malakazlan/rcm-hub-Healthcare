@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 /** A volume of the stack in a container: all of it, or one folder. */
 export interface Mount {
   type: 'volume';
-  source: 'data' | 'socket' | 'certificates';
+  source: 'data' | 'socket' | 'certificates' | 'root';
   target: string;
   read_only?: true;
   volume?: { subpath: string };
@@ -29,6 +29,9 @@ export interface Service {
   shm_size?: string;
   read_only: boolean;
   mem_limit: string;
+  /** Memory and swap together: as large as the memory, there is no swap. */
+  memswap_limit?: string;
+  ulimits?: { core: 0 };
   cpus: number;
   pids_limit: number;
   cap_drop: ['ALL'];
@@ -76,17 +79,23 @@ export const proxyNetwork = given(
  * there is found before it, and is asked in its place: so every name begins with `rcm-`.
  */
 const poolerName = 'rcm-pooler';
+/** The key service in the certificate of its door, by the name of its service again. */
+const keyDoorName = 'rcm-keys';
 /**
  * The number of the process that holds the certificate of each role. The first is `node` of
- * the application image. Nothing runs as the second or the third: their certificates wait for
- * their day.
+ * the application image. Nothing runs as the second yet, and the third is the key service.
  */
 const owners = { rcm_application: 1000, rcm_emergency: 1103, rcm_key_service: 1105 };
+/** Who may ask the key service, by the name in its certificate, and the number that holds it. */
+const identities = { api: owners.rcm_application };
 
 const place = {
   data: '/var/lib/postgresql',
   socket: '/run/rcm/socket',
   certificates: '/run/rcm/certificates',
+  identity: '/run/rcm/identity',
+  keys: '/run/rcm/keys',
+  root: '/run/rcm/root',
 };
 /** For who knocks at the socket: only the database writes there. */
 const socket = (): Mount => ({
@@ -95,6 +104,21 @@ const socket = (): Mount => ({
   target: place.socket,
   read_only: true,
 });
+
+/** One folder of the certificates, for the one process that it belongs to. */
+const certificatesOf = (subpath: string, target: string = place.certificates): Mount => ({
+  type: 'volume',
+  source: 'certificates',
+  target,
+  read_only: true,
+  volume: { subpath },
+});
+/** The way through the pooler, as the role whose folder of certificates is mounted. */
+const throughPooler = (role: string, database: string): string =>
+  `postgres://${role}@${poolerName}:6432/${database}?sslmode=verify-full` +
+  `&sslrootcert=${place.certificates}/authority.crt` +
+  `&sslcert=${place.certificates}/client.crt` +
+  `&sslkey=${place.certificates}/client.key`;
 
 /** What holds every container. */
 const held = {
@@ -117,15 +141,16 @@ const noData = [`${place.data}:size=4k,ro`];
 const smallShared = '1m';
 
 /** A command that is run once, by its name, and never by a plain `up`. */
-const once = {
+const atDoorOnce = {
   profiles: ['release'],
   restart: 'no',
-  network_mode: 'none',
   read_only: true,
   cpus: 0.5,
   pids_limit: 100,
   ...held,
 } satisfies Partial<Service>;
+/** Most of them reach nothing but what is mounted. */
+const once = { network_mode: 'none', ...atDoorOnce } satisfies Partial<Service>;
 
 /** A program run over the socket, as the user that its role knocks as. */
 const overSocket = (
@@ -162,6 +187,22 @@ const asKeysRelease = [
   'rcm_keys',
 ] as const;
 
+/** What both programs of the key service have: their user, their way to the database, the root. */
+const asKeyService = {
+  image: applicationImage,
+  user: `${String(owners.rcm_key_service)}:${String(owners.rcm_key_service)}`,
+} satisfies Partial<Service>;
+const settingsOfKeys = {
+  RCM_KEYS_DATABASE_URL: throughPooler('rcm_key_service', 'rcm_keys'),
+  RCM_KEYS_ROOT_FILE: `${place.root}/root.key`,
+};
+const rootFile = (): Mount => ({
+  type: 'volume',
+  source: 'root',
+  target: place.root,
+  read_only: true,
+});
+
 export const stack: Stack = {
   services: {
     'rcm-database': {
@@ -188,16 +229,7 @@ export const stack: Stack = {
       restart: 'unless-stopped',
       depends_on: { 'rcm-database': { condition: 'service_healthy' } },
       networks: { door: {} },
-      volumes: [
-        socket(),
-        {
-          type: 'volume',
-          source: 'certificates',
-          target: `${place.certificates}/pooler`,
-          read_only: true,
-          volume: { subpath: 'pooler' },
-        },
-      ],
+      volumes: [socket(), certificatesOf('pooler', `${place.certificates}/pooler`)],
       tmpfs: noData,
       shm_size: smallShared,
       read_only: true,
@@ -216,21 +248,9 @@ export const stack: Stack = {
       environment: {
         BUILD: build,
         RCM_DATABASE_CONNECTIONS: '10',
-        RCM_DATABASE_URL:
-          `postgres://rcm_application@${poolerName}:6432/rcm?sslmode=verify-full` +
-          `&sslrootcert=${place.certificates}/authority.crt` +
-          `&sslcert=${place.certificates}/client.crt` +
-          `&sslkey=${place.certificates}/client.key`,
+        RCM_DATABASE_URL: throughPooler('rcm_application', 'rcm'),
       },
-      volumes: [
-        {
-          type: 'volume',
-          source: 'certificates',
-          target: place.certificates,
-          read_only: true,
-          volume: { subpath: 'rcm_application' },
-        },
-      ],
+      volumes: [certificatesOf('rcm_application'), certificatesOf('id_api', place.identity)],
       tmpfs: ['/tmp:size=16m'],
       shm_size: smallShared,
       read_only: true,
@@ -240,6 +260,34 @@ export const stack: Stack = {
       ...held,
       stop_grace_period: '30s',
     },
+    // The product serves without it: nothing waits for it.
+    'rcm-keys': {
+      ...asKeyService,
+      command: ['node', 'apps/keys/src/main.ts'],
+      restart: 'unless-stopped',
+      depends_on: { 'rcm-pooler': { condition: 'service_healthy' } },
+      networks: { door: {} },
+      environment: {
+        BUILD: build,
+        PORT: '4100',
+        RCM_KEYS_PORT: '4200',
+        ...settingsOfKeys,
+        RCM_KEYS_SERVER_CERTIFICATE: `${place.keys}/server.crt`,
+        RCM_KEYS_SERVER_KEY: `${place.keys}/server.key`,
+        RCM_KEYS_AUTHORITY: `${place.keys}/authority.crt`,
+      },
+      volumes: [certificatesOf('rcm_key_service'), certificatesOf('keys', place.keys), rootFile()],
+      shm_size: smallShared,
+      read_only: true,
+      mem_limit: '192m',
+      // Its memory holds the root and keys that are open. None of it reaches a disk.
+      memswap_limit: '192m',
+      ulimits: { core: 0 },
+      cpus: 0.25,
+      pids_limit: 100,
+      ...held,
+      stop_grace_period: '10s',
+    },
     'rcm-certificates': {
       image: databaseImage,
       command: [
@@ -248,12 +296,29 @@ export const stack: Stack = {
           '--owner',
           `${role}=${String(number)}`,
         ]),
+        ...['--key-door-names', keyDoorName],
+        ...Object.entries(identities).flatMap(([name, number]) => [
+          '--identity',
+          `${name}=${String(number)}`,
+        ]),
       ],
       // It gives each folder to its process, and at a renewal removes those of the old set.
       user: 'root',
       cap_add: ['CHOWN', 'DAC_OVERRIDE'],
       volumes: [{ type: 'volume', source: 'certificates', target: place.certificates }],
       tmpfs: noData,
+      mem_limit: '128m',
+      ...once,
+    },
+    // Once in the life of a database, before the key service is started: it refuses when there
+    // is a root, because no key would open under a second one.
+    'rcm-keyroot': {
+      image: applicationImage,
+      command: ['node', 'apps/keys/src/root.ts', 'make'],
+      // It gives the file to the key service.
+      user: 'root',
+      cap_add: ['CHOWN'],
+      volumes: [{ type: 'volume', source: 'root', target: place.root }],
       mem_limit: '128m',
       ...once,
     },
@@ -278,7 +343,17 @@ export const stack: Stack = {
     'rcm-keyroles': overSocket(keysCommand('roles'), asSuperuserOf('postgres')),
     'rcm-keymigrate': overSocket(keysCommand('migrate'), asKeysRelease),
     'rcm-keycheck': overSocket(keysCommand('check'), asSuperuserOf('rcm_keys')),
+    // The first key of that database, under the root. After `rcm-keymigrate`.
+    'rcm-keyinit': {
+      ...asKeyService,
+      command: ['node', 'apps/keys/src/init.ts'],
+      networks: { door: {} },
+      environment: settingsOfKeys,
+      volumes: [certificatesOf('rcm_key_service'), rootFile()],
+      mem_limit: '256m',
+      ...atDoorOnce,
+    },
   },
-  volumes: { data: {}, socket: {}, certificates: {} },
+  volumes: { data: {}, socket: {}, certificates: {}, root: {} },
   networks: { door: { internal: true }, proxy: { external: true, name: proxyNetwork } },
 };
