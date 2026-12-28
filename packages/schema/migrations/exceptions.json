@@ -63,5 +63,30 @@
     "file": "20261228010000_job_and_queue.sql",
     "rule": "not-listed",
     "reason": "The seven CREATE TRIGGER statements on tables that this file creates: they refuse a change of what a job or a step is, a job that does not begin at its beginning, and a practice that is added to a job whose practices are known, for every role but a superuser (SR-P2-038). Each is declared in tables.ts and compared exactly, and their functions are declared in functions.ts and their definitions are pinned."
+  },
+  {
+    "file": "20261228030000_no_step_yet.sql",
+    "rule": "not-listed",
+    "reason": "One DO block that reads whether the two tables of steps are empty and ends the run when they are not. It changes nothing."
+  },
+  {
+    "file": "20261228030100_step_waits_for_kind.sql",
+    "rule": "column-default",
+    "reason": "No function writes a step yet, and the file before this one ends the run when a step is there: the four generated columns rewrite two empty tables."
+  },
+  {
+    "file": "20261228030100_step_waits_for_kind.sql",
+    "rule": "constraint-not-valid",
+    "reason": "No function writes a step yet, and the file before this one ends the run when a step is there: the two references check no row. The unique key is of the list of step kinds, which holds as many rows as the code has kinds."
+  },
+  {
+    "file": "20261228030100_step_waits_for_kind.sql",
+    "rule": "index-not-online",
+    "reason": "No function writes a step yet, and the file before this one ends the run when a step is there: the two indexes are built on empty tables."
+  },
+  {
+    "file": "20261228030100_step_waits_for_kind.sql",
+    "rule": "function-replaced",
+    "reason": "The trigger function that keeps a step, with the same name, owner and rights: it lets the two new generated columns follow the state and is otherwise as before. No program calls it. Its definition is pinned."
   }
 ]

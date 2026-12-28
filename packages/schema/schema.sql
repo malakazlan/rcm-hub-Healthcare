@@ -1075,9 +1075,10 @@ CREATE FUNCTION platform.step_kept() RETURNS trigger
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
 DECLARE
-  -- The generated column is not computed yet in the new row; it follows the firm.
+  -- The generated columns are not computed yet in the new row; they follow the firm, the
+  -- kind and the state.
   written constant text[] :=
-    '{due_at,crashes,failures,lease_until,lease_hash,state,failed_code,failed_at,concerns}';
+    '{due_at,crashes,failures,lease_until,lease_hash,state,failed_code,failed_at,concerns,waits_kind,waits_of}';
 BEGIN
   IF NOT (SELECT r.rolsuper FROM pg_roles AS r WHERE r.rolname = current_user) THEN
     IF OLD.state = 'failed' THEN
@@ -1622,10 +1623,14 @@ CREATE TABLE platform.operation (
     permissions text[] NOT NULL,
     agent_tool_kind text,
     release text NOT NULL,
+    proof text,
+    second_person text,
     CONSTRAINT operation_agent_tool_kind CHECK ((agent_tool_kind = ANY (ARRAY['read'::text, 'light_change'::text, 'work_change'::text]))),
     CONSTRAINT operation_name CHECK (((name ~ '^[a-z][a-z0-9_]{0,31}(\.[a-z][a-z0-9_]{0,31}){1,3}$'::text) AND (name !~ '__'::text) AND (length(name) <= 80))),
     CONSTRAINT operation_permissions CHECK (((cardinality(permissions) <= 10) AND ((cardinality(permissions) = 0) OR ((array_to_string(permissions, ','::text) ~ '^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+(,[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+)*$'::text) AND (cardinality(string_to_array(array_to_string(permissions, ','::text), ','::text)) = cardinality(permissions)) AND (array_to_string(permissions, ','::text) !~ '(^|,)([^,]+),(.*,)?\2(,|$)'::text))))),
-    CONSTRAINT operation_release CHECK ((release ~ '^[0-9a-f]{7,40}$'::text))
+    CONSTRAINT operation_proof CHECK ((proof = 'none'::text)),
+    CONSTRAINT operation_release CHECK ((release ~ '^[0-9a-f]{7,40}$'::text)),
+    CONSTRAINT operation_second_person CHECK ((second_person = 'none'::text))
 );
 
 
@@ -1754,6 +1759,16 @@ CREATE TABLE queue.platform_step (
     failed_code text,
     failed_at timestamp with time zone,
     concerns uuid GENERATED ALWAYS AS (COALESCE(firm_id, '00000000-0000-0000-0000-000000000000'::uuid)) STORED NOT NULL,
+    waits_kind text GENERATED ALWAYS AS (
+CASE
+    WHEN (state = 'ready'::text) THEN step_kind
+    ELSE NULL::text
+END) STORED,
+    waits_of text GENERATED ALWAYS AS (
+CASE
+    WHEN (state = 'ready'::text) THEN 'platform'::text
+    ELSE NULL::text
+END) STORED,
     CONSTRAINT platform_step_class CHECK ((class = ANY (ARRAY['interactive'::text, 'normal'::text, 'bulk'::text, 'import'::text, 'reading'::text]))),
     CONSTRAINT platform_step_crashes CHECK (((crashes >= 0) AND (crashes <= max_crashes))),
     CONSTRAINT platform_step_due_at CHECK (((due_at >= '2000-01-01 00:00:00+00'::timestamp with time zone) AND (due_at < '2100-01-01 00:00:00+00'::timestamp with time zone))),
@@ -1810,6 +1825,16 @@ CREATE TABLE queue.step (
     state text NOT NULL,
     failed_code text,
     failed_at timestamp with time zone,
+    waits_kind text GENERATED ALWAYS AS (
+CASE
+    WHEN (state = 'ready'::text) THEN step_kind
+    ELSE NULL::text
+END) STORED,
+    waits_of text GENERATED ALWAYS AS (
+CASE
+    WHEN (state = 'ready'::text) THEN 'firm'::text
+    ELSE NULL::text
+END) STORED,
     CONSTRAINT step_class CHECK ((class = ANY (ARRAY['interactive'::text, 'normal'::text, 'bulk'::text, 'import'::text, 'reading'::text]))),
     CONSTRAINT step_crashes CHECK (((crashes >= 0) AND (crashes <= max_crashes))),
     CONSTRAINT step_due_at CHECK (((due_at >= '2000-01-01 00:00:00+00'::timestamp with time zone) AND (due_at < '2100-01-01 00:00:00+00'::timestamp with time zone))),
@@ -2334,6 +2359,14 @@ ALTER TABLE ONLY queue.step
 
 
 --
+-- Name: step_kind step_kind_of_side; Type: CONSTRAINT; Schema: queue; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY queue.step_kind
+    ADD CONSTRAINT step_kind_of_side UNIQUE (code, of);
+
+
+--
 -- Name: step_kind step_kind_pkey; Type: CONSTRAINT; Schema: queue; Owner: rcm_owner_tables
 --
 
@@ -2458,10 +2491,24 @@ CREATE INDEX platform_step_ready ON queue.platform_step USING btree (class, runt
 
 
 --
+-- Name: platform_step_waiting; Type: INDEX; Schema: queue; Owner: rcm_owner_tables
+--
+
+CREATE INDEX platform_step_waiting ON queue.platform_step USING btree (waits_kind, waits_of) WHERE (waits_kind IS NOT NULL);
+
+
+--
 -- Name: step_ready; Type: INDEX; Schema: queue; Owner: rcm_owner_tables
 --
 
 CREATE INDEX step_ready ON queue.step USING btree (class, runtime, firm_id, priority, due_at) WHERE (state = 'ready'::text);
+
+
+--
+-- Name: step_waiting; Type: INDEX; Schema: queue; Owner: rcm_owner_tables
+--
+
+CREATE INDEX step_waiting ON queue.step USING btree (waits_kind, waits_of) WHERE (waits_kind IS NOT NULL);
 
 
 --
@@ -2882,6 +2929,14 @@ ALTER TABLE ONLY queue.platform_step
 
 
 --
+-- Name: platform_step platform_step_waits_for_kind; Type: FK CONSTRAINT; Schema: queue; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY queue.platform_step
+    ADD CONSTRAINT platform_step_waits_for_kind FOREIGN KEY (waits_kind, waits_of) REFERENCES queue.step_kind(code, of);
+
+
+--
 -- Name: step step_firm_id_fkey; Type: FK CONSTRAINT; Schema: queue; Owner: rcm_owner_tables
 --
 
@@ -2895,6 +2950,14 @@ ALTER TABLE ONLY queue.step
 
 ALTER TABLE ONLY queue.step
     ADD CONSTRAINT step_job FOREIGN KEY (firm_id, job_id) REFERENCES identity.job(firm_id, id);
+
+
+--
+-- Name: step step_waits_for_kind; Type: FK CONSTRAINT; Schema: queue; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY queue.step
+    ADD CONSTRAINT step_waits_for_kind FOREIGN KEY (waits_kind, waits_of) REFERENCES queue.step_kind(code, of);
 
 
 --

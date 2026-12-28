@@ -1,4 +1,4 @@
-import type { Client } from 'pg';
+import { DatabaseError, type Client } from 'pg';
 import { openClient, type ConnectionOptions } from './connection.ts';
 import { isMigrationLogin, NotTheMigrationLogin, waitForOtherRun } from './migrate.ts';
 
@@ -7,6 +7,9 @@ export interface OperationRow {
   name: string;
   permissions: string[];
   agentToolKind: string | null;
+  /** What it asks for besides a permission. Null or left out: not known, which opens no job. */
+  proof?: string | null;
+  secondPerson?: string | null;
 }
 
 /** An action, as the catalogue gives it for `audit.action`. */
@@ -91,6 +94,7 @@ const forms = {
   name: /^(?=.{1,80}$)(?!.*__)[a-z][a-z0-9_]{0,31}(?:\.[a-z][a-z0-9_]{0,31}){1,3}$/,
   permission: /^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$/,
   toolKind: /^(?:read|light_change|work_change)$/,
+  asked: /^none$/,
   code: /^[a-z][a-z0-9_.]{0,62}$/,
   class: /^(?:change|view|list|export|other)$/,
   detailKey: /^[a-z][a-z0-9_]{0,62}$/,
@@ -140,7 +144,9 @@ function operationOf({
   name,
   permissions: codes,
   agentToolKind,
-}: Record<string, unknown>): OperationRow | string {
+  proof = null,
+  secondPerson = null,
+}: Record<string, unknown>): Required<OperationRow> | string {
   if (!has(forms.name, name)) return 'its name is not area.verb of at most 80 characters';
   const permissions = textsOf(forms.permission, codes);
   if (permissions === null || permissions.length > mostPermissions) {
@@ -149,7 +155,11 @@ function operationOf({
   if (agentToolKind !== null && !has(forms.toolKind, agentToolKind)) {
     return 'its agentToolKind is not null, read, light_change or work_change';
   }
-  return { name, permissions, agentToolKind };
+  if (proof !== null && !has(forms.asked, proof)) return 'its proof is not null or none';
+  if (secondPerson !== null && !has(forms.asked, secondPerson)) {
+    return 'its secondPerson is not null or none';
+  }
+  return { name, permissions, agentToolKind, proof, secondPerson };
 }
 
 function actionOf({
@@ -236,7 +246,9 @@ function checked({ operations, actions, stepKinds }: ReleaseRows): ReleaseRows {
 /** The lists as the database holds them. */
 async function heldRows(client: Client): Promise<ReleaseRows> {
   const { rows: operations } = await client.query<OperationRow>(
-    'SELECT name, permissions, agent_tool_kind AS "agentToolKind" FROM platform.operation',
+    `SELECT name, permissions, agent_tool_kind AS "agentToolKind", proof,
+            second_person AS "secondPerson"
+       FROM platform.operation`,
   );
   const { rows: actions } = await client.query<ActionRow>(
     'SELECT code, class, detail_keys AS "detailKeys", retired FROM audit.action',
@@ -276,7 +288,10 @@ const ofStepKinds = (wanted: ReleaseRows, held: ReleaseRows) =>
   sideBySide(wanted.stepKinds, held.stepKinds, ({ code }) => code);
 
 const isSameOperation = (one: OperationRow, other: OperationRow): boolean =>
-  one.agentToolKind === other.agentToolKind && one.permissions.join() === other.permissions.join();
+  one.agentToolKind === other.agentToolKind &&
+  one.proof === other.proof &&
+  one.secondPerson === other.secondPerson &&
+  one.permissions.join() === other.permissions.join();
 const isSameKind = (one: StepKindRow, other: StepKindRow): boolean =>
   one.of === other.of &&
   one.class === other.class &&
@@ -323,7 +338,8 @@ function problemsOf(wanted: ReleaseRows, held: ReleaseRows): string[] {
  * turn from a firm's into the platform's, or give their purpose from elsewhere: that step
  * could not be run any more, or not for what it was queued for. A failed step waits for
  * nothing. The steps are read as the owner of the queue: to the owner of the
- * tables, row security shows none, and it would not say so.
+ * tables, row security shows none, and it would not say so. A step that is not committed
+ * yet is not seen here: its reference refuses the change of the kind.
  */
 async function waitingProblems(
   client: Client,
@@ -365,6 +381,13 @@ async function waitingProblems(
     );
   });
 }
+
+/** The references by which a step that waits holds its kind. */
+const holding = ['step_waits_for_kind', 'platform_step_waits_for_kind'];
+const holdsItsKind = (error: unknown): boolean =>
+  error instanceof DatabaseError &&
+  error.code === '23503' &&
+  holding.includes(error.constraint ?? '');
 
 /**
  * Makes the operations, the audit actions and the step kinds of the database equal to these
@@ -421,14 +444,15 @@ export async function applyRows(
     ]);
     await client.query(
       `UPDATE platform.operation AS held
-          SET permissions = given.permissions, agent_tool_kind = given."agentToolKind", release = $2
+          SET permissions = given.permissions, agent_tool_kind = given."agentToolKind",
+              proof = given.proof, second_person = given."secondPerson", release = $2
          FROM ${given(operationColumns)}
         WHERE held.name = given.name`,
       [JSON.stringify(changed), release],
     );
     await client.query(
-      `INSERT INTO platform.operation (name, permissions, agent_tool_kind, release)
-       SELECT name, permissions, "agentToolKind", $2 FROM ${given(operationColumns)}`,
+      `INSERT INTO platform.operation (name, permissions, agent_tool_kind, proof, second_person, release)
+       SELECT name, permissions, "agentToolKind", proof, "secondPerson", $2 FROM ${given(operationColumns)}`,
       [JSON.stringify(operations.added), release],
     );
 
@@ -478,12 +502,18 @@ export async function applyRows(
         left: stepKinds.both.length - otherKinds.length,
       },
     };
+  } catch (error) {
+    if (!holdsItsKind(error)) throw error;
+    throw new RowsRefused([
+      'step kinds: while this ran, a step was queued of a kind that goes or changes its side: run it again to read which',
+    ]);
   } finally {
     await client.end();
   }
 }
 
-const operationColumns = 'name text, permissions text[], "agentToolKind" text';
+const operationColumns =
+  'name text, permissions text[], "agentToolKind" text, proof text, "secondPerson" text';
 const stepKindColumns =
   'code text, of text, class text, runtime text, role text, "maxCrashes" smallint, "maxFailures" smallint, "purposeFrom" text, "ownerTable" text, "ownerKey" text';
 /** The rows of the first parameter, under the names that they have here. */

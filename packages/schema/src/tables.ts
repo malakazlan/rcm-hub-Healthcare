@@ -211,6 +211,8 @@ const textOfAnEnvelope = {
   lease_hash: 'secret',
   state: 'code',
   failed_code: 'code',
+  waits_kind: 'code',
+  waits_of: 'code',
 } as const;
 
 /** The trigger that keeps what never changes of a row, and lets the row be removed. */
@@ -271,7 +273,14 @@ export const tables: Table[] = [
     dataClass: 'C2',
     erase: { kept: 'it is shipped with the release and holds nothing of a customer' },
     export: { not: 'nothing of a firm is in it' },
-    text: { name: 'code', permissions: 'code', agent_tool_kind: 'code', release: 'code' },
+    text: {
+      name: 'code',
+      permissions: 'code',
+      agent_tool_kind: 'code',
+      release: 'code',
+      proof: 'code',
+      second_person: 'code',
+    },
   },
   // Data file 04, 2.37 and 2.38.
   {

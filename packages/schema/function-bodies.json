@@ -26,6 +26,6 @@
   "platform.scope_practices()": "3c058d4c651e06b416ebe18aaec3acccdc8186e79543d1bf0b112317c4e74918",
   "platform.scope_purpose()": "38544a8e0e1be1543b767360a90f3fab60c72ea2bb6937fe2e736813884f07dd",
   "platform.scope_write(uuid,uuid,text,text,boolean,uuid[],text[],text)": "ba2d16730fc53fa13971edb163d3e9c8a92017ec6b79f30e1a77f6dad0be8471",
-  "platform.step_kept()": "f3e8ad16fa402d07c389c935bbbf5c66350acb65caa692840354b45e848229f3",
+  "platform.step_kept()": "d8f4b7efe81e493b4dbca6b1fe746d199b9a8615e811773a4f9b5e04c5015ca6",
   "platform.uuid7_floor(timestamp with time zone)": "7b7156a3e806aadde7818ff79db818a13e4c3d8441384e1a5bec158c9d9a55fd"
 }
