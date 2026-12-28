@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
 import { randomFillSync } from 'node:crypto';
 import {
+  chmodSync,
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
   writeSync,
@@ -113,6 +117,11 @@ test('key root: it is written whole or not at all, and never over another [LD-19
         throw new Error('Seeded');
       },
     },
+    {
+      syncFolder: () => {
+        throw new Error('Seeded');
+      },
+    },
     // After it has its name: the owner cannot be set.
     {
       own: () => {
@@ -139,12 +148,121 @@ test('key root: it is written whole or not at all, and never over another [LD-19
   assert.deepEqual(late, [1, 'root: there already\n']);
   assert.equal(readFileSync(path, 'latin1'), 'the other');
   assert.deepEqual(readdirSync(folder), ['root.key']);
+});
 
-  // Whatever stands under the name, also a link that leads nowhere.
-  const linked = newFolder();
-  symlinkSync('/nowhere/else', join(linked, 'root.key'));
-  assert.deepEqual(make(linked), [1, 'root: there already\n']);
-  assert.deepEqual(readdirSync(linked), ['root.key']);
+const unfinished = [3, 'root: a run before this one did not finish\n'];
+/** The files of a folder: their names, modes, owners, further names and what is in them. */
+const listed = (folder: string): unknown[] =>
+  readdirSync(folder)
+    .sort()
+    .map((name) => {
+      const path = join(folder, name);
+      const { ino, uid, mode, nlink, mtimeMs } = lstatSync(path);
+      const isLink = lstatSync(path).isSymbolicLink();
+      return [name, ino, uid, mode, nlink, mtimeMs, isLink ? '' : readFileSync(path, 'latin1')];
+    });
+
+test('key root: what a killed run left is told apart from a root that is there, and is left as it is [LD-190]', () => {
+  /** A folder with a root that is right, and what is done to it. */
+  const folderWith = (change: (path: string, folder: string) => void): string => {
+    const folder = newFolder();
+    assert.equal(make(folder)[0], 0);
+    change(join(folder, 'root.key'), folder);
+    return folder;
+  };
+  const beside = '.root.key.0123456789abcdef';
+  const states: Record<string, [folder: string, owner?: number]> = {
+    'killed before the root had its name': [
+      folderWith((path, folder) => {
+        renameSync(path, join(folder, beside));
+      }),
+    ],
+    'killed before the root had its owner': [
+      folderWith((path, folder) => {
+        linkSync(path, join(folder, beside));
+      }),
+      owner + 1,
+    ],
+    'killed before its other name was gone': [
+      folderWith((path, folder) => {
+        linkSync(path, join(folder, beside));
+      }),
+    ],
+    'a root of another owner alone': [folderWith(() => undefined), owner + 1],
+    'a root with a second name elsewhere': [
+      folderWith((path) => {
+        linkSync(path, join(newFolder(), 'elsewhere'));
+      }),
+    ],
+    'a root that others may read': [
+      folderWith((path) => {
+        chmodSync(path, 0o440);
+      }),
+    ],
+    'a root that its owner may write': [
+      folderWith((path) => {
+        chmodSync(path, 0o600);
+      }),
+    ],
+    'a link that leads nowhere': [
+      folderWith((path) => {
+        rmSync(path);
+        symlinkSync('/nowhere/else', path);
+      }),
+    ],
+    'a link to a folder': [
+      folderWith((path) => {
+        rmSync(path);
+        symlinkSync(shop.folder, path);
+      }),
+    ],
+  };
+  for (const [state, [folder, asOwner = owner]] of Object.entries(states)) {
+    const before = listed(folder);
+    let isAsked = false;
+    const random = (): void => {
+      isAsked = true;
+    };
+    assert.deepEqual(make(folder, { owner: asOwner, random }), unfinished, state);
+    assert.deepEqual(listed(folder), before, state);
+    assert.ok(!isAsked, state);
+  }
+  // The control: the same root, and nothing done to it.
+  assert.deepEqual(make(folderWith(() => undefined)), [1, 'root: there already\n']);
+
+  // One that another run is about to finish: it has its name already, and still the other.
+  const folder = newFolder();
+  const late = make(folder, {
+    write: (file, bytes) => {
+      writeFileSync(join(folder, beside), 'the other', { mode: 0o400 });
+      linkSync(join(folder, beside), join(folder, 'root.key'));
+      return writeSync(file, bytes);
+    },
+  });
+  assert.deepEqual(late, unfinished);
+  assert.deepEqual(readdirSync(folder).sort(), [beside, 'root.key']);
+});
+
+test('key root: it is on the disk under its one name, for its owner, before it is said to be made [LD-190]', () => {
+  const folder = newFolder();
+  const path = join(folder, 'root.key');
+  const steps: string[] = [];
+  const isNamed = (): boolean => readdirSync(folder).includes('root.key');
+  const options: RootOptions = {
+    sync: () => steps.push(`the file, ${isNamed() ? 'named' : 'without its name'}`),
+    own: () => steps.push('its owner'),
+    syncFolder: (of) => {
+      steps.push(`the folder ${String(of === folder)} ${readdirSync(folder).join()}`);
+    },
+  };
+  assert.deepEqual(make(folder, options), [0, 'root: made\n']);
+  assert.deepEqual(steps, [
+    'the file, without its name',
+    'its owner',
+    'the file, named',
+    'the folder true root.key',
+  ]);
+  assert.equal(lstatSync(path).nlink, 1);
 });
 
 test('key root: it takes one word, and has none that shows, replaces or removes a root [LD-190]', async (t) => {
