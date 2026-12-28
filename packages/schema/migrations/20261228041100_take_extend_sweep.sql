@@ -8,7 +8,8 @@
 --
 -- The tables of steps are empty at one moment and long at the next, sooner than their
 -- statistics follow, and a session keeps the plan it made for the empty one. So the three
--- read no table from end to end while there is an index.
+-- read no table from end to end while there is an index, and the take and the sweep read
+-- their rows from the index that has them in order, however few the server believes there are.
 
 -- How long a step is kept for whoever took it, from the take and from each extension.
 CREATE FUNCTION queue.lease_time() RETURNS interval
@@ -42,6 +43,7 @@ CREATE FUNCTION queue.take(of_class text, of_runtime text, kinds text[], n integ
   RETURNS TABLE (id uuid, side text, job uuid, class text, kind text, token bytea)
   LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
   SET enable_seqscan = off
+  SET enable_sort = off
 AS $$
 DECLARE
   -- No firm has this identifier.
@@ -305,6 +307,7 @@ $$;
 CREATE FUNCTION queue.sweep(n integer) RETURNS integer
   LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
   SET enable_seqscan = off
+  SET enable_sort = off
 AS $$
 DECLARE
   firm_steps uuid[];

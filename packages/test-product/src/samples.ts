@@ -51,6 +51,10 @@ export const samples: Samples = {
     failed_code: () => 'cancelled',
     failed_at: () => '2027-01-15T00:00:00Z',
   },
+  'queue.turn': {
+    // One turn for a class and a firm: two places of one firm take theirs in two classes.
+    class: (n) => ['interactive', 'normal', 'bulk', 'import', 'reading'][n % 5] ?? '',
+  },
   'queue.step_kind': {
     code: () => 'generated.kind',
     owner_table: () => 'generated.page',

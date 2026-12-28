@@ -818,12 +818,12 @@ test('extend: a wrong token, a step that ended or failed and one that is not the
       await inTransaction(client, async () => {
         const start = await reads();
         assert.deepEqual(await extend(client, [given]), [{ id: given.id, answer: 'gone' }]);
+        // What this session read before is counted here until the server has added it up.
         seen.push(
           Object.fromEntries(
-            Object.entries(await reads()).map(([name, count]) => [
-              name,
-              count - (start[name] ?? 0),
-            ]),
+            Object.entries(await reads())
+              .map(([name, count]): [string, number] => [name, count - (start[name] ?? 0)])
+              .filter(([, count]) => count > 0),
           ),
         );
       });
@@ -1116,12 +1116,13 @@ interface Node {
 const nodesOf = (node: Node): Node[] => [node, ...(node.Plans ?? []).flatMap(nodesOf)];
 
 test('take: every read of the steps is of an index, and of few rows, however many wait [ADR-014, NFR-PERF]', async () => {
-  for (const analysed of [true, false]) {
+  for (const known of ['as it is', 'empty', 'before the last firms came'] as const) {
     const database = await madeQueue(server, 21);
     // As a superuser, for the server to say the plan of every statement inside.
     await connected(server.url(database), async (client) => {
-      // A session that made its plans while the queue was empty.
-      if (!analysed) {
+      // What the server knows of the table is always of a moment before: here of the empty
+      // one, with the plans that a session made then, or of the first firm alone.
+      if (known === 'empty') {
         await client.query('ANALYZE queue.step; ANALYZE queue.platform_step');
         for (let round = 0; round < 8; round += 1) {
           await take(client);
@@ -1135,6 +1136,9 @@ test('take: every read of the steps is of an index, and of few rows, however man
         count: 5000,
         more: { step_kind: "'sample.other'", priority: '0' },
       });
+      if (known === 'before the last firms came') {
+        server.sql(database, 'ANALYZE queue.step; ANALYZE queue.platform_step;');
+      }
       put(server, database, {
         of: 2,
         count: 5000,
@@ -1146,7 +1150,7 @@ test('take: every read of the steps is of an index, and of few rows, however man
         database,
         `UPDATE queue.step SET lease_until = now() + interval '1 hour', lease_hash = sha256('invented')
           WHERE id IN (SELECT id FROM queue.step WHERE firm_id = '${firm(1)}' ORDER BY priority, due_at LIMIT 5);
-         ${analysed ? 'ANALYZE queue.step; ANALYZE queue.platform_step;' : ''}`,
+         ${known === 'as it is' ? 'ANALYZE queue.step; ANALYZE queue.platform_step;' : ''}`,
       );
       const plans: Node[] = [];
       client.on('notice', ({ message = '' }) => {
@@ -1180,7 +1184,7 @@ test('take: every read of the steps is of an index, and of few rows, however man
         assert.ok(names.has(index), `${index}: ${[...names].join(', ')}`);
       }
       for (const node of read) {
-        const what = `${String(analysed)} ${JSON.stringify(node)}`;
+        const what = `${known} ${JSON.stringify(node)}`;
         assert.match(node['Node Type'], /^(?:Index (?:Only )?Scan|Bitmap Heap Scan)$/, what);
         const rows = node['Actual Rows'] + (node['Rows Removed by Filter'] ?? 0);
         assert.ok(rows <= 100, what);

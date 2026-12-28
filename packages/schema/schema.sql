@@ -1489,6 +1489,7 @@ CREATE FUNCTION queue.sweep(n integer) RETURNS integer
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     SET enable_seqscan TO 'off'
+    SET enable_sort TO 'off'
     AS $$
 DECLARE
   firm_steps uuid[];
@@ -1523,6 +1524,7 @@ CREATE FUNCTION queue.take(of_class text, of_runtime text, kinds text[], n integ
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     SET enable_seqscan TO 'off'
+    SET enable_sort TO 'off'
     AS $_$
 DECLARE
   -- No firm has this identifier.
