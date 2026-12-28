@@ -32,6 +32,7 @@ export {
   type Difference,
   type OperationRow,
   type ReleaseRows,
+  type StepKindRow,
 } from './release-rows.ts';
 export { logins, neighbours, owners, type Limits, type Login, type Owner } from './roles.ts';
 export type { Finding } from './rules.ts';

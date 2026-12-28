@@ -1,4 +1,13 @@
-import { catalogue, rows, type Rows } from '@rcm/catalogue';
+import {
+  catalogue,
+  rows,
+  stepKindList,
+  stepKindRows,
+  stepKinds as productStepKinds,
+  StepKindsRefused,
+  type Rows,
+  type StepKindRow,
+} from '@rcm/catalogue';
 import { isBuild } from '@rcm/logger';
 import {
   addressIn,
@@ -8,6 +17,7 @@ import {
   rowDifferences,
   runWord,
   Stopped,
+  tables,
   type Environment,
   type Output,
   type Words,
@@ -19,16 +29,31 @@ import { operations as productOperations } from './operations.ts';
 export interface Lists {
   operations: readonly unknown[];
   actions: readonly unknown[];
+  stepKinds: readonly unknown[];
 }
 
 /** The rows of the lists, or no rows and only how many problems: a problem quotes its entry. */
-function rowsOf({ operations, actions }: Lists): Rows {
+function rowsOf({ operations, actions, stepKinds }: Lists): Rows & { stepKinds: StepKindRow[] } {
   const registry = catalogue(operations, actions);
-  if (registry.ok) return rows(registry);
+  if (registry.ok) return { ...rows(registry), stepKinds: kindRowsOf(stepKinds) };
   throw new Stopped(
     exit.misused,
     `the lists of operations and actions have ${String(registry.problems.length)} problems: \`pnpm check\` names them`,
   );
+}
+
+/** The same of the step kinds, each of which names a table that the product declares. */
+function kindRowsOf(kinds: readonly unknown[]): StepKindRow[] {
+  try {
+    const names = tables.map(({ name }) => name);
+    return stepKindRows(stepKindList(kinds, names));
+  } catch (error) {
+    if (!(error instanceof StepKindsRefused)) throw error;
+    throw new Stopped(
+      exit.misused,
+      `the list of step kinds has ${String(error.problems.length)} problems: \`pnpm check\` names them`,
+    );
+  }
 }
 
 /** The commit that is released. A server may run without one, and a release may not. */
@@ -51,7 +76,11 @@ export function runRelease(
   words: string[],
   environment: Environment,
   output: Output,
-  lists: Lists = { operations: productOperations, actions: productActions },
+  lists: Lists = {
+    operations: productOperations,
+    actions: productActions,
+    stepKinds: productStepKinds,
+  },
 ): Promise<number> {
   const known: Words = new Map([
     [
@@ -60,7 +89,11 @@ export function runRelease(
         const [release, wanted] = [commitIn(given), rowsOf(lists)];
         const url = addressIn(given, migrationAddress);
         const did = await applyRows(url, wanted, release, { signal, waitForRunMs: limitMs / 2 });
-        return [told('actions', did.actions), told('operations', did.operations)];
+        return [
+          told('actions', did.actions),
+          told('operations', did.operations),
+          told('step kinds', did.stepKinds),
+        ];
       },
     ],
     [

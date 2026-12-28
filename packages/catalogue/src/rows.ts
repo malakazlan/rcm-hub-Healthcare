@@ -1,6 +1,7 @@
 import type { Action } from './actions.ts';
 import { isMade, type Registry } from './catalogue.ts';
 import type { Operation } from './operation.ts';
+import { isMadeList, type StepKind } from './step-kinds.ts';
 
 /** What the database holds of the catalogue: plain data, each list in the order of its names. */
 export interface Rows {
@@ -12,6 +13,12 @@ export interface Rows {
     agentToolKind: null;
   }[];
   actions: { code: string; class: Action['class']; detailKeys: string[]; retired: boolean }[];
+}
+
+/** What the database holds of a step kind. */
+export interface StepKindRow extends Omit<StepKind, 'owner'> {
+  ownerTable: string;
+  ownerKey: string;
 }
 
 function permissionsOf({ permission }: Operation): string[] {
@@ -43,4 +50,14 @@ export function rows(catalogue: Registry): Rows {
       retired: action.retired === true,
     })),
   };
+}
+
+/** The rows for a list of step kinds, in the order of their codes. Throws for one made by hand. */
+export function stepKindRows(list: readonly StepKind[]): StepKindRow[] {
+  if (!isMadeList(list)) {
+    throw new TypeError('There are rows only of a list that `stepKindList` made.');
+  }
+  return inOrder(Object.fromEntries(list.map((kind) => [kind.code, kind]))).map(
+    ({ owner, ...kind }) => ({ ...kind, ownerTable: owner.table, ownerKey: owner.key }),
+  );
 }

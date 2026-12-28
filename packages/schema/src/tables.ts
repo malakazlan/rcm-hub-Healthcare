@@ -257,8 +257,9 @@ export const tables: Table[] = [
     export: { not: 'a secret of the server' },
     text: { inner_pad: 'secret', outer_pad: 'secret' },
   },
-  // The two lists that a release makes equal to the catalogue are this one and
-  // `audit.action`: `release-rows.ts` writes both, acting as their owner.
+  // The three lists that a release makes equal to the catalogue are this one,
+  // `audit.action` and `queue.step_kind`: `release-rows.ts` writes them, acting as their
+  // owner.
   {
     name: 'platform.operation',
     kind: 'key',
@@ -530,6 +531,32 @@ export const tables: Table[] = [
     lockPlace: { place: 0, within: 1 },
   },
   { ...ofTheQueue, name: 'queue.turn', kind: 'technical', text: { class: 'code' } },
+  // What a kind of step is. Whoever queues one does not choose it: the functions of the
+  // queue read it here.
+  {
+    name: 'queue.step_kind',
+    kind: 'key',
+    shape: {
+      by: 'platform',
+      reason: 'the kinds of step the code can run, shipped with a release; no firm has a row in it',
+    },
+    rights: {},
+    ownerReads: [{ owner: queueOwner, columns: 'all' }],
+    dataClass: 'C2',
+    erase: { kept: 'it is shipped with the release and holds nothing of a customer' },
+    export: { not: 'nothing of a firm is in it' },
+    text: {
+      code: 'code',
+      of: 'code',
+      class: 'code',
+      runtime: 'code',
+      role: 'code',
+      purpose_from: 'code',
+      owner_table: 'code',
+      owner_key: 'code',
+      release: 'code',
+    },
+  },
   // Data file 04. A firm's own values for the settings of the catalogue: one row for each
   // value that was ever set, and the newest of a key and its target is in force. A row
   // without a practice is of the firm. Some values and reasons name a person. Who set a

@@ -5,8 +5,16 @@ import { once } from 'node:events';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { setTimeout as pause } from 'node:timers/promises';
-import { catalogue, defineAction, rows } from '@rcm/catalogue';
-import { rowDifferences } from '@rcm/schema';
+import {
+  catalogue,
+  defineAction,
+  rows,
+  stepKindList,
+  stepKindRows,
+  stepKinds as productStepKinds,
+  type StepKind,
+} from '@rcm/catalogue';
+import { rowDifferences, tables } from '@rcm/schema';
 import { startServer } from '@rcm/test-db';
 import { productDatabase } from '@rcm/test-product';
 import { actions as productActions } from './actions.ts';
@@ -22,9 +30,21 @@ after(() => {
 const migrationAddress = 'RCM_DATABASE_MIGRATION_URL';
 const timeLimit = 'RCM_DATABASE_TIME_LIMIT_SECONDS';
 const [first, second] = ['a1b2c3d4e5f6', '0123456789abcdef0123456789abcdef01234567'];
+const sampleKind: StepKind = {
+  code: 'sample.note_reading',
+  of: 'firm',
+  class: 'reading',
+  runtime: 'python',
+  role: 'job_normal',
+  maxCrashes: 5,
+  maxFailures: 3,
+  purposeFrom: 'job',
+  owner: { table: 'identity.job', key: 'id' },
+};
 const samples: Lists = {
   operations: sampleOperations,
   actions: [...productActions, ...sampleActions],
+  stepKinds: [sampleKind],
 };
 
 interface Answer {
@@ -84,7 +104,7 @@ const environmentOf = (database: string, build = first): Record<string, string> 
   BUILD: build,
 });
 const held = (database: string): string =>
-  ['platform.operation', 'audit.action']
+  ['platform.operation', 'audit.action', 'queue.step_kind']
     .map((table) => server.sql(database, `SELECT xmin, t FROM ${table} AS t ORDER BY t::text`))
     .join('\n');
 
@@ -98,6 +118,7 @@ test('release rows: a release brings the lists of the product into a new databas
     done(
       `apply: actions: ${String(productActions.length - 1)} added, 0 extended, 0 retired, 1 left`,
       `apply: operations: ${String(count)} added, 0 changed, 0 removed, 0 left`,
+      `apply: step kinds: ${String(productStepKinds.length)} added, 0 changed, 0 removed, 0 left`,
     ),
   );
   assert.deepEqual(await asProcess(['check'], environment), same);
@@ -109,6 +130,7 @@ test('release rows: a release brings the lists of the product into a new databas
     done(
       `apply: actions: 0 added, 0 extended, 0 retired, ${String(productActions.length)} left`,
       `apply: operations: 0 added, 0 changed, 0 removed, ${String(count)} left`,
+      `apply: step kinds: 0 added, 0 changed, 0 removed, ${String(productStepKinds.length)} left`,
     ),
   );
   assert.equal(held(database), before);
@@ -129,6 +151,7 @@ test('release rows: the command says what it did, what differs and what it refus
       'check: operation missing: sample.note_read',
       'check: operation missing: sample.note_refuse',
       'check: operation missing: sample.note_wait',
+      'check: step kind missing: sample.note_reading',
     ),
   );
   assert.deepEqual(
@@ -136,6 +159,7 @@ test('release rows: the command says what it did, what differs and what it refus
     done(
       'apply: actions: 2 added, 0 extended, 0 retired, 1 left',
       'apply: operations: 6 added, 0 changed, 0 removed, 0 left',
+      'apply: step kinds: 1 added, 0 changed, 0 removed, 0 left',
     ),
   );
   assert.deepEqual(await release(['check'], environment, samples), same);
@@ -160,6 +184,7 @@ test('release rows: the command says what it did, what differs and what it refus
   assert.equal(held(database), before);
   const retired: Lists = {
     operations: [],
+    stepKinds: [],
     actions: [
       ...productActions,
       defineAction({ code: 'note.viewed', class: 'view', detailKeys: ['kind'], retired: true }),
@@ -171,6 +196,7 @@ test('release rows: the command says what it did, what differs and what it refus
     done(
       'apply: actions: 0 added, 1 extended, 2 retired, 1 left',
       'apply: operations: 0 added, 0 changed, 6 removed, 0 left',
+      'apply: step kinds: 0 added, 0 changed, 1 removed, 0 left',
     ),
   );
   assert.deepEqual(await release(['check'], environment, retired), same);
@@ -196,6 +222,7 @@ test('release rows: each wrong use has its exit code, and says no address [NFR-O
   const wrong: Lists = {
     operations: [...sampleOperations, { name: `Not A Name ${hidden}` }],
     actions: [...samples.actions, null],
+    stepKinds: [],
   };
   const registry = catalogue(wrong.operations, wrong.actions);
   assert.ok(!registry.ok);
@@ -248,7 +275,11 @@ test('release rows: each wrong use has its exit code, and says no address [NFR-O
   assert.ok(catalogue(many, productActions).ok);
   for (const word of ['apply', 'check']) {
     assert.deepEqual(
-      await release([word], environment, { operations: many, actions: productActions }),
+      await release([word], environment, {
+        operations: many,
+        actions: productActions,
+        stepKinds: [],
+      }),
       failed(2, `${word}: the list is refused: there are more than 5000 operations`),
     );
   }
@@ -374,9 +405,11 @@ test('release rows: the database takes the names that the catalogue takes, and n
   const isTaken = async (name: string): Promise<[boolean, boolean]> => {
     const byCatalogue = catalogue([{ ...entry, name }], sampleActions.slice(0, 1)).ok;
     const row = { name, permissions: [], agentToolKind: null };
-    const error: unknown = await rowDifferences(nowhere, { operations: [row], actions: [] }).catch(
-      (thrown: unknown) => thrown,
-    );
+    const error: unknown = await rowDifferences(nowhere, {
+      operations: [row],
+      actions: [],
+      stepKinds: [],
+    }).catch((thrown: unknown) => thrown);
     assert.ok(error instanceof Error);
     return [byCatalogue, !(error instanceof TypeError)];
   };
@@ -394,9 +427,11 @@ test('release rows: the database takes the names that the catalogue takes, and n
       sampleActions.slice(0, 1),
     ).ok;
     const row = { name: 'a.b', permissions: codes, agentToolKind: null };
-    const error: unknown = await rowDifferences(nowhere, { operations: [row], actions: [] }).catch(
-      (thrown: unknown) => thrown,
-    );
+    const error: unknown = await rowDifferences(nowhere, {
+      operations: [row],
+      actions: [],
+      stepKinds: [],
+    }).catch((thrown: unknown) => thrown);
     return [byCatalogue, !(error instanceof TypeError)];
   };
   assert.deepEqual(await isTakenWith(10), [true, true]);
@@ -404,5 +439,102 @@ test('release rows: the database takes the names that the catalogue takes, and n
   // And what it gives for its own lists is of the form that the step asks for.
   const registry = catalogue(samples.operations, samples.actions);
   assert.ok(registry.ok);
-  await assert.rejects(rowDifferences(nowhere, rows(registry)), /could not be reached/);
+  const stepKinds = stepKindRows(
+    stepKindList(
+      samples.stepKinds,
+      tables.map(({ name }) => name),
+    ),
+  );
+  await assert.rejects(
+    rowDifferences(nowhere, { ...rows(registry), stepKinds }),
+    /could not be reached/,
+  );
+});
+
+test('release rows: a kind of step that is wrong or whose step waits stops the release [ADR-014, LD-188]', async () => {
+  const database = await productDatabase(server);
+  const environment = environmentOf(database);
+  assert.equal((await release(['apply'], environment, samples)).code, 0);
+  const before = held(database);
+  // Its durable row is of a table that the product does not declare.
+  const { owner, ...ownerless } = sampleKind;
+  for (const wrong of [{ ...ownerless, owner: { ...owner, table: 'sample.note' } }, ownerless]) {
+    const lists = {
+      ...samples,
+      stepKinds: [wrong, { ...sampleKind, code: `Not ${hidden}`, of: hidden }],
+    };
+    for (const word of ['apply', 'check']) {
+      assert.deepEqual(
+        await release([word], environment, lists),
+        failed(2, `${word}: the list of step kinds has 3 problems: \`pnpm check\` names them`),
+      );
+    }
+  }
+
+  server.sql(
+    database,
+    `INSERT INTO identity.platform_job (id, purpose, run_key, state, recurring)
+     VALUES ('0193a000-0000-7000-8000-0000000000e1', 'metering', decode(repeat('0b', 32), 'hex'), 'queued', true);
+     INSERT INTO queue.platform_step
+       (platform_job_id, class, runtime, step_kind, subject_kind, subject_id, step_key, priority,
+        due_at, crashes, failures, max_crashes, max_failures, state)
+     VALUES ('0193a000-0000-7000-8000-0000000000e1', 'reading', 'python', 'sample.note_reading', 'sample',
+             '0193a000-0000-7000-8000-000000000051', decode(repeat('01', 32), 'hex'), 5,
+             '2027-01-04T12:00:00Z', 0, 0, 5, 3, 'ready')`,
+  );
+  const without = { ...samples, stepKinds: [] };
+  assert.deepEqual(
+    await release(['apply'], environmentOf(database, second), without),
+    failed(
+      1,
+      'apply: step kind sample.note_reading: it is not on the list any more and 1 step waits: keep it until none waits',
+    ),
+  );
+  assert.equal(held(database), before);
+  assert.deepEqual(
+    await release(['check'], environment, without),
+    failed(1, 'check: step kind not in the list: sample.note_reading'),
+  );
+  server.sql(database, 'DELETE FROM queue.platform_step');
+  assert.equal((await release(['apply'], environmentOf(database, second), without)).code, 0);
+  assert.deepEqual(await release(['check'], environment, without), same);
+});
+
+test('step kinds: the durable row of every kind of the product is found by a column that is there [ADR-014]', async () => {
+  const database = await productDatabase(server);
+  /** The kinds whose table does not have the column that they name. */
+  const withoutColumn = (kinds: readonly StepKind[]): string[] =>
+    kinds
+      .filter(
+        ({ owner }) =>
+          server.sql(
+            database,
+            `SELECT count(*) FROM information_schema.columns
+              WHERE table_schema || '.' || table_name = '${owner.table}'
+                AND column_name = '${owner.key}'`,
+          ) !== '1',
+      )
+      .map(({ code }) => code);
+  const named = (code: string, table: string, key: string): StepKind => ({
+    ...sampleKind,
+    code,
+    owner: { table, key },
+  });
+  assert.deepEqual(
+    withoutColumn([
+      sampleKind,
+      named('sample.no_column', 'identity.job', 'step_key'),
+      named('sample.of_another', 'identity.job', 'run_key'),
+      named('sample.run', 'identity.platform_job', 'run_key'),
+      named('sample.no_table', 'identity.jobs', 'id'),
+    ]),
+    ['sample.no_column', 'sample.of_another', 'sample.no_table'],
+  );
+  assert.deepEqual(withoutColumn(productStepKinds), []);
+});
+
+test('step kinds: every kind of the product is declared right [ADR-014]', () => {
+  // The command says how many problems there are, and this which.
+  const names = tables.map(({ name }) => name);
+  assert.deepEqual(stepKindList(productStepKinds, names), productStepKinds);
 });
