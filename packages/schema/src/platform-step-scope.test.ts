@@ -529,6 +529,9 @@ test('platform step scope: for each login, the policies that would let it throug
   assert.deepEqual(through, {
     rcm_migration: [],
     rcm_application: [
+      'files.stored_object INSERT',
+      'files.stored_object SELECT',
+      'files.stored_object UPDATE',
       'identity.firm SELECT',
       'identity.practice SELECT',
       'settings.setting INSERT',

@@ -340,7 +340,7 @@ function noting(t: TestContext): { seen: (Uint8Array | KeyObject)[]; stop: () =>
   };
 }
 
-test('sealed object: the copies of the key are zero after the call, and the key given is untouched [NFR-KEY-09]', async (t) => {
+test('sealed object: the key bytes are zero after the call [NFR-KEY-09]', async (t) => {
   const { seen, stop } = noting(t);
   /** The copy of one call, which is one array for all its segments, and is wiped now. */
   const wiped = (what: string, calls: number): void => {
