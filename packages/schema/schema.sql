@@ -1076,9 +1076,9 @@ CREATE FUNCTION platform.step_kept() RETURNS trigger
     AS $$
 DECLARE
   -- The generated columns are not computed yet in the new row; they follow the firm, the
-  -- kind and the state.
+  -- kind, the purpose and the state.
   written constant text[] :=
-    '{due_at,crashes,failures,lease_until,lease_hash,state,failed_code,failed_at,concerns,waits_kind,waits_of}';
+    '{due_at,crashes,failures,lease_until,lease_hash,state,failed_code,failed_at,concerns,waits_kind,waits_of,waits_from}';
 BEGIN
   IF NOT (SELECT r.rolsuper FROM pg_roles AS r WHERE r.rolname = current_user) THEN
     IF OLD.state = 'failed' THEN
@@ -1126,7 +1126,8 @@ DECLARE
   firm constant uuid := platform.scope_firm();
   person constant uuid := platform.scope_account();
 BEGIN
-  IF platform.scope_kind() IS DISTINCT FROM 'staff' OR firm IS NULL OR person IS NULL THEN
+  IF platform.scope_kind() IS DISTINCT FROM 'staff' OR platform.scope_origin() IS DISTINCT FROM 'person'
+     OR firm IS NULL OR person IS NULL THEN
     RETURN 'not_allowed';
   END IF;
   -- Shared: whoever ends the job waits for the step, or this waits and finds the job ended.
@@ -1138,10 +1139,8 @@ BEGIN
     RETURN 'not_allowed';
   ELSIF NOT queue.step_is_right('firm', step_kind, subject_kind, subject_id, due_at, priority) THEN
     RETURN 'bad_step';
-  ELSIF queue.step_add(firm, job, step_kind, subject_kind, subject_id, due_at, priority) THEN
-    RETURN 'queued';
   END IF;
-  RETURN 'there';
+  RETURN queue.step_add(firm, job, step_kind, subject_kind, subject_id, due_at, priority);
 END
 $$;
 
@@ -1158,6 +1157,7 @@ CREATE FUNCTION queue.enqueue_platform(purpose text, run text, concerned_firm uu
     AS $$
 DECLARE
   named bytea;
+  key bytea;
   held record;
 BEGIN
   IF purpose IS NULL OR recurring IS NULL OR (length(run) BETWEEN 1 AND 200) IS NOT TRUE
@@ -1186,16 +1186,21 @@ BEGIN
     RETURN NEXT;
     RETURN;
   END IF;
+  key := queue.step_key(step_kind, subject_kind, subject_id, due_at);
   INSERT INTO queue.platform_step (firm_id, platform_job_id, class, runtime, step_kind, subject_kind, subject_id,
                                    step_key, priority, due_at, crashes, failures, max_crashes, max_failures, state)
   SELECT held.concerned_firm_id, held.id, k.class, k.runtime, k.code,
          enqueue_platform.subject_kind, enqueue_platform.subject_id,
-         queue.step_key(k.code, enqueue_platform.subject_kind, enqueue_platform.subject_id, enqueue_platform.due_at),
-         enqueue_platform.priority, enqueue_platform.due_at, 0, 0, k.max_crashes, k.max_failures, 'ready'
+         key, enqueue_platform.priority, enqueue_platform.due_at, 0, 0, k.max_crashes, k.max_failures, 'ready'
     FROM queue.step_kind AS k
    WHERE k.code = enqueue_platform.step_kind
   ON CONFLICT ON CONSTRAINT platform_step_key_of_job DO NOTHING;
-  answer := CASE WHEN FOUND THEN 'queued' ELSE 'there' END;
+  answer := CASE
+    WHEN FOUND THEN 'queued'
+    WHEN EXISTS (SELECT FROM queue.platform_step AS s
+                  WHERE s.platform_job_id = held.id AND s.step_key = key AND s.state = 'failed') THEN 'failed'
+    ELSE 'there'
+  END;
   RETURN NEXT;
 END
 $$;
@@ -1217,8 +1222,10 @@ DECLARE
   asked record;
   listed integer;
 BEGIN
-  -- A person of a firm: no operator, no job, and nobody without a scope.
-  IF platform.scope_kind() IS DISTINCT FROM 'staff' OR firm IS NULL OR person IS NULL THEN
+  -- A person of a firm, by their own act: no operator, no job, no agent in the name of a
+  -- person, and nobody without a scope.
+  IF platform.scope_kind() IS DISTINCT FROM 'staff' OR platform.scope_origin() IS DISTINCT FROM 'person'
+     OR firm IS NULL OR person IS NULL THEN
     RETURN QUERY SELECT 'not_allowed', NULL::uuid;
     RETURN;
   END IF;
@@ -1282,20 +1289,27 @@ ALTER FUNCTION queue.job_open(purpose text, all_practices boolean, practices uui
 -- Name: step_add(uuid, uuid, text, text, uuid, timestamp with time zone, smallint); Type: FUNCTION; Schema: queue; Owner: rcm_owner_queue
 --
 
-CREATE FUNCTION queue.step_add(firm uuid, job uuid, step_kind text, subject_kind text, subject_id uuid, due_at timestamp with time zone, priority smallint) RETURNS boolean
+CREATE FUNCTION queue.step_add(firm uuid, job uuid, step_kind text, subject_kind text, subject_id uuid, due_at timestamp with time zone, priority smallint) RETURNS text
     LANGUAGE plpgsql
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
+DECLARE
+  key constant bytea := queue.step_key(step_kind, subject_kind, subject_id, due_at);
 BEGIN
   INSERT INTO queue.step (firm_id, job_id, class, runtime, step_kind, subject_kind, subject_id, step_key,
                           priority, due_at, crashes, failures, max_crashes, max_failures, state)
   SELECT step_add.firm, step_add.job, k.class, k.runtime, k.code, step_add.subject_kind, step_add.subject_id,
-         queue.step_key(k.code, step_add.subject_kind, step_add.subject_id, step_add.due_at),
-         step_add.priority, step_add.due_at, 0, 0, k.max_crashes, k.max_failures, 'ready'
+         key, step_add.priority, step_add.due_at, 0, 0, k.max_crashes, k.max_failures, 'ready'
     FROM queue.step_kind AS k
    WHERE k.code = step_add.step_kind
   ON CONFLICT ON CONSTRAINT step_key_of_job DO NOTHING;
-  RETURN FOUND;
+  IF FOUND THEN
+    RETURN 'queued';
+  END IF;
+  RETURN CASE WHEN EXISTS (SELECT FROM queue.step AS s
+                            WHERE s.firm_id = step_add.firm AND s.job_id = step_add.job
+                              AND s.step_key = key AND s.state = 'failed')
+              THEN 'failed' ELSE 'there' END;
 END
 $$;
 
@@ -2017,6 +2031,11 @@ CASE
     WHEN (state = 'ready'::text) THEN 'platform'::text
     ELSE NULL::text
 END) STORED,
+    waits_from text GENERATED ALWAYS AS (
+CASE
+    WHEN (state = 'ready'::text) THEN 'job'::text
+    ELSE NULL::text
+END) STORED,
     CONSTRAINT platform_step_class CHECK ((class = ANY (ARRAY['interactive'::text, 'normal'::text, 'bulk'::text, 'import'::text, 'reading'::text]))),
     CONSTRAINT platform_step_crashes CHECK (((crashes >= 0) AND (crashes <= max_crashes))),
     CONSTRAINT platform_step_due_at CHECK (((due_at >= '2000-01-01 00:00:00+00'::timestamp with time zone) AND (due_at < '2100-01-01 00:00:00+00'::timestamp with time zone))),
@@ -2081,6 +2100,15 @@ END) STORED,
     waits_of text GENERATED ALWAYS AS (
 CASE
     WHEN (state = 'ready'::text) THEN 'firm'::text
+    ELSE NULL::text
+END) STORED,
+    waits_from text GENERATED ALWAYS AS (
+CASE
+    WHEN (state = 'ready'::text) THEN
+    CASE
+        WHEN (purpose IS NULL) THEN 'job'::text
+        ELSE 'step'::text
+    END
     ELSE NULL::text
 END) STORED,
     CONSTRAINT step_class CHECK ((class = ANY (ARRAY['interactive'::text, 'normal'::text, 'bulk'::text, 'import'::text, 'reading'::text]))),
@@ -2571,11 +2599,11 @@ ALTER TABLE ONLY queue.step
 
 
 --
--- Name: step_kind step_kind_of_side; Type: CONSTRAINT; Schema: queue; Owner: rcm_owner_tables
+-- Name: step_kind step_kind_held; Type: CONSTRAINT; Schema: queue; Owner: rcm_owner_tables
 --
 
 ALTER TABLE ONLY queue.step_kind
-    ADD CONSTRAINT step_kind_of_side UNIQUE (code, of);
+    ADD CONSTRAINT step_kind_held UNIQUE (code, of, purpose_from);
 
 
 --
@@ -2706,7 +2734,7 @@ CREATE INDEX platform_step_ready ON queue.platform_step USING btree (class, runt
 -- Name: platform_step_waiting; Type: INDEX; Schema: queue; Owner: rcm_owner_tables
 --
 
-CREATE INDEX platform_step_waiting ON queue.platform_step USING btree (waits_kind, waits_of) WHERE (waits_kind IS NOT NULL);
+CREATE INDEX platform_step_waiting ON queue.platform_step USING btree (waits_kind, waits_of, waits_from) WHERE (waits_kind IS NOT NULL);
 
 
 --
@@ -2720,7 +2748,7 @@ CREATE INDEX step_ready ON queue.step USING btree (class, runtime, firm_id, prio
 -- Name: step_waiting; Type: INDEX; Schema: queue; Owner: rcm_owner_tables
 --
 
-CREATE INDEX step_waiting ON queue.step USING btree (waits_kind, waits_of) WHERE (waits_kind IS NOT NULL);
+CREATE INDEX step_waiting ON queue.step USING btree (waits_kind, waits_of, waits_from) WHERE (waits_kind IS NOT NULL);
 
 
 --
@@ -3145,7 +3173,7 @@ ALTER TABLE ONLY queue.platform_step
 --
 
 ALTER TABLE ONLY queue.platform_step
-    ADD CONSTRAINT platform_step_waits_for_kind FOREIGN KEY (waits_kind, waits_of) REFERENCES queue.step_kind(code, of);
+    ADD CONSTRAINT platform_step_waits_for_kind FOREIGN KEY (waits_kind, waits_of, waits_from) REFERENCES queue.step_kind(code, of, purpose_from);
 
 
 --
@@ -3169,7 +3197,7 @@ ALTER TABLE ONLY queue.step
 --
 
 ALTER TABLE ONLY queue.step
-    ADD CONSTRAINT step_waits_for_kind FOREIGN KEY (waits_kind, waits_of) REFERENCES queue.step_kind(code, of);
+    ADD CONSTRAINT step_waits_for_kind FOREIGN KEY (waits_kind, waits_of, waits_from) REFERENCES queue.step_kind(code, of, purpose_from);
 
 
 --
@@ -4264,6 +4292,7 @@ REVOKE ALL ON FUNCTION platform.scope_origin() FROM PUBLIC;
 GRANT ALL ON FUNCTION platform.scope_origin() TO rcm_application;
 GRANT ALL ON FUNCTION platform.scope_origin() TO rcm_emergency;
 GRANT ALL ON FUNCTION platform.scope_origin() TO rcm_owner_audit;
+GRANT ALL ON FUNCTION platform.scope_origin() TO rcm_owner_queue;
 
 
 --

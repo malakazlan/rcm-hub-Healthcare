@@ -128,7 +128,7 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
   reader('scope_firm', [], [audit, queue]),
   reader('scope_account', [], [audit, queue]),
   reader('scope_kind', [], [queue]),
-  reader('scope_origin', [], [audit]),
+  reader('scope_origin', [], [audit, queue]),
   reader('scope_all', [], [audit, queue]),
   reader('scope_practices', [], [audit, queue]),
   reader('scope_has', ['text'], [queue]),

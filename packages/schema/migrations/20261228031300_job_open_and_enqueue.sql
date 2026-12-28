@@ -34,24 +34,33 @@ CREATE FUNCTION queue.step_is_right(
                  WHERE k.code = step_is_right.step_kind AND k.of = side AND k.purpose_from = 'job'),
     false);
 
--- Adds a step to a job of a firm, once the caller has tested both. False when the job has
--- the step already: another transaction that queues it is waited for.
+-- Adds a step to a job of a firm, once the caller has tested both, and says "queued". When
+-- the job has the step already nothing is written, and it says whether that one has failed,
+-- which waits for a person, or is "there": it waits, or runs, or has just ended. Another
+-- transaction that queues the same step is waited for.
 CREATE FUNCTION queue.step_add(
   firm uuid, job uuid, step_kind text, subject_kind text, subject_id uuid,
   due_at timestamp with time zone, priority smallint
-) RETURNS boolean
+) RETURNS text
   LANGUAGE plpgsql VOLATILE SET search_path = pg_catalog, pg_temp
 AS $$
+DECLARE
+  key constant bytea := queue.step_key(step_kind, subject_kind, subject_id, due_at);
 BEGIN
   INSERT INTO queue.step (firm_id, job_id, class, runtime, step_kind, subject_kind, subject_id, step_key,
                           priority, due_at, crashes, failures, max_crashes, max_failures, state)
   SELECT step_add.firm, step_add.job, k.class, k.runtime, k.code, step_add.subject_kind, step_add.subject_id,
-         queue.step_key(k.code, step_add.subject_kind, step_add.subject_id, step_add.due_at),
-         step_add.priority, step_add.due_at, 0, 0, k.max_crashes, k.max_failures, 'ready'
+         key, step_add.priority, step_add.due_at, 0, 0, k.max_crashes, k.max_failures, 'ready'
     FROM queue.step_kind AS k
    WHERE k.code = step_add.step_kind
   ON CONFLICT ON CONSTRAINT step_key_of_job DO NOTHING;
-  RETURN FOUND;
+  IF FOUND THEN
+    RETURN 'queued';
+  END IF;
+  RETURN CASE WHEN EXISTS (SELECT FROM queue.step AS s
+                            WHERE s.firm_id = step_add.firm AND s.job_id = step_add.job
+                              AND s.step_key = key AND s.state = 'failed')
+              THEN 'failed' ELSE 'there' END;
 END
 $$;
 
@@ -68,8 +77,10 @@ DECLARE
   asked record;
   listed integer;
 BEGIN
-  -- A person of a firm: no operator, no job, and nobody without a scope.
-  IF platform.scope_kind() IS DISTINCT FROM 'staff' OR firm IS NULL OR person IS NULL THEN
+  -- A person of a firm, by their own act: no operator, no job, no agent in the name of a
+  -- person, and nobody without a scope.
+  IF platform.scope_kind() IS DISTINCT FROM 'staff' OR platform.scope_origin() IS DISTINCT FROM 'person'
+     OR firm IS NULL OR person IS NULL THEN
     RETURN QUERY SELECT 'not_allowed', NULL::uuid;
     RETURN;
   END IF;
@@ -138,7 +149,8 @@ DECLARE
   firm constant uuid := platform.scope_firm();
   person constant uuid := platform.scope_account();
 BEGIN
-  IF platform.scope_kind() IS DISTINCT FROM 'staff' OR firm IS NULL OR person IS NULL THEN
+  IF platform.scope_kind() IS DISTINCT FROM 'staff' OR platform.scope_origin() IS DISTINCT FROM 'person'
+     OR firm IS NULL OR person IS NULL THEN
     RETURN 'not_allowed';
   END IF;
   -- Shared: whoever ends the job waits for the step, or this waits and finds the job ended.
@@ -150,10 +162,8 @@ BEGIN
     RETURN 'not_allowed';
   ELSIF NOT queue.step_is_right('firm', step_kind, subject_kind, subject_id, due_at, priority) THEN
     RETURN 'bad_step';
-  ELSIF queue.step_add(firm, job, step_kind, subject_kind, subject_id, due_at, priority) THEN
-    RETURN 'queued';
   END IF;
-  RETURN 'there';
+  RETURN queue.step_add(firm, job, step_kind, subject_kind, subject_id, due_at, priority);
 END
 $$;
 
@@ -167,6 +177,7 @@ CREATE FUNCTION queue.enqueue_platform(
 AS $$
 DECLARE
   named bytea;
+  key bytea;
   held record;
 BEGIN
   IF purpose IS NULL OR recurring IS NULL OR (length(run) BETWEEN 1 AND 200) IS NOT TRUE
@@ -195,16 +206,21 @@ BEGIN
     RETURN NEXT;
     RETURN;
   END IF;
+  key := queue.step_key(step_kind, subject_kind, subject_id, due_at);
   INSERT INTO queue.platform_step (firm_id, platform_job_id, class, runtime, step_kind, subject_kind, subject_id,
                                    step_key, priority, due_at, crashes, failures, max_crashes, max_failures, state)
   SELECT held.concerned_firm_id, held.id, k.class, k.runtime, k.code,
          enqueue_platform.subject_kind, enqueue_platform.subject_id,
-         queue.step_key(k.code, enqueue_platform.subject_kind, enqueue_platform.subject_id, enqueue_platform.due_at),
-         enqueue_platform.priority, enqueue_platform.due_at, 0, 0, k.max_crashes, k.max_failures, 'ready'
+         key, enqueue_platform.priority, enqueue_platform.due_at, 0, 0, k.max_crashes, k.max_failures, 'ready'
     FROM queue.step_kind AS k
    WHERE k.code = enqueue_platform.step_kind
   ON CONFLICT ON CONSTRAINT platform_step_key_of_job DO NOTHING;
-  answer := CASE WHEN FOUND THEN 'queued' ELSE 'there' END;
+  answer := CASE
+    WHEN FOUND THEN 'queued'
+    WHEN EXISTS (SELECT FROM queue.platform_step AS s
+                  WHERE s.platform_job_id = held.id AND s.step_key = key AND s.state = 'failed') THEN 'failed'
+    ELSE 'there'
+  END;
   RETURN NEXT;
 END
 $$;

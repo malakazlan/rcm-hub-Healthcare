@@ -213,6 +213,7 @@ const textOfAnEnvelope = {
   failed_code: 'code',
   waits_kind: 'code',
   waits_of: 'code',
+  waits_from: 'code',
 } as const;
 
 /** The trigger that keeps what never changes of a row, and lets the row be removed. */

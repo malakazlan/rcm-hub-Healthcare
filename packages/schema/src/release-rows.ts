@@ -505,7 +505,7 @@ export async function applyRows(
   } catch (error) {
     if (!holdsItsKind(error)) throw error;
     throw new RowsRefused([
-      'step kinds: while this ran, a step was queued of a kind that goes or changes its side: run it again to read which',
+      'step kinds: while this ran, a step was queued of a kind that goes, or changes its side or where its purpose is from: run it again to read which',
     ]);
   } finally {
     await client.end();

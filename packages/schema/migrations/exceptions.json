@@ -72,7 +72,7 @@
   {
     "file": "20261228030100_step_waits_for_kind.sql",
     "rule": "column-default",
-    "reason": "No function writes a step yet, and the file before this one ends the run when a step is there: the four generated columns rewrite two empty tables."
+    "reason": "No function writes a step yet, and the file before this one ends the run when a step is there: the six generated columns rewrite two empty tables."
   },
   {
     "file": "20261228030100_step_waits_for_kind.sql",
@@ -87,7 +87,7 @@
   {
     "file": "20261228030100_step_waits_for_kind.sql",
     "rule": "function-replaced",
-    "reason": "The trigger function that keeps a step, with the same name, owner and rights: it lets the two new generated columns follow the state and is otherwise as before. No program calls it. Its definition is pinned."
+    "reason": "The trigger function that keeps a step, with the same name, owner and rights: it lets the three new generated columns follow the state and is otherwise as before. No program calls it. Its definition is pinned."
   },
   {
     "file": "20261228031200_queue_functions_begin.sql",
