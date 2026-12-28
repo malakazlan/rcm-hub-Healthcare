@@ -1616,13 +1616,15 @@ test('job stop: a job with 10,000 steps that wait goes as a whole, and no step o
 });
 
 test('job settle: among 100,000 steps that wait and 1,000 open jobs it reads what it settles [ADR-014, NFR-PERF]', async (t) => {
-  for (const known of ['as it is', 'empty'] as const) {
+  for (const known of ['as it is', 'empty', 'one large job'] as const) {
     const database = await made();
     await on(database, async (client) => {
       if (known === 'empty') {
         await client.query('ANALYZE queue.step; ANALYZE identity.job');
         for (let round = 0; round < 8; round += 1) assert.equal(await settle(client), 0);
       }
+      // What the server knows is of a moment before, here too: of the empty tables, or of the
+      // time when one job had all the steps.
       // Open jobs without a failed step, of which one has very many that wait; and jobs that
       // failed before, whose steps stay for a time.
       const large = moreJob(database, 1);
@@ -1639,6 +1641,7 @@ test('job settle: among 100,000 steps that wait and 1,000 open jobs it reads wha
       server.sql(
         database,
         `${stepsOf(`(SELECT '${large}'::uuid AS id)`, 90_000, 'ready')};
+         ${known === 'one large job' ? 'ANALYZE' : 'SELECT 1'};
          WITH made AS (${jobs(1000, 'running')}) ${stepsOf('made', 10, 'ready')};
          WITH made AS (${jobs(20_000, 'failed')}) ${stepsOf('made', 1, 'failed')};
          ${known === 'as it is' ? 'ANALYZE' : 'SELECT 1'}`,
