@@ -597,6 +597,9 @@ const definersOfLogins = (database: string): string[] =>
     .split('\n')
     .sort();
 
+const enqueue = 'queue.enqueue(uuid,text,text,uuid,timestamp with time zone,smallint)';
+const jobOpen =
+  'queue.job_open(text,boolean,uuid[],text,text,uuid,timestamp with time zone,smallint)';
 /**
  * What each of them does under the scope of a run of the platform. One that is not here has
  * not been judged. `none` is what it tells without a scope, and `run` with that one.
@@ -695,13 +698,13 @@ const judged: Record<
     run: 'metering',
   },
   // These two ask for a member of the staff.
-  'queue.enqueue(uuid,text,text,uuid,timestamp with time zone,smallint)': {
+  [enqueue]: {
     verdict: 'refuses',
     call: `queue.enqueue('${firm(1)}', 'sample.kind', 'sample', '${uuid(1)}', now(), 5::smallint)`,
     none: 'not_allowed',
     run: 'not_allowed',
   },
-  'queue.job_open(text,boolean,uuid[],text,text,uuid,timestamp with time zone,smallint)': {
+  [jobOpen]: {
     verdict: 'refuses',
     call: `(SELECT answer FROM queue.job_open('sample.run', true, '{}', 'sample.kind', 'sample', '${uuid(1)}', now(), 5::smallint))`,
     none: 'not_allowed',
@@ -712,6 +715,11 @@ const judged: Record<
 test('platform step scope: every function with the rights of its owner that a login may call is judged under it [ADR-002, LD-197, SR-P2-014]', async () => {
   const database = await withTestOpener();
   assert.deepEqual(definersOfLogins(database), Object.keys(judged).sort());
+  server.sql(
+    database,
+    `INSERT INTO platform.operation (name, permissions, proof, second_person, release)
+     VALUES ('sample.run', '{claim.work}', 'none', 'none', 'a1b2c3d')`,
+  );
   for (const [id, { verdict, as = 'rcm_application', call: asks, none, run }] of Object.entries(
     judged,
   )) {
@@ -735,6 +743,23 @@ test('platform step scope: every function with the rights of its owner that a lo
     assert.equal(verdict === 'refuses', isRefusal, id);
     if (verdict === 'asks no scope') assert.equal(run, none, id);
   }
+  // The two of the queue refuse for the kind of the scope alone: a member of the staff with
+  // all the rest gets the job and the step, and the same scope of the platform does not.
+  const person: Stated = { ...runScope(1), account: firm(1), permissions: ['claim.work'] };
+  await connected(server.url(database, 'rcm_application'), async (on) => {
+    for (const [kind, answers] of [
+      ['staff', ['opened', 'queued']],
+      ['platform', ['not_allowed', 'not_allowed']],
+    ] as const) {
+      await inTransaction(on, async () => {
+        await on.query(opens({ ...person, kind, origin: 'person' }));
+        const { rows } = await on.query<{ opened: string; queued: string }>(
+          `SELECT ${judged[jobOpen]?.call ?? ''} AS opened, ${judged[enqueue]?.call ?? ''} AS queued`,
+        );
+        assert.deepEqual([rows[0]?.opened, rows[0]?.queued], answers, kind);
+      });
+    }
+  });
   // One that comes is seen, whichever login may call it.
   server.sql(
     database,
