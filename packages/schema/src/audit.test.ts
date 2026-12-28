@@ -5,9 +5,10 @@ import { after, before, test } from 'node:test';
 import { eventColumns as sealedColumns, recordColumns } from '@rcm/audit-seal';
 import { startServer } from '@rcm/test-db';
 import type { Client } from 'pg';
+import { catalogueDifferences } from './check-catalogue.ts';
 import { migrate } from './migrate.ts';
 import { attempt, connected, inTransaction } from './test-support/client.ts';
-import { openerSql, opens, type Stated } from './test-support/scope.ts';
+import { kinds, openerSql, opens, type Stated } from './test-support/scope.ts';
 
 const server = startServer();
 after(() => {
@@ -93,7 +94,26 @@ before(async () => {
   });
   server.sql(name, openerSql);
   server.sql(name, fixture);
+  for (const [id, firm, person] of [
+    [jobOfBiller, firmA, biller],
+    [nextOfBiller, firmA, biller],
+    [jobOfAdmin, firmA, admin],
+    [jobOfB, firmB, adminB],
+  ] as const) {
+    server.sql(name, jobRow(id, firm, person));
+  }
 });
+
+/** A job of each: two of one person, one of a colleague and one of the other firm. */
+const [jobOfBiller, nextOfBiller, jobOfAdmin, jobOfB] = [
+  uuid('71'),
+  uuid('72'),
+  uuid('73'),
+  uuid('74'),
+];
+const jobRow = (id: string, firm: string, person: string): string =>
+  `INSERT INTO identity.job (id, firm_id, started_by, purpose, all_practices, practice_count, practices_resolved, state)
+   VALUES ('${id}', '${firm}', '${person}', 'claim.work', true, 0, true, 'queued')`;
 
 const everywhere: Stated = { firm: firmA, account: admin, all: true };
 const inOne: Stated = { firm: firmA, account: biller, practices: [a1] };
@@ -107,6 +127,7 @@ const casts: Record<string, string> = {
   second_person: 'uuid',
   detail: 'jsonb',
   session: 'uuid',
+  job: 'uuid',
   source_address: 'inet',
 };
 type Given = Record<string, string | number | null>;
@@ -168,6 +189,13 @@ const identifierOf = async (firm: string, type: string, subject: string): Promis
       [firm, type, subject],
     )
   )[0]?.internal_identifier;
+/** How many rows the four tables of a firm hold together. */
+const rowsHeld = async (): Promise<unknown> =>
+  (
+    await read(
+      `SELECT ${firmTables.map((table) => `(SELECT count(*) FROM audit.${table})`).join(' + ')} AS rows`,
+    )
+  )[0]?.rows;
 const base: Given = { action: 'claim.change', outcome: 'done' };
 
 test('audit: an event holds its fixed fields, each present or empty [FR-P3-003]', async () => {
@@ -903,4 +931,142 @@ test('audit: the firm and the actor are those of the scope, whatever the caller 
     await read('SELECT practice_id FROM audit.event_record WHERE event_id = $1', [under]),
     [{ practice_id: a1 }],
   );
+});
+
+const notOfTheScope = {
+  code: notPermitted,
+  message: 'the job or the session is not one of the scope',
+};
+
+test('audit: an event of a job names the job, and its person without a session [FR-P3-044, FR-P3-163, ADR-014, LD-200]', async () => {
+  const ofJob: Stated = { ...inOne, kind: 'job', purpose: 'claim.work' };
+  const id = await appended(ofJob, {
+    ...base,
+    practice: a1,
+    record_type: 'claim',
+    record: claim,
+    job: jobOfBiller,
+  });
+  const event = await eventOf(id);
+  assert.deepEqual(
+    [event.job_id, event.session_id, event.firm_id, event.on_behalf, event.outcome],
+    [jobOfBiller, null, firmA, 'none', 'done'],
+  );
+  assert.equal(event.actor_identifier, await identifierOf(firmA, 'account', biller));
+  // It waits for its seal as every event does.
+  assert.deepEqual(
+    await read('SELECT firm_id, occurred_at FROM audit.event_unsealed WHERE event_id = $1', [id]),
+    [{ firm_id: firmA, occurred_at: event.occurred_at }],
+  );
+  // Any job of the same person: which of them runs is for the data package to say.
+  const next = await eventOf(await appended(ofJob, { ...base, job: nextOfBiller }));
+  assert.equal(next.job_id, nextOfBiller);
+  // The practice is asked for as before.
+  assert.equal(await refusal(ofJob, { ...base, practice: a2, job: jobOfBiller }), notPermitted);
+  // A job that has ended is still whose it was.
+  server.sql(
+    name,
+    `UPDATE identity.job SET state = 'failed', finished_at = now() WHERE id = '${nextOfBiller}'`,
+  );
+  assert.equal(await refusal(ofJob, { ...base, job: nextOfBiller }), 'written');
+});
+
+test('audit: under a job, no job, a job of another and a session are refused alike [FR-P2-001, ADR-002, LD-200]', async () => {
+  const ofJob: Stated = { ...inOne, kind: 'job', purpose: 'claim.work' };
+  // A name that the refused calls would be the first to use.
+  const fresh: Given = { ...base, practice: a1, record_type: 'claim', record: uuid('75') };
+  const before = await rowsHeld();
+  for (const [what, stated, given] of [
+    ['no job', ofJob, {}],
+    ['a job of another firm', ofJob, { job: jobOfB }],
+    ['a job of another person', ofJob, { job: jobOfAdmin }],
+    ['a job that is not there', ofJob, { job: uuid('76') }],
+    ['a session', ofJob, { job: jobOfBiller, session }],
+    ['a session and no job', ofJob, { session }],
+    ['the person of the job under another firm', { ...ofJob, firm: firmB }, { job: jobOfBiller }],
+    ['a scope of nobody', { ...ofJob, account: null }, { job: jobOfBiller }],
+  ] as [string, Stated, Given][]) {
+    await assert.rejects(appended(stated, { ...fresh, ...given }), notOfTheScope, what);
+  }
+  assert.equal(await rowsHeld(), before);
+  // No job has a person of another firm: the table does not take one.
+  assert.throws(
+    () => server.sql(name, jobRow(uuid('77'), firmB, biller)),
+    /violates foreign key constraint "job_started_by"/,
+  );
+});
+
+test('audit: a job is named under a job only, and nothing is written under the platform [FR-P3-044, LD-200]', async () => {
+  const before = await rowsHeld();
+  for (const kind of kinds.filter((one) => one !== 'job')) {
+    await assert.rejects(
+      appended({ ...inOne, kind }, { ...base, job: jobOfBiller }),
+      notOfTheScope,
+      kind,
+    );
+  }
+  // Of a run for a firm, whatever it says of a job or a session.
+  const run: Stated = { firm: firmA, kind: 'platform', origin: 'platform', all: true };
+  for (const given of [{}, { session }, { job: jobOfBiller }] as Given[]) {
+    await assert.rejects(appended(run, { ...base, ...given }), notOfTheScope);
+  }
+  assert.equal(await rowsHeld(), before);
+  for (const kind of kinds.filter((one) => !['job', 'platform'].includes(one))) {
+    const event = await eventOf(await appended({ ...inOne, kind }, { ...base, session }));
+    assert.deepEqual([event.job_id, event.session_id], [null, session], kind);
+  }
+});
+
+test('audit: a call by position that ends with the session is what it was, and only one function has the name [ADR-041, LD-200]', async () => {
+  const given = ['claim.change', 'done', ...Array.from({ length: 13 }, () => null), session];
+  const id = await asApplication((client) =>
+    inTransaction(client, async () => {
+      await client.query(opens(everywhere));
+      const { rows } = await client.query<{ id: string }>(
+        `SELECT platform.audit_append($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) AS id`,
+        given,
+      );
+      return rows[0]?.id;
+    }),
+  );
+  assert.match(String(id), /^[0-9a-f-]{36}$/);
+  assert.deepEqual(
+    await read(
+      `SELECT pronargs AS taken, pronargdefaults AS optional, proargnames[16:17] AS named
+         FROM pg_catalog.pg_proc WHERE proname = 'audit_append'`,
+    ),
+    [{ taken: 19, optional: 17, named: ['session', 'job'] }],
+  );
+  // With the names of the release before, which knows of no job.
+  assert.equal(
+    await refusal(everywhere, { ...base, session, source_address: '203.0.113.7', country: 'US' }),
+    'written',
+  );
+});
+
+test('catalogue: the function of audit events that is changed or given away is reported, and so is a wider read of its owner [ADR-005, ADR-041]', async () => {
+  const database = server.createDatabase();
+  server.sql(database, readFileSync(join(packageFolder, 'bootstrap.sql'), 'utf8'));
+  await migrate({
+    url: server.url(database, 'rcm_migration'),
+    folder: join(packageFolder, 'migrations'),
+  });
+  const differences = () => catalogueDifferences(server.url(database), undefined, null);
+  assert.deepEqual(await differences(), []);
+  server.sql(
+    database,
+    `DO $do$ BEGIN
+       EXECUTE replace(pg_get_functiondef('platform.audit_append'::regproc),
+                       $$WHEN 'platform' THEN false$$, $$WHEN 'platform' THEN true$$);
+     END $do$;
+     GRANT EXECUTE ON FUNCTION platform.audit_append TO rcm_emergency;
+     GRANT SELECT (purpose) ON identity.job TO rcm_owner_audit;`,
+  );
+  const id =
+    'platform.audit_append(text,text,uuid,text,uuid,uuid,integer,jsonb,integer,integer,bytea,uuid,text,integer,jsonb,uuid,uuid,inet,text)';
+  assert.deepEqual(await differences(), [
+    'identity.job: rcm_owner_audit SELECT(purpose) is held and not declared',
+    `${id}: its definition is not the one in function-bodies.json`,
+    `${id}: rcm_emergency may execute it, and functions.ts does not say so`,
+  ]);
 });

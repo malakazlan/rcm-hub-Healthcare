@@ -127,7 +127,7 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
   // functions of the queue who opens a job or queues a step, and for what (record 014).
   reader('scope_firm', [], [audit, queue]),
   reader('scope_account', [], [audit, queue]),
-  reader('scope_kind', [], [queue]),
+  reader('scope_kind', [], [audit, queue]),
   reader('scope_origin', [], [audit, queue]),
   reader('scope_all', [], [audit, queue]),
   reader('scope_practices', [], [audit, queue]),
@@ -195,6 +195,7 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
       'text',
       'integer',
       'jsonb',
+      'uuid',
       'uuid',
       'inet',
       'text',
