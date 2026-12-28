@@ -25,6 +25,8 @@ const allowed: Record<string, string[]> = {
   'packages/schema/migrations/20261228010000_job_and_queue.sql': ['FOR SHARE'],
   // A step that is queued locks its job, which so cannot end before the step is there.
   'packages/schema/migrations/20261228031300_job_open_and_enqueue.sql': ['FOR SHARE'],
+  // The one function that holds the envelope of a step for the opener of its scope.
+  'packages/schema/migrations/20261228052100_step_hold.sql': ['FOR NO KEY UPDATE'],
   'packages/schema/schema.sql': ['FOR NO KEY UPDATE', 'FOR SHARE', 'pg_advisory'],
   'packages/key-store/bootstrap.sql': ['pg_advisory'],
   // The scanner names what it looks for.

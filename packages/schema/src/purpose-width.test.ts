@@ -126,10 +126,11 @@ test('purpose: a longer name that is there already ends the release before anyth
       const before = state();
       server.sql(database, rowsWith(tooWide)[table] ?? '');
       await assert.rejects(migrate({ url, folder: migrationsFolder }), (error: unknown) => {
-        const { message } = error as Error;
-        const { message: told = message } = ((error as Error).cause ?? {}) as Error;
+        assert.ok(error instanceof Error);
+        // What it says, whoever says it: which rule, and nothing of the name.
+        const told = `${error.message} ${error.cause instanceof Error ? error.cause.message : ''}`;
         assert.match(told, /longer than 63 characters/, table);
-        assert.doesNotMatch(`${message} ${told}`, /bbbb/, 'it does not repeat the name');
+        assert.doesNotMatch(told, /bbbb/);
         return true;
       });
       assert.equal(state(), before, table);

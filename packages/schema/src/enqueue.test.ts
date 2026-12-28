@@ -819,6 +819,7 @@ test('queue functions: the application opens and queues; nobody but the owner qu
       'queue.enqueue_platform(text,text,uuid,boolean,text,text,uuid,timestamp with time zone,smallint) nobody',
       'queue.job_open(text,boolean,uuid[],text,text,uuid,timestamp with time zone,smallint) rcm_application',
       'queue.step_add(uuid,uuid,text,text,uuid,timestamp with time zone,smallint) nobody',
+      'queue.step_hold(uuid,bytea) rcm_owner_scope',
       'queue.step_is_right(text,text,text,uuid,timestamp with time zone,smallint) nobody',
       'queue.step_key(text,text,uuid,timestamp with time zone) nobody',
     ].join('\n'),
