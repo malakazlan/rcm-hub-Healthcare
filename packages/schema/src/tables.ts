@@ -657,7 +657,6 @@ export const tables: Table[] = [
       'owner_id',
       'object_token',
       'size',
-      'location',
       'content_hash',
       'key_reference',
     ],

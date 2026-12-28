@@ -155,7 +155,8 @@ export function fileService({ store, keys }: FileServicePorts): FileService {
     { owner, practice, actor }: ObjectToStore,
     source: AsyncIterable<Uint8Array>,
   ): Promise<Stored> {
-    // Both are made here and are in no input: nobody chooses where an object goes.
+    // Both are made here and are in no input: nobody chooses where an object goes. The
+    // database makes the location of the row from the token in the same way.
     const objectToken = randomUUID();
     const location = `${objectToken.slice(0, 2)}/${objectToken}`;
     const binding: Binding = { firm: tx.principal.firmId, practice, objectToken };
@@ -180,8 +181,8 @@ export function fileService({ store, keys }: FileServicePorts): FileService {
     try {
       const [row] = await tx.query<{ id: string }>(
         `INSERT INTO ${table}
-           (firm_id, practice_id, owner_type, owner_id, object_token, size, location, content_hash, key_reference)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+           (firm_id, practice_id, owner_type, owner_id, object_token, size, content_hash, key_reference)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
          RETURNING id`,
         [
           binding.firm,
@@ -190,7 +191,6 @@ export function fileService({ store, keys }: FileServicePorts): FileService {
           owner.id,
           objectToken,
           size,
-          location,
           contentHash,
           made.reference,
         ],

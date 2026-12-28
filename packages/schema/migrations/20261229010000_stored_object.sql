@@ -18,7 +18,10 @@ CREATE TABLE files.stored_object (
   object_token uuid NOT NULL,
   -- The bytes in the store, sealed.
   size bigint NOT NULL CONSTRAINT stored_object_size CHECK (size BETWEEN 0 AND 1099511627776),
-  location text NOT NULL CONSTRAINT stored_object_location CHECK (
+  -- In the store's form, and made of the token by the database: nobody states another.
+  location text NOT NULL GENERATED ALWAYS AS (
+    pg_catalog.left(object_token::text, 2) || '/' || object_token::text) STORED
+    CONSTRAINT stored_object_location CHECK (
     location ~ '^[0-9a-f]{2}/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'),
   -- The SHA-256 of the clear bytes.
   content_hash bytea NOT NULL CONSTRAINT stored_object_content_hash CHECK (
@@ -42,6 +45,6 @@ CREATE POLICY rcm_application_select ON files.stored_object FOR SELECT TO rcm_ap
 CREATE POLICY rcm_application_insert ON files.stored_object FOR INSERT TO rcm_application WITH CHECK (firm_id = (select platform.scope_firm()) and (practice_id is null or (select platform.scope_all()) or practice_id = any((select platform.scope_practices())::uuid[])));
 CREATE POLICY rcm_application_update ON files.stored_object FOR UPDATE TO rcm_application USING (firm_id = (select platform.scope_firm()) and (practice_id is null or (select platform.scope_all()) or practice_id = any((select platform.scope_practices())::uuid[]))) WITH CHECK (firm_id = (select platform.scope_firm()) and (practice_id is null or (select platform.scope_all()) or practice_id = any((select platform.scope_practices())::uuid[])));
 GRANT SELECT ON files.stored_object TO rcm_application;
-GRANT INSERT (firm_id, practice_id, owner_type, owner_id, object_token, size, location, content_hash, key_reference) ON files.stored_object TO rcm_application;
+GRANT INSERT (firm_id, practice_id, owner_type, owner_id, object_token, size, content_hash, key_reference) ON files.stored_object TO rcm_application;
 GRANT UPDATE (last_checked_at, state) ON files.stored_object TO rcm_application;
 -- migrate:down

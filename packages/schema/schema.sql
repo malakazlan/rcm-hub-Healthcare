@@ -2861,7 +2861,7 @@ CREATE TABLE files.stored_object (
     owner_id uuid NOT NULL,
     object_token uuid NOT NULL,
     size bigint NOT NULL,
-    location text NOT NULL,
+    location text GENERATED ALWAYS AS ((("left"((object_token)::text, 2) || '/'::text) || (object_token)::text)) STORED NOT NULL,
     content_hash bytea NOT NULL,
     key_reference uuid NOT NULL,
     wrapped_by text GENERATED ALWAYS AS (
@@ -6208,13 +6208,6 @@ GRANT INSERT(object_token) ON TABLE files.stored_object TO rcm_application;
 --
 
 GRANT INSERT(size) ON TABLE files.stored_object TO rcm_application;
-
-
---
--- Name: COLUMN stored_object.location; Type: ACL; Schema: files; Owner: rcm_owner_tables
---
-
-GRANT INSERT(location) ON TABLE files.stored_object TO rcm_application;
 
 
 --

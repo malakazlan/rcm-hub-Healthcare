@@ -46,7 +46,6 @@ const right: Row = {
   owner_id: uuid('01'),
   object_token: uuid('02'),
   size: 28,
-  location: `cd/${uuid('02')}`,
   content_hash: `\\x${'ab'.repeat(32)}`,
   key_reference: uuid('03'),
 };
@@ -54,7 +53,6 @@ const right: Row = {
 const another: Row = {
   ...right,
   object_token: uuid('12'),
-  location: `cd/${uuid('12')}`,
   key_reference: uuid('13'),
 };
 
@@ -104,11 +102,6 @@ test('stored object table: each rule of a column holds [FR-P4-020]', async () =>
     ['stored_object_owner_type', { owner_type: '1part' }],
     ['stored_object_size', { size: -1 }],
     ['stored_object_size', { size: 1_099_511_627_777 }],
-    ['stored_object_location', { location: uuid('02') }],
-    ['stored_object_location', { location: `CD/${uuid('02').toUpperCase()}` }],
-    ['stored_object_location', { location: `cd/ef/${uuid('02')}` }],
-    ['stored_object_location', { location: `../cd/${uuid('02')}` }],
-    ['stored_object_location', { location: `cd/${uuid('02')}\n` }],
     ['stored_object_content_hash', { content_hash: `\\x${'ab'.repeat(31)}` }],
     ['stored_object_content_hash', { content_hash: `\\x${'ab'.repeat(33)}` }],
   ];
@@ -133,7 +126,6 @@ test('stored object table: a token, a location and a key are of one object [SR-P
   assert.equal(await tried('admin', right, another), 'taken');
   for (const [column, constraint] of [
     ['object_token', 'stored_object_object_token'],
-    ['location', 'stored_object_location_once'],
     ['key_reference', 'stored_object_key_reference'],
   ] as const) {
     assert.equal(
@@ -143,7 +135,7 @@ test('stored object table: a token, a location and a key are of one object [SR-P
   }
 });
 
-test('stored object table: the database says which key wraps it, when it was stored and its state [SR-P4-024]', async () => {
+test('stored object table: the database says where it is, which key wraps it, when it was stored and its state [FR-P4-020, SR-P4-024]', async () => {
   const [ofFirm, ofPractice] = await inside('admin', async (tx) => [
     ...(await insert(tx, right)),
     ...(await insert(tx, { ...another, practice_id: a1 })),
@@ -151,6 +143,12 @@ test('stored object table: the database says which key wraps it, when it was sto
   try {
     assert.equal(ofFirm?.wrapped_by, 'firm_key');
     assert.equal(ofPractice?.wrapped_by, 'practice_key');
+    // The location is that of its token, and nobody states one, not even that.
+    assert.equal(ofFirm.location, `cd/${uuid('02')}`);
+    assert.equal(ofPractice.location, `cd/${uuid('12')}`);
+    for (const location of [`cd/${uuid('02')}`, `cd/${uuid('99')}`, `../cd/${uuid('02')}`]) {
+      assert.equal(await tried('admin', { ...right, location }), '428C9', location);
+    }
     assert.deepEqual([ofFirm.state, ofFirm.last_checked_at], ['stored', null]);
     assert.ok(ofFirm.stored_at instanceof Date);
     for (const [column, value] of [
@@ -201,7 +199,6 @@ test('stored object table: its declaration and its rights [FR-P4-020, NFR-ISO, A
         'owner_id',
         'object_token',
         'size',
-        'location',
         'content_hash',
         'key_reference',
       ],
@@ -219,6 +216,15 @@ test('stored object table: its declaration and its rights [FR-P4-020, NFR-ISO, A
       lockPlace: { place: 5, within: 9 },
     },
   );
+  // The store's own form and one row a location, whatever makes the column.
+  assert.equal(
+    server.sql(
+      name,
+      `SELECT string_agg(conname || ' ' || contype, ',' ORDER BY conname) FROM pg_constraint
+        WHERE conrelid = 'files.stored_object'::regclass AND contype IN ('c', 'u') AND conname ~ 'location'`,
+    ),
+    'stored_object_location c,stored_object_location_once u',
+  );
   assert.equal(
     server.sql(
       name,
@@ -229,7 +235,7 @@ test('stored object table: its declaration and its rights [FR-P4-020, NFR-ISO, A
                 GROUP BY grantee, privilege_type) t`,
     ),
     [
-      'rcm_application INSERT content_hash,firm_id,key_reference,location,object_token,owner_id,owner_type,practice_id,size',
+      'rcm_application INSERT content_hash,firm_id,key_reference,object_token,owner_id,owner_type,practice_id,size',
       'rcm_application SELECT content_hash,firm_id,id,key_reference,last_checked_at,location,object_token,owner_id,owner_type,practice_id,size,state,stored_at,wrapped_by',
       'rcm_application UPDATE last_checked_at,state',
     ].join('\n'),
