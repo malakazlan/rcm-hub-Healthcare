@@ -36,7 +36,7 @@ const own = [
   'RCM_KEYS_SERVER_KEY',
   'RCM_KEYS_AUTHORITY',
 ];
-const parameters = ['sslcert', 'sslkey', 'sslmode', 'sslrootcert'];
+const files = ['sslcert', 'sslkey', 'sslrootcert'];
 
 /**
  * Flags with which Node writes the memory of the process or the keys of its connections to a
@@ -45,10 +45,25 @@ const parameters = ['sslcert', 'sslkey', 'sslmode', 'sslrootcert'];
 const opening =
   /--(?:heap-?prof|heapsnapshot|report|inspect|cpu-prof|prof|diagnostic-dir|abort-on-uncaught-exception|tls-keylog|trace-tls)/;
 
-/** Reads what `init` needs. The error names the variable and never its value. */
-export function storeSettingsOf(env: NodeJS.ProcessEnv): StoreSettings {
+/** The longest name that a code of the log has room for. */
+const longestName = 32;
+
+/**
+ * Reads what `init` needs. The error names the variable and never its value. The flags that
+ * Node was started with are looked at as those of the environment are.
+ */
+export function storeSettingsOf(
+  env: NodeJS.ProcessEnv,
+  started: readonly string[] = process.execArgv,
+): StoreSettings {
   for (const name of Object.keys(env)) {
     if (name.startsWith(prefix) && !own.includes(name)) {
+      if (name.length > longestName) {
+        throw withCode(
+          'setting.rcm_keys_name_too_long',
+          `the name of a variable that begins with ${prefix} is too long: none of ours is so long`,
+        );
+      }
       throw wrong(name, `${name} is no setting of the key service: take it away or correct it`);
     }
   }
@@ -56,6 +71,16 @@ export function storeSettingsOf(env: NodeJS.ProcessEnv): StoreSettings {
   const flags = (env.NODE_OPTIONS ?? '').replaceAll(/["'\\]/g, '').replaceAll('_', '-');
   if (opening.test(flags)) {
     throw wrong('NODE_OPTIONS', 'take the flags out of NODE_OPTIONS that write memory to a file');
+  }
+  if (opening.test(started.join(' ').replaceAll('_', '-'))) {
+    throw withCode(
+      'setting.node_arguments',
+      'take the arguments of node away that write memory to a file',
+    );
+  }
+  // Set to 0 it lets any certificate pass, that of the pooler too.
+  if (env.NODE_TLS_REJECT_UNAUTHORIZED !== undefined) {
+    throw wrong('NODE_TLS_REJECT_UNAUTHORIZED', 'take NODE_TLS_REJECT_UNAUTHORIZED away');
   }
   const build = env.BUILD ?? 'dev';
   if (!isBuild(build)) throw wrong('BUILD', 'set BUILD to dev or to the hash of a commit');
@@ -65,6 +90,14 @@ export function storeSettingsOf(env: NodeJS.ProcessEnv): StoreSettings {
       'RCM_KEYS_DATABASE_URL',
       'set RCM_KEYS_DATABASE_URL to a postgres:// address with the user rcm_key_service, no password, a database, sslmode=verify-full, sslrootcert, sslcert and sslkey',
     );
+  }
+  const { searchParams } = new URL(database);
+  for (const name of files) {
+    // The driver reads them at each connection, and says then no more than that it failed.
+    if (bytesOf(searchParams.get(name) ?? '')?.fill(0) === undefined) {
+      const message = `the file of ${name} in RCM_KEYS_DATABASE_URL cannot be read`;
+      throw withCode(`setting.${name}`, message);
+    }
   }
   return { build, database, rootFile: pathOf(env, 'RCM_KEYS_ROOT_FILE') };
 }
@@ -85,7 +118,10 @@ export function settingsOf(env: NodeJS.ProcessEnv): Settings {
     ['RCM_KEYS_AUTHORITY', door.authority],
   ] as const) {
     // A text that is none would pass for an authority that signed nobody.
-    if (!isCertificate(file)) throw wrong(name, `the file of ${name} is not a certificate`);
+    if (!isCertificate(file)) throw wrong(name, `the file of ${name} is not a certificate in PEM`);
+  }
+  if (!['', 'EC ', 'RSA '].some((kind) => isPem(door.key, `${kind}PRIVATE KEY`))) {
+    throw wrong('RCM_KEYS_SERVER_KEY', 'the file of RCM_KEYS_SERVER_KEY is not a key in PEM');
   }
   return { ...store, port, keyPort, door };
 }
@@ -110,16 +146,26 @@ function pathOf(env: NodeJS.ProcessEnv, name: string): string {
 }
 
 function fileOf(env: NodeJS.ProcessEnv, name: string): Buffer {
-  const path = pathOf(env, name);
+  const bytes = bytesOf(pathOf(env, name));
+  if (bytes === undefined) throw wrong(name, `the file of ${name} cannot be read`);
+  return bytes;
+}
+
+/** Nothing for a file that cannot be read: Node's own error holds the path. */
+function bytesOf(path: string): Buffer | undefined {
   try {
     return readFileSync(path);
   } catch {
-    // Node's own error holds the path.
-    throw wrong(name, `the file of ${name} cannot be read`);
+    return undefined;
   }
 }
 
+/** Looked for in the bytes: a text that was made of a key could not be overwritten. */
+const isPem = (file: Buffer, kind: string): boolean => file.includes(`-----BEGIN ${kind}-----`);
+
+/** Another form than PEM the constructor below would read, and the door would not. */
 function isCertificate(file: Buffer): boolean {
+  if (!isPem(file, 'CERTIFICATE')) return false;
   try {
     new X509Certificate(file);
     return true;
@@ -135,8 +181,7 @@ function isAddressOfPooler(text: string): boolean {
   try {
     const { protocol, username, password, hostname, pathname, searchParams } = new URL(text);
     // A name given twice, or another one, could undo what is asked for here.
-    const isWhole = [...searchParams.keys()].sort().join() === parameters.join();
-    const files = parameters.filter((name) => name !== 'sslmode');
+    const isWhole = [...searchParams.keys()].sort().join() === [...files, 'sslmode'].sort().join();
     return (
       /^postgres(?:ql)?:$/.test(protocol) &&
       username === 'rcm_key_service' &&

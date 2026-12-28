@@ -1,6 +1,6 @@
 import { constants } from 'node:crypto';
 import { once } from 'node:events';
-import type { IncomingMessage, ServerResponse } from 'node:http';
+import { STATUS_CODES, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createServer } from 'node:https';
 import type { Socket } from 'node:net';
 import type { TLSSocket } from 'node:tls';
@@ -10,9 +10,19 @@ import type { Identities } from './identities.ts';
 import type { KeyService, Response } from './service.ts';
 import type { DoorFiles } from './settings.ts';
 
-/** The most bytes that a request has, and how many callers are connected at once. */
+/** The most bytes that a request has. */
 const longest = 4096;
+/**
+ * How many are connected at once, and how many of them may still be at their handshake, which
+ * has this long, in milliseconds. So whoever has no certificate cannot hold every place. A
+ * limit: who has one can, against another; a number for each comes with the second identity.
+ * And the port is only for the network of the server.
+ */
 const mostConnections = 64;
+const mostHandshakes = 16;
+const handshakeLimit = 2000;
+/** The least time between two lines of connections that a limit closed, in milliseconds. */
+const lineEvery = 1000;
 
 export interface DoorOptions {
   files: DoorFiles;
@@ -22,8 +32,8 @@ export interface DoorOptions {
   /** Writes the line of a refusal, or throws. */
   log: Recorder;
   /**
-   * How long a request has to arrive and an answer to be taken, in milliseconds; a
-   * handshake and the headers have half of it.
+   * How long a request has to arrive and an answer to be taken, in milliseconds; the headers
+   * have half of it.
    */
   timeLimit?: number;
 }
@@ -52,6 +62,7 @@ function identityOf(socket: TLSSocket): string | undefined {
 
 /** The status that refuses a request by its head, before a byte of its body is read. */
 function refusalOf({ url, method, headers }: IncomingMessage): number | undefined {
+  if (headers.host === undefined) return 400;
   if (url !== '/v1') return 404;
   if (method !== 'POST') return 405;
   if (headers['content-type'] !== 'application/json') return 415;
@@ -83,6 +94,10 @@ export function keyDoor({
   const calls = new Map<Socket, ServerResponse>();
   /** Ends the wait for a body that will not come. */
   const waiting = new Map<Socket, () => void>();
+  /** The connections that are at their handshake, the oldest first, and the end of their time. */
+  const handshakes = new Map<Socket, NodeJS.Timeout>();
+  /** When a connection that a limit closed was last told of. */
+  let toldAt = -Infinity;
   /** The answers that are not yet written. */
   const held = new Set<Buffer>();
   let isStopping = false;
@@ -98,27 +113,56 @@ export function keyDoor({
       minVersion: 'TLSv1.3',
       // A session that is taken up again would bring a certificate that has ended meanwhile.
       secureOptions: constants.SSL_OP_NO_TICKET,
-      handshakeTimeout: timeLimit / 2,
       requestTimeout: timeLimit,
       headersTimeout: timeLimit / 2,
       keepAliveTimeout: timeLimit,
       // Node looks for what is over its time this often, and else every 30 seconds.
       connectionsCheckingInterval: timeLimit / 10,
       maxHeaderSize: 2 * longest,
+      // It would be refused by an answer of the runtime's own.
+      requireHostHeader: false,
     },
     (request, response) => void take(request, response),
   );
   server.maxConnections = mostConnections;
+  server.on('connection', (socket: Socket) => {
+    const [oldest] = handshakes.keys();
+    if (handshakes.size >= mostHandshakes && oldest !== undefined) cut(oldest, 'handshakes');
+    // The time of all of it: that of the runtime begins again with every byte.
+    const timer = setTimeout(() => {
+      cut(socket, 'handshake_late');
+    }, handshakeLimit);
+    handshakes.set(socket, timer);
+    socket.once('close', () => {
+      settle(socket);
+    });
+  });
   server.on('secureConnection', (socket) => {
     connections.set(socket, identityOf(socket));
     socket.once('close', () => connections.delete(socket));
+    for (const one of handshakes.keys()) {
+      if (one.remotePort === socket.remotePort && one.remoteAddress === socket.remoteAddress) {
+        settle(one);
+      }
+    }
   });
-  server.on('tlsClientError', () => {
-    // Nothing can be answered, so a line that cannot be written changes nothing.
-    recorded('not_allowed');
+  server.on('drop', () => {
+    closed('places');
+  });
+  // Nothing can be answered, so a line that cannot be written changes nothing.
+  server.on('tlsClientError', (error: NodeJS.ErrnoException, socket) => {
+    // One that is gone, by itself or by a limit, and not for what its certificate is.
+    const hasNoError = (socket.authorizationError as Error | null | undefined) == null;
+    if (error.code === 'ECONNRESET' && hasNoError) closed('hung_up');
+    else recorded('not_allowed');
   });
   server.on('checkExpectation', (request: IncomingMessage, response: ServerResponse) => {
-    if (begin(request, response)) refuse(response, 400);
+    void take(request, response, true);
+  });
+  server.on('connect', (_request: IncomingMessage, socket: Socket) => {
+    // The runtime has let go of it, and of its errors.
+    socket.on('error', () => undefined);
+    refuseRaw(socket, 405);
   });
   server.on('clientError', (error: NodeJS.ErrnoException, socket: Socket) => {
     const endWait = waiting.get(socket);
@@ -126,23 +170,57 @@ export function keyDoor({
       endWait();
       return;
     }
-    // One whose handshake failed, which is told of above; one that ended while it was idle;
-    // or one that sent more while a call of it runs.
-    const isOurs = connections.has(socket) && error.code !== 'ECONNRESET';
-    if (!isOurs || calls.has(socket) || !socket.writable) {
-      return void socket.destroy();
-    }
-    if (!recorded('bad_request', { status: 400 })) return void socket.destroy();
-    const answer = JSON.stringify({ ok: false, reason: 'bad_request' });
-    socket.write(
-      `HTTP/1.1 400 Bad Request\r\nConnection: close\r\nCache-Control: no-store\r\n` +
-        `Content-Type: application/json\r\nContent-Length: ${String(answer.length)}\r\n\r\n${answer}`,
-    );
-    socket.destroySoon();
+    // One whose handshake failed, which is told of above, or one that ended while it was idle.
+    if (!connections.has(socket) || error.code === 'ECONNRESET') socket.destroy();
+    else refuseRaw(socket, 400);
   });
 
+  /** Ends a handshake that a limit does not let go on. */
+  function cut(socket: Socket, reason: string): void {
+    closed(reason);
+    settle(socket);
+    socket.destroy();
+  }
+  /** Forgets a handshake, however it ended. */
+  function settle(socket: Socket): void {
+    clearTimeout(handshakes.get(socket));
+    handshakes.delete(socket);
+  }
+  /** Tells of a connection that was closed before it could be judged: now and then, not of each. */
+  function closed(reason: string): void {
+    const now = performance.now();
+    if (now - toldAt < lineEvery) return;
+    toldAt = now;
+    recorded('not_allowed', { reason });
+  }
+
+  /** Refuses what the runtime makes no request of, and ends the connection. */
+  function refuseRaw(socket: Socket, status: number): void {
+    const identity = known(socket);
+    // While a call runs, no other answer may go before that of the call.
+    if (calls.has(socket) || !socket.writable) return void socket.destroy();
+    const answer =
+      identity === undefined
+        ? refusal('not_allowed', {})
+        : refusal('bad_request', { status, identity });
+    if (answer === unavailable) return void socket.destroy();
+    const said = identity === undefined ? 200 : status;
+    const text = JSON.stringify(answer);
+    socket.write(
+      `HTTP/1.1 ${String(said)} ${STATUS_CODES[said] ?? ''}\r\nConnection: close\r\n` +
+        'Cache-Control: no-store\r\nContent-Type: application/json\r\n' +
+        `Content-Length: ${String(text.length)}\r\n\r\n${text}`,
+    );
+    socket.destroySoon();
+  }
+
+  interface More {
+    identity?: string;
+    status?: number;
+    reason?: string;
+  }
   /** Whether the line of a refusal was written. */
-  function recorded(answer: string, more: { identity?: string; status?: number } = {}): boolean {
+  function recorded(answer: string, more: More = {}): boolean {
     try {
       log('warn', 'keys.refused', { ...more, answer });
       return true;
@@ -150,27 +228,28 @@ export function keyDoor({
       return false;
     }
   }
-  const refusal = (
-    reason: 'bad_request' | 'not_allowed',
-    more: { identity?: string; status?: number },
-  ): Response => (recorded(reason, more) ? { ok: false, reason } : unavailable);
+  const refusal = (reason: 'bad_request' | 'not_allowed', more: More): Response =>
+    recorded(reason, more) ? { ok: false, reason } : unavailable;
 
-  /** Notes the call of a connection. One that comes before the last was answered is not heard. */
+  /** The name that a connection proved, when the table knows it. */
+  function known(socket: Socket): string | undefined {
+    const identity = connections.get(socket);
+    return identity !== undefined && Object.hasOwn(identities, identity) ? identity : undefined;
+  }
+
+  /**
+   * Notes the call of a connection. One that sends another before that was answered is ended:
+   * whatever were kept of the others would grow with their number. An answer that was given to
+   * the runtime counts, though the runtime tells a moment later that it was taken.
+   */
   function begin({ socket }: IncomingMessage, response: ServerResponse): boolean {
-    const earlier = calls.get(socket);
-    if (earlier !== undefined) {
-      earlier.once('close', () => {
-        socket.destroySoon();
-      });
-      return false;
-    }
-    if (isStopping) {
+    if (calls.get(socket)?.writableEnded === false || isStopping) {
       socket.destroy();
       return false;
     }
     calls.set(socket, response);
     response.once('close', () => {
-      calls.delete(socket);
+      if (calls.get(socket) === response) calls.delete(socket);
       if (calls.size === 0) drained();
     });
     return true;
@@ -188,9 +267,9 @@ export function keyDoor({
   /** Writes the answer, and overwrites it when it is written or when nobody takes it. */
   function send(response: ServerResponse, status: number, bytes: Buffer, isLast = false): void {
     held.add(bytes);
-    const cut = setTimeout(() => response.destroy(), timeLimit);
+    const timer = setTimeout(() => response.destroy(), timeLimit);
     const over = (): void => {
-      clearTimeout(cut);
+      clearTimeout(timer);
       bytes.fill(0);
       held.delete(bytes);
     };
@@ -205,7 +284,17 @@ export function keyDoor({
       'Content-Length': bytes.length,
       ...(isLast || isStopping ? { Connection: 'close' } : {}),
     });
-    response.end(bytes);
+    // The runtime makes one block of what it is given in one turn, the head and the body, and
+    // frees that without overwriting it. A body that is written alone it encrypts from ours.
+    response.flushHeaders();
+    setImmediate(() => {
+      // Gone meanwhile, it was overwritten: noughts are no answer.
+      if (response.destroyed) return;
+      response.write(bytes);
+      // After the body has left, and before anything more is read: a caller that has its
+      // answer may ask again at once.
+      process.nextTick(() => response.end());
+    });
   }
 
   /** The body, or the status that refuses it: it is too long, or does not come to its end. */
@@ -213,11 +302,11 @@ export function keyDoor({
     const { promise, resolve } = Promise.withResolvers<Buffer | number>();
     const chunks: Buffer[] = [];
     let length = 0;
-    const cut = (): void => {
+    const breakOff = (): void => {
       resolve(400);
     };
-    waiting.set(request.socket, cut);
-    request.on('error', cut);
+    waiting.set(request.socket, breakOff);
+    request.on('error', breakOff);
     request.on('data', (chunk: Buffer) => {
       length += chunk.length;
       if (length > longest) resolve(413);
@@ -229,14 +318,19 @@ export function keyDoor({
     return promise.finally(() => waiting.delete(request.socket));
   }
 
-  async function take(request: IncomingMessage, response: ServerResponse): Promise<void> {
+  async function take(
+    request: IncomingMessage,
+    response: ServerResponse,
+    /** Whether it expects what we do not know. */
+    isStrange = false,
+  ): Promise<void> {
     if (!begin(request, response)) return;
-    const identity = connections.get(request.socket);
-    if (identity === undefined || !Object.hasOwn(identities, identity)) {
+    const identity = known(request.socket);
+    if (identity === undefined) {
       send(response, 200, bytesOf(refusal('not_allowed', {})), true);
       return;
     }
-    const body = refusalOf(request) ?? (await bodyOf(request));
+    const body = (isStrange ? 400 : refusalOf(request)) ?? (await bodyOf(request));
     const asked = typeof body === 'number' ? undefined : objectIn(body);
     if (asked === undefined) {
       refuse(response, typeof body === 'number' ? body : 400, identity);

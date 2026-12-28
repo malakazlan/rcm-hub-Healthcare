@@ -72,6 +72,8 @@ function versionsOf({ keys, newest }: LeafKeys, take: Take): Versions {
   const versions: Versions = { newest, keys: [] };
   for (let version = 1; version <= newest; version += 1) {
     const key = keys(version);
+    // The export is a copy, and is overwritten. A limit: the runtime holds the bytes inside the
+    // key object itself, out of our reach, until the object is collected.
     if (key !== undefined) versions.keys.push({ version, key: take(key.export()) });
   }
   return versions;

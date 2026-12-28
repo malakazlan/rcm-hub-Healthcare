@@ -5,6 +5,11 @@ import { writeOutput } from './sink.ts';
 process.title = 'rcm-keys';
 // The first process of a container hears only the signals that it listens for. The end cuts
 // the connection, and what was not committed is undone.
+process.on('uncaughtException', () => {
+  // Node would print the error with its message.
+  writeOutput('init: it failed by a mistake of ours\n');
+  process.exit(1);
+});
 for (const [signal, code] of [
   ['SIGTERM', 143],
   ['SIGINT', 130],

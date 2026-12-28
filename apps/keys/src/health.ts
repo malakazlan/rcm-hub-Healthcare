@@ -5,7 +5,7 @@ export const localAddress = '127.0.0.1';
 
 /** Says that the process runs, and whether it serves: one word, and no reason. */
 export function healthDoor(build: string, isReady: () => boolean): Server {
-  return createServer(
+  const server = createServer(
     { requestTimeout: 10_000, headersTimeout: 5000, connectionsCheckingInterval: 1000 },
     ({ method, url }, response) => {
       const say = (status: number, body: object): void => {
@@ -22,4 +22,6 @@ export function healthDoor(build: string, isReady: () => boolean): Server {
       } else say(404, { error: 'not_found' });
     },
   );
+  server.maxConnections = 16;
+  return server;
 }

@@ -1,7 +1,7 @@
 import { once } from 'node:events';
 import { keyLogins, keyStore, openKeyDatabase, type KeyDatabase } from '@rcm/key-store';
 import { createLogger, createRecorder } from '@rcm/logger';
-import { keyDoor, type Door } from './door.ts';
+import { keyDoor, type Door, type DoorOptions } from './door.ts';
 import { healthDoor, localAddress } from './health.ts';
 import { identities } from './identities.ts';
 import { readRoot } from './root-file.ts';
@@ -15,15 +15,19 @@ const freshFor = 10_000;
 /** How long a stop waits for the calls that run, and then for the database. */
 const callLimit = 5000;
 const databaseLimit = 1000;
-/** As many as the login has in all; none when it is not declared, which opens no connection. */
-export const declaredConnections =
-  keyLogins.find(({ name }) => name === 'rcm_key_service')?.connections ?? 0;
+/** As many connections as the login has in all. Without the word the pool would choose its own. */
+export function connectionsOf(logins: readonly { name: string; connections: number }[]): number {
+  const connections = logins.find(({ name }) => name === 'rcm_key_service')?.connections ?? 0;
+  if (connections < 1) throw new Error('the login of the key service declares no connections');
+  return connections;
+}
 
 /** What a process ends with: 3 for a database that this root is not of, or that is away. */
 export const exits = { ok: 0, failed: 1, rootFile: 2, database: 3 } as const;
 
-/** For the tests, whose database has no certificates. No setting reaches it. */
+/** For the tests, whose database has no certificates. No setting reaches any of it. */
 export interface ServeOptions {
+  openDoor?: (options: DoorOptions) => Door;
   openDatabase?: (address: string, connections: number) => KeyDatabase;
 }
 
@@ -33,7 +37,7 @@ const open = (connectionString: string, connections: number): KeyDatabase =>
 /** Runs the key service until a stop signal. */
 export async function serve(
   env: NodeJS.ProcessEnv,
-  { openDatabase = open }: ServeOptions = {},
+  { openDatabase = open, openDoor = keyDoor }: ServeOptions = {},
 ): Promise<void> {
   // With a listener of ours, this signal opens the process to no debugger.
   process.on('SIGUSR1', () => undefined);
@@ -82,14 +86,14 @@ export async function serve(
     log.warn('keys.no_root', { reason: read.broken });
     return end(exits.rootFile);
   }
-  const database = openDatabase(settings.database, declaredConnections);
+  const database = openDatabase(settings.database, connectionsOf(keyLogins));
   own.database = database;
   const store = keyStore({ database, root: read.root });
   const now = (): number => performance.now();
   const record = createRecorder(program, writeOutput);
   let door: Door;
   try {
-    door = keyDoor({
+    door = openDoor({
       files: settings.door,
       service: keyService({ store, identities, log: record, now }),
       identities,
@@ -126,14 +130,15 @@ export async function serve(
     if (isStopping) return;
     if (found.ok) {
       answeredAt = now();
-      const wasAway = state === 'unavailable';
+      const wasAway = state.startsWith('unavailable');
       if (isNew('ok') && wasAway) log.info('database.reachable');
       if (isOpen) return;
       await listening('port.taken', () => door.listen(keyPort));
       isOpen = true;
       log.info('keys.ready');
     } else if (found.reason === 'unavailable') {
-      if (isNew('unavailable')) log.warn('database.unreachable');
+      // Another reason is news too: the one that was away can come back as a stranger.
+      if (isNew(`unavailable ${found.why}`)) log.warn('database.unreachable', { why: found.why });
     } else if (isOpen) {
       if (isNew('unopenable')) log.warn('keys.unopenable');
     } else if (found.reason === 'not_found' && found.cause === 'absent') {
