@@ -252,15 +252,15 @@ test('kinds: the columns that may be changed are apart from those that may be st
     `GRANT INSERT (id) ${on}`,
     `GRANT UPDATE (note) ${on}`,
   ]);
-  // Without the field nothing is another than it was, and no table of the product has it.
+  // Without the field nothing is another than it was, and one table of the product has it.
   assert.deepEqual(grantsOf(partly({ writableColumns: ['note'] })), [
     `GRANT SELECT ${on}`,
     `GRANT INSERT (note) ${on}`,
     `GRANT UPDATE (note) ${on}`,
   ]);
   assert.deepEqual(
-    tables.filter((table) => 'updatableColumns' in table),
-    [],
+    tables.filter((table) => 'updatableColumns' in table).map(({ name }) => name),
+    ['files.stored_object'],
   );
 
   const reads: Table['rights'] = { rcm_application: ['SELECT', 'INSERT'] };
