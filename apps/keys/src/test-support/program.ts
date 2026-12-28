@@ -1,5 +1,6 @@
 import { openKeyDatabase } from '@rcm/key-store';
 import { initialise } from '../init-run.ts';
+import { keyDoor } from '../door.ts';
 import { serve } from '../serve.ts';
 import { writeOutput } from '../sink.ts';
 
@@ -12,5 +13,14 @@ if (process.argv[2] === 'init') {
 } else {
   await serve(process.env, {
     openDatabase: (_address, connections) => openKeyDatabase({ connectionString, connections }),
+    openDoor: (options) => {
+      const door = keyDoor(options);
+      const isTold = process.env.TEST_TELL_WIPE !== undefined;
+      const wipe = (): void => {
+        door.wipe();
+        if (isTold) writeOutput('{"code":"test.wiped"}\n');
+      };
+      return { ...door, wipe };
+    },
   });
 }

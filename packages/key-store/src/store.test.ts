@@ -52,10 +52,11 @@ before(async () => {
 });
 
 /** The answer of a call that did nothing. A key that is not found is one that is not there. */
-const no = (reason: string): { ok: false; reason: string; cause?: string } => ({
+const no = (reason: string): { ok: false; reason: string; cause?: string; why?: string } => ({
   ok: false,
   reason,
   ...(reason === 'not_found' ? { cause: 'absent' } : {}),
+  ...(reason === 'unavailable' ? { why: 'unknown' } : {}),
 });
 /** The answer for a key that is there and does not open. */
 const shut = { ok: false, reason: 'not_found', cause: 'unopenable' };

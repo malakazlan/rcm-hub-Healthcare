@@ -546,7 +546,8 @@ test('key door: after a restart of the server both databases are there, and the 
   await withStore(async (store) => {
     assert.ok((await store.platformHashKeys()).ok);
     run(['stop', database]);
-    assert.deepEqual(await store.platformHashKeys(), { ok: false, reason: 'unavailable' });
+    const { ok, ...lost } = await store.platformHashKeys();
+    assert.deepEqual([ok, (lost as { reason?: string }).reason], [false, 'unavailable']);
     run(['start', database]);
     await until('the database is healthy again', 60, () => isHealthy(database));
     // The same store, with the same pool, finds its way back.

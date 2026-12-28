@@ -725,12 +725,12 @@ test('key service: a leaf key whose row is lost raises the alarm, and a firm nev
 });
 
 test('key service: a root that is missing is told from a lost database in the log alone [ADR-021]', async () => {
-  for (const [reason, level, code] of [
-    ['no_root', 'error', 'keys.no_root'],
-    ['unavailable', 'warn', 'keys.fetch'],
+  for (const [refusal, level, code] of [
+    [{ reason: 'no_root' }, 'error', 'keys.no_root'],
+    [{ reason: 'unavailable', why: 'away' }, 'warn', 'keys.fetch'],
   ] as const) {
     const { service, lines } = serviceOver(
-      storeOf({ leafKeys: () => Promise.resolve({ ok: false, reason }) }),
+      storeOf({ leafKeys: () => Promise.resolve({ ok: false, ...refusal }) }),
     );
     const answer = await service.serve('api', { operation: 'leaf.fetch', firm: firmA });
     assert.deepEqual(answer, no('unavailable'));

@@ -229,6 +229,7 @@ test('key image: the service runs from it as the first process, is healthy, give
       // The pooler goes away and comes back, and the service is the same.
       run(['stop', pooler]);
       assert.deepEqual(await said(fetching), unavailable);
+      await until('it is told', 20, () => logOf(name).includes('"why":"away"'));
       // In its place stands one that our authority did not sign.
       const strange = startPooler(volumes.foreign);
       await until('the other is healthy', 60, () => isHealthy(strange));
@@ -265,7 +266,10 @@ test('key image: the service runs from it as the first process, is healthy, give
   assert.deepEqual(codes.slice(0, 3), ['service.start', 'keys.no_platform', 'keys.ready']);
   assert.equal(codes.at(-1), 'service.stop');
   assert.equal(codes.filter((code) => code === 'service.start').length, 1);
-  assert.equal(codes.filter((code) => code === 'database.unreachable').length, 1);
+  // It was away, and then it was another than ours.
+  const reasons = [...log.matchAll(/"code":"database\.unreachable","why":"(\w+)"/g)];
+  const whys = reasons.map(([, why]) => why).filter((why) => why !== 'unknown');
+  assert.deepEqual([whys[0], whys.includes('not_believed')], ['away', true], whys.join());
 });
 
 test('key image: it holds what the two programs run and nothing of their tests [LD-187, NFR-SEC-03]', () => {

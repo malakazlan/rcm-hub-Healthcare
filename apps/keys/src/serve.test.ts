@@ -12,6 +12,8 @@ import { startServer } from '@rcm/test-db';
 import { benchOf, firmA, firmB, formsOf, uuid, type Bench } from './test-support/bench.ts';
 import { ask, head, lineTo, message, type Place } from './test-support/caller.ts';
 import { workshop, type Pair } from './test-support/certificates.ts';
+import { foundIn } from './test-support/memory.ts';
+import { connectionsOf } from './serve.ts';
 import { freePort, run, until, type Program } from './test-support/run-program.ts';
 
 const server = startServer();
@@ -30,6 +32,8 @@ const files = {
   RCM_KEYS_SERVER_KEY: shop.write('server.key', own.key),
   RCM_KEYS_AUTHORITY: shop.write('authority.crt', authority.cert),
 };
+/** A file that is there: the database of a test asks for no certificate. */
+const there = shop.write('there', '');
 const rootText = (key: Uint8Array): string => `1 ${Buffer.from(key).toString('hex')}\n`;
 
 /** A database of the keys whose platform key is made. */
@@ -47,6 +51,7 @@ let roots = 0;
 const rootFileOf = (key: Uint8Array): string =>
   shop.write(`root-${String((roots += 1))}`, rootText(key));
 
+const program = join(import.meta.dirname, 'test-support/program.ts');
 interface Service extends Program, Place {
   health: string;
 }
@@ -55,7 +60,7 @@ const environmentOf = (of: Bench, more: Record<string, string> = {}): Record<str
   BUILD: 'abc1234',
   RCM_KEYS_DATABASE_URL:
     'postgres://rcm_key_service@pooler:6432/rcm_keys' +
-    '?sslmode=verify-full&sslrootcert=/a&sslcert=/b&sslkey=/c',
+    `?sslmode=verify-full&sslrootcert=${there}&sslcert=${there}&sslkey=${there}`,
   RCM_KEYS_ROOT_FILE: rootFileOf(of.rootBytes),
   ...files,
   TEST_KEYS_DATABASE: of.url,
@@ -67,18 +72,25 @@ async function launched(
   t: TestContext,
   of: Bench,
   more: Record<string, string> = {},
+  /** Arguments of Node. */
+  words: string[] = [],
 ): Promise<Service> {
   const [port, keyPort] = [await freePort(), await freePort()];
   const env = { ...environmentOf(of), PORT: String(port), RCM_KEYS_PORT: String(keyPort), ...more };
   return {
-    ...run(t, env),
+    ...run(t, env, [...words, program]),
     port: keyPort,
     ca: authority.cert,
     health: `http://127.0.0.1:${String(port)}`,
   };
 }
-async function started(t: TestContext, of = bench, more = {}): Promise<Service> {
-  const service = await launched(t, of, more);
+async function started(
+  t: TestContext,
+  of = bench,
+  more = {},
+  words: string[] = [],
+): Promise<Service> {
+  const service = await launched(t, of, more, words);
   await until(
     'the key door is open',
     () => service.isOver() || service.codes().includes('keys.ready'),
@@ -191,6 +203,13 @@ test('key program: its health is told on this computer alone, and nothing else i
     await once(socket, 'connect');
     socket.destroy();
   }
+  // Sixteen may be connected, and the next is not answered.
+  const many = Array.from({ length: 16 }, () => connect(Number(port), '127.0.0.1'));
+  await Promise.all(many.map((socket) => once(socket, 'connect')));
+  await pause(100);
+  await assert.rejects(fetch(`${service.health}/healthz`));
+  for (const socket of many) socket.destroy();
+  await pause(100);
   for (const [path, method] of [
     ['/', 'GET'],
     ['/v1', 'POST'],
@@ -283,6 +302,17 @@ test('key program: a wrong setting ends it with 1, and is named without its valu
       { RCM_KEYS_SERVER_KEY: shop.write('strange.key', strange.key) },
       'setting.rcm_keys_server_key',
     ],
+    [{ NODE_TLS_REJECT_UNAUTHORIZED: '0' }, 'setting.node_tls_reject_unauthorized'],
+    [{ [`RCM_KEYS_${'A'.repeat(30)}`]: 'Seeded' }, 'setting.rcm_keys_name_too_long'],
+    [
+      {
+        RCM_KEYS_DATABASE_URL: String(environmentOf(bench).RCM_KEYS_DATABASE_URL).replace(
+          /sslkey=.*/,
+          'sslkey=/nowhere/Seeded',
+        ),
+      },
+      'setting.sslkey',
+    ],
     [{ PORT: taken }, 'port.taken'],
     [{ RCM_KEYS_PORT: taken }, 'port.taken'],
   ] as const) {
@@ -297,6 +327,15 @@ test('key program: a wrong setting ends it with 1, and is named without its valu
   const main = run(t, {}, [join(import.meta.dirname, 'main.ts')]);
   assert.equal(await main.ended, 1);
   assert.match(main.output(), /"code":"setting\.rcm_keys_database_url"/);
+  for (const [name, said] of [
+    ['main.ts', /"code":"setting\.node_arguments"/],
+    ['init.ts', /^init: take the arguments of node away/],
+  ] as const) {
+    const flag = '--heapsnapshot-signal=SIGUSR2';
+    const flagged = run(t, environmentOf(bench), [flag, join(import.meta.dirname, name)]);
+    assert.equal(await flagged.ended, 1);
+    assert.match(flagged.output(), said);
+  }
 });
 
 test('key program: with its output closed nothing is given, and it lives on [NFR-KEY-05]', async (t) => {
@@ -318,6 +357,99 @@ test('key program: with its output closed nothing is given, and it lives on [NFR
   }
   assert.equal((await fetch(`${service.health}/healthz`)).status, 200);
   assert.ok(!service.isOver());
+});
+
+const onLinux = {
+  skip: process.platform === 'linux' ? false : 'the memory of a process is read on Linux',
+};
+
+test(
+  'key program: after an answer no part of its memory holds the text of a key [NFR-KEY-09]',
+  onLinux,
+  async (t) => {
+    for (const fetches of [1, 1, 1, 30]) {
+      const service = await started(t);
+      const firm = `0193a000-0000-7000-8000-${randomBytes(6).toString('hex')}`;
+      assert.equal(reasonOf((await ask(service, api, create(firm))).body), 'ok');
+      const wanted = new Map<string, Uint8Array>([
+        // The control: the certificate of the door stays, and the search finds it.
+        ['control', Buffer.from(own.cert.split('\n')[2] ?? '')],
+      ]);
+      for (let turn = 0; turn < fetches; turn += 1) {
+        const leaves = (await ask(service, api, fetchLeaf(firm))).body as Leaves;
+        for (const kind of ['data', 'hash'] as const) {
+          const text = leaves[kind].keys[0]?.key ?? assert.fail();
+          assert.equal(text.length, 44);
+          // Without its last signs, and the middle of it, which a head of a block would leave.
+          wanted.set(kind, Buffer.from(text.slice(0, 42)));
+          wanted.set(`${kind} in part`, Buffer.from(text.slice(16, 40)));
+        }
+      }
+      await pause(100);
+      const { control, ...found } = Object.fromEntries(foundIn(service.pid, wanted));
+      assert.ok(control !== undefined && control > 0, 'the search finds what is there');
+      const none = { data: 0, 'data in part': 0, hash: 0, 'hash in part': 0 };
+      assert.deepEqual(found, none, `after ${String(fetches)}`);
+    }
+  },
+);
+
+test(
+  'key program: one connection cannot fill its memory with calls that are sent on and on [LD-187]',
+  onLinux,
+  async (t) => {
+    const service = await started(t);
+    /** The most memory that it ever had, in MB. */
+    const most = (): number => {
+      const text = readFileSync(`/proc/${String(service.pid)}/status`, 'utf8');
+      return Number(/^VmHWM:\s+(\d+) kB$/m.exec(text)?.[1]) / 1024;
+    };
+    const release = await holding(bench, uuid('f1'));
+    const line = await lineTo(service, api);
+    line.socket.write(message(create(uuid('f1'))));
+    await pause(300);
+    const before = most();
+    const block = 'GET / HTTP/1.1\r\nHost: x\r\n\r\n'.repeat(2000);
+    const deadline = performance.now() + 1500;
+    while (!line.socket.destroyed && performance.now() < deadline) {
+      if (!line.socket.write(block)) await pause(1);
+    }
+    await pause(200);
+    await release();
+    const more = most() - before;
+    // The state of one block of calls at most: what was kept of them all was gigabytes.
+    assert.ok(before > 20 && more < 40, `it took ${String(more)} MB more`);
+    assert.ok(line.socket.destroyed, 'the connection is ended');
+    assert.equal(reasonOf((await ask(service, api, create(uuid('f2')))).body), 'ok');
+    // Every line is one of ours, and the runtime had nothing to warn of.
+    for (const one of service.output().trimEnd().split('\n')) {
+      assert.equal((JSON.parse(one) as { service: string }).service, 'keys', one);
+    }
+  },
+);
+
+test('key program: whatever ends it, what its door holds is overwritten first [NFR-KEY-09]', async (t) => {
+  const service = await started(t, bench, { TEST_TELL_WIPE: '1' });
+  const line = await lineTo(service, api);
+  line.socket.write(head(100));
+  await pause(200);
+  service.signal();
+  await pause(200);
+  assert.ok(!service.codes().includes('test.wiped'));
+  service.signal();
+  assert.equal(await service.ended, 143);
+  assert.equal(service.codes().at(-1), 'test.wiped');
+});
+
+test('key program: its connections to the database are as many as its login declares, or it does not start [LD-181]', () => {
+  assert.equal(connectionsOf([{ name: 'rcm_key_service', connections: 7 }]), 7);
+  for (const logins of [
+    [],
+    [{ name: 'another', connections: 7 }],
+    [{ name: 'rcm_key_service', connections: 0 }],
+  ]) {
+    assert.throws(() => connectionsOf(logins), /declares no connections/);
+  }
 });
 
 /** Keeps the making of a firm waiting, until it is let go. */
@@ -405,13 +537,18 @@ test('key program: a signal opens it to no debugger, and its name is fixed [LD-1
     assert.match(readFileSync(`/proc/${String(main.pid)}/cmdline`, 'utf8'), /^rcm-keys\0*$/);
   }
   assert.ok(!main.isOver());
+  assert.match(main.output(), /"code":"database\.unreachable","why":"away"/);
 });
 
 test('key program: two hundred calls in a second over kept connections are each answered [NFR-KEY-05]', async (t) => {
   const service = await started(t);
   const firm = uuid('e1');
   assert.equal(reasonOf((await ask(service, api, create(firm))).body), 'ok');
-  const lines = await Promise.all(Array.from({ length: 40 }, () => lineTo(service, api)));
+  const lines: Awaited<ReturnType<typeof lineTo>>[] = [];
+  // Not all at once: only sixteen may be at their handshake.
+  for (let few = 0; few < 5; few += 1) {
+    lines.push(...(await Promise.all(Array.from({ length: 8 }, () => lineTo(service, api)))));
+  }
   await Promise.all(
     lines.map(async ({ socket, said }) => {
       for (let turn = 1; turn <= 5; turn += 1) {
@@ -424,4 +561,29 @@ test('key program: two hundred calls in a second over kept connections are each 
   );
   const fetches = service.codes().filter((code) => code === 'keys.fetch');
   assert.equal(fetches.length, 200);
+});
+
+test('key program: a caller that asks again as soon as it was answered keeps its connection [LD-187]', async (t) => {
+  const service = await started(t);
+  const lines = await Promise.all([1, 2, 3, 4].map(() => lineTo(service, api)));
+  await Promise.all(
+    lines.map(async ({ socket }) => {
+      const asked = message(create(firmA));
+      const answers = Promise.withResolvers<number>();
+      let count = 0;
+      socket.on('data', (chunk: Buffer) => {
+        // The body comes by itself, after the head.
+        if (chunk.at(-1) !== 0x7d) return;
+        count += 1;
+        if (count === 1500) answers.resolve(count);
+        else socket.write(asked);
+      });
+      socket.once('close', () => {
+        answers.resolve(count);
+      });
+      socket.write(asked);
+      assert.equal(await answers.promise, 1500);
+      socket.destroy();
+    }),
+  );
 });

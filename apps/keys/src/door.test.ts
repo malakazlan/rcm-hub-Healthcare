@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { Agent, get } from 'node:http';
 import { Agent as SecureAgent } from 'node:https';
-import { connect } from 'node:net';
+import { connect, type Socket } from 'node:net';
 import { after, before, test, type TestContext } from 'node:test';
 import { setTimeout as pause } from 'node:timers/promises';
 import { createRecorder } from '@rcm/logger';
@@ -16,6 +16,7 @@ import {
   lineTo,
   message,
   type Asking,
+  type Line as Connected,
   type Place,
 } from './test-support/caller.ts';
 import { workshop, type Authority, type Pair } from './test-support/certificates.ts';
@@ -255,9 +256,8 @@ test('key door: what is no request is refused by its status, and the core is not
     const what = `${String(status)} at ${String(index)}`;
     const answer = await call(place, api, body, asking);
     assert.deepEqual([answer.status, answer.body], [status, badRequest], what);
-    const more = status === 400 && asking !== undefined ? {} : { identity: 'api' };
     assert.deepEqual(place.lines().slice(index), [
-      refusedBy({ ...more, status, answer: 'bad_request' }),
+      refusedBy({ identity: 'api', status, answer: 'bad_request' }),
     ]);
   }
   assert.deepEqual(place.asked, []);
@@ -316,6 +316,41 @@ test('key door: a request that lies about its length, or breaks off, is no reque
   waits.socket.destroy();
 });
 
+test('key door: what the runtime would refuse by itself is refused by us, the name first [LD-187]', async (t) => {
+  const place = await opened(t);
+  const other = authority.issue('/CN=rcm_application');
+  const text = JSON.stringify(fetchLeaf);
+  const length = `Content-Length: ${String(text.length)}`;
+  const type = 'Content-Type: application/json';
+  for (const [index, [status, bytes]] of (
+    [
+      [405, 'CONNECT a:1 HTTP/1.1\r\nHost: a:1\r\n\r\n'],
+      [400, `POST /v1 HTTP/1.1\r\n${type}\r\n${length}\r\n\r\n${text}`],
+      [400, 'nothing\r\n\r\n'],
+      [400, `POST /${'v'.repeat(9000)} HTTP/1.1\r\n\r\n`],
+      [400, `POST /v1 HTTP/1.1\r\nHost: a\r\nExpect: more\r\n${type}\r\n${length}\r\n\r\n${text}`],
+    ] as const
+  ).entries()) {
+    for (const [pair, said, answer, line] of [
+      [api, status, badRequest, { identity: 'api', status, answer: 'bad_request' }],
+      [other, 200, notAllowed, { answer: 'not_allowed' }],
+    ] as const) {
+      const from = place.lines().length;
+      const one = await lineTo(place, pair);
+      one.socket.write(bytes);
+      await one.gone;
+      const [head = '', body = ''] = one.said().split('\r\n\r\n');
+      const what = `${String(index)}: ${one.said()}`;
+      assert.ok(head.startsWith(`HTTP/1.1 ${String(said)} `), what);
+      assert.match(head, /\r\nConnection: close(?:\r\n|$)/, what);
+      assert.match(head, /\r\nCache-Control: no-store\r\n/, what);
+      assert.deepEqual(JSON.parse(body), answer, what);
+      assert.deepEqual(place.lines().slice(from), [refusedBy(line)], what);
+    }
+  }
+  assert.deepEqual(place.asked, []);
+});
+
 test('key door: a caller that is slow, or says nothing, is cut at its time [LD-187]', async (t) => {
   const place = await opened(t, undefined, { timeLimit: 2000 });
   const begun = performance.now();
@@ -369,23 +404,23 @@ test('key door: a certificate that ends lets its connection live, and opens no o
   assert.equal(place.asked.length, 1);
 });
 
-test('key door: calls that are sent before the last was answered end the connection after the first [LD-187]', async (t) => {
-  let release = (): void => undefined;
-  const place = await opened(t, () => {
-    const { promise, resolve } = Promise.withResolvers<Response>();
-    release = () => {
-      resolve({ ok: true });
-    };
-    return promise;
-  });
+test('key door: a call that is sent before the last was answered ends the connection, and nothing is kept of it [LD-187]', async (t) => {
+  const { answer, keys } = given();
+  const release = Promise.withResolvers<Response>();
+  const place = await opened(t, () => release.promise);
   const line = await lineTo(place, api);
+  line.socket.write(message(fetchLeaf));
+  await until('the call', () => place.asked.length > 0);
   line.socket.write(message(fetchLeaf).repeat(5));
-  await until('the first call', () => place.asked.length > 0);
-  await pause(100);
-  release();
+  const began = performance.now();
   await line.gone;
-  assert.equal(line.said().match(/HTTP\/1\.1 200 OK/g)?.length, 1);
+  assert.ok(performance.now() - began < 1000, 'it is not waited for the first');
+  // The first loses its answer with the others.
+  release.resolve(answer);
+  await pause(100);
+  assert.equal(line.said(), '');
   assert.equal(place.asked.length, 1);
+  assert.ok(keys.every(isNought));
 });
 
 test('key door: 200 calls over connections that are kept are each answered [NFR-KEY-05]', async (t) => {
@@ -406,13 +441,88 @@ test('key door: 200 calls over connections that are kept are each answered [NFR-
   assert.equal(place.asked.length, 200);
 });
 
+/** So many connections of the caller, a few at a time: not all may be at their handshake. */
+async function manyLines(place: Place, count: number, options = {}): Promise<Connected[]> {
+  const lines: Connected[] = [];
+  while (lines.length < count) {
+    const few = Array.from({ length: 8 }, () => lineTo(place, api, options));
+    lines.push(...(await Promise.all(few)));
+  }
+  return lines;
+}
+
+test('key door: whoever says nothing holds few places, and not for long, so our own are let in [LD-187]', async (t) => {
+  const place = await opened(t);
+  // Two hundred that are back as soon as they were sent away.
+  let isOver = false;
+  let opens = 0;
+  const silent = new Set<Socket>();
+  const open = (): void => {
+    if (isOver) return;
+    opens += 1;
+    const socket = connect(place.port, '127.0.0.1').resume();
+    silent.add(socket.on('error', () => undefined));
+    socket.once('close', () => {
+      silent.delete(socket);
+      setTimeout(open, 10);
+    });
+  };
+  const began = performance.now();
+  for (let count = 0; count < 200; count += 1) open();
+  await pause(1500);
+  for (let turn = 0; turn < 30; turn += 1) {
+    assert.equal((await ask(place, api, fetchLeaf)).status, 200, String(turn));
+    await pause(50);
+  }
+  isOver = true;
+  for (const socket of silent) socket.destroy();
+  const seconds = (performance.now() - began) / 1000;
+  assert.ok(opens > 1000, 'the control: they came back');
+  const lines = place.lines();
+  assert.ok(lines.length >= 2 && lines.length <= seconds + 1, `${String(lines.length)} lines`);
+  assert.deepEqual(lines[0], refusedBy({ answer: 'not_allowed', reason: 'handshakes' }));
+});
+
+test('key door: a handshake has two seconds in all, however its bytes come [LD-187]', async (t) => {
+  const place = await opened(t);
+  for (const bytes of ['', '\x16\x03\x01\x02\x00\x01\x00\x01\xfc\x03\x03']) {
+    // Nothing, and the first bytes of a greeting, one now and then.
+    const from = place.lines().length;
+    const began = performance.now();
+    const socket = connect(place.port, '127.0.0.1').resume();
+    socket.on('error', () => undefined);
+    let at = 0;
+    const timer = setInterval(() => {
+      if (bytes !== '') socket.write(Buffer.from([bytes.charCodeAt(at++ % bytes.length)]));
+    }, 400);
+    await new Promise((resolve) => socket.once('close', resolve));
+    clearInterval(timer);
+    const took = performance.now() - began;
+    assert.ok(took > 1900 && took < 3500, `it took ${String(took)} ms`);
+    assert.deepEqual(place.lines().slice(from), [
+      refusedBy({ answer: 'not_allowed', reason: 'handshake_late' }),
+    ]);
+  }
+  // One that hangs up by itself is no refusal of a certificate.
+  await pause(1100);
+  const from = place.lines().length;
+  const gone = connect(place.port, '127.0.0.1');
+  await new Promise((resolve) => gone.once('connect', resolve));
+  gone.destroy();
+  await until('the line', () => place.lines().length > from);
+  assert.deepEqual(place.lines().slice(from), [
+    refusedBy({ answer: 'not_allowed', reason: 'hung_up' }),
+  ]);
+});
+
 test('key door: 64 are connected at once, and the next is not let in [LD-187]', async (t) => {
   const place = await opened(t);
-  const lines = await Promise.all(Array.from({ length: 64 }, () => lineTo(place, api)));
+  const lines = await manyLines(place, 64);
   assert.ok(lines.every(({ socket }) => socket.authorized));
   const next = await lineTo(place, api);
   await next.gone;
   assert.equal(next.socket.authorized, false);
+  assert.deepEqual(place.lines(), [refusedBy({ answer: 'not_allowed', reason: 'places' })]);
   lines[0]?.socket.destroy();
   // The door hears of the end a moment later.
   await until('there is a place', () => {
@@ -425,9 +535,7 @@ test('key door: 64 are connected at once, and the next is not let in [LD-187]', 
 
 test('key door: whoever was refused keeps no place, though it never hangs up [LD-187]', async (t) => {
   const place = await opened(t);
-  const lines = await Promise.all(
-    Array.from({ length: 64 }, () => lineTo(place, api, { allowHalfOpen: true })),
-  );
+  const lines = await manyLines(place, 64, { allowHalfOpen: true });
   t.after(() => {
     for (const { socket } of lines) socket.destroy();
   });
@@ -504,6 +612,23 @@ test('key door: a caller that is gone, or does not read, leaves no key behind [N
     assert.ok(overwritten[0]?.includes(long.texts.at(-1) ?? 'none'));
     assert.ok(long.keys.every(isNought));
   }
+});
+
+test('key door: what is still held is overwritten when the process has to end [NFR-KEY-09]', async (t) => {
+  const long = given(400_000);
+  const place = await opened(t, () => Promise.resolve(long.answer));
+  const line = await lineTo(place, api);
+  line.socket.pause();
+  line.socket.write(message(fetchLeaf));
+  await until('the core is asked', () => place.asked.length > 0);
+  await pause(500);
+  const overwritten = await wiped(() => {
+    place.door.wipe();
+    return Promise.resolve();
+  });
+  assert.equal(overwritten.length, 1);
+  assert.ok(overwritten[0]?.includes(long.texts.at(-1) ?? 'none'));
+  line.socket.destroy();
 });
 
 test('key door: a mistake of ours is answered as unavailable, and the next call works [LD-187, ADR-021]', async (t) => {

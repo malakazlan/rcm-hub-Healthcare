@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
+import { X509Certificate } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { after, before, test } from 'node:test';
-import { settingsOf, storeSettingsOf } from './settings.ts';
+import { settingsOf, storeSettingsOf, type Settings } from './settings.ts';
 import { workshop } from './test-support/certificates.ts';
 
-const files = '&sslrootcert=/a&sslcert=/b&sslkey=/c';
+/** A file that is there: only the driver reads what is in those of the database. */
+const here = '/dev/null';
+const files = `&sslrootcert=${here}&sslcert=${here}&sslkey=${here}`;
 const address = (user = 'rcm_key_service', rest = `sslmode=verify-full${files}`): string =>
   `postgres://${user}@pooler:6432/rcm_keys?${rest}`;
 
@@ -56,6 +60,10 @@ test('key service: a setting that is missing or malformed is named, and its valu
   assert.deepEqual(refusal({}), []);
   const seed = 'Seeded';
   const none = shop.write(seed, seed);
+  // The other form of a certificate, which Node reads as one and its door does not.
+  const { raw } = new X509Certificate(readFileSync(env.RCM_KEYS_AUTHORITY ?? ''));
+  const der = shop.write('authority.der', raw);
+  const broken = shop.write('broken', '-----BEGIN CERTIFICATE-----\nAAAA\n');
   const wrong: [name: string, values: (string | undefined)[]][] = [
     ['BUILD', [seed, '', 'ABC1234']],
     ['PORT', [undefined, '', seed, '0', '65536', '-1', '1e3', ' 80']],
@@ -80,9 +88,9 @@ test('key service: a setting that is missing or malformed is named, and its valu
       ],
     ],
     ['RCM_KEYS_ROOT_FILE', [undefined, '', seed, `/${seed}\n`]],
-    ['RCM_KEYS_SERVER_CERTIFICATE', [undefined, '', seed, `/${seed}`, none]],
-    ['RCM_KEYS_SERVER_KEY', [undefined, '', seed, `/${seed}`]],
-    ['RCM_KEYS_AUTHORITY', [undefined, '', seed, `/${seed}`, none]],
+    ['RCM_KEYS_SERVER_CERTIFICATE', [undefined, '', seed, `/${seed}`, none, der, broken]],
+    ['RCM_KEYS_SERVER_KEY', [undefined, '', seed, `/${seed}`, none, env.RCM_KEYS_AUTHORITY]],
+    ['RCM_KEYS_AUTHORITY', [undefined, '', seed, `/${seed}`, none, der, broken]],
   ];
   assert.deepEqual(wrong.map(([name]) => name).sort(), Object.keys(env).sort());
   for (const [name, values] of wrong) {
@@ -101,6 +109,31 @@ test('key service: a variable that it does not know is a typing mistake, for bot
       const [code, message = ''] = refusal({ [name]: 'Seeded' }, read);
       assert.equal(code, `setting.${name.toLowerCase()}`);
       assert.ok(message.includes(name) && !message.includes('Seeded'), message);
+    }
+  }
+});
+
+test('key service: a name of a variable that is too long for a line is told of, and not repeated [LD-187]', () => {
+  const name = `RCM_KEYS_${'SEEDED'.repeat(5)}`;
+  const [code, message = ''] = refusal({ [name]: 'x' });
+  assert.equal(code, 'setting.rcm_keys_name_too_long');
+  assert.match(message, /too long/);
+  assert.doesNotMatch(message, /SEEDED/i);
+  // The longest that a line has room for is said.
+  const longest = `RCM_KEYS_${'A'.repeat(23)}`;
+  assert.equal(refusal({ [longest]: 'x' })[0], `setting.${longest.toLowerCase()}`);
+});
+
+test('key service: a file of the certificates for the database that is not there is named by its parameter [LD-187]', () => {
+  for (const name of ['sslrootcert', 'sslcert', 'sslkey']) {
+    for (const path of ['/nowhere/Seeded', '/etc']) {
+      const changed = address().replace(`${name}=${here}`, `${name}=${path}`);
+      for (const read of [settingsOf, storeSettingsOf as typeof settingsOf]) {
+        const [code, message = ''] = refusal({ RCM_KEYS_DATABASE_URL: changed }, read);
+        assert.equal(code, `setting.${name}`);
+        assert.ok(message.includes(`${name} in RCM_KEYS_DATABASE_URL`), message);
+        assert.ok(!message.includes(path), message);
+      }
     }
   }
 });
@@ -128,5 +161,18 @@ test('key service: no flag of Node may write its memory to a file or open it [NF
   }
   for (const flags of ['', '--max-old-space-size=128', '--no-warnings']) {
     assert.deepEqual(refusal({ NODE_OPTIONS: flags }), [], flags);
+  }
+  for (const [words, code] of [
+    [['--no-warnings', '--heapsnapshot-signal=SIGUSR2'], 'setting.node_arguments'],
+    [['--inspect_brk'], 'setting.node_arguments'],
+    [['--report-on-signal'], 'setting.node_arguments'],
+    [['--expose-gc', '--max-old-space-size=128'], undefined],
+  ] as const) {
+    assert.equal(refusal({}, (given) => storeSettingsOf(given, words) as Settings)[0], code);
+  }
+  for (const value of ['0', '1', '']) {
+    const [code, message] = refusal({ NODE_TLS_REJECT_UNAUTHORIZED: value });
+    assert.equal(code, 'setting.node_tls_reject_unauthorized');
+    assert.match(message ?? '', /NODE_TLS_REJECT_UNAUTHORIZED/);
   }
 });
