@@ -64,7 +64,7 @@ test('secrets: each shape is refused; ordinary text and .env.example pass', () =
   }
 });
 
-test('secrets: the address of a database that holds no password is no secret, and any other is refused [LD-190]', () => {
+test('secrets: the address that the stack writes is no secret, and any other is refused [LD-190]', () => {
   const variable = ['RCM_KEYS', 'DATABASE_URL'].join('_');
   const line = (value: string): string => `      ${variable}: '${value}'`;
   const isFound = (text: string): boolean =>
@@ -76,18 +76,35 @@ test('secrets: the address of a database that holds no password is no secret, an
   ];
   const address = `postgres://rcm_key_service@${server}?sslmode=verify-full&${files}`;
 
-  // Exactly the line of the stack, and the few forms beside it.
-  for (const value of [
-    address,
-    address.replace('postgres:', 'postgresql:'),
-    address.replace(':6432', ''),
-    address.replace('rcm-pooler', 'pooler-1.example.test'),
+  for (const text of [
+    line(address),
+    line(address.replace('postgres:', 'postgresql:')),
+    line(address.replace(':6432', '')),
+    line(address).replaceAll("'", '"'),
+    line(address).replaceAll("'", '`'),
+    ...[',', ';', ' ', ' ;  '].map((end) => line(address) + end),
   ]) {
-    assert.ok(!isFound(line(value)), value);
+    assert.ok(!isFound(text), text);
+  }
+  // The two lines of the Compose file are exactly this one. In the code no address stands whole.
+  const read = (file: string): string => readFileSync(join(realRoot, file), 'utf8');
+  const compose = read('deploy/compose.yaml');
+  assert.equal(compose.split('\n').filter((one) => one === line(address)).length, 2);
+  for (const file of [
+    'deploy/compose.yaml',
+    'tools/deploy/stack.ts',
+    'tools/deploy/stack-rules.ts',
+  ]) {
+    assert.deepEqual(findSecrets(file, read(file)), [], file);
+    if (file.endsWith('.ts')) assert.ok(!read(file).includes('postgres://rcm_key_service'), file);
   }
 
-  const word = mixed(12);
+  const [word, token] = [mixed(12), mixed(32)];
+  const hex = '0123456789abcdef'.repeat(4);
   const before = (user: string): string => address.replace('rcm_key_service@', `${user}@`);
+  const at = (host: string): string => address.replace('rcm-pooler', host);
+  const named = (database: string): string => address.replace('/rcm_keys?', `/${database}?`);
+  const keyAt = (path: string): string => address.replace(`${folder}/client.key`, path);
   const query = (text: string): string => `postgres://rcm_key_service@${server}?${text}`;
   for (const value of [
     before(`rcm_key_service:${word}`),
@@ -95,32 +112,75 @@ test('secrets: the address of a database that holds no password is no secret, an
     before('rcm_key_service:'),
     before('Rcm_key_service'),
     before(''),
+    `postgres://${token}@db/rcm`,
+    before(token),
+    before(token.toLowerCase()),
+    before(`rcm_${token.toLowerCase()}`),
+    before(`rcm_${'a'.repeat(41)}`),
+    `postgres://u@${token}.example.test/rcm`,
+    at(`${token.toLowerCase()}.example.test`),
+    at(`rcm-${token.toLowerCase()}`),
+    at('rcm-pooler.example.test'),
+    at('pooler-1.example.test'),
+    at('Rcm-pooler'),
+    at(`rcm-${'a'.repeat(41)}`),
+    address.replace(':6432', `:${'64321'.repeat(4)}`),
+    address.replace(':6432', ':643210'),
+    address.replace(':6432', ':6432a'),
+    named(hex),
+    named(`rcm_${hex}`),
+    named(`rcm${'a'.repeat(41)}`),
+    named('rcm_keys/more'),
+    address.replace('/rcm_keys?', '?'),
+    keyAt(`/${token}ABC`),
+    keyAt(`/run/rcm/${token}`),
+    keyAt(`/run/rcm/${token.toLowerCase()}`),
+    keyAt('/run/rcm/../../etc/client.key'),
+    keyAt('/etc/client.key'),
+    keyAt('client.key'),
+    keyAt(`/run/rcm/${'a'.repeat(81)}`),
     query(`password=${word}&${files}`),
     `${address}&password=${word}`,
     `${address}&options=${word}`,
     `${address}&host=elsewhere`,
     `${address}&password=/${word}`,
+    `${address}&password=/run/rcm/certificates`,
     address.replace('verify-full', 'require'),
     `${address}&sslmode=verify-full`,
     `${address}&sslkey=${folder}/other.key`,
-    address.replace(`sslkey=${folder}/`, 'sslkey='),
     `${address}#${word}`,
     address.replace('authority.crt', 'authority.crt?x'),
     address.replace('authority.crt', 'authority.crt@x'),
     address.replace('client.crt', 'client%2Ecrt'),
-    address.replace('/rcm_keys?', '/rcm_keys/more?'),
-    address.replace('/rcm_keys?', '?'),
-    address.replace(':6432', ':6432a'),
-    address.replace('rcm-pooler', 'Rcm-pooler'),
     address.replace('postgres:', 'https:'),
     `${address},${address}`,
     `${address}${address}`,
     `${address};${word}`,
     `${word}${address}`,
-    mixed(32),
+    // Another quote ends what is looked at, and not the value.
+    `${address}"${token}`,
+    `${address}\`${token}`,
+    token,
   ]) {
-    assert.ok(isFound(line(value)), value.replaceAll(word, 'a word'));
+    assert.ok(isFound(line(value)), value.replaceAll(word, 'a word').replaceAll(token, 'a token'));
   }
-  // What stands behind it on the line is looked at as before.
-  assert.ok(isFound(`${line(address)} # client_secret: "${mixed(32)}"`));
+  // What stands behind the value belongs to it, or could: then nothing of the line is passed.
+  for (const quote of ["'", '"', '`']) {
+    for (const rest of [
+      ` + ${quote}&password=${token}${quote}`,
+      `+${quote}&password=${token}${quote};`,
+      ` + ${quote}&password=${token}`,
+      ' +',
+      ` ${quote}${token}${quote}`,
+      token,
+      ` # ${token}`,
+      ', x',
+      ';;',
+      '.concat(x)',
+      '}',
+    ]) {
+      const text = `const ${variable} = ${quote}${address}${quote}${rest}`;
+      assert.ok(isFound(text), `${quote}${quote}${rest.replaceAll(token, 'a token')}`);
+    }
+  }
 });
