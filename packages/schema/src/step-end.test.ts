@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { after, test } from 'node:test';
 import { setTimeout as pause } from 'node:timers/promises';
 import { startServer } from '@rcm/test-db';
-import type { Client, DatabaseError } from 'pg';
+import type { Client } from 'pg';
 import { catalogueDifferences } from './check-catalogue.ts';
 import { functions } from './functions.ts';
 import { logins, owners } from './roles.ts';
@@ -376,6 +376,8 @@ test('step end: a step that goes back waits as long as it is told, and is taken 
         assert.deepEqual(now, {
           ...before,
           ...waits,
+          // A failure of its own ends the count of the crashes; any other takes back this take.
+          crashes: counted ? 0 : 2,
           failures: counted ? 2 : 1,
           due_at: now?.due_at,
         });
@@ -392,23 +394,72 @@ test('step end: a step that goes back waits as long as it is told, and is taken 
         assert.equal(await openStep(client, step), 'gone');
         assert.deepEqual(await extend(client, [step]), [{ id: step.id, answer: 'gone' }]);
 
+        // Asked of the long wait alone, which no slow machine reaches; and nobody waits here:
+        // the day is taken off.
+        if (wait === 86_400) assert.deepEqual(await take(client), []);
         if (wait > 0) {
-          assert.deepEqual(await take(client), []);
-          // Nobody waits a day here: the day is taken off.
-          if (wait === 1) await client.query('SELECT pg_sleep(1)');
-          else server.sql(database, "UPDATE queue.step SET due_at = due_at - interval '1 day'");
+          server.sql(database, "UPDATE queue.step SET due_at = due_at - interval '1 day'");
         }
         const [again] = await take(client);
         assert.ok(again);
         assert.equal(again.id, step.id);
         assert.notDeepEqual(again.token, step.token);
-        assert.equal(stepOf(database, step.id)?.crashes, 1, 'the crashes are counted from none');
+        assert.equal(stepOf(database, step.id)?.crashes, counted ? 1 : 3);
         await inStep(client, again, async () => {
           assert.equal(await finish(client, step), 'gone');
           assert.equal(await finish(client, again), 'job_done');
         });
       }
     }
+  });
+});
+
+test('step end: a retry that is not counted takes back its own take, and no crash [ADR-014, NFR-RES-06]', async () => {
+  const database = await made();
+  await on(database, async (client) => {
+    const [id] = put(server, database, { of: 1 });
+    const crashes = (): unknown => stepOf(database, String(id))?.crashes;
+    const again = async (): Promise<Taken> => {
+      const [step] = await take(client);
+      assert.ok(step);
+      assert.equal(step.id, id);
+      return step;
+    };
+    const dies = async (): Promise<void> => {
+      await again();
+      server.sql(database, "UPDATE queue.step SET lease_until = now() - interval '1 second'");
+    };
+    const goesBack = async (): Promise<void> => {
+      const step = await again();
+      assert.equal(await inStep(client, step, () => retry(client, step, 0, false)), 'waits');
+    };
+    // Its worker dies four times of the five that are allowed, whatever comes between them.
+    for (let crash = 1; crash <= 4; crash += 1) {
+      await dies();
+      for (let round = 0; round < 3; round += 1) await goesBack();
+      assert.equal(crashes(), crash);
+    }
+    await dies();
+    assert.deepEqual(await take(client), []);
+    assert.equal(stepOf(database, String(id))?.failed_code, 'crashes_used_up');
+
+    // One that only goes back, and never crashes, does so for ever: with one crash allowed.
+    const patient = await one(client, database, {
+      job_id: `'${oneMoreJob(server, database, 1)}'`,
+      max_crashes: '1',
+    });
+    let step = patient;
+    for (let round = 0; round < 10; round += 1) {
+      assert.equal(await inStep(client, step, () => retry(client, step, 0, false)), 'waits');
+      assert.equal(stepOf(database, patient.id)?.crashes, 0);
+      const [next] = await take(client);
+      assert.ok(next);
+      step = next;
+    }
+    // Below none there is nothing to take back.
+    server.sql(database, `UPDATE queue.step SET crashes = 0 WHERE id = '${patient.id}'`);
+    assert.equal(await inStep(client, step, () => retry(client, step, 0, false)), 'waits');
+    assert.equal(stepOf(database, patient.id)?.crashes, 0);
   });
 });
 
@@ -562,6 +613,38 @@ test('step end: two steps of one job that fail together, or one beside one that 
           { failed: 'failures_used_up', finished: undefined, waits: null }[answer],
         );
       }
+    }),
+  );
+});
+
+test('step end: a step that fails for good waits for another end of its job, and ends the job after it [ADR-014, ADR-055]', async () => {
+  const database = await made();
+  await on(database, (a) =>
+    on(database, async (b) => {
+      for (const [of, firstEnd, answer] of [
+        [1, finish, 'finished'],
+        [2, retry, 'waits'],
+      ] as const) {
+        const [first, second] = await taken(a, database, 2, {}, of);
+        assert.ok(first && second);
+        await a.query('BEGIN');
+        await b.query('BEGIN');
+        assert.equal(await openStep(a, first), 'opened');
+        assert.equal(await openStep(b, second), 'opened');
+        assert.equal(await firstEnd(a, first), answer);
+        const end = fail(b, second);
+        await waiting(database);
+        await a.query('COMMIT');
+        assert.equal(await end, 'failed');
+        await b.query('COMMIT');
+        assert.equal(jobOf(database, firm(of)), 'failed and over');
+        assert.equal(stepOf(database, second.id)?.failed_code, 'failures_used_up');
+        // The one that went back was held while the other looked: it waits on, for nothing.
+        assert.equal(stepOf(database, first.id)?.state, answer === 'waits' ? 'ready' : undefined);
+      }
+      const [left] = await take(a);
+      assert.ok(left);
+      assert.equal(await openStep(a, left), 'ended');
     }),
   );
 });
@@ -920,18 +1003,23 @@ test('step end: the envelope is held first and the job after it, and a wait that
       assert.ok(step);
       const before = all(database);
       for (const [name, call] of ends) {
-        // The job is another's: the end has its step and waits, as long as its caller does.
+        // The job is another's: the end has its step and waits.
         await other.query('BEGIN');
         await other.query(`SELECT FROM identity.job WHERE id = '${firm(1)}' FOR SHARE`);
         await openedWithoutHold(client, database, step);
-        await client.query("SET LOCAL lock_timeout = '400ms'");
-        const end: Promise<string | undefined> = said(client, call(step.id, step.token)).then(
-          () => 'ended',
-          (error: unknown) => (error as DatabaseError).code,
-        );
+        const first = said(client, call(step.id, step.token));
         await waiting(database);
         assert.equal(await isFree(database, 'queue.step', step.id), false, name);
-        assert.equal(await end, notInTime, name);
+        await other.query('ROLLBACK');
+        assert.notEqual(await first, 'gone', name);
+        await client.query('ROLLBACK');
+
+        // As long as its caller does, and no longer.
+        await other.query('BEGIN');
+        await other.query(`SELECT FROM identity.job WHERE id = '${firm(1)}' FOR SHARE`);
+        await openedWithoutHold(client, database, step);
+        await client.query("SET LOCAL lock_timeout = '50ms'");
+        await assert.rejects(said(client, call(step.id, step.token)), { code: notInTime }, name);
         await client.query('ROLLBACK');
         await other.query('ROLLBACK');
         assert.deepEqual(all(database), before, name);
@@ -1032,6 +1120,12 @@ test('step end: a person who queues the same step again meanwhile stops neither 
         await person.query('COMMIT');
         assert.equal(await ending, answer);
         await client.query('COMMIT');
+        if (answer === 'failed') {
+          // What the person queued meanwhile is in a job that is over: it opens nothing.
+          const [late] = await take(client);
+          assert.ok(late);
+          assert.equal(await openStep(client, late), 'ended');
+        }
         server.sql(database, 'DELETE FROM queue.step');
       }
     }),
