@@ -147,6 +147,7 @@ test('scanner: each answer is matched whole, and what is not on the list is answ
     ['stream: ok\0', unknown],
     ['stream: OK \0', unknown],
     [' stream: OK\0', unknown],
+    ['INSTREAM stream: X FOUND\0', unknown],
     ['stream: OK\n\0', unknown],
     ['stream: OK\0stream: OK\0', unknown],
     ['stream: X FOUND\nstream: OK\0', unknown],
@@ -262,6 +263,17 @@ test('scanner: a size over the limit of a file is refused without a connection, 
     await connection?.closed;
     assert.ok(connection?.frames.includes(0) !== true, `${what}: the stream was ended as whole`);
   }
+
+  // A file that grows without an end is left at the first byte too many.
+  let taken = 0;
+  async function* growing() {
+    while (taken < 50) {
+      taken += 1;
+      yield await Promise.resolve(some);
+    }
+  }
+  assert.deepEqual(await client.scan(growing(), 2 * some.length), cutOff);
+  assert.equal(taken, 3);
 });
 
 test('scanner: ping gives the version, and the closed reason why not [ST-P4-002]', async (t) => {
