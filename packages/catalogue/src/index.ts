@@ -23,4 +23,5 @@ export {
   type NoAuditReason,
   type NoPermissionReason,
 } from './reasons.ts';
-export { rows, type Rows } from './rows.ts';
+export { rows, stepKindRows, type Rows, type StepKindRow } from './rows.ts';
+export { stepKindList, stepKinds, StepKindsRefused, type StepKind } from './step-kinds.ts';

@@ -39,14 +39,18 @@ export async function productDatabase(server: Server, now?: Date): Promise<strin
 const release = 'a1b2c3d';
 
 /**
- * Brings operations and actions into the database as a release does. The actions that are
- * there already, of a migration or of an earlier call, stay in the list: a test names its
- * own alone.
+ * Brings operations, actions and step kinds into the database as a release does. The
+ * actions that are there already, of a migration or of an earlier call, stay in the list: a
+ * test names its own alone. A test that queues no step names no kinds.
  */
 export async function bringRows(
   server: Server,
   database: string,
-  { operations, actions }: ReleaseRows,
+  {
+    operations,
+    actions,
+    stepKinds = [],
+  }: Omit<ReleaseRows, 'stepKinds'> & Partial<Pick<ReleaseRows, 'stepKinds'>>,
 ): Promise<void> {
   const there = JSON.parse(
     server.sql(
@@ -59,7 +63,11 @@ export async function bringRows(
   const named = new Set(actions.map(({ code }) => code));
   await applyRows(
     server.url(database, 'rcm_migration'),
-    { operations, actions: [...actions, ...there.filter(({ code }) => !named.has(code))] },
+    {
+      operations,
+      actions: [...actions, ...there.filter(({ code }) => !named.has(code))],
+      stepKinds,
+    },
     release,
   );
 }
