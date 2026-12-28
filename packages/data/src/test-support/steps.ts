@@ -25,6 +25,19 @@ export const stepRights = `
 GRANT EXECUTE ON FUNCTION platform.scope_begin_step, queue.extend, queue.step_finish,
   queue.step_retry, queue.step_fail, queue.job_stop TO ${role};`;
 
+/**
+ * What the work of a step reads of its firm. The policies of the role of the tests serve the
+ * staff alone, so the scope of a job has its own here, which asks for its kind. Those of the
+ * jobs' logins come with the modules that add operations for jobs (LD 202 point 4).
+ */
+export const stepReads = `
+CREATE POLICY job_reads ON identity.firm FOR SELECT TO ${role}
+  USING (id = (SELECT platform.scope_firm()) AND (SELECT platform.scope_kind()) = 'job');
+CREATE POLICY job_reads ON identity.practice FOR SELECT TO ${role}
+  USING (firm_id = (SELECT platform.scope_firm())
+         AND ((SELECT platform.scope_all()) OR id = ANY ((SELECT platform.scope_practices())::uuid[]))
+         AND (SELECT platform.scope_kind()) = 'job');`;
+
 /** Two firms with their people, a step kind, words of an event, tables the role may write. */
 export const fixture = `
 INSERT INTO identity.firm (id, state, restricted_administration)
@@ -77,7 +90,8 @@ BEGIN ATOMIC
 END;
 CREATE FUNCTION sample.conflict() RETURNS void LANGUAGE plpgsql
 AS $$ BEGIN RAISE EXCEPTION 'of the work' USING ERRCODE = 'serialization_failure'; END $$;
-${stepRights}`;
+${stepRights}
+${stepReads}`;
 
 export interface Step {
   id: string;
