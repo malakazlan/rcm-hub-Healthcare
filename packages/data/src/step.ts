@@ -60,6 +60,10 @@ export type StopAnswer = 'stopped' | 'removed' | 'not_stopped' | 'gone';
 /**
  * A database with what a worker does beside it. No login may execute the functions behind
  * the three until the logins of the jobs exist: to any other they are "denied".
+ *
+ * A step is named as the database writes its identifier, and in any other form is a
+ * "defect" before anything is sent. The opener, `extendLeases` and `stopJob` have no limit
+ * of time on this side beyond those of the database, as the opener of a request has none.
  */
 export interface StepDatabase extends Database {
   /**
@@ -96,6 +100,9 @@ export interface StepDatabase extends Database {
   /**
    * Keeps up to 200 leases for their holder, and says of each what became of it, in the
    * order they were given. `held`: the step's own transaction has it.
+   *
+   * One token that is not of 32 bytes fails the whole call: a "defect", and no lease is
+   * extended. Any error of the database ends the connection of the call.
    */
   extendLeases: (leases: readonly Lease[]) => Promise<{ step: string; answer: LeaseAnswer }[]>;
   /**
@@ -114,12 +121,35 @@ export const stops = 'SELECT queue.job_stop($1, $2) AS answer';
 export const extensions = 'SELECT * FROM queue.extend($1::uuid[], $2::bytea[])';
 
 /**
- * What the handle of a step refuses beside what every handle does: the end of the step, the
- * stop of its job and an opener are this package's to call. A list of words, and so a second
- * fence: the wall is that each of them asks for the token, which the work has only when its
- * caller put it into the work.
+ * Whether a text is an identifier as the database writes one: 36 characters, in lower case
+ * and with hyphens. Any other form is refused, and not made right: a step's identifier
+ * comes from the database.
  */
-export const refusedInStep = /step_finish|step_retry|step_fail|job_stop|scope_begin/i;
+export const isStepId = (step: string): boolean =>
+  /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(step);
+
+/**
+ * Runs a call with copies of the tokens it was given, which the caller, or the work, may
+ * change or clear meanwhile. They are copied before anything is waited for, each into memory
+ * of its own and not into the pool that the buffers of a process share, and are cleared when
+ * the call is over. The copies that the driver makes to send them are not, and remain until
+ * their memory is used again.
+ */
+export async function withTokens<T>(
+  given: readonly Buffer[],
+  call: (tokens: readonly Buffer[]) => Promise<T>,
+): Promise<T> {
+  const tokens = given.map((token) => {
+    const own = Buffer.alloc(token.length);
+    own.set(token);
+    return own;
+  });
+  try {
+    return await call(tokens);
+  } finally {
+    for (const token of tokens) token.fill(0);
+  }
+}
 
 /** What the opener answers. `changed` is not among them: that is an error of it. */
 export const openings = [

@@ -22,13 +22,14 @@ import {
   extensions,
   fails,
   finishes,
+  isStepId,
   mostLeases,
   opener,
   openings,
-  refusedInStep,
   retries,
   stepPrincipalOf,
   stops,
+  withTokens,
   type StepDatabase,
 } from './step.ts';
 
@@ -191,13 +192,13 @@ const longestLimit = 2 ** 31 - 1;
  * wall: the walls are the role's rights, the signed scope, and the pooler that clears a
  * connection after every transaction. The function of audit events is called by `audit`
  * alone, which states the outcome and the session. A function that runs a text as a
- * statement (`query_to_xml` and its like) and a name or a text written in escapes (`U&`)
- * would go past the list, and no statement of ours needs either.
+ * statement (`query_to_xml` and its like, `ts_stat`) and a name or a text written in
+ * escapes (`U&`) would go past the list, and no statement of ours needs either.
  */
 const sentWords = ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'MERGE', 'WITH', 'VALUES'];
 const notSent = `a statement of the work begins with ${sentWords.slice(0, -1).join(', ')} or ${sentWords.at(-1) ?? ''}`;
 const refusedInside =
-  /set_config|pg_(?:try_)?advisory|(?:platform\.)?audit_append|_to_xml|(?<![\w'"$])u&["']/i;
+  /set_config|pg_(?:try_)?advisory|(?:platform\.)?audit_append|_to_xml|ts_stat|(?<![\w'"$])u&["']/i;
 
 /**
  * Where the statement starts: after space and comments, as the server reads them. A
@@ -233,11 +234,40 @@ export function whyOf(error: unknown): string {
   return typeof code === 'string' && /^[A-Z0-9_]{2,40}$/.test(code) ? code : 'unknown';
 }
 
-/** The reason a text is not sent, or null. `also` is what this handle refuses beside the rest. */
-export function refusal(text: string, also: RegExp | null = null): string | null {
+/**
+ * What the handle of a step refuses beside what every handle does: the ends of a step, the
+ * stop of a job, an opener, and whatever hands out or lengthens leases, settles jobs or
+ * queues steps. A list of words, and so a second fence. The wall is that the ends ask for a
+ * token, which the work is not given.
+ */
+const refusedInStep =
+  /step_finish|step_retry|step_fail|job_stop|job_settle|job_open|scope_begin|enqueue|ts_rewrite/i;
+/** Three more have names that are ordinary words, and are refused with their schema alone. */
+const schemaOfSteps = /(?<![\w$])queue(?![\w$])"?/gi;
+const plainName = /^"?(take|extend|sweep)(?![\w$])/i;
+
+/** The word of a step's list that a text holds, however it is written, or undefined. */
+function heldInStep(text: string): string | undefined {
+  const word = refusedInStep.exec(text)?.[0];
+  if (word !== undefined) return word;
+  for (const { 0: schema, index } of text.matchAll(schemaOfSteps)) {
+    // Space and comments may stand before the point and after it, as before a statement.
+    const point = text.slice(index + schema.length);
+    const after = point.slice(start(point));
+    if (!after.startsWith('.')) continue;
+    const name = plainName.exec(after.slice(1 + start(after.slice(1))))?.[1];
+    if (name !== undefined) return `queue.${name}`;
+  }
+  return undefined;
+}
+
+/** The reason a text is not sent, or null. A step's handle refuses more than a request's. */
+export function refusal(text: string, inStep = false): string | null {
   const word = /^[(\s]*([A-Za-z]+)/.exec(text.slice(start(text)))?.[1]?.toUpperCase() ?? '';
   if (!sentWords.includes(word)) return notSent;
-  const inside = (refusedInside.exec(text) ?? also?.exec(text))?.[0].toLowerCase();
+  const inside = (
+    refusedInside.exec(text)?.[0] ?? (inStep ? heldInStep(text) : undefined)
+  )?.toLowerCase();
   return inside === undefined ? null : `a statement of the work may not hold ${inside}`;
 }
 
@@ -607,59 +637,60 @@ export function openDatabase({
     });
 
   const inStep: StepDatabase['inStep'] = async (step, given, work, whenUsedUp) => {
-    // A copy: the work may hold what the caller gave and change it.
-    const token = Buffer.from(given);
-    return inTransaction(async (line) => {
-      const { send, over, state } = line;
-      let row: unknown;
-      let opening;
-      try {
-        [row] = (await send(opener, [step, token])).rows;
-        opening = answerOf(row, openings);
-      } catch (error) {
-        const hasChanged = error instanceof DatabaseError && error.kind === 'serialization';
-        if (!hasChanged) throw error;
-        opening = 'changed' as const;
-      }
-      if (opening !== 'opened') {
-        await over('ROLLBACK');
-        return { answer: opening };
-      }
-      const its = { principal: stepPrincipalOf(row), send, refused: refusedInStep };
+    if (!isStepId(step)) throw new DatabaseError('defect');
+    return withTokens([given], ([token]) =>
+      inTransaction(async (line) => {
+        const { send, over, state } = line;
+        let row: unknown;
+        let opening;
+        try {
+          [row] = (await send(opener, [step, token])).rows;
+          opening = answerOf(row, openings);
+        } catch (error) {
+          const hasChanged = error instanceof DatabaseError && error.kind === 'serialization';
+          if (!hasChanged) throw error;
+          opening = 'changed' as const;
+        }
+        if (opening !== 'opened') {
+          await over('ROLLBACK');
+          return { answer: opening };
+        }
+        const its = { principal: stepPrincipalOf(row), send, isStep: true };
 
-      const { value, answer } = await limited(state, async (limit) => {
-        const { value: returned, record } = await worked(handle(its), work, limit);
-        const how = endOf(returned);
-        const { value } = returned;
-        /** An end of the step, by the package's own step and token. The limit is for it too. */
-        const ends = async <Answer extends string>(
-          text: string,
-          known: readonly Answer[],
-          more: unknown[] = [],
-        ): Promise<Answer> => {
-          const { rows } = await Promise.race([send(text, [step, token, ...more]), limit]);
-          return answerOf(rows[0], known);
-        };
-        if (how.end === 'finish') {
-          return { value, answer: await ends(finishes, ['finished', 'job_done', 'gone']) };
+        const { value, answer } = await limited(state, async (limit) => {
+          const { value: returned, record } = await worked(handle(its), work, limit);
+          const how = endOf(returned);
+          const { value } = returned;
+          /** An end of the step, by the package's own step and token. The limit is for it too. */
+          const ends = async <Answer extends string>(
+            text: string,
+            known: readonly Answer[],
+            more: unknown[] = [],
+          ): Promise<Answer> => {
+            const { rows } = await Promise.race([send(text, [step, token, ...more]), limit]);
+            return answerOf(rows[0], known);
+          };
+          if (how.end === 'finish') {
+            return { value, answer: await ends(finishes, ['finished', 'job_done', 'gone']) };
+          }
+          if (how.end === 'retry') {
+            const { waitSeconds, counted } = how;
+            const known = ['waits', 'used_up', 'gone'] as const;
+            const answer = await ends(retries, known, [waitSeconds, counted]);
+            if (answer !== 'used_up') return { value, answer };
+            // A handle of its own: that of the work is over, and what it locked is held.
+            if (whenUsedUp) await worked(handle({ ...its, record }), whenUsedUp, limit);
+          }
+          return { value, answer: await ends(fails, ['failed', 'gone']) };
+        });
+        if (answer === 'gone') {
+          await over('ROLLBACK');
+          return { answer };
         }
-        if (how.end === 'retry') {
-          const { waitSeconds, counted } = how;
-          const known = ['waits', 'used_up', 'gone'] as const;
-          const answer = await ends(retries, known, [waitSeconds, counted]);
-          if (answer !== 'used_up') return { value, answer };
-          // A handle of its own: that of the work is over, and what it locked is held.
-          if (whenUsedUp) await worked(handle({ ...its, record }), whenUsedUp, limit);
-        }
-        return { value, answer: await ends(fails, ['failed', 'gone']) };
-      });
-      if (answer === 'gone') {
-        await over('ROLLBACK');
-        return { answer };
-      }
-      await commit(line);
-      return { answer, value };
-    });
+        await commit(line);
+        return { answer, value };
+      }),
+    );
   };
 
   /**
@@ -789,43 +820,50 @@ export function openDatabase({
       if (leases.length === 0) return [];
       if (leases.length > mostLeases) throw new DatabaseError('defect');
       const steps = leases.map(({ step }) => step);
-      const tokens = leases.map(({ token }) => token);
-      const rows = await onLine(async ({ send, state }) => {
-        const answered = await send(extensions, [steps, tokens]);
-        state.isOver = true;
-        return answered.rows as { id: string }[];
-      });
+      if (!steps.every(isStepId)) throw new DatabaseError('defect');
+      const given = leases.map(({ token }) => token);
+      const rows = await withTokens(given, (tokens) =>
+        onLine(async ({ send, state }) => {
+          const answered = await send(extensions, [steps, tokens]);
+          state.isOver = true;
+          return answered.rows as { id: string }[];
+        }),
+      );
       // The rows come in the order of the steps. Those of a step that was given twice stand
       // among them as they were given.
       return steps.map((step) => {
-        const at = rows.findIndex(({ id }) => id === step.toLowerCase());
+        const at = rows.findIndex(({ id }) => id === step);
         const [row] = at === -1 ? [] : rows.splice(at, 1);
         return { step, answer: answerOf(row, ['extended', 'held', 'ended', 'gone']) };
       });
     },
 
-    stopJob: (step, token) =>
-      inTransaction(async (line) => {
-        const { rows } = await line.send(stops, [step, token]);
-        const answer = answerOf(rows[0], ['stopped', 'removed', 'not_stopped', 'gone']);
-        await commit(line);
-        return answer;
-      }),
+    async stopJob(step, given) {
+      if (!isStepId(step)) throw new DatabaseError('defect');
+      return withTokens([given], ([token]) =>
+        inTransaction(async (line) => {
+          const { rows } = await line.send(stops, [step, token]);
+          const answer = answerOf(rows[0], ['stopped', 'removed', 'not_stopped', 'gone']);
+          await commit(line);
+          return answer;
+        }),
+      );
+    },
   };
 
   function handle<Who>({
     principal,
     send,
     writing = null,
-    refused = null,
+    isStep = false,
     record = checkLockOrder ? lockRecord() : undefined,
   }: {
     principal: Who;
     send: Send;
     /** Of an act. Kept apart from the principal, which the work holds and could change. */
     writing?: WritingIn | null;
-    /** Words that this handle refuses beside those that every one does. */
-    refused?: RegExp | null;
+    /** Whether it refuses what only the handle of a step does. */
+    isStep?: boolean;
     /** What an earlier handle of the same transaction has locked. */
     record?: LockRecord | undefined;
   }): Made<Who> {
@@ -899,7 +937,7 @@ export function openDatabase({
         tx: {
           principal,
           async query<Row>(text: string, values?: readonly unknown[]) {
-            const why = refusal(text, refused);
+            const why = refusal(text, isStep);
             if (why !== null) throw new Error(why);
             return alone(frame, 'call', async () => (await sent(text, values)).rows as Row[]);
           },
