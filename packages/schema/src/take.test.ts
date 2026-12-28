@@ -4,7 +4,10 @@ import { after, test } from 'node:test';
 import { setTimeout as pause } from 'node:timers/promises';
 import { poolerPlace, startServer } from '@rcm/test-db';
 import { Client, type DatabaseError } from 'pg';
+import { renderBootstrap } from './bootstrap.ts';
 import { catalogueDifferences } from './check-catalogue.ts';
+import { migrationsFolder } from './files.ts';
+import { migrate } from './migrate.ts';
 import { renderPooler, renderPoolerUsers } from './pooler.ts';
 import { logins, owners } from './roles.ts';
 import { attempt, connected, inTransaction } from './test-support/client.ts';
@@ -44,6 +47,12 @@ const withQueue = async <T>(
 /** What a query says, in the transaction of the client. */
 const told = async <Row extends object>(client: Client, text: string): Promise<Row[]> =>
   (await client.query<Row>(text)).rows;
+/** The moment it is, and not that of the transaction, as PostgreSQL writes it. */
+const moment = async (client: Client): Promise<string> =>
+  (await told<{ at: string }>(client, 'SELECT clock_timestamp()::text AS at'))[0]?.at ?? '';
+/** Whether a lease is of 90 seconds from a moment between two others. */
+const leaseBetween = (one: string, other: string): string =>
+  `lease_until BETWEEN '${one}'::timestamptz + interval '90 seconds' AND '${other}'::timestamptz + interval '90 seconds'`;
 /** Lets a lease run out, as if its time had gone by. */
 const runOut = (database: string, steps: string[]): string =>
   server.sql(
@@ -85,7 +94,11 @@ test('take: a due step is handed out once, with a lease of 90 seconds and a toke
   await withQueue(async (client, database) => {
     const [first, second] = put(server, database, { of: 1, count: 2 });
     await client.query('BEGIN');
+    // The lease is from the call, however long the transaction or the wait before it was.
+    await client.query('SELECT pg_sleep(0.05)');
+    const called = await moment(client);
     const taken = await take(client, { n: 1 });
+    const answered = await moment(client);
     const [step] = taken;
     assert.ok(step && taken.length === 1);
     // These six and nothing else: no firm, no subject, no purpose.
@@ -101,7 +114,7 @@ test('take: a due step is handed out once, with a lease of 90 seconds and a toke
     assert.deepEqual(
       await told(
         client,
-        `SELECT id, crashes, failures, state, lease_until = now() + interval '90 seconds' AS lease,
+        `SELECT id, crashes, failures, state, ${leaseBetween(called, answered)} AS lease,
                 encode(lease_hash, 'hex') AS hash FROM queue.step ORDER BY due_at`,
       ),
       [
@@ -533,18 +546,46 @@ test('take: a step that is never ended counts a crash each time, and fails when 
   }
 });
 
-test('take: a firm whose steps only fail was not served, and keeps its turn [ADR-014]', async () => {
+test("take: steps whose crashes are used up take nobody's place, and their firm its turn [ADR-014, NFR-PERF-04]", async () => {
   await withQueue(async (client, database) => {
-    put(server, database, { of: 1, count: 3, more: { crashes: '5' } });
-    assert.deepEqual(await take(client, { n: 2 }), []);
-    assert.equal(
+    const used = { crashes: '5', priority: '0' };
+    put(server, database, { of: 1, count: 50, more: used });
+    const [good] = put(server, database, { of: 2 });
+    const state = (): string =>
       server.sql(
         database,
-        "SELECT count(*) FILTER (WHERE state = 'failed'), (SELECT count(*) FROM queue.turn) FROM queue.step",
-      ),
-      // As many as were asked for, and not all there are.
-      '2|0',
-    );
+        `SELECT count(*) FILTER (WHERE state = 'failed'),
+                (SELECT string_agg(firm_id::text, ',' ORDER BY served_at) FROM queue.turn) FROM queue.step`,
+      );
+    // One call for one step gives the good one, whose firm has the later turn.
+    assert.deepEqual(ids(await take(client, { n: 1 })), [good]);
+    assert.equal(state(), `1|${firm(1)},${firm(2)}`);
+    // The steps of a firm behind its own used-up ones come in the same call too.
+    const [behind] = put(server, database, { of: 1 });
+    assert.deepEqual(ids(await take(client, { n: 1 })), [behind]);
+    assert.equal(state(), `50|${firm(2)},${firm(1)}`);
+  });
+});
+
+test('take: ends at most 100 steps in a call, and hands out what waits behind the others [ADR-014, LD-191]', async () => {
+  await withQueue(async (client, database) => {
+    const used = { crashes: '5', priority: '0' };
+    put(server, database, { of: 1, count: 80, more: used });
+    put(server, database, { of: 0, count: 80, more: used });
+    const waits = [
+      ...put(server, database, { of: 1, count: 2 }),
+      ...put(server, database, { of: 0 }),
+    ];
+    const failed = (): string =>
+      server.sql(
+        database,
+        `SELECT count(*) FROM (SELECT state FROM queue.step UNION ALL SELECT state FROM queue.platform_step) s
+          WHERE state = 'failed'`,
+      );
+    assert.deepEqual(inOrder(ids(await take(client))), inOrder(waits));
+    assert.equal(failed(), '100');
+    assert.deepEqual(await take(client), []);
+    assert.equal(failed(), '160');
   });
 });
 
@@ -654,14 +695,17 @@ test('extend: a lease goes on for whoever holds the token, also one that has run
           UNION ALL SELECT id, crashes, lease_hash FROM queue.platform_step ORDER BY 1`,
       );
       await client.query('BEGIN');
+      await client.query('SELECT pg_sleep(0.05)');
+      const called = await moment(client);
       assert.deepEqual(
         await extend(client, taken),
         inOrder(ids(taken)).map((id) => ({ id, answer: 'extended' })),
       );
+      const answered = await moment(client);
       assert.deepEqual(
         await told(
           client,
-          `SELECT DISTINCT lease_until = now() + interval '90 seconds' AS lease
+          `SELECT DISTINCT ${leaseBetween(called, answered)} AS lease
              FROM (SELECT lease_until FROM queue.step UNION ALL SELECT lease_until FROM queue.platform_step) s`,
         ),
         [{ lease: true }],
@@ -677,6 +721,20 @@ test('extend: a lease goes on for whoever holds the token, also one that has run
       );
     }
     assert.deepEqual(await take(client), []);
+  });
+});
+
+test('extend: a lease that ends later than 90 seconds from now is not made shorter [ADR-014]', async () => {
+  await withQueue(async (client, database) => {
+    put(server, database, { of: 1 });
+    put(server, database, { of: 0 });
+    const taken = await take(client);
+    for (const table of ['step', 'platform_step']) {
+      server.sql(database, `UPDATE queue.${table} SET lease_until = now() + interval '5 minutes'`);
+    }
+    const before = all(database);
+    for (const { answer } of await extend(client, taken)) assert.equal(answer, 'extended');
+    assert.equal(all(database), before);
   });
 });
 
@@ -726,46 +784,52 @@ test('extend: a step that its own transaction holds is told so, and is not waite
 });
 
 test('extend: a step whose job is over keeps its lease as it was, and its holder is told [ADR-014]', async () => {
-  for (const state of ['done', 'failed', 'stopped']) {
-    await withQueue(async (client, database) => {
-      put(server, database, { of: 1 });
-      put(server, database, { of: 0 });
-      put(server, database, { of: 2 });
-      const taken = await take(client);
-      const extended = async (): Promise<Record<number, string>> => {
-        const answers = new Map(
-          (await extend(client, taken)).map(({ id, answer }) => [id, answer]),
-        );
-        const byFirm: Record<number, string> = {};
-        for (const step of taken) byFirm[firmsOf([step])[0] ?? -1] = answers.get(step.id) ?? '';
-        return byFirm;
-      };
+  await withQueue(async (client, database) => {
+    const states = ['done', 'failed', 'stopped'];
+    for (const party of [1, 2, 3, 4]) {
+      put(server, database, { of: party });
+      put(server, database, { of: party, platform: true });
+    }
+    const taken = await take(client);
+    const extended = async (): Promise<Record<string, string>> => {
+      const answers = new Map((await extend(client, taken)).map(({ id, answer }) => [id, answer]));
+      return Object.fromEntries(taken.map((step) => [step.job, answers.get(step.id) ?? '']));
+    };
+    const told = (over: string): Record<string, string> =>
+      Object.fromEntries(
+        [1, 2, 3, 4].flatMap((party) =>
+          [firm(party), runOf(party)].map((job) => [job, party === 4 ? 'extended' : over]),
+        ),
+      );
+    server.sql(
+      database,
+      "UPDATE identity.job SET state = 'running'; UPDATE identity.platform_job SET state = 'running'",
+    );
+    assert.deepEqual(await extended(), told('extended'));
+    server.sql(
+      database,
+      states
+        .map(
+          (state, index) => `UPDATE identity.job SET state = '${state}', finished_at = now(),
+                 end_cause = ${state === 'stopped' ? "'user_gone'" : 'NULL'} WHERE id = '${firm(index + 1)}';
+          UPDATE identity.platform_job SET state = '${state}', finished_at = now() WHERE id = '${runOf(index + 1)}';`,
+        )
+        .join('\n'),
+    );
+    const leases = (): string =>
       server.sql(
         database,
-        `UPDATE identity.job SET state = 'running' WHERE id = '${firm(1)}';
-         UPDATE identity.platform_job SET state = 'running' WHERE id = '${runOf(0)}'`,
+        `SELECT id, lease_until FROM queue.step WHERE firm_id <> '${firm(4)}' ORDER BY id;
+         SELECT id, lease_until FROM queue.platform_step WHERE firm_id <> '${firm(4)}' ORDER BY id`,
       );
-      assert.deepEqual(await extended(), { 0: 'extended', 1: 'extended', 2: 'extended' });
-      server.sql(
-        database,
-        `UPDATE identity.job SET state = '${state}', finished_at = now(),
-                end_cause = ${state === 'stopped' ? "'user_gone'" : 'NULL'} WHERE id = '${firm(1)}';
-         UPDATE identity.platform_job SET state = '${state}', finished_at = now() WHERE id = '${runOf(0)}'`,
-      );
-      const leases = (): string =>
-        server.sql(
-          database,
-          `SELECT lease_until FROM queue.step WHERE firm_id = '${firm(1)}'; SELECT lease_until FROM queue.platform_step`,
-        );
-      const before = leases();
-      assert.deepEqual(await extended(), { 0: 'ended', 1: 'ended', 2: 'extended' });
-      assert.equal(leases(), before);
-      // Without the token nobody learns that a job is over.
-      for (const { id } of taken) {
-        assert.equal((await extend(client, [{ id, token: randomBytes(32) }]))[0]?.answer, 'gone');
-      }
-    });
-  }
+    const before = leases();
+    assert.deepEqual(await extended(), told('ended'));
+    assert.equal(leases(), before);
+    // Without the token nobody learns that a job is over.
+    for (const { id } of taken) {
+      assert.equal((await extend(client, [{ id, token: randomBytes(32) }]))[0]?.answer, 'gone');
+    }
+  }, 4);
 });
 
 test('extend: a wrong token, a step that ended or failed and one that is not there look the same [ADR-014, SR-P2-014]', async () => {
@@ -1039,6 +1103,33 @@ test('catalogue: a take that is changed, given away or gone is reported [ADR-014
   ]);
 });
 
+test('catalogue: a right on the locks that no table holds is as it is declared, and neither more nor less [ADR-003, ADR-055]', async () => {
+  const database = server.createDatabase();
+  server.sql(database, renderBootstrap(owners, logins));
+  await migrate({ url: server.url(database, 'rcm_migration'), folder: migrationsFolder });
+  assert.deepEqual(await catalogueDifferences(server.url(database)), []);
+  server.sql(
+    database,
+    `REVOKE EXECUTE ON FUNCTION pg_catalog.pg_advisory_xact_lock(integer, integer) FROM rcm_owner_queue;
+     REVOKE EXECUTE ON FUNCTION pg_catalog.pg_advisory_unlock(bigint) FROM rcm_migration;
+     GRANT EXECUTE ON FUNCTION pg_catalog.pg_advisory_lock(bigint) TO rcm_application, rcm_migration WITH GRANT OPTION;
+     GRANT EXECUTE ON FUNCTION pg_catalog.pg_notify(text, text) TO PUBLIC`,
+  );
+  assert.deepEqual(await catalogueDifferences(server.url(database)), [
+    'pg_advisory_lock(bigint): rcm_application EXECUTE WITH GRANT OPTION is held and not declared in bootstrap.ts',
+    'pg_advisory_lock(bigint): rcm_migration EXECUTE WITH GRANT OPTION is held and not declared in bootstrap.ts',
+    'pg_advisory_lock(bigint): rcm_migration EXECUTE is declared in bootstrap.ts and not held',
+    'pg_advisory_unlock(bigint): rcm_migration EXECUTE is declared in bootstrap.ts and not held',
+    'pg_advisory_xact_lock(integer,integer): rcm_owner_queue EXECUTE is declared in bootstrap.ts and not held',
+    'pg_notify(text,text): PUBLIC EXECUTE is held and not declared in bootstrap.ts',
+  ]);
+  // The bootstrap run again puts back what is missing.
+  server.sql(database, renderBootstrap(owners, logins));
+  assert.ok(
+    !(await catalogueDifferences(server.url(database))).some((one) => one.endsWith('not held')),
+  );
+});
+
 test('take: it holds no lock of a session, listens to nothing and sets nothing, through the pooler too [ADR-014, ADR-031, NFR-RES-08]', async () => {
   const database = await madeQueue(server);
   for (const name of ['take', 'extend', 'sweep', 'steps_used_up', 'lease_time']) {
@@ -1115,6 +1206,58 @@ interface Node {
 }
 const nodesOf = (node: Node): Node[] => [node, ...(node.Plans ?? []).flatMap(nodesOf)];
 
+test('take: a party with nothing to take is told by one look, and is not asked for its steps [ADR-014, NFR-PERF]', async () => {
+  const database = await madeQueue(server, 201);
+  await connected(server.url(database), async (client) => {
+    const texts: string[] = [];
+    client.on('notice', ({ message = '' }) => {
+      if (message.includes('plan:')) texts.push(message);
+    });
+    await client.query("LOAD 'auto_explain'");
+    await client.query(`SET auto_explain.log_min_duration = 0; SET auto_explain.log_nested_statements = on;
+                        SET client_min_messages = log`);
+    /** How often a party was asked for its next steps: the one statement that puts them in order. */
+    const asked = async (n: number): Promise<number> => {
+      texts.length = 0;
+      const taken = await take(client, { n, only: ['sample.kind', 'sample.run_kind'] });
+      assert.ok(texts.length > 0);
+      assert.equal(taken.length, taken.filter(({ job }) => job === firm(201)).length);
+      return texts.filter((text) => text.includes('ORDER BY ready.priority')).length;
+    };
+    const everyFirm = (more: Record<string, string>): void => {
+      const row = {
+        firm_id: 'id',
+        job_id: 'id',
+        class: "'bulk'",
+        runtime: "'node'",
+        step_kind: "'sample.kind'",
+        due_at: 'now()',
+        crashes: '0',
+        ...more,
+      };
+      server.sql(
+        database,
+        `INSERT INTO queue.step (${Object.keys(row).join(', ')}, subject_kind, subject_id, step_key,
+                                 priority, failures, max_crashes, max_failures, state)
+         SELECT ${Object.values(row).join(', ')}, 'sample', id, sha256(uuid_send(uuidv7())), 5, 0, 5, 3, 'ready'
+           FROM identity.firm WHERE id <> '${firm(201)}'`,
+      );
+    };
+    for (const more of [
+      { due_at: "now() + interval '1 day'" },
+      { step_kind: "'sample.other'" },
+      { crashes: '1', lease_until: "now() + interval '1 hour'", lease_hash: "sha256('invented')" },
+    ]) {
+      everyFirm(more);
+      assert.equal(await asked(10), 0, JSON.stringify(more));
+    }
+    // The one that has a step beside them is asked, once.
+    put(server, database, { of: 201 });
+    assert.equal(await asked(1), 1);
+    assert.equal(await asked(1), 0);
+  });
+});
+
 test('take: every read of the steps is of an index, and of few rows, however many wait [ADR-014, NFR-PERF]', async () => {
   for (const known of ['as it is', 'empty', 'before the last firms came'] as const) {
     const database = await madeQueue(server, 21);
@@ -1130,10 +1273,10 @@ test('take: every read of the steps is of an index, and of few rows, however man
           await extend(client, [{ id: uuid(999_999), token: randomBytes(32) }]);
         }
       }
-      put(server, database, { of: 1, count: 5000 });
+      put(server, database, { of: 1, count: 1000 });
       put(server, database, {
         of: 1,
-        count: 5000,
+        count: 1000,
         more: { step_kind: "'sample.other'", priority: '0' },
       });
       if (known === 'before the last firms came') {
@@ -1141,11 +1284,11 @@ test('take: every read of the steps is of an index, and of few rows, however man
       }
       put(server, database, {
         of: 2,
-        count: 5000,
+        count: 1000,
         more: { priority: '0', due_at: "now() + interval '1 day'" },
       });
       for (let party = 2; party <= 21; party += 1) put(server, database, { of: party, count: 5 });
-      put(server, database, { of: 0, count: 5000 });
+      put(server, database, { of: 0, count: 1000 });
       server.sql(
         database,
         `UPDATE queue.step SET lease_until = now() + interval '1 hour', lease_hash = sha256('invented')

@@ -52,12 +52,25 @@ export const release: ReleaseRows = {
 };
 export const kinds = ['sample.kind', 'sample.other', 'sample.run_kind'];
 
-/** A database after a release, with so many firms, each with a job and a run. */
-export async function madeQueue(server: Server, firms = 2): Promise<string> {
+/** The one database after a release that the others of a server are copies of. */
+const prepared = new WeakMap<Server, { name: Promise<string>; copies: number }>();
+async function prepare(server: Server): Promise<string> {
   const database = server.createDatabase();
   server.sql(database, renderBootstrap(owners, logins));
   await migrate({ url: server.url(database, 'rcm_migration'), folder: migrationsFolder });
   await applyRows(server.url(database, 'rcm_migration'), release, 'a1b2c3d');
+  return database;
+}
+
+/** A database after a release, with so many firms, each with a job and a run. */
+export async function madeQueue(server: Server, firms = 2): Promise<string> {
+  const first = prepared.get(server) ?? { name: prepare(server), copies: 0 };
+  prepared.set(server, first);
+  const from = await first.name;
+  first.copies += 1;
+  const database = `${from}_copy_${String(first.copies)}`;
+  // A copy has all but the rights on the database itself: every login may connect to it.
+  server.sql('postgres', `CREATE DATABASE ${database} TEMPLATE ${from}`);
   const each = (start: number): string =>
     `(SELECT n, ('0193a000-0000-7000-8000-' || lpad(n::text, 12, '0'))::uuid AS id,
              ('0193a000-0000-7000-8000-' || lpad((1000 + n)::text, 12, '0'))::uuid AS run
