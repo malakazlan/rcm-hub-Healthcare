@@ -170,6 +170,8 @@ async function whileHeld<T>(of: string, row: string, work: () => Promise<T>): Pr
     await client.end();
   }
 }
+/** How often a connection was made to the pooler. */
+const logins = (): number => (pooler.log().match(/login attempt/g) ?? []).length;
 const envelope = ({ id }: Step): string => `queue.step WHERE id = '${id}'`;
 
 /** Makes a person's one practice his no more, or his again. */
@@ -376,7 +378,6 @@ test('inStep: a refusal of the opener is an answer, runs no work and leaves the 
     client.query({ text, queryMode: 'extended' } as { text: string }).then(({ rows }) => {
       return rows as Record<string, unknown>[];
     });
-  const logins = (): number => (pooler.log().match(/login attempt/g) ?? []).length;
   const before = logins();
   const expect = async (answer: string, { id, token }: Pick<Taken, 'id' | 'token'>) => {
     assert.deepEqual(await one.inStep(id, token, work), { answer });
@@ -1272,10 +1273,12 @@ test('extendLeases: each lease has its answer, in the order they were given [ADR
     { step: alive.id, token: lost.token },
     { step: alive.id.toUpperCase(), token: alive.token },
   ];
+  const before = logins();
   assert.deepEqual(await one.extendLeases(twice), [
     { step: alive.id, answer: 'gone' },
     { step: alive.id.toUpperCase(), answer: 'extended' },
   ]);
+  assert.equal(logins(), before, 'the connection was kept');
 
   // None at all asks nobody: here nobody is there to be asked.
   const nowhere = database(1, { url: `postgres://${role}@127.0.0.1:1/none` });
