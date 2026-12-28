@@ -25,6 +25,12 @@ const allowed: Record<string, string[]> = {
   'packages/schema/migrations/20261228010000_job_and_queue.sql': ['FOR SHARE'],
   // A step that is queued locks its job, which so cannot end before the step is there.
   'packages/schema/migrations/20261228031300_job_open_and_enqueue.sql': ['FOR SHARE'],
+  // The take of the queue: one of a class at a time, and the rows of the steps it hands out,
+  // which are the first of the lock order. An extension and a sweep hold such rows too.
+  'packages/schema/migrations/20261228041100_take_extend_sweep.sql': [
+    'FOR NO KEY UPDATE',
+    'pg_advisory',
+  ],
   // The one function that holds the envelope of a step for the opener of its scope.
   'packages/schema/migrations/20261228052100_step_hold.sql': ['FOR NO KEY UPDATE'],
   'packages/schema/schema.sql': ['FOR NO KEY UPDATE', 'FOR SHARE', 'pg_advisory'],

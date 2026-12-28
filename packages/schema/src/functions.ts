@@ -215,6 +215,28 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     definer: false,
     execute: [],
   })),
+  // How steps are handed out, kept and swept, and what these share. Each is for a process
+  // that is not there yet, and so for nobody.
+  ...(
+    [
+      ['take', 'text', 'text', 'text[]', 'integer', 'integer'],
+      ['extend', 'uuid[]', 'bytea[]'],
+      ['sweep', 'integer'],
+    ] as const
+  ).map(([name, ...types]) => ({
+    name: `queue.${name}`,
+    arguments: types,
+    owner: queue,
+    definer: true,
+    execute: [],
+  })),
+  ...([['lease_time'], ['steps_used_up', 'uuid[]', 'uuid[]']] as const).map(([name, ...types]) => ({
+    name: `queue.${name}`,
+    arguments: [...types],
+    owner: queue,
+    definer: false,
+    execute: [],
+  })),
   // Holds the envelope of a step while its scope is opened: the lock is the queue's.
   {
     name: 'queue.step_hold',
