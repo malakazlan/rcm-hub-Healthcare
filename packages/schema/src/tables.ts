@@ -565,6 +565,23 @@ export const tables: Table[] = [
   {
     ...envelope,
     name: 'queue.platform_step',
+    // As the steps of the firms: the function that opens the scope of one finds it here.
+    ownerReads: [
+      { owner: queueOwner, columns: 'all' },
+      {
+        owner: scopeOwner,
+        columns: [
+          'id',
+          'firm_id',
+          'platform_job_id',
+          'step_kind',
+          'subject_kind',
+          'subject_id',
+          'lease_hash',
+          'state',
+        ],
+      },
+    ],
     text: textOfAnEnvelope,
     triggers: unchangedBy('queue.platform_step', 'platform_step_kept', 'step_kept'),
     lockPlace: { place: 0, within: 1 },

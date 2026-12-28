@@ -33,6 +33,8 @@ const allowed: Record<string, string[]> = {
   ],
   // The one function that holds the envelope of a step for the opener of its scope.
   'packages/schema/migrations/20261228052100_step_hold.sql': ['FOR NO KEY UPDATE'],
+  // And the one for the opener of a step of the platform.
+  'packages/schema/migrations/20261228080200_platform_step_hold.sql': ['FOR NO KEY UPDATE'],
   // The ends of a step: its envelope first, whatever held it before, and then its job.
   'packages/schema/migrations/20261228060100_step_end.sql': ['FOR NO KEY UPDATE'],
   // The stop of a job, in the same order, and the job alone that is settled.
