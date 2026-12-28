@@ -144,7 +144,7 @@ INSERT INTO identity.session
 before(async () => {
   databaseImage = buildImage('database', buildContext('database'));
   context = buildContext('application');
-  unnamed = buildImage('unnamed', context);
+  unnamed = buildImage('application', context);
   image = buildImage('application', context, `--build-arg=BUILD=${build}`);
   network = makeNetwork();
   volumes = {

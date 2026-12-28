@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once as nextOf } from 'node:events';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
@@ -178,9 +178,18 @@ export function containers(prefix: string, limit = secondsToLive): Containers {
   /**
    * Builds the image, without a network, and returns its identifier. Its name is of this
    * suite alone: a second build under the same name would take the first away while it runs.
+   *
+   * Docker keeps a copy of each context in its build cache, and finds the copy of an earlier
+   * build by the last part of the path alone. A folder of a test is another one in every run,
+   * and each would leave a copy that nothing finds again. So the context is given by a link
+   * whose name is the same in every run: Docker brings the one copy up to date.
    */
   function buildImage(name: string, context: string, ...options: string[]): string {
-    const written = join(makeFolder(), 'image');
+    const folder = makeFolder();
+    const written = join(folder, 'image');
+    const linked = join(folder, `rcm-context-${name}`);
+    // On Windows a junction, which needs no right that a user does not have.
+    symlinkSync(resolve(context), linked, 'junction');
     run([
       'build',
       '--progress=plain',
@@ -188,7 +197,7 @@ export function containers(prefix: string, limit = secondsToLive): Containers {
       `--tag=${madeName(name)}`,
       `--iidfile=${written}`,
       ...options,
-      context,
+      linked,
     ]);
     return readFileSync(written, 'utf8').trim();
   }

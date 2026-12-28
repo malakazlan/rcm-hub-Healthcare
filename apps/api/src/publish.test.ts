@@ -7,7 +7,7 @@ import {
   readFileSync,
   writeFileSync,
 } from 'node:fs';
-import { delimiter, join } from 'node:path';
+import { basename, delimiter, join } from 'node:path';
 import { after, before, test } from 'node:test';
 import {
   committedCopy,
@@ -207,6 +207,21 @@ test('publish: each image is pushed and can be pulled by the digest it reports [
     names.map((name) => `publish: ${name} of this commit is there already\n`).join(''),
   );
   assert.ok(!dockerCalls(second).includes('push'));
+
+  // Docker finds the context of an earlier build by the last part of its path and by this
+  // file of the settings. With the same two in every run its cache keeps one, and not one more.
+  const contexts = [first, second].map(({ calls }) =>
+    calls
+      .filter(({ args }) => args[0] === 'build')
+      .map(({ args, env }) => [
+        basename(args.at(-1) ?? ''),
+        env.BUILDX_CONFIG && readFileSync(join(env.BUILDX_CONFIG, '.buildNodeID'), 'utf8'),
+      ]),
+  );
+  assert.deepEqual(contexts, [
+    names.map((name) => [name, 'rcm-tests']),
+    names.map((name) => [name, 'rcm-tests']),
+  ]);
 });
 
 test('publish: an image carries its commit, and the server answers with it [ADR-001]', async () => {
