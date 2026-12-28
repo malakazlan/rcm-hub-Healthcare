@@ -526,12 +526,14 @@ test('inScope: the handle sends statements that read or write rows, and no other
       `SELECT * FROM ts_stat('SELECT platform.audit_' || 'append(''note.add'', ''done'')')`,
       `SELECT * FROM "pg_catalog" . "ts_stat"('SELECT 1', 'a')`,
       `WITH said AS (SELECT * FROM Ts_Stat('SELECT 1')) SELECT * FROM said`,
+      `SELECT ts_rewrite('a'::tsquery, 'SELECT platform.audit_' || 'append(''note.add'', ''done'')')`,
+      `SELECT "pg_catalog" . "ts_rewrite"('a'::tsquery, 'SELECT 1')`,
     ]) {
       const error = await refused(tx.query(statement));
       assert.ok(error instanceof Error && !(error instanceof DatabaseError), statement);
       assert.match(
         error.message,
-        /may not hold (?:set_config|pg_(?:try_)?advisory|(?:platform\.)?audit_append|_to_xml|ts_stat|u&["'])$/,
+        /may not hold (?:set_config|pg_(?:try_)?advisory|(?:platform\.)?audit_append|_to_xml|ts_stat|ts_rewrite|u&["'])$/,
         statement,
       );
     }

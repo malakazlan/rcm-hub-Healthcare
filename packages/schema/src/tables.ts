@@ -505,6 +505,11 @@ export const tables: Table[] = [
   {
     ...ofAJob,
     name: 'identity.job',
+    // The function of audit events asks of an event's job whose it is, and nothing more.
+    ownerReads: [
+      ...ofAJob.ownerReads,
+      { owner: auditOwner, columns: ['id', 'firm_id', 'started_by'] },
+    ],
     text: { purpose: 'code', step: 'code', progress: 'code', state: 'code', end_cause: 'code' },
     triggers: {
       ...unchangedBy('identity.job', 'job_kept'),

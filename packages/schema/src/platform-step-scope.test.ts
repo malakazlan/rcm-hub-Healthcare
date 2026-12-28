@@ -623,13 +623,13 @@ const judged: Record<
     none: null,
     run: null,
   },
-  // The one that writes and asks only that there is a scope: its event is of nobody.
-  'platform.audit_append(text,text,uuid,text,uuid,uuid,integer,jsonb,integer,integer,bytea,uuid,text,integer,jsonb,uuid,inet,text)':
+  // The one that writes: an event of the platform would be of nobody (LD 200).
+  'platform.audit_append(text,text,uuid,text,uuid,uuid,integer,jsonb,integer,integer,bytea,uuid,text,integer,jsonb,uuid,uuid,inet,text)':
     {
-      verdict: 'passes',
+      verdict: 'refuses',
       call: `platform.audit_append('setting.change', 'done') IS NOT NULL`,
       none: notPermitted,
-      run: 'true',
+      run: notPermitted,
     },
   'platform.holiday_day(text,date[],date)': {
     verdict: 'asks no scope',

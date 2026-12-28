@@ -648,7 +648,7 @@ test('scope: no login role can sign, read the key, or call the writer [ADR-002]'
     ),
     [
       'platform.answering_version(text,date,date)',
-      'platform.audit_append(text,text,uuid,text,uuid,uuid,integer,jsonb,integer,integer,bytea,uuid,text,integer,jsonb,uuid,inet,text)',
+      'platform.audit_append(text,text,uuid,text,uuid,uuid,integer,jsonb,integer,integer,bytea,uuid,text,integer,jsonb,uuid,uuid,inet,text)',
       'platform.holiday_day(text,date[],date)',
       'platform.scope_account()',
       'platform.scope_all()',

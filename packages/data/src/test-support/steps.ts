@@ -25,7 +25,7 @@ export const stepRights = `
 GRANT EXECUTE ON FUNCTION platform.scope_begin_step, queue.extend, queue.step_finish,
   queue.step_retry, queue.step_fail, queue.job_stop TO ${role};`;
 
-/** Two firms with their people, a kind of step, and tables that the role may write. */
+/** Two firms with their people, a step kind, words of an event, tables the role may write. */
 export const fixture = `
 INSERT INTO identity.firm (id, state, restricted_administration)
 VALUES ('${firmA}', 'active', false), ('${firmB}', 'active', true);
@@ -54,6 +54,8 @@ VALUES ('${firmA}', '${adminA}', true, NULL, 'in_force'), ('${firmA}', '${biller
 INSERT INTO queue.step_kind (code, of, class, runtime, role, max_crashes, max_failures,
                              purpose_from, owner_table, owner_key, release)
 VALUES ('sample.kind', 'firm', 'normal', 'none', 'job_normal', 5, 3, 'job', 'sample.note', 'id', 'a1b2c3d');
+INSERT INTO audit.action (code, class, detail_keys) VALUES ('note.add', 'change', '{count}'), ('note.other', 'change', '{}');
+INSERT INTO audit.record_type (code, of_practice) VALUES ('note', false);
 
 CREATE SCHEMA sample;
 GRANT USAGE ON SCHEMA sample TO ${role};
