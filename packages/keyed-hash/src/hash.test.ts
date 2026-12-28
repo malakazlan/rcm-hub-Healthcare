@@ -135,7 +135,7 @@ test('keyed hash: the construction gives its vectors [ADR-053]', () => {
     versions.flatMap(({ fields }) => fields.map(({ form }) => form)),
   );
   assert.deepEqual([...new Set(forms)].sort(), ['bytes', 'text', 'uuid', 'whole_number']);
-  assert.equal(vectors.length, 17);
+  assert.equal(vectors.length, 18);
 });
 
 test('keyed hash: a version, once it has a vector, gives that vector for ever [ADR-053]', () => {
