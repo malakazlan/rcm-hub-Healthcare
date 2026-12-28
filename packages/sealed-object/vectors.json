@@ -1,0 +1,93 @@
+{
+  "about": [
+    "Vectors of the sealed object, format 1. Invented data only. What once stands here is never taken out or edited.",
+    "The key is of 32 bytes: the numbers 1 to 32, in order. The nonce prefix is the numbers 1 to 7. They are no key and no prefix of the product, which has fresh ones for each object.",
+    "The clear bytes are not here: the byte at the place n, from 0, is n modulo 251.",
+    "Bytes are in hexadecimal. Sealed is the header and then, for each segment, its ciphertext and its tag. It is written out for the short ones, and has its length and its SHA-256 for all."
+  ],
+  "vectors": [
+    {
+      "name": "empty",
+      "binding": {
+        "firm": "0193a000-0000-7000-8000-00000000000a",
+        "practice": null,
+        "objectToken": "0193a000-0000-4000-8000-000000000001"
+      },
+      "clearLength": 0,
+      "header": "010010000001020304050607",
+      "segments": [
+        {
+          "nonce": "010203040506070000000001",
+          "additionalData": "010193a00000007000800000000000000a0193a000000040008000000000000001000000000000000000000000000000000000000001",
+          "tag": "232f9c69e968064acffcc2e78f11bb44"
+        }
+      ],
+      "sealedLength": 28,
+      "sealedSha256": "fa8b454c9d57930abd7283f5d4527b6232a17b79406b9ba9598eca3fda07f8cf",
+      "sealed": "010010000001020304050607232f9c69e968064acffcc2e78f11bb44"
+    },
+    {
+      "name": "one_byte",
+      "binding": {
+        "firm": "0193a000-0000-7000-8000-00000000000a",
+        "practice": "0193a000-0000-7000-8000-0000000000a1",
+        "objectToken": "0193a000-0000-4000-8000-000000000002"
+      },
+      "clearLength": 1,
+      "header": "010010000001020304050607",
+      "segments": [
+        {
+          "nonce": "010203040506070000000001",
+          "additionalData": "010193a00000007000800000000000000a0193a0000000400080000000000000020193a0000000700080000000000000a10000000001",
+          "tag": "2002eb80f15f5b3f30470bf52d0616e4"
+        }
+      ],
+      "sealedLength": 29,
+      "sealedSha256": "fcb7158594f226d4e8f42054c008c2fb786fe3aafb2caa47588dfcb847e97070",
+      "sealed": "0100100000010203040506077d2002eb80f15f5b3f30470bf52d0616e4"
+    },
+    {
+      "name": "one_segment",
+      "binding": {
+        "firm": "0193a000-0000-7000-8000-00000000000a",
+        "practice": null,
+        "objectToken": "0193a000-0000-4000-8000-000000000003"
+      },
+      "clearLength": 1048576,
+      "header": "010010000001020304050607",
+      "segments": [
+        {
+          "nonce": "010203040506070000000001",
+          "additionalData": "010193a00000007000800000000000000a0193a000000040008000000000000003000000000000000000000000000000000000000001",
+          "tag": "c05246f11383cefa84d73991a86d4eab"
+        }
+      ],
+      "sealedLength": 1048604,
+      "sealedSha256": "212561388c133c7d4c9eaedf502709a63ec72a2b309fa112c33a5b6757083131"
+    },
+    {
+      "name": "one_segment_and_one_byte",
+      "binding": {
+        "firm": "0193a000-0000-7000-8000-00000000000a",
+        "practice": "0193a000-0000-7000-8000-0000000000a1",
+        "objectToken": "0193a000-0000-4000-8000-000000000004"
+      },
+      "clearLength": 1048577,
+      "header": "010010000001020304050607",
+      "segments": [
+        {
+          "nonce": "010203040506070000000000",
+          "additionalData": "010193a00000007000800000000000000a0193a0000000400080000000000000040193a0000000700080000000000000a10000000000",
+          "tag": "4c7d4e08a1ed10336c780a117be00f4c"
+        },
+        {
+          "nonce": "010203040506070000000101",
+          "additionalData": "010193a00000007000800000000000000a0193a0000000400080000000000000040193a0000000700080000000000000a10000000101",
+          "tag": "150be62660682c32f8bb3a8bae0cb17e"
+        }
+      ],
+      "sealedLength": 1048621,
+      "sealedSha256": "31fadbac55470d73d81caeefe7c824615f1dc74002d9030acba192f30254c665"
+    }
+  ]
+}

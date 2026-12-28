@@ -184,6 +184,25 @@ importers:
         specifier: workspace:*
         version: link:../test-product
 
+  packages/file-service:
+    dependencies:
+      '@rcm/data':
+        specifier: workspace:*
+        version: link:../data
+      '@rcm/object-store':
+        specifier: workspace:*
+        version: link:../object-store
+      '@rcm/sealed-object':
+        specifier: workspace:*
+        version: link:../sealed-object
+    devDependencies:
+      '@rcm/test-db':
+        specifier: workspace:*
+        version: link:../test-db
+      '@rcm/test-product':
+        specifier: workspace:*
+        version: link:../test-product
+
   packages/key-store:
     dependencies:
       '@rcm/key-wrap':
@@ -218,6 +237,8 @@ importers:
 
   packages/logger: {}
 
+  packages/object-store: {}
+
   packages/protected-field: {}
 
   packages/request-keys:
@@ -248,6 +269,8 @@ importers:
       '@types/pg':
         specifier: 8.23.1
         version: 8.23.1
+
+  packages/sealed-object: {}
 
   packages/settings: {}
 

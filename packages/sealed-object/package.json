@@ -1,0 +1,12 @@
+{
+  "name": "@rcm/sealed-object",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The one way bytes become a stored object, sealed in segments under a key of its own, and back",
+  "license": "UNLICENSED",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "rcm": {
+    "kind": "core"
+  }
+}
