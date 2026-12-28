@@ -1750,6 +1750,23 @@ test(
   },
 );
 
+test('dispatch: a change that leaves no event is replayed without one [ADR-040, FR-P4-030]', async () => {
+  const of = sample(
+    noteAdd,
+    async (input: AddInput, context) => {
+      const row = await addNote(input, context);
+      context.made({ note: row.id, version: 1 });
+      return row;
+    },
+    { audit: { none: 'upload_chunk' } },
+  );
+  const before = allEvents();
+  const sent = adding('sent twice, without an event');
+  const first = await of.dispatch(sent);
+  assert.deepEqual(await of.dispatch(sent), madeNote(first));
+  assert.deepEqual([of.ran(), notes('sent twice, without an event'), allEvents()], [1, 1, before]);
+});
+
 test('dispatch: a replay is answered only to a caller who may still do the act [ADR-040]', async () => {
   const of = add();
   const call = adding('by one who is moved', { token: tokenOf('mover') });

@@ -153,7 +153,9 @@ export function dispatcher({ registry, database, logger }: DispatcherOptions): D
         if (claimed?.is === 'running') throw new RefusedWith('in_progress');
         if (claimed?.is === 'done') {
           if (claimed.outcome !== 'ok') throw new Error('nothing writes this outcome of a key');
-          await context.audit({ ...subjectOf(target), detail: { replay: true } });
+          if ('action' in found.audit) {
+            await context.audit({ ...subjectOf(target), detail: { replay: true } });
+          }
           return { answer: 'ok', replayed: true, made: claimed.made };
         }
         const value = await found.handler(given(), context);
