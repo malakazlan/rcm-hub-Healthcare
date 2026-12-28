@@ -52,7 +52,8 @@ const renewal = [
   ...certificates,
   ...['rcm-certificates', inside.certificates, '--pooler-names', 'rcm-pooler'],
   ...['--owner', 'rcm_application=1000', '--owner', 'rcm_emergency=1103'],
-  ...['--owner', 'rcm_key_service=1105', '--replace'],
+  ...['--owner', 'rcm_key_service=1105'],
+  ...['--key-door-names', 'rcm-keys', '--identity', 'api=1000', '--replace'],
 ];
 
 /** Runs a script beside the proxy, which knows the server by the name of its service. */
@@ -79,28 +80,31 @@ test(
     const { status, stderr } = compose('up', '--detach');
     assert.equal(status, 1);
     assert.match(stderr, /certificates\/_data\/pooler: no such file or directory/);
-    const states = (): string[] => ['rcm-database', 'rcm-pooler', 'rcm-api'].map(stateOf);
-    assert.deepEqual(states(), ['running 0', 'created 0', 'created 0']);
+    const stay = ['rcm-database', 'rcm-pooler', 'rcm-api', 'rcm-keys'];
+    const states = (): string[] => stay.map(stateOf);
+    const waits = ['running 0', 'created 0', 'created 0', 'created 0'];
+    assert.deepEqual(states(), waits);
     await pause(3000);
-    assert.deepEqual(states(), ['running 0', 'created 0', 'created 0'], 'nothing is tried again');
+    assert.deepEqual(states(), waits, 'nothing is tried again');
     assert.equal(readiness(), null);
     assert.ok(isHealthy(project.of('rcm-database')));
 
     assert.equal(
       works(compose(...certificates)),
-      `made in ${inside.certificates}, for 90 days: authority.crt pooler rcm_application rcm_emergency rcm_key_service\n`,
+      `made in ${inside.certificates}, for 90 days: authority.crt pooler rcm_application rcm_emergency rcm_key_service keys id_api\n`,
     );
     // A second run changes nothing: only a renewal, by its own word, does.
     const again = compose(...certificates);
     assert.deepEqual([again.status, again.stdout], [1, '']);
     assert.match(again.stderr, /already holds certificates/);
+    assert.equal(works(compose('run', '--rm', 'rcm-keyroot')), 'root: made\n');
     works(compose('up', '--detach', '--wait'));
-    assert.deepEqual(states(), ['running 0', 'running 0', 'running 0']);
+    assert.deepEqual(states(), Array(4).fill('running 0'));
     // The server is alive. The database is empty, and its role is not there yet.
     assert.equal(readiness(), 503);
 
     const services = works(compose('ps', '--all', '--format={{.Service}}'));
-    assert.deepEqual(services.trim().split('\n').sort(), ['rcm-api', 'rcm-database', 'rcm-pooler']);
+    assert.deepEqual(services.trim().split('\n').sort(), stay.toSorted());
   },
 );
 
@@ -120,7 +124,7 @@ test('stack: brought up as written, it is ready through the door [LD-169]', limi
   const members = Object.values(door.Containers);
   assert.deepEqual(
     members.map(({ Name }) => Name).sort(),
-    [project.of('rcm-api'), project.of('rcm-pooler')].sort(),
+    ['rcm-api', 'rcm-keys', 'rcm-pooler'].map((service) => project.of(service)),
   );
   assert.equal(
     inspected(
@@ -227,16 +231,18 @@ test(
       RCM_PROXY_NETWORK: makeNetwork(),
     });
     works(other.compose(...certificates));
+    assert.equal(works(other.compose('run', '--rm', 'rcm-keyroot')), 'root: made\n');
     works(other.compose('up', '--detach', '--wait'));
     const release = (): string[] =>
-      ['roles', 'keyroles', 'migrate', 'keymigrate', 'operations', 'check', 'keycheck'].map(
-        (word) => works(other.compose('run', '--rm', `rcm-${word}`)),
-      );
+      [
+        ...['roles', 'keyroles', 'migrate', 'keymigrate', 'keyinit', 'operations'],
+        ...['check', 'keycheck'],
+      ].map((word) => works(other.compose('run', '--rm', `rcm-${word}`)));
     const clean = 'check: no difference\n';
-    const [roles, keyRoles, migrated, keysMigrated, , ...checks] = release();
+    const [roles, keyRoles, migrated, keysMigrated, firstKey, , ...checks] = release();
     assert.deepEqual(
-      [roles, keyRoles, ...checks],
-      ['roles: applied\n', 'roles: applied\n', clean, clean],
+      [roles, keyRoles, firstKey, ...checks],
+      ['roles: applied\n', 'roles: applied\n', 'init: made\n', clean, clean],
     );
     assert.match(migrated ?? '', /^(migrate: applied \S+\n)+$/);
     assert.equal(keysMigrated, 'migrate: applied 20261227030000_key_store.sql\n');
@@ -245,13 +251,13 @@ test(
     assert.match(before, /CREATE TABLE keys\.object_key/);
     assert.match(before, /CREATE TABLE identity\.firm/);
     const again = release();
-    assert.deepEqual(again.toSpliced(4, 1), [
+    assert.deepEqual(again.toSpliced(5, 1), [
       ...['roles: applied\n', 'roles: applied\n'],
       ...['migrate: nothing to apply\n', 'migrate: nothing to apply\n'],
-      ...[clean, clean],
+      ...['init: there already\n', clean, clean],
     ]);
     assert.match(
-      again[4] ?? '',
+      again[5] ?? '',
       /^apply: actions: 0 added.*\napply: operations: 0 added.*\napply: step kinds: 0 added.*\n$/,
     );
     assert.equal(stateOfServer(other), before);
@@ -322,7 +328,7 @@ test('stack: each container runs held as the file says [NFR-SEC]', limit, (t) =>
       'rcm-migrate',
       'rcm-operations',
       'rcm-check',
-      ...['rcm-keyroles', 'rcm-keymigrate', 'rcm-keycheck'],
+      ...['rcm-keyroles', 'rcm-keymigrate', 'rcm-keycheck', 'rcm-keyroot', 'rcm-keyinit'],
     ),
   );
   interface Found {
@@ -337,6 +343,7 @@ test('stack: each container runs held as the file says [NFR-SEC]', limit, (t) =>
   const mount = (name: string, at: string, isOpen: boolean): string =>
     `${project.name}_${name} ${at}${isOpen ? ' open' : ''}`;
   const socket = mount('socket', inside.socket, false);
+  const root = mount('root', '/run/rcm/root', false);
   const command = {
     restart: 'no',
     stop: undefined,
@@ -374,7 +381,24 @@ test('stack: each container runs held as the file says [NFR-SEC]', limit, (t) =>
       memory: 256,
       processes: 100,
       capabilities: [],
-      mounts: [mount('certificates', inside.certificates, false)],
+      mounts: [
+        mount('certificates', inside.certificates, false),
+        mount('certificates', '/run/rcm/identity', false),
+      ],
+    },
+    'rcm-keys': {
+      user: '1105:1105',
+      restart: 'unless-stopped',
+      stop: 10,
+      share: 0.25,
+      memory: 192,
+      processes: 100,
+      capabilities: [],
+      mounts: [
+        mount('certificates', inside.certificates, false),
+        mount('certificates', '/run/rcm/keys', false),
+        root,
+      ],
     },
     'rcm-certificates': {
       ...command,
@@ -390,6 +414,18 @@ test('stack: each container runs held as the file says [NFR-SEC]', limit, (t) =>
     'rcm-keyroles': { ...command, user: '999:1100', mounts: [socket] },
     'rcm-keymigrate': { ...command, user: '1104:1100', mounts: [socket] },
     'rcm-keycheck': { ...command, user: '999:1100', mounts: [socket] },
+    'rcm-keyroot': {
+      ...command,
+      user: 'root',
+      memory: 128,
+      capabilities: ['CAP_CHOWN'],
+      mounts: [mount('root', '/run/rcm/root', true)],
+    },
+    'rcm-keyinit': {
+      ...command,
+      user: '1105:1105',
+      mounts: [mount('certificates', inside.certificates, false), root],
+    },
   })) {
     const { Config, HostConfig, Mounts } = JSON.parse(
       inspected(project.of(service), '{{json .}}'),
@@ -419,7 +455,7 @@ test('stack: each container runs held as the file says [NFR-SEC]', limit, (t) =>
     assert.equal(HostConfig.ReadonlyRootfs, service !== 'rcm-database', service);
     assert.deepEqual(HostConfig.PortBindings ?? {}, {}, service);
     // The database shares memory between its processes, and has what Docker gives.
-    const isSmall = service === 'rcm-pooler' || service === 'rcm-api';
+    const isSmall = ['rcm-pooler', 'rcm-api', 'rcm-keys'].includes(service);
     assert.equal(HostConfig.ShmSize, (isSmall ? 1 : 64) * megabyte, service);
     assert.deepEqual(HostConfig.LogConfig.Config, { 'max-file': '3', 'max-size': '10m' }, service);
   }
@@ -433,7 +469,7 @@ test('stack: each container runs held as the file says [NFR-SEC]', limit, (t) =>
       'rcm-migrate',
       'rcm-operations',
       'rcm-check',
-      ...['rcm-keyroles', 'rcm-keymigrate', 'rcm-keycheck'],
+      ...['rcm-keyroles', 'rcm-keymigrate', 'rcm-keycheck', 'rcm-keyroot', 'rcm-keyinit'],
     ),
   );
 
@@ -689,7 +725,7 @@ test(
     // As the runbook has it, in one breath: how long the server is away.
     const earlier = seen().length;
     works(compose(...renewal));
-    works(compose('restart', 'rcm-pooler', 'rcm-api'));
+    works(compose('restart', 'rcm-pooler', 'rcm-api', 'rcm-keys'));
     await until('the server is ready', 30, () => {
       const last = seen().slice(earlier).at(-1);
       return last?.[1] === 200;
@@ -706,6 +742,7 @@ test(
   limit,
   (t) => {
     for (const [service, longest] of [
+      ['rcm-keys', 10],
       ['rcm-api', 30],
       ['rcm-pooler', 15],
       ['rcm-database', 60],
@@ -740,8 +777,8 @@ test('stack: taken down, nothing of it is left [LD-169]', limit, () => {
         .split('\n')
         .filter((name) => name.startsWith(project.name)),
     );
-  // Three containers, three volumes and the door.
-  assert.equal(left().length, 7);
+  // Four containers, four volumes and the door.
+  assert.equal(left().length, 9);
   works(compose('down', '--volumes'));
   assert.deepEqual(left(), []);
   // The network of the proxy is not of the stack, and stays.
