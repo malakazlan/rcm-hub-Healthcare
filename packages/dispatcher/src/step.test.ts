@@ -671,19 +671,16 @@ test('dispatchStep: a conflict, a work that took too long and a lost connection 
     await query('SELECT 1');
   });
   const conflict = afterwards(({ query }) => query('SELECT sample.conflict()'));
-  const full: StepDatabase['actStep'] = () => Promise.reject(new DatabaseError('busy'));
-  for (const [what, handler, instead, then] of [
-    ['a conflict', conflict, {}, 'actStep'],
-    ['the limit of the work', slow, { actStep: [short.actStep] }, 'actStep'],
-    ['a lost connection', cutOff, {}, 'actStep'],
-    // Nothing is known then of what the job is for.
-    ['no connection', never, { actStep: [full] }, 'inStep'],
+  for (const [what, handler, instead] of [
+    ['a conflict', conflict, {}],
+    ['the limit of the work', slow, { actStep: [short.actStep] }],
+    ['a lost connection', cutOff, {}],
   ] as const) {
     const of = leased(server, name, firm);
     const since = now();
     const runs = sample(handler, {}, { instead });
     assert.deepEqual(await runs.run(of), busy, what);
-    assert.deepEqual(runs.calls, ['actStep', then], what);
+    assert.deepEqual(runs.calls, ['actStep', 'actStep'], what);
     assert.deepEqual([eventsOf(of), stands(of)], [[], waitsCounted], what);
     assert.ok(waitsFor(of, 75, since), what);
   }
@@ -704,6 +701,74 @@ test('dispatchStep: a conflict, a work that took too long and a lost connection 
   });
   assert.deepEqual(await wrong.run(nameless), { outcome: 'failed', because: 'used_up' });
   assert.deepEqual(eventsOf(nameless), [{ outcome: 'failed', practice: null }]);
+});
+
+test('dispatchStep: a failure before the step was opened is not counted, and leaves no event [ADR-014, NFR-RES-06, LD-201]', async () => {
+  const firm = newFirm(server, name);
+  for (const [error, because, answer] of [
+    [new DatabaseError('busy'), 'busy', 'busy'],
+    [new DatabaseError('gone'), 'busy', 'failed'],
+    // Whatever it was: nothing of the step has run.
+    [new DatabaseError('defect'), 'failed', 'failed'],
+  ] as const) {
+    for (const base of [noteRun, noteCount]) {
+      const of = leased(server, name, firm, { failures: 2 });
+      const since = now();
+      const closed: StepDatabase['actStep'] = () => Promise.reject(error);
+      const runs = sample(never, {}, { base, instead: { actStep: [closed] } });
+      assert.deepEqual(await runs.run(of), { outcome: 'waits', because }, error.kind);
+      assert.deepEqual([runs.ran(), runs.calls], [0, ['actStep', 'actStep']]);
+      assert.deepEqual([eventsOf(of), stands(of)], [[], 'ready 2 free of running']);
+      assert.ok(waitsFor(of, 75, since));
+      // The second transaction tells what the first could not.
+      assert.deepEqual(runs.said(), [
+        {
+          ...{ level: 'error', code: 'operation.failed', op: 'sample.note_run', job: of.job },
+          ...{ answer, error: 'DatabaseError' },
+        },
+      ]);
+    }
+  }
+
+  // One that was opened is counted, and recorded by an action that is asked for again.
+  const of = leased(server, name, firm, { failures: 2 });
+  tokens.push(of.token);
+  const registry = registryWith([ran], noteRun);
+  let asked = 0;
+  const find: typeof registry.find = (purpose) => {
+    asked += 1;
+    if (asked === 1) throw new Error('this cannot be read');
+    return registry.find(purpose);
+  };
+  const { dispatchStep } = dispatcher({ registry: { ...registry, find }, database: db, logger });
+  assert.deepEqual(await dispatchStep(of), { outcome: 'failed', because: 'used_up' });
+  assert.deepEqual([outcomesOf(of), stands(of)], [['failed', 'failed'], hasFailed]);
+});
+
+test('dispatchStep: a refusal that comes after the limit of the work is not told [NFR-RES-06, LD-201]', async () => {
+  const of = leased(server, name, newFirm(server, name));
+  const limit = Promise.withResolvers<never>();
+  const release = Promise.withResolvers<undefined>();
+  /** The limit of the package, which comes when the handler has begun, and not by a clock. */
+  const limited: StepDatabase['actStep'] = (step, token, act, work) =>
+    db.actStep(step, token, act, (tx) => Promise.race([work(tx), limit.promise]));
+  const runs = sample(
+    async () => {
+      limit.reject(new DatabaseError('timeout'));
+      await release.promise;
+      throw new RefusedWith('refused');
+    },
+    {},
+    { instead: { actStep: [limited] } },
+  );
+  assert.deepEqual(await runs.run(of), busy);
+  const [line, ...more] = runs.said();
+  assert.deepEqual([line?.code, line?.job, more], ['operation.failed', of.job, []]);
+  release.resolve(undefined);
+  // Nothing more is sent for it, so all that follows is over within a turn.
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(runs.said().length, 1);
+  assert.deepEqual([runs.ran(), eventsOf(of), stands(of)], [1, [], waitsCounted]);
 });
 
 test('dispatchStep: after a commit that was not answered nothing more is sent [ADR-014, NFR-RES-06, LD-201]', async () => {
@@ -891,14 +956,14 @@ test('dispatchStep: whatever is thrown on the way becomes an outcome [SR-P2-050,
   const registry = registryWith([ran], noteRun);
   const of = leased(server, name, firm);
   tokens.push(of.token);
-  // A registry that fails says no action, so there is no event.
+  // While the registry fails no action is known, and a failure is not counted without its event.
   const lost = dispatcher({
     registry: { ...registry, find: trap },
     database: db,
     logger,
   });
-  assert.deepEqual(await lost.dispatchStep(of), failedOnce);
-  assert.deepEqual([eventsOf(of), stands(of)], [[], waitsCounted]);
+  assert.deepEqual(await lost.dispatchStep(of), { outcome: 'unknown' });
+  assert.deepEqual([eventsOf(of), stands(of)], [[], 'ready 0 leased of queued']);
 
   // A log that fails loses its line and no step.
   const [step, other] = [leased(server, name, firm), leased(server, name, firm)];
