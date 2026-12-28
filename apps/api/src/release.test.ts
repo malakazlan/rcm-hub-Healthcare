@@ -399,8 +399,8 @@ test('release rows: the database takes the names that the catalogue takes, and n
   // Nobody is there: a name that is taken is told only that the database was not reached.
   const nowhere = 'postgres://rcm_migration@127.0.0.1:1/nothing';
   const part = (length: number): string => 'n'.repeat(length);
-  const longest = `${part(32)}.${part(32)}.${part(14)}`;
-  assert.equal(longest.length, 80);
+  const longest = `${part(32)}.${part(20)}.${part(9)}`;
+  assert.equal(longest.length, 63);
   const [entry] = sampleOperations;
   const isTaken = async (name: string): Promise<[boolean, boolean]> => {
     const byCatalogue = catalogue([{ ...entry, name }], sampleActions.slice(0, 1)).ok;

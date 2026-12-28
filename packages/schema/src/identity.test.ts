@@ -701,8 +701,7 @@ test('tables: the scope owner reads the opener’s columns and no other [ADR-002
       'SELECT given_at FROM identity.role_grant',
       'SELECT id FROM identity.practice_assignment',
       'SELECT in_force_from FROM identity.location_setting',
-      // It has no line for the practice: the opener reads the assignment.
-      'SELECT id FROM identity.practice',
+      'SELECT version FROM identity.practice',
       `UPDATE identity.session SET state = 'ended'`,
       'DELETE FROM identity.session',
       `UPDATE identity.account SET state = 'active'`,
@@ -721,6 +720,7 @@ test('tables: the scope owner reads the opener’s columns and no other [ADR-002
       ),
     [
       'identity.firm rcm_owner_scope id,state,restricted_administration',
+      'identity.practice rcm_owner_scope id,firm_id,state',
       'identity.practice rcm_owner_audit id,firm_id',
       'identity.practice rcm_owner_queue id,firm_id',
       'identity.account rcm_owner_scope id,firm_id,kind,state',
@@ -733,6 +733,7 @@ test('tables: the scope owner reads the opener’s columns and no other [ADR-002
       'identity.job rcm_owner_queue all',
       'identity.job rcm_owner_scope all',
       'identity.job_practice rcm_owner_queue all',
+      'identity.job_practice rcm_owner_scope firm_id,job_id,practice_id',
       'identity.platform_job rcm_owner_queue all',
       'identity.platform_job rcm_owner_scope all',
     ],

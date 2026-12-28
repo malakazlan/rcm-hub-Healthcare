@@ -91,7 +91,7 @@ const mostTries = 20;
 
 /** The forms that the checks of the three tables hold a row to. */
 const forms = {
-  name: /^(?=.{1,80}$)(?!.*__)[a-z][a-z0-9_]{0,31}(?:\.[a-z][a-z0-9_]{0,31}){1,3}$/,
+  name: /^(?=.{1,63}$)(?!.*__)[a-z][a-z0-9_]{0,31}(?:\.[a-z][a-z0-9_]{0,31}){1,3}$/,
   permission: /^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$/,
   toolKind: /^(?:read|light_change|work_change)$/,
   asked: /^none$/,
@@ -147,7 +147,7 @@ function operationOf({
   proof = null,
   secondPerson = null,
 }: Record<string, unknown>): Required<OperationRow> | string {
-  if (!has(forms.name, name)) return 'its name is not area.verb of at most 80 characters';
+  if (!has(forms.name, name)) return 'its name is not area.verb of at most 63 characters';
   const permissions = textsOf(forms.permission, codes);
   if (permissions === null || permissions.length > mostPermissions) {
     return `its permissions are not at most ${String(mostPermissions)} codes, each named once`;
