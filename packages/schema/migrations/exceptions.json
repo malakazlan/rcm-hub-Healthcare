@@ -220,7 +220,7 @@
     "reason": "The function that writes an audit event, made again with one argument more and the same owner and rights (record 005, FR-P3-005). It is declared in functions.ts and its definition is pinned."
   },
   {
-    "file": "20261229010000_scope_is_of_staff.sql",
+    "file": "20261229015000_scope_is_of_staff.sql",
     "rule": "definer",
     "reason": "One more reader of the scope, with the rights of its owner as the others: it says whether the staff opened the scope, takes no argument and tells nothing else (record 002). It is declared in functions.ts and its definition is pinned."
   },
@@ -268,6 +268,11 @@
     "file": "20261229020800_setting_for_staff.sql",
     "rule": "not-listed",
     "reason": "ALTER POLICY on settings.setting: the condition of each policy of a role that logs in stays and gets one more, that the scope is of the staff, so it lets through what it did for the scopes that such a role opens and nothing for another. It is one statement a policy and locks one table; the check of the catalogue compares each with the generated one."
+  },
+  {
+    "file": "20261229020900_stored_object_for_staff.sql",
+    "rule": "not-listed",
+    "reason": "ALTER POLICY on files.stored_object: the condition of each policy of a role that logs in stays and gets one more, that the scope is of the staff, so it lets through what it did for the scopes that such a role opens and nothing for another. It is one statement a policy and locks one table; the check of the catalogue compares each with the generated one."
   },
   {
     "file": "20261229030000_no_scope_at_the_queue_begin.sql",

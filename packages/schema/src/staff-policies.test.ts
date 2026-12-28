@@ -51,6 +51,8 @@ VALUES ('${id}', '${id}', ${key(1)}, 'done', '{}');
 INSERT INTO settings.setting (firm_id, practice_id, key, value, version, replaced_version, weakens, reason, set_by)
 VALUES ('${id}', NULL, 'sample.key', 'one', 1, 0, false, 'invented', '${id}'),
        ('${id}', '${practice}', 'sample.key', 'one', 1, 0, false, 'invented', '${id}');
+INSERT INTO files.stored_object (firm_id, practice_id, owner_type, owner_id, object_token, size, content_hash, key_reference)
+VALUES ('${id}', '${practice}', 'sample', '${uuid(1)}', '${uuid(10 + of)}', 1, ${key(0)}, '${uuid(20 + of)}');
 ${samples
   .map(
     ({ name }) => `INSERT INTO ${name} (firm_id, practice_id, account_id, note)
@@ -68,6 +70,8 @@ const adds: Record<string, string> = {
      VALUES ('${firm(1)}', '${firm(1)}', sha256('1 2'), 'done', '{}')`,
   'settings.setting': `(firm_id, key, value, version, replaced_version, weakens, reason)
      VALUES ('${firm(1)}', 'sample.other', 'one', 1, 0, false, 'invented')`,
+  'files.stored_object': `(firm_id, practice_id, owner_type, owner_id, object_token, size, content_hash, key_reference)
+     VALUES ('${firm(1)}', '${uuid(501)}', 'sample', '${uuid(1)}', '${uuid(31)}', 1, sha256('new'), '${uuid(32)}')`,
   'sample.claim_event': `(firm_id, practice_id, account_id, note)
      VALUES ('${firm(1)}', '${uuid(501)}', '${firm(1)}', 'new')`,
   'sample.work_item': `(firm_id, practice_id, note) VALUES ('${firm(1)}', '${uuid(501)}', 'new')`,
@@ -76,6 +80,7 @@ const adds: Record<string, string> = {
 };
 /** A change of each table that a login changes. It reads no column: its own policy alone decides. */
 const changes: Record<string, string> = {
+  'files.stored_object': `state = 'withheld'`,
   'sample.work_item': `note = 'new'`,
   'sample.firm_setting': `note = 'new'`,
   'sample.preference': `note = 'new'`,

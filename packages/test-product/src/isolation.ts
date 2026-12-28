@@ -186,6 +186,9 @@ export async function isolation(setting: Setting): Promise<string[]> {
   const rightsOf = (table: Table, login: string): string[] => table.rights[login] ?? [];
   const writable = (table: Table, column: string): boolean =>
     table.writableColumns === 'all' || (table.writableColumns ?? []).includes(column);
+  /** The columns of a row that is there, where the declaration names them apart. */
+  const updatable = (table: Table, column: string): boolean =>
+    table.updatableColumns?.includes(column) ?? writable(table, column);
   const standOf = (shape: Shape, values: Record<string, Value>): Stand => ({
     firm:
       shape.by === 'platform' || shape.by === 'none' ? null : (values[firmColumn(shape)] ?? null),
@@ -221,7 +224,7 @@ export async function isolation(setting: Setting): Promise<string[]> {
       ({ name, fixed }) =>
         !fixed &&
         !held.includes(name) &&
-        writable(table, name) &&
+        updatable(table, name) &&
         (values?.[name] ?? null) !== null,
     );
     return column === undefined
@@ -358,7 +361,7 @@ export async function isolation(setting: Setting): Promise<string[]> {
         // P2 and P3: a row beyond each boundary is not changed and not removed; one inside is.
         const still = described.columns.find(
           (column) =>
-            !column.fixed && !described.key.includes(column.name) && writable(table, column.name),
+            !column.fixed && !described.key.includes(column.name) && updatable(table, column.name),
         );
         for (const [probe, right, statement] of [
           ['P2', 'UPDATE', still && `UPDATE ${table.name} SET ${still.name} = ${still.name}`],
