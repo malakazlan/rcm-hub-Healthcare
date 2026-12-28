@@ -245,6 +245,21 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     definer: true,
     execute: [scope],
   },
+  // How a step of a firm's job ends, in the scope of the job. Each is for the workers, whose
+  // logins are not there yet, and so for nobody.
+  ...(
+    [
+      ['step_finish', 'uuid', 'bytea'],
+      ['step_retry', 'uuid', 'bytea', 'integer', 'boolean'],
+      ['step_fail', 'uuid', 'bytea'],
+    ] as const
+  ).map(([name, ...types]) => ({
+    name: `queue.${name}`,
+    arguments: [...types],
+    owner: queue,
+    definer: true,
+    execute: [],
+  })),
   {
     name: 'platform.scope_key_renew',
     arguments: [],

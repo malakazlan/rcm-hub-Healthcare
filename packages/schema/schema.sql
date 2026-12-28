@@ -1551,6 +1551,123 @@ $$;
 ALTER FUNCTION queue.step_add(firm uuid, job uuid, step_kind text, subject_kind text, subject_id uuid, due_at timestamp with time zone, priority smallint) OWNER TO rcm_owner_queue;
 
 --
+-- Name: step_fail(uuid, bytea); Type: FUNCTION; Schema: queue; Owner: rcm_owner_queue
+--
+
+CREATE FUNCTION queue.step_fail(step uuid, token bytea) RETURNS text
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    SET enable_seqscan TO 'off'
+    SET plan_cache_mode TO 'force_custom_plan'
+    AS $$
+DECLARE
+  firm uuid;
+  job uuid;
+  others uuid[];
+BEGIN
+  IF step IS NULL OR token IS NULL THEN
+    RAISE EXCEPTION 'a step ends by its identifier and its token' USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  firm := platform.scope_firm();
+  IF platform.scope_kind() IS DISTINCT FROM 'job' OR firm IS NULL THEN
+    RAISE EXCEPTION 'a step ends in the scope of its job' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'a step ends in a transaction that reads what is committed'
+      USING ERRCODE = 'active_sql_transaction';
+  END IF;
+  SELECT s.job_id INTO job
+    FROM queue.step AS s
+   WHERE s.id = step_fail.step AND s.firm_id = firm AND s.lease_hash = sha256(token) AND s.state = 'ready'
+     FOR NO KEY UPDATE;
+  IF NOT FOUND OR octet_length(token) <> 32 THEN
+    RETURN 'gone';
+  END IF;
+
+  -- The steps of the job are looked up by the job alone, and only then by what they are and in
+  -- their order: asked for at once, they are looked for among the steps of everybody.
+  SELECT array_agg(o.id) INTO others
+    FROM (SELECT s.id FROM queue.step AS s
+           WHERE s.id = ANY (ARRAY(SELECT w.id FROM queue.step AS w
+                                    WHERE w.firm_id = firm AND w.job_id = job))
+             AND s.state = 'ready' AND s.id <> step_fail.step
+           ORDER BY s.id FOR NO KEY UPDATE SKIP LOCKED) AS o;
+  -- A job that has ended keeps its state and its cause.
+  UPDATE identity.job AS j SET state = 'failed', finished_at = clock_timestamp()
+   WHERE j.firm_id = firm AND j.id = job AND j.state IN ('queued', 'running');
+  UPDATE queue.step AS s
+     SET state = 'failed', failed_code = 'failures_used_up', failed_at = now(),
+         failures = s.max_failures, crashes = 0, lease_until = NULL, lease_hash = NULL
+   WHERE s.id = step_fail.step;
+  UPDATE queue.step AS s
+     SET state = 'failed', failed_code = 'job_ended', failed_at = now(), lease_until = NULL, lease_hash = NULL
+   WHERE s.id = ANY (others);
+  RETURN 'failed';
+END
+$$;
+
+
+ALTER FUNCTION queue.step_fail(step uuid, token bytea) OWNER TO rcm_owner_queue;
+
+--
+-- Name: step_finish(uuid, bytea); Type: FUNCTION; Schema: queue; Owner: rcm_owner_queue
+--
+
+CREATE FUNCTION queue.step_finish(step uuid, token bytea) RETURNS text
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    SET enable_seqscan TO 'off'
+    SET plan_cache_mode TO 'force_custom_plan'
+    AS $$
+DECLARE
+  firm uuid;
+  job uuid;
+  is_open boolean;
+BEGIN
+  IF step IS NULL OR token IS NULL THEN
+    RAISE EXCEPTION 'a step ends by its identifier and its token' USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  firm := platform.scope_firm();
+  IF platform.scope_kind() IS DISTINCT FROM 'job' OR firm IS NULL THEN
+    RAISE EXCEPTION 'a step ends in the scope of its job' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'a step ends in a transaction that reads what is committed'
+      USING ERRCODE = 'active_sql_transaction';
+  END IF;
+  SELECT s.job_id INTO job
+    FROM queue.step AS s
+   WHERE s.id = step_finish.step AND s.firm_id = firm AND s.lease_hash = sha256(token) AND s.state = 'ready'
+     FOR NO KEY UPDATE;
+  -- The length is asked after the read, which is so the same for whatever is wrong.
+  IF NOT FOUND OR octet_length(token) <> 32 THEN
+    RETURN 'gone';
+  END IF;
+
+  -- One end of a job after the other, each to its commit: the last one counts none left. A
+  -- step that is being queued holds the job too, and is there when the count is made.
+  SELECT j.state IN ('queued', 'running') INTO STRICT is_open
+    FROM identity.job AS j WHERE j.firm_id = firm AND j.id = job
+     FOR NO KEY UPDATE;
+  DELETE FROM queue.step AS s WHERE s.id = step_finish.step;
+  IF NOT is_open THEN
+    RETURN 'finished';
+  END IF;
+  IF EXISTS (SELECT FROM queue.step AS s WHERE s.firm_id = firm AND s.job_id = job) THEN
+    UPDATE identity.job AS j SET state = 'running'
+     WHERE j.firm_id = firm AND j.id = job AND j.state = 'queued';
+    RETURN 'finished';
+  END IF;
+  UPDATE identity.job AS j SET state = 'done', finished_at = clock_timestamp()
+   WHERE j.firm_id = firm AND j.id = job;
+  RETURN 'job_done';
+END
+$$;
+
+
+ALTER FUNCTION queue.step_finish(step uuid, token bytea) OWNER TO rcm_owner_queue;
+
+--
 -- Name: step_hold(uuid, bytea); Type: FUNCTION; Schema: queue; Owner: rcm_owner_queue
 --
 
@@ -1628,6 +1745,58 @@ CREATE FUNCTION queue.step_key(step_kind text, subject_kind text, subject_id uui
 
 
 ALTER FUNCTION queue.step_key(step_kind text, subject_kind text, subject_id uuid, due_at timestamp with time zone) OWNER TO rcm_owner_queue;
+
+--
+-- Name: step_retry(uuid, bytea, integer, boolean); Type: FUNCTION; Schema: queue; Owner: rcm_owner_queue
+--
+
+CREATE FUNCTION queue.step_retry(step uuid, token bytea, wait_seconds integer, counted boolean) RETURNS text
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    SET enable_seqscan TO 'off'
+    SET plan_cache_mode TO 'force_custom_plan'
+    AS $$
+DECLARE
+  firm uuid;
+  job uuid;
+  is_last boolean;
+BEGIN
+  IF step IS NULL OR token IS NULL OR (wait_seconds BETWEEN 0 AND 86400) IS NOT TRUE OR counted IS NULL THEN
+    RAISE EXCEPTION 'a step goes back by its identifier and its token, for 0 to 86400 seconds, counted or not'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  firm := platform.scope_firm();
+  IF platform.scope_kind() IS DISTINCT FROM 'job' OR firm IS NULL THEN
+    RAISE EXCEPTION 'a step ends in the scope of its job' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'a step ends in a transaction that reads what is committed'
+      USING ERRCODE = 'active_sql_transaction';
+  END IF;
+  SELECT s.job_id, s.failures >= s.max_failures - 1 INTO job, is_last
+    FROM queue.step AS s
+   WHERE s.id = step_retry.step AND s.firm_id = firm AND s.lease_hash = sha256(token) AND s.state = 'ready'
+     FOR NO KEY UPDATE;
+  IF NOT FOUND OR octet_length(token) <> 32 THEN
+    RETURN 'gone';
+  END IF;
+  IF counted AND is_last THEN
+    RETURN 'used_up';
+  END IF;
+
+  -- Locks and writes the job only when this is the first end of a step of it.
+  UPDATE identity.job AS j SET state = 'running'
+   WHERE j.firm_id = firm AND j.id = job AND j.state = 'queued';
+  UPDATE queue.step AS s
+     SET failures = s.failures + counted::integer, crashes = 0, lease_until = NULL, lease_hash = NULL,
+         due_at = clock_timestamp() + make_interval(secs => wait_seconds)
+   WHERE s.id = step_retry.step;
+  RETURN 'waits';
+END
+$$;
+
+
+ALTER FUNCTION queue.step_retry(step uuid, token bytea, wait_seconds integer, counted boolean) OWNER TO rcm_owner_queue;
 
 --
 -- Name: steps_used_up(uuid[], uuid[]); Type: FUNCTION; Schema: queue; Owner: rcm_owner_queue
@@ -5014,6 +5183,20 @@ REVOKE ALL ON FUNCTION queue.step_add(firm uuid, job uuid, step_kind text, subje
 
 
 --
+-- Name: FUNCTION step_fail(step uuid, token bytea); Type: ACL; Schema: queue; Owner: rcm_owner_queue
+--
+
+REVOKE ALL ON FUNCTION queue.step_fail(step uuid, token bytea) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION step_finish(step uuid, token bytea); Type: ACL; Schema: queue; Owner: rcm_owner_queue
+--
+
+REVOKE ALL ON FUNCTION queue.step_finish(step uuid, token bytea) FROM PUBLIC;
+
+
+--
 -- Name: FUNCTION step_hold(step uuid, hash bytea); Type: ACL; Schema: queue; Owner: rcm_owner_queue
 --
 
@@ -5054,6 +5237,13 @@ REVOKE ALL ON FUNCTION queue.step_is_right(side text, step_kind text, subject_ki
 --
 
 REVOKE ALL ON FUNCTION queue.step_key(step_kind text, subject_kind text, subject_id uuid, due_at timestamp with time zone) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION step_retry(step uuid, token bytea, wait_seconds integer, counted boolean); Type: ACL; Schema: queue; Owner: rcm_owner_queue
+--
+
+REVOKE ALL ON FUNCTION queue.step_retry(step uuid, token bytea, wait_seconds integer, counted boolean) FROM PUBLIC;
 
 
 --

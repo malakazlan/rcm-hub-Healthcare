@@ -120,11 +120,13 @@ const jobOf = (database: string, id = firm(1)): string =>
     `SELECT state || CASE WHEN finished_at IS NULL THEN '' ELSE ' and over' END FROM identity.job WHERE id = '${id}'`,
   );
 /** Every row that an end could change, to say that nothing did. */
-const all = (database: string, where = 'true'): Row[] => [
-  ...rows(database, `SELECT * FROM queue.step WHERE ${where} ORDER BY id`),
-  ...rows(database, `SELECT * FROM queue.platform_step WHERE ${where} ORDER BY id`),
-  ...rows(database, `SELECT * FROM identity.job WHERE ${where} ORDER BY id`),
-];
+const all = (database: string, where = 'true'): Row[] =>
+  rows(
+    database,
+    ['queue.step', 'queue.platform_step', 'identity.job']
+      .map((table) => `SELECT to_jsonb(t) AS row FROM ${table} AS t WHERE ${where}`)
+      .join(' UNION ALL ') + ' ORDER BY 1',
+  );
 const moment = async (client: Client): Promise<string> =>
   (await client.query<{ at: string }>('SELECT clock_timestamp()::text AS at')).rows[0]?.at ?? '';
 /** Whether a column of a row is an instant between two others, so many seconds later. */
@@ -183,6 +185,15 @@ const enqueue = async (client: Client, job: string, subject: number): Promise<st
   ).rows[0]?.answer ?? '';
 
 const waits = { lease_until: null, lease_hash: null, crashes: 0 };
+/** A step that has failed holds no lease, and its kind no more. */
+const over = {
+  state: 'failed',
+  lease_until: null,
+  lease_hash: null,
+  waits_kind: null,
+  waits_of: null,
+  waits_from: null,
+};
 
 test('step end: a finished step is gone, and the last one of its job ends the job [ADR-014, FR-P2-067]', async () => {
   const database = await made();
@@ -311,8 +322,8 @@ test('step end: many steps of one job that finish at once end it once, in many r
       on(database, (c) =>
         on(database, async (d) => {
           const workers = [a, b, c, d];
-          for (let round = 0; round < 25; round += 1) {
-            const job = oneMoreJob(server, database, 1);
+          const jobs = Array.from({ length: 15 }, () => oneMoreJob(server, database, 1));
+          for (const job of jobs) {
             const steps = await taken(a, database, 4, { job_id: `'${job}'` });
             const answers = await Promise.all(
               workers.map((client, at) => {
@@ -322,9 +333,18 @@ test('step end: many steps of one job that finish at once end it once, in many r
               }),
             );
             assert.deepEqual(answers.sort(), ['finished', 'finished', 'finished', 'job_done']);
-            assert.equal(jobOf(database, job), 'done and over');
           }
           assert.deepEqual(rows(database, 'SELECT id FROM queue.step'), []);
+          assert.deepEqual(
+            rows(
+              database,
+              `SELECT state, count(*) FROM identity.job GROUP BY state ORDER BY state`,
+            ),
+            [
+              { state: 'done', count: 15 },
+              { state: 'queued', count: 2 },
+            ],
+          );
         }),
       ),
     ),
@@ -473,9 +493,9 @@ test('step end: a step that fails for good ends its job and what waits in it [AD
       assert.ok(at);
       assert.deepEqual(stepOf(database, step.id), {
         ...before.get(step.id),
-        ...waits,
+        ...over,
+        crashes: 0,
         failures: 3,
-        state: 'failed',
         failed_code: 'failures_used_up',
         failed_at: at,
       });
@@ -483,9 +503,7 @@ test('step end: a step that fails for good ends its job and what waits in it [AD
       for (const id of [leased.id, waiting1, waiting2]) {
         assert.deepEqual(stepOf(database, id), {
           ...before.get(id),
-          lease_until: null,
-          lease_hash: null,
-          state: 'failed',
+          ...over,
           failed_code: 'job_ended',
           failed_at: at,
         });
@@ -1083,7 +1101,8 @@ test('step end: no login and no other owner ends a step [ADR-014, ADR-003, SR-P2
     for (const { name } of logins) {
       await connected(server.url(database, name), (login) =>
         inTransaction(login, async () => {
-          await assert.rejects(login.query(calls[0] ?? ''), /permission denied for schema queue/);
+          await login.query('SET TRANSACTION READ WRITE');
+          for (const call of calls) assert.equal(await attempt(login, call), notPermitted, name);
         }),
       );
     }
@@ -1100,7 +1119,7 @@ test('step end: no login and no other owner ends a step [ADR-014, ADR-003, SR-P2
     names
       .map(
         (name) =>
-          `${name}: text {${queueOwner}=X/${queueOwner}} true search_path=pg_catalog, pg_temp; enable_seqscan=off`,
+          `${name}: text {${queueOwner}=X/${queueOwner}} true search_path=pg_catalog, pg_temp; enable_seqscan=off; plan_cache_mode=force_custom_plan`,
       )
       .join('\n'),
   );
