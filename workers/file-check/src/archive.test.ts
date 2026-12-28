@@ -1,0 +1,146 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { crc32, deflateRawSync } from 'node:zlib';
+import {
+  filler,
+  jpeg,
+  pdf,
+  png,
+  program,
+  xlsx,
+  zip,
+  type ZipEntry,
+  type ZipOptions,
+} from '../test-support/build.ts';
+import { checked, verdict } from '../test-support/run.ts';
+
+const text = 'a,b\nc,d\n';
+const good: ZipEntry = { name: 'good.csv', data: text };
+const verdictOf = (entries: ZipEntry[], options?: ZipOptions): Promise<string> =>
+  verdict(zip(entries, options));
+
+test('check: a ZIP of three entries gives three files in the output, each named by its number, and the answer lists them [SR-P4-009]', async () => {
+  const [one, two, three] = [pdf(2), png(3, 4), Buffer.from(text)];
+  const archive = zip([
+    { name: 'letters/', data: '' },
+    { name: 'letters/one.pdf', data: one, deflate: true },
+    { name: 'two.png', data: two },
+    { name: 'three.exe', data: three, deflate: true, descriptor: true },
+  ]);
+  const { answer, files } = await checked(archive);
+  assert.deepEqual(answer, {
+    version: 1,
+    outcome: 'accepted',
+    kind: 'zip',
+    size: archive.length,
+    entries: [
+      { number: 1, name: 'letters/one.pdf', size: one.length, kind: 'pdf' },
+      { number: 2, name: 'two.png', size: two.length, kind: 'png' },
+      { number: 3, name: 'three.exe', size: three.length, kind: 'csv' },
+    ],
+  });
+  assert.deepEqual(files, { 'entries/0001': one, 'entries/0002': two, 'entries/0003': three });
+});
+
+test('check: a ZIP with a link, with an absolute name and with .. is refused whole and nothing is written [SR-P4-010]', async () => {
+  const cases: [ZipEntry, string][] = [
+    [{ name: 'link', data: '/etc/passwd', mode: 0o120777 }, 'archive_link'],
+    [{ name: '/etc/passwd', data: text }, 'archive_absolute_path'],
+    [{ name: '\\x', data: text }, 'archive_absolute_path'],
+    [{ name: 'C:\\x', data: text }, 'archive_absolute_path'],
+    [{ name: 'c:x', data: text }, 'archive_absolute_path'],
+    [{ name: 'a/../b', data: text }, 'archive_path_leaves'],
+    [{ name: 'a\\..\\b', data: text }, 'archive_path_leaves'],
+    [{ name: '..', data: text }, 'archive_path_leaves'],
+    [{ name: '../', data: '' }, 'archive_path_leaves'],
+    [{ name: 'a\0b', data: text }, 'archive_path_leaves'],
+  ];
+  for (const [bad, expected] of cases) {
+    const name = JSON.stringify(bad.name);
+    // `verdict` says so when a file is left. The bad one last: nothing was written before it.
+    assert.equal(await verdictOf([bad]), expected, name);
+    assert.equal(await verdictOf([good, good, bad]), expected, name);
+  }
+  // Two dots inside a name lead nowhere.
+  assert.equal(await verdictOf([{ name: 'a..b/..c', data: text }]), 'accepted zip');
+});
+
+test('check: a ZIP holds only what Table 1 accepts, and nothing of a refused one is left [FR-P4-002]', async () => {
+  const cases: [ZipEntry, string][] = [
+    [{ name: 'a.zip', data: zip([good]) }, 'archive_in_archive'],
+    [{ name: 'a.xlsx', data: xlsx() }, 'archive_in_archive'],
+    [{ name: 'a.pdf', data: program }, 'not_a_kind'],
+    [{ name: 'empty.csv', data: '' }, 'not_a_kind'],
+    [{ name: 'a.pdf', data: pdf(1, { trailer: '/Encrypt 5 0 R' }) }, 'password_protected'],
+    [{ name: 'a.pdf', data: pdf(2_001), deflate: true }, 'over_pages:pages'],
+    [{ name: 'a.png', data: png(10_001, 10_000) }, 'over_megapixels:megapixels'],
+    [{ name: 'a.jpg', data: jpeg(1, 1).subarray(0, -2) }, 'broken'],
+    [{ name: 'a.csv', data: 'a,b\nc\n' }, 'csv_columns'],
+    [{ name: 'a.csv', data: text, flags: 1 }, 'archive_encrypted'],
+    [{ name: 'a.csv', data: text, flags: 0x41 }, 'archive_encrypted'],
+    [{ name: 'a.csv', data: text, extra: Buffer.from([0x17, 0, 0, 0]) }, 'archive_encrypted'],
+  ];
+  for (const [bad, expected] of cases) {
+    assert.equal(await verdictOf([good, bad]), expected, String(bad.name));
+  }
+});
+
+test('check: a ZIP whose structure does not agree with itself is refused [SR-P4-007]', async () => {
+  const big = Buffer.from(filler(5_000));
+  const packed = Buffer.concat([deflateRawSync(big), Buffer.from('more')]);
+  const withMore = zip([{ ...good, data: packed, method: 8, claimedSize: 5_000, crc: crc32(big) }]);
+  const cases: [string, Buffer][] = [
+    ['another sum', zip([good, { ...good, crc: 1 }])],
+    ['more data than it says', zip([{ ...good, data: big, deflate: true, claimedSize: 4_999 }])],
+    ['less data than it says', zip([{ ...good, data: big, deflate: true, claimedSize: 5_001 }])],
+    ['a stored entry of another size', zip([{ ...good, claimedSize: 5 }])],
+    ['packed data with more after it', withMore],
+    ['a way of packing we do not know', zip([{ ...good, method: 12 }])],
+    ['packed data that is none', zip([{ ...good, data: Buffer.alloc(9, 0xff), method: 8 }])],
+    ['an entry past the end', zip([{ ...good, offset: 1_000_000 }])],
+    ['an entry where none is', zip([{ ...good, offset: 3 }])],
+    ['a local header of another name', zip([{ ...good, local: { name: 'evil.csv' } }])],
+    ['a local header of another size', zip([{ ...good, local: { size: 1 } }])],
+    ['a local header of another sum', zip([{ ...good, local: { crc: 1 } }])],
+    ['no entry', zip([])],
+    ['directories only', zip([{ name: 'a/' }, { name: 'b/' }])],
+    ['a directory that holds data', zip([good, { name: 'a/', data: text }])],
+    ['a name of 256 bytes', zip([{ name: 'n'.repeat(256), data: text }])],
+    ['no name', zip([{ name: '', data: text }])],
+    ['more entries than it says', zip([good, good], { count: 1 })],
+    ['fewer entries than it says', zip([good], { count: 2 })],
+    ['no end', zip([good]).subarray(0, -1)],
+    ['no directory', Buffer.from('PK\u0003\u0004 and nothing')],
+    ['a broken extra field', zip([{ ...good, extra: Buffer.from([9, 9, 200, 0, 1]) }])],
+  ];
+  for (const [name, bytes] of cases) assert.equal(await verdict(bytes), 'broken', name);
+});
+
+test('check: the entries of a ZIP do not share their bytes [SR-P4-007]', async () => {
+  // Both records of the directory lead to the first entry; the second is unreachable.
+  const shared = zip([good, { ...good, offset: 0 }]);
+  assert.equal(await verdict(shared), 'broken');
+});
+
+test('check: a ZIP with large fields, with a comment and with names that repeat is accepted [SR-P4-009]', async () => {
+  const two = [good, { ...good, deflate: true }];
+  for (const options of [{ zip64: true }, { comment: 'PK\u0005\u0006 and more' }, {}]) {
+    const { answer } = await checked(zip(two, options));
+    assert.deepEqual(answer.outcome === 'accepted' && answer.entries, [
+      { number: 1, name: 'good.csv', size: 8, kind: 'csv' },
+      { number: 2, name: 'good.csv', size: 8, kind: 'csv' },
+    ]);
+  }
+  // A name that is no text of today is kept as the letters of its bytes.
+  const old = zip([{ ...good, name: Buffer.from([0x81, 0x2e, 0x63]) }]);
+  const { answer } = await checked(old);
+  assert.equal(answer.outcome === 'accepted' && answer.entries?.[0]?.name, '\u0081.c');
+});
+
+test('check: an answer of 1,000 entries with the longest names is within its bound [SR-P4-009]', async () => {
+  const names = Array.from({ length: 1_000 }, (_, at) => String(at).padStart(255, 'n'));
+  const { answer, files } = await checked(zip(names.map((name) => ({ name, data: 'a' }))));
+  assert.deepEqual(answer.outcome === 'accepted' && answer.entries?.map(({ name }) => name), names);
+  assert.equal(Object.keys(files).length, 1_000);
+  assert.deepEqual(files['entries/1000'], Buffer.from('a'));
+});
