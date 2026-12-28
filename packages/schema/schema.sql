@@ -1637,8 +1637,6 @@ ALTER FUNCTION queue.lease_time() OWNER TO rcm_owner_queue;
 CREATE FUNCTION queue.platform_step_hold(step uuid, hash bytea) RETURNS boolean
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
-    SET enable_seqscan TO 'off'
-    SET plan_cache_mode TO 'force_custom_plan'
     AS $$
 BEGIN
   PERFORM FROM queue.platform_step AS s
