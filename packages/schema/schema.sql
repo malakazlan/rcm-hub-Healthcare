@@ -1788,7 +1788,9 @@ BEGIN
   UPDATE identity.job AS j SET state = 'running'
    WHERE j.firm_id = firm AND j.id = job AND j.state = 'queued';
   UPDATE queue.step AS s
-     SET failures = s.failures + counted::integer, crashes = 0, lease_until = NULL, lease_hash = NULL,
+     SET failures = s.failures + counted::integer,
+         crashes = CASE WHEN counted THEN 0 ELSE greatest(s.crashes - 1, 0) END,
+         lease_until = NULL, lease_hash = NULL,
          due_at = clock_timestamp() + make_interval(secs => wait_seconds)
    WHERE s.id = step_retry.step;
   RETURN 'waits';

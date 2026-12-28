@@ -75,7 +75,9 @@ $$;
 -- counted, and one that is not the step's own, as a lock that came too late, is not: how
 -- often that may be is for the caller. When the failure is the last that is allowed nothing
 -- changes and the answer is "used_up": the caller has its failure handled and calls step_fail,
--- both in this transaction. The crashes start again from none: the step came to its end.
+-- both in this transaction. A failure that is counted has a limit of its own, and the crashes
+-- start again from none. One that is not counted takes back the crash of its own take alone:
+-- else a step that kills its worker again and again would never use its crashes up.
 CREATE FUNCTION queue.step_retry(step uuid, token bytea, wait_seconds integer, counted boolean) RETURNS text
   LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
   SET enable_seqscan = off SET plan_cache_mode = force_custom_plan
@@ -112,7 +114,9 @@ BEGIN
   UPDATE identity.job AS j SET state = 'running'
    WHERE j.firm_id = firm AND j.id = job AND j.state = 'queued';
   UPDATE queue.step AS s
-     SET failures = s.failures + counted::integer, crashes = 0, lease_until = NULL, lease_hash = NULL,
+     SET failures = s.failures + counted::integer,
+         crashes = CASE WHEN counted THEN 0 ELSE greatest(s.crashes - 1, 0) END,
+         lease_until = NULL, lease_hash = NULL,
          due_at = clock_timestamp() + make_interval(secs => wait_seconds)
    WHERE s.id = step_retry.step;
   RETURN 'waits';
@@ -121,8 +125,15 @@ $$;
 
 -- Fails a step for good, and with it its job and the steps of the job that wait: "failed".
 -- The envelopes stay, each with its cause. Whether the failures are used up is not asked: an
--- error can be one that no second try mends. A step that another transaction holds is passed
--- over, and finds its job ended at its next opening.
+-- error can be one that no second try mends.
+--
+-- Of the other steps, two kinds can surprise. One that a transaction holds is passed over, and
+-- one whose queueing is committed while this waits for the job is not seen: both stay ready in
+-- a job that has failed, open nothing ("ended"), and go when the job is stopped or when their
+-- crashes are used up. And one that is leased but that no transaction holds, as while its
+-- worker waits for a call to the outside, is failed and loses its lease: its worker is told
+-- "gone", by the extension and by the opener, and cannot tell that from a step that another
+-- has taken.
 CREATE FUNCTION queue.step_fail(step uuid, token bytea) RETURNS text
   LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
   SET enable_seqscan = off SET plan_cache_mode = force_custom_plan
