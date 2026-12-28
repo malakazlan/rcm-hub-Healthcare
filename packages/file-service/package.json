@@ -1,0 +1,21 @@
+{
+  "name": "@rcm/file-service",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Puts bytes away as one sealed object with a row that names it, and opens or checks it again",
+  "license": "UNLICENSED",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "rcm": {
+    "kind": "context"
+  },
+  "dependencies": {
+    "@rcm/data": "workspace:*",
+    "@rcm/object-store": "workspace:*",
+    "@rcm/sealed-object": "workspace:*"
+  },
+  "devDependencies": {
+    "@rcm/test-db": "workspace:*",
+    "@rcm/test-product": "workspace:*"
+  }
+}

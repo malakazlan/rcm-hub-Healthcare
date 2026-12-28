@@ -1,0 +1,12 @@
+{
+  "name": "@rcm/object-store",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The five calls that keep objects under names the server made, on a plain directory",
+  "license": "UNLICENSED",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "rcm": {
+    "kind": "core"
+  }
+}
