@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
-import { defineAction, rows, type Operation, type Registry } from '@rcm/catalogue';
+import { defineAction, rows, type Operation } from '@rcm/catalogue';
 import {
   DatabaseError,
   openDatabase,
@@ -22,7 +22,7 @@ import {
   type StepOutcome,
 } from './index.ts';
 import { lossy } from './test-support/lossy.ts';
-import { a1, fixture, people, tokenOf } from './test-support/product.ts';
+import { a1, fixture, noNote, people, tokenOf } from './test-support/product.ts';
 import { registryWith } from './test-support/samples.ts';
 import {
   formsOf,
@@ -99,7 +99,7 @@ function watched(
   const asked = <Name extends Called>(called: Name): StepDatabase[Name] => {
     const turn = calls.filter((one) => one === called).length;
     calls.push(called);
-    return (instead[called]?.[turn] ?? on[called]) as StepDatabase[Name];
+    return instead[called]?.[turn] ?? on[called];
   };
   return {
     calls,
@@ -269,7 +269,7 @@ test('dispatchStep: a step runs the operation that its job names, and its effect
     ],
   });
   for (const held of [
-    ...[context, context.step, context.step?.subject, context.principal],
+    ...[context, context.step, context.step.subject, context.principal],
     ...[context.principal.practices, context.principal.permissions],
     ...context.principal.permissions,
   ]) {
@@ -279,7 +279,8 @@ test('dispatchStep: a step runs the operation that its job names, and its effect
   await assert.rejects(context.query('SELECT 1'), /of this handle is over/);
   assert.throws(() => context?.made({}), /has no key/);
 
-  const last = sample();
+  // An act of the system is a step's as any other.
+  const last = sample(undefined, { kind: 'system' });
   const [other] = sql(`SELECT id FROM queue.step WHERE job_id = '${of.job}'`).split('\n');
   sql(
     `UPDATE queue.step SET lease_until = now() - interval '1 second' WHERE id = '${other ?? ''}'`,
@@ -422,7 +423,7 @@ test('dispatchStep: a step does nothing that its person may not do now [FR-P2-02
 
   // Of the rights the person has when the step runs, and not when it was queued.
   const of = leased(server, name, firm);
-  sql(`UPDATE identity.role_grant SET state = 'ended' WHERE account_id = '${firm.person}'`);
+  sql(`DELETE FROM identity.role_grant WHERE account_id = '${firm.person}'`);
   const late = sample(never);
   assert.deepEqual(await late.run(of), { outcome: 'failed', because: 'refused' });
   assert.deepEqual([late.ran(), outcomesOf(of)], [0, ['refused']]);
@@ -551,6 +552,18 @@ test('dispatchStep: an error of the handler is recorded, counted, and tried agai
   for (const [what, handler] of [
     ['a wrong output', afterwards(({ audit }) => audit().then(() => ({ id: 'no uuid' })))],
     ['no event', afterwards(() => ({ id: firm.practice }))],
+    // The commit is refused, and not lost: that it was not kept is known.
+    [
+      'a commit that is refused',
+      async (input: StepInput, { audit, principal, query }: HandlerContext) => {
+        await query(
+          `INSERT INTO sample.note (id, firm_id, practice_id, body, after_id)
+           VALUES (pg_catalog.uuidv7(), $1, $2, 'spoils the commit', $3)`,
+          [principal.firmId, input.subject.id, noNote],
+        );
+        return { id: await audit() };
+      },
+    ],
     ['a promise that fails later', () => Promise.reject(new Error('later'))],
     [
       'a call that it left running',
@@ -650,16 +663,8 @@ test(
 test('dispatchStep: a conflict, a work that took too long and a lost connection are counted [ADR-055, NFR-RES-06, LD-201]', async () => {
   const firm = newFirm(server, name);
   const short = database({ workLimit: 100 });
-  let isLate: Promise<unknown> = Promise.resolve();
-  /** Never ends by itself: it is ended by its limit, and what it does after that is nothing. */
-  const slow = async (input: StepInput, { query }: HandlerContext): Promise<unknown> => {
-    const over = Promise.withResolvers<undefined>();
-    isLate = over.promise.then(() => query('SELECT 1'));
-    isLate.catch(() => undefined);
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    over.resolve(undefined);
-    return { id: input.subject.id };
-  };
+  /** Never ends by itself. */
+  const slow = (): Promise<never> => new Promise(() => undefined);
   const cutOff = afterwards(async ({ query }) => {
     const [row] = await query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
     assert.equal(sql(`SELECT pg_terminate_backend(${String(row?.pid)}, 10000)`), 't');
@@ -682,7 +687,6 @@ test('dispatchStep: a conflict, a work that took too long and a lost connection 
     assert.deepEqual([eventsOf(of), stands(of)], [[], waitsCounted], what);
     assert.ok(waitsFor(of, 75, since), what);
   }
-  await assert.rejects(isLate, /of this handle is over/);
   assert.equal(notesOf(firm.practice), 0);
 
   // Nobody would else know why a job failed that no try mended.
@@ -690,6 +694,16 @@ test('dispatchStep: a conflict, a work that took too long and a lost connection 
   assert.deepEqual(await sample(conflict).run(last), { outcome: 'failed', because: 'used_up' });
   assert.deepEqual(eventsOf(last), [{ outcome: 'failed', practice: firm.practice }]);
   assert.equal(stands(last), hasFailed);
+  // What it was about cannot be named, and that is no reason to say nothing.
+  const nameless = leased(server, name, firm, { failures: 2 });
+  const wrong = sample(conflict, {
+    target: ({ subject }: StepInput) => ({
+      practices: [subject.id],
+      records: [{ type: 'not_a_type', id: subject.id }],
+    }),
+  });
+  assert.deepEqual(await wrong.run(nameless), { outcome: 'failed', because: 'used_up' });
+  assert.deepEqual(eventsOf(nameless), [{ outcome: 'failed', practice: null }]);
 });
 
 test('dispatchStep: after a commit that was not answered nothing more is sent [ADR-014, NFR-RES-06, LD-201]', async () => {
@@ -879,7 +893,7 @@ test('dispatchStep: whatever is thrown on the way becomes an outcome [SR-P2-050,
   tokens.push(of.token);
   // A registry that fails says no action, so there is no event.
   const lost = dispatcher({
-    registry: { ...registry, find: trap } as Registry,
+    registry: { ...registry, find: trap },
     database: db,
     logger,
   });

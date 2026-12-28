@@ -640,8 +640,8 @@ test('dispatch: the principal cannot be changed by the handler [FR-P2-020]', asy
     });
     seen.push(session.lastAuthenticatedAt.getTime() === at, at > 0);
     for (const change of [
-      () => principal.practices.push(a2),
-      () => principal.permissions.pop(),
+      () => (principal.practices as string[]).push(a2),
+      () => (principal.permissions as unknown[]).pop(),
       () => Object.assign(principal.permissions[0] ?? {}, { mark: 'firm' }),
       () => Object.assign(principal, { firmId: a2 }),
       () => Object.assign(session, { lastAuthenticatedAt: new Date(0) }),
