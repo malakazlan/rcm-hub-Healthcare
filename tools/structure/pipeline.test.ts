@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import { gitFiles, readText } from './repo-files.ts';
 
 const install = 'pnpm install --frozen-lockfile';
-const check = 'pnpm check --all';
+const check = 'pnpm check --all --shard "$SHARD/2"';
+const gate = 'exit 1';
 
 const publish = 'pnpm deploy:publish';
 
@@ -14,7 +15,7 @@ const valuesOf = (key: string, workflow: string): string[] =>
 const unpinned = (workflow: string): string[] =>
   valuesOf('uses', workflow).filter((action) => !/^[\w./-]+@[0-9a-f]{40} # v[\d.]+$/.test(action));
 
-/** What both jobs begin with: the code, the tools and what is installed. */
+/** What the tests and the publishing begin with: the code, the tools and what is installed. */
 const setUp = `
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -45,10 +46,24 @@ concurrency:
   group: \${{ github.workflow }}-\${{ github.ref }}
   cancel-in-progress: \${{ github.event_name == 'pull_request' }}
 jobs:
-  check:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     runs-on: ubuntu-24.04
     timeout-minutes: 25${setUp}
       - run: ${check}
+        env:
+          SHARD: \${{ matrix.shard }}
+  check:
+    needs: tests
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - if: always() && needs.tests.result != 'success'
+        run: ${gate}
   publish:
     needs: check
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -297,7 +312,7 @@ test("publish: the job has the registry's right and no other, on main alone [08-
       '  contents: read\n\n',
       '  contents: read\n  packages: write\n\n',
     ],
-    'the check may write': [
+    'the tests may write': [
       '    timeout-minutes: 25\n    steps:\n',
       '    timeout-minutes: 25\n    permissions: write-all\n    steps:\n',
     ],
@@ -322,10 +337,78 @@ test("publish: the job has the registry's right and no other, on main alone [08-
   });
 });
 
+test('pipeline: the tests run in two shards, each file in one of them, and none ends the other [NFR-MNT-02]', () => {
+  const [workflow = ''] = workflows();
+  assert.equal(difference(workflow), null);
+  const shards = 'shard: [1, 2]';
+  const command = `      - run: ${check}\n`;
+  const matrix = '          SHARD: ${{ matrix.shard }}\n';
+  refused({
+    'a shard that fails ends the other': ['      fail-fast: false\n', ''],
+    'the same, in words': ['fail-fast: false', 'fail-fast: true'],
+    'a third shard of two': [shards, 'shard: [1, 2, 3]'],
+    'the first shard twice': [shards, 'shard: [1, 1]'],
+    'the first shard alone': [shards, 'shard: [1]'],
+    'a shard taken out': [shards, `${shards}\n        exclude:\n          - shard: 2`],
+    'no matrix': [`    strategy:\n      fail-fast: false\n      matrix:\n        ${shards}\n`, ''],
+    'the first shard in every job': ['--shard "$SHARD/2"', '--shard 1/2'],
+    'the same, by the environment': [matrix, '          SHARD: 1\n'],
+    'a part of three': ['$SHARD/2', '$SHARD/3'],
+    'a shard without its number': [`        env:\n${matrix}`, ''],
+    'the matrix written into the command': ['$SHARD/2', '${{ matrix.shard }}/2'],
+    'the command passed over': [command, `      - run: ${check} || true\n`],
+    'a failure that counts as a success': [
+      '    strategy:\n',
+      '    continue-on-error: true\n    strategy:\n',
+    ],
+    'the same, for the command alone': [command, `${command}        continue-on-error: true\n`],
+    'tests on a condition': ['    strategy:\n', "    if: github.actor != 'x'\n    strategy:\n"],
+  });
+});
+
+test('pipeline: the check fails unless the tests succeeded, and publishing waits for it [NFR-MNT-02]', () => {
+  const [workflow = ''] = workflows();
+  assert.equal(difference(workflow), null);
+  const needs = '    needs: tests\n    if: always()\n';
+  const step = "always() && needs.tests.result != 'success'";
+  const command = `        run: ${gate}\n`;
+  refused({
+    'it does not run after tests that failed': [needs, '    needs: tests\n'],
+    'the same, in words': [needs, '    needs: tests\n    if: success()\n'],
+    'it does not run in a cancelled run': [needs, '    needs: tests\n    if: "!cancelled()"\n'],
+    'it does not wait for the tests': [needs, '    if: always()\n'],
+    'it passes when the tests failed': [
+      `      - if: ${step}\n${command}`,
+      "      - if: needs.tests.result == 'success'\n        run: exit 0\n",
+    ],
+    'it fails when the tests succeeded': [step, step.replace('!=', '==')],
+    'it knows a failure only, not a cancelled or a skipped shard': [
+      step,
+      "always() && needs.tests.result == 'failure'",
+    ],
+    'its step does not run after a failure': [step, "needs.tests.result != 'success'"],
+    'its step does nothing': [command, '        run: exit 0\n'],
+    'its failure is passed over': [command, `${command}        continue-on-error: true\n`],
+    'it has no step': [`      - if: ${step}\n${command}`, ''],
+    'it runs code of the repository': [
+      `      - if: ${step}\n`,
+      `      - uses: ${/actions\/checkout@.*/.exec(setUp)?.[0] ?? ''}\n      - if: ${step}\n`,
+    ],
+    'it may write': [needs, `${needs}    permissions: write-all\n`],
+    'it has no end to its time': ['    timeout-minutes: 5\n', ''],
+    'it has another name': ['  check:\n', '  gate:\n'],
+    'publishing waits for the tests in its place': ['    needs: check\n', '    needs: tests\n'],
+    'publishing waits for both and runs after either': [
+      `    needs: check\n${condition}`,
+      `    needs: [tests, check]\n${condition.replace('if: ', 'if: always() && ')}`,
+    ],
+  });
+});
+
 test('structure: the pipeline installs with a frozen lock file [ADR-001]', () => {
   assert.deepEqual(gitFiles('--cached', 'pnpm-lock.yaml'), ['pnpm-lock.yaml']);
   for (const text of workflows()) {
-    assert.deepEqual(valuesOf('run', text), [install, check, install, publish]);
+    assert.deepEqual(valuesOf('run', text), [install, check, gate, install, publish]);
   }
 });
 
