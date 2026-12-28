@@ -638,22 +638,28 @@ test('stack: the limits add up to what the plan allows [08-5]', () => {
   assert.ok(added({ profiles: undefined, restart: 'unless-stopped' }).includes(reason));
 });
 
-test('stack: what the key service holds in memory reaches no disk [LD-190, NFR-SEC]', () => {
+test('stack: what the programs of the keys hold in memory reaches no disk [LD-190, NFR-SEC]', () => {
   const lines = Object.fromEntries(
     Object.entries(stack.services).flatMap(([name, { memswap_limit: swap, ulimits }]) =>
       swap === undefined && ulimits === undefined ? [] : [[name, [swap, ulimits]]],
     ),
   );
-  // Memory and swap together are as large as the memory alone, so there is no swap.
-  assert.deepEqual(lines, { 'rcm-keys': ['192m', { core: 0 }] });
+  // Memory and swap together are as large as the memory alone, so there is no swap. The root is
+  // in the memory of all three.
+  const core = { core: 0 };
+  assert.deepEqual(lines, {
+    'rcm-keys': ['192m', core],
+    'rcm-keyroot': ['128m', core],
+    'rcm-keyinit': ['256m', core],
+  });
   const reason = 'its memory can reach the disk, or it has a line for this that is not its own';
-  for (const name of Object.keys(stack.services)) {
-    const isOwn = name === 'rcm-keys';
+  for (const [name, { mem_limit: memory }] of Object.entries(stack.services)) {
+    const isOwn: boolean = name in lines;
     for (const [key, right, wrong] of [
-      ['memswap_limit', '192m', [undefined, '193m', '191m', '384m', '0', '-1', '', 0, -1]],
+      ['memswap_limit', memory, [undefined, '193m', '191m', '384m', '0', '-1', '', 0, -1]],
       [
         'ulimits',
-        { core: 0 },
+        core,
         [
           undefined,
           {},
@@ -675,11 +681,82 @@ test('stack: what the key service holds in memory reaches no disk [LD-190, NFR-S
         assert.deepEqual(with_(value), expected, `${name} ${key} ${JSON.stringify(value)}`);
       }
     }
+    // With less memory the same line would give it swap.
+    const less = changed((services) => (at(services, name).mem_limit = '100m'));
+    assert.deepEqual(less, isOwn ? [`${name}: ${reason}`] : [], name);
   }
-  // With less memory the same line would give it swap.
+});
+
+test('stack: the programs of the keys have their settings and their words, and not one more [LD-190]', () => {
+  const settings = 'its settings are not exactly those that are written down';
+  const environmentOf = (name: string): Record<string, string> =>
+    stack.services[name]?.environment ?? {};
+  const given = (name: string, environment: Record<string, unknown> | undefined): string[] =>
+    changed((services) => (at(services, name).environment = environment));
+  for (const name of ['rcm-keys', 'rcm-keyinit']) {
+    const own = environmentOf(name);
+    const fault = `${name}: ${settings}`;
+    assert.deepEqual(given(name, { ...own }), []);
+    for (const variable of Object.keys(own)) {
+      const without = Object.fromEntries(Object.entries(own).filter(([one]) => one !== variable));
+      assert.ok(given(name, without).includes(fault), `${name} without ${variable}`);
+      const other = { ...own, [variable]: `${own[variable] ?? ''}x` };
+      assert.ok(given(name, other).includes(fault), `${name} with another ${variable}`);
+    }
+    for (const more of [{ X: 'x' }, { LISTEN_HOST: '0.0.0.0' }, { HOSTALIASES: '/tmp/x' }]) {
+      assert.deepEqual(given(name, { ...own, ...more }), [fault], JSON.stringify(more));
+    }
+    assert.ok(given(name, undefined).includes(fault));
+  }
+  assert.ok(given('rcm-keyinit', environmentOf('rcm-keys')).includes(`rcm-keyinit: ${settings}`));
+  // Each by itself, right in form and wrong for the service.
+  const keys = environmentOf('rcm-keys');
+  for (const change of [
+    { PORT: '4200', RCM_KEYS_PORT: '4100' },
+    { RCM_KEYS_ROOT_FILE: '/run/rcm/keys/server.crt' },
+    { RCM_KEYS_AUTHORITY: '/run/rcm/certificates/authority.crt' },
+  ]) {
+    assert.deepEqual(given('rcm-keys', { ...keys, ...change }), [`rcm-keys: ${settings}`]);
+  }
+
+  // What each word of these two does counts: whose certificates are made, and a root made anew.
+  const program = 'its program is not the one that is written down';
+  const said = (name: string, command: string[]): string[] =>
+    changed((services) => (at(services, name).command = command));
+  const certificates = stack.services['rcm-certificates']?.command ?? [];
+  const root = stack.services['rcm-keyroot']?.command ?? [];
+  for (const [name, command] of [
+    ['rcm-certificates', [...certificates, '--replace']],
+    ['rcm-certificates', [...certificates, '--identity', 'other=1001']],
+    ['rcm-certificates', [...certificates, '--days', '90']],
+    ['rcm-certificates', certificates.with(1, '/run/rcm/other')],
+    ...['rcm_application=1105', 'rcm_emergency=1000', 'rcm_key_service=1000'].map(
+      (owner): [string, string[]] => [
+        'rcm-certificates',
+        certificates.map((word) => (word.startsWith(owner.replace(/\d+/, '')) ? owner : word)),
+      ],
+    ),
+    ['rcm-certificates', certificates.map((word) => word.replace('api=1000', 'api=1001'))],
+    ['rcm-certificates', certificates.map((word) => word.replace('rcm-keys', 'rcm-api'))],
+    ['rcm-certificates', certificates.slice(0, -2)],
+    ['rcm-keyroot', [...root, 'again']],
+    ['rcm-keyroot', [...root, '--replace']],
+    ['rcm-keyroot', root.slice(0, -1)],
+    ['rcm-keyroot', root.with(-1, 'show')],
+  ] as [string, string[]][]) {
+    assert.notDeepEqual(command, stack.services[name]?.command, 'the change changes something');
+    assert.deepEqual(said(name, command), [`${name}: ${program}`], command.join(' '));
+  }
+});
+
+test('stack: nothing waits for the key service, without which the product serves [LD-190]', () => {
+  const reason = 'it waits for the key service, without which it has to serve';
+  const pooler = { 'rcm-pooler': { condition: 'service_healthy' } };
+  const keys = { 'rcm-keys': { condition: 'service_healthy' } };
+  for (const needs of [keys, { ...pooler, ...keys }]) everyService('depends_on', needs, reason);
   assert.deepEqual(
-    changed((services) => (at(services, 'rcm-keys').mem_limit = '128m')),
-    [`rcm-keys: ${reason}`],
+    changed((services) => (at(services, 'rcm-api').depends_on = { ...pooler, ...keys })),
+    [`rcm-api: ${reason}`],
   );
 });
 
@@ -843,7 +920,7 @@ test('stack: it holds no secret, and asks for four values that are none [NFR-SEC
       changed((services) => {
         const service = at(services, name);
         service.environment = { ...(service.environment as object | undefined), ...environment };
-      });
+      }).filter((fault) => !fault.includes('its settings are not exactly'));
     const fault = [`${name}: ${reason}`];
     assert.deepEqual(faults({ RCM_KEYS_SERVER_KEY: path }), name === 'rcm-keys' ? [] : fault);
     assert.deepEqual(faults({ RCM_KEYS_SERVER_KEY: '0f0f' }), fault);
@@ -1033,6 +1110,9 @@ test("stack: a command of one database is given that one's address, and no other
   const foreign = 'it has another address of a database than its own';
   const given = (name: string, environment: Record<string, string>): string[] =>
     changed((services) => (at(services, name).environment = environment));
+  // The settings of the two programs of the keys are tied as a whole as well.
+  const addressFaults = (name: string, environment: Record<string, string>): string[] =>
+    given(name, environment).filter((fault) => !fault.includes('its settings are not exactly'));
   const addressed = Object.entries(stack.services).filter(([, { environment = {} }]) =>
     Object.keys(environment).some((name) => name.endsWith('_URL')),
   );
@@ -1049,10 +1129,11 @@ test("stack: a command of one database is given that one's address, and no other
       const theirs = addressesOf(other);
       const isSame = JSON.stringify(theirs) === JSON.stringify(addressesOf(name));
       const expected = isSame ? [] : [`${name}: ${foreign}`];
-      assert.deepEqual(given(name, theirs), expected, `${name} as ${other}`);
-      assert.deepEqual(given(name, { ...own, ...theirs }), expected, `${name} and ${other}`);
+      assert.deepEqual(addressFaults(name, theirs), expected, `${name} as ${other}`);
+      const both = { ...own, ...theirs };
+      assert.deepEqual(addressFaults(name, both), expected, `${name} and ${other}`);
     }
-    assert.deepEqual(given(name, {}), [`${name}: ${foreign}`], `${name} without one`);
+    assert.deepEqual(addressFaults(name, {}), [`${name}: ${foreign}`], `${name} without one`);
   }
   // The right variable with an address that leads elsewhere, also by a word behind the name.
   const variable = 'RCM_KEYS_DATABASE_MIGRATION_URL';
@@ -1071,7 +1152,7 @@ test("stack: a command of one database is given that one's address, and no other
     const own = stack.services[name]?.environment ?? {};
     const isOwn = name === 'rcm-keys' || name === 'rcm-keyinit';
     assert.deepEqual(
-      given(name, { ...own, RCM_KEYS_DATABASE_URL: ofService }),
+      addressFaults(name, { ...own, RCM_KEYS_DATABASE_URL: ofService }),
       isOwn ? [] : [`${name}: ${foreign}`],
     );
     if (!isOwn) continue;
@@ -1080,7 +1161,7 @@ test("stack: a command of one database is given that one's address, and no other
       ofService.replace('6432/rcm_keys', '6432/rcm'),
       `postgres://rcm_key_service@localhost/rcm_keys?host=${socket}`,
     ]) {
-      const found = given(name, { ...own, RCM_KEYS_DATABASE_URL: address });
+      const found = addressFaults(name, { ...own, RCM_KEYS_DATABASE_URL: address });
       assert.deepEqual(found, [`${name}: ${foreign}`], address);
     }
   }

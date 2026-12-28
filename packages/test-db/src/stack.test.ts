@@ -452,6 +452,11 @@ test('stack: each container runs held as the file says [NFR-SEC]', limit, (t) =>
       [['ALL'], ['no-new-privileges:true'], 'private', false],
       service,
     );
+    // Those that hold the root have no swap and leave no file of their memory.
+    const isClosed = ['rcm-keys', 'rcm-keyroot', 'rcm-keyinit'].includes(service);
+    assert.equal(HostConfig.MemorySwap === HostConfig.Memory, isClosed, service);
+    const noFile = [{ Name: 'core', Hard: 0, Soft: 0 }];
+    assert.deepEqual(HostConfig.Ulimits ?? [], isClosed ? noFile : [], service);
     assert.equal(HostConfig.ReadonlyRootfs, service !== 'rcm-database', service);
     assert.deepEqual(HostConfig.PortBindings ?? {}, {}, service);
     // The database shares memory between its processes, and has what Docker gives.

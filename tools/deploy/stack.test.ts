@@ -130,6 +130,7 @@ test('stack: Compose reads in the file what the data says, and nothing more [LD-
 
   const filled = (text: string): string =>
     text.replace(/\$\{(\w+):\?[^}]*\}/g, (_, name: string) => right[name as keyof typeof right]);
+  const bytesOf = (limit: string): string => String(Number(limit.replace(/m$/, '')) * 1024 ** 2);
   /** The data in the words that Compose answers with. */
   const understood = (service: Service): object => {
     const { read_only: isClosed, depends_on: needs, networks: joined, command, ...more } = service;
@@ -139,9 +140,9 @@ test('stack: Compose reads in the file what the data says, and nothing more [LD-
       image: filled(more.image),
       command: command ?? null,
       entrypoint: more.entrypoint ?? null,
-      mem_limit: String(Number(more.mem_limit.replace(/m$/, '')) * 1024 ** 2),
+      mem_limit: bytesOf(more.mem_limit),
       ...(more.shm_size !== undefined && { shm_size: String(1024 ** 2) }),
-      ...(more.memswap_limit !== undefined && { memswap_limit: String(192 * 1024 ** 2) }),
+      ...(more.memswap_limit !== undefined && { memswap_limit: bytesOf(more.memswap_limit) }),
       // Compose leaves a nought out here. That it reaches the container is a test of the stack.
       ...(more.ulimits !== undefined && { ulimits: { core: {} } }),
       ...(isClosed && { read_only: true }),
