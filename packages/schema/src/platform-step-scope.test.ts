@@ -1103,7 +1103,7 @@ interface Node {
 const nodesOf = (node: Node): Node[] => [node, ...(node.Plans ?? []).flatMap(nodesOf)];
 
 test('platform step scope: among 100,000 steps that wait it reads one row of each table, whatever the session knew [ADR-014, NFR-PERF]', async (t) => {
-  for (const known of ['as it is', 'one row'] as const) {
+  for (const known of ['as it is', 'one row', 'nothing'] as const) {
     const database = await madeQueue(server);
     const runs = [leasedRun(server, database), leasedRun(server, database, { of: ofNone })];
     const words = ['opened', 'held'];
@@ -1116,9 +1116,10 @@ test('platform step scope: among 100,000 steps that wait it reads one row of eac
           });
         }
       };
-      // The plans that a session made when there was next to nothing, and keeps.
-      if (known === 'one row') {
-        server.sql(database, analyze);
+      // The plans that a session made when there was next to nothing, and would keep: with what
+      // the server knew of one row then, or with nothing known.
+      if (known !== 'as it is') {
+        if (known === 'one row') server.sql(database, analyze);
         for (let round = 0; round < 12; round += 1) await opened();
       }
       server.sql(
