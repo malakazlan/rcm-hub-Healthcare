@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { randomFillSync } from 'node:crypto';
 import {
   chmodSync,
@@ -158,8 +159,8 @@ const listed = (folder: string): unknown[] =>
     .map((name) => {
       const path = join(folder, name);
       const { ino, uid, mode, nlink, mtimeMs } = lstatSync(path);
-      const isLink = lstatSync(path).isSymbolicLink();
-      return [name, ino, uid, mode, nlink, mtimeMs, isLink ? '' : readFileSync(path, 'latin1')];
+      const text = lstatSync(path).isFile() ? readFileSync(path, 'latin1') : '';
+      return [name, ino, uid, mode, nlink, mtimeMs, text];
     });
 
 test('key root: what a killed run left is told apart from a root that is there, and is left as it is [LD-190]', () => {
@@ -208,6 +209,12 @@ test('key root: what a killed run left is told apart from a root that is there, 
       folderWith((path) => {
         rmSync(path);
         symlinkSync('/nowhere/else', path);
+      }),
+    ],
+    'a pipe, right in all but its kind': [
+      folderWith((path) => {
+        rmSync(path);
+        assert.equal(spawnSync('mkfifo', ['-m', '400', path]).status, 0);
       }),
     ],
     'a link to a folder': [

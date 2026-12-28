@@ -145,6 +145,7 @@ test('secrets: the address that the stack writes is no secret, and any other is 
     `${address}&host=elsewhere`,
     `${address}&password=/${word}`,
     `${address}&password=/run/rcm/certificates`,
+    `${address}&sslpassword=/run/rcm/certificates`,
     address.replace('verify-full', 'require'),
     `${address}&sslmode=verify-full`,
     `${address}&sslkey=${folder}/other.key`,
