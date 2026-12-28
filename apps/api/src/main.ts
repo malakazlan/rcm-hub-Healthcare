@@ -13,9 +13,7 @@ const early = (
   return { signal, end };
 });
 const { serve } = await import('./serve.ts');
-// The load holds the only thread: a signal that came meanwhile is heard in the turns of the
-// loop after it, of which the first may be half over.
-await turn();
+// The load holds the only thread: a signal that came meanwhile is heard in the turn after it.
 await turn();
 // It listens for the signals itself before it waits for anything: from then on a stop is its own.
 const served = serve(process.env);

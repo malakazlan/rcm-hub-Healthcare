@@ -14,9 +14,7 @@ for (const [signal, code] of [
 }
 const { exit } = await import('@rcm/schema');
 const { runTables } = await import('./command-run.ts');
-// The load holds the only thread: a signal that came meanwhile is heard in the turns of the
-// loop after it, of which the first may be half over.
-await turn();
+// The load holds the only thread: a signal that came meanwhile is heard in the turn after it.
 await turn();
 
 // eslint-disable-next-line rcm/log-calls -- a command for a person: its lines are its answer, and `runTables` keeps addresses and database texts out of them

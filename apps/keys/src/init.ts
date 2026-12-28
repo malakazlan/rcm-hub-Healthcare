@@ -13,9 +13,7 @@ for (const [signal, code] of [
 }
 const { initialise } = await import('./init-run.ts');
 const { writeOutput } = await import('./sink.ts');
-// The load holds the only thread: a signal that came meanwhile is heard in the turns of the
-// loop after it, of which the first may be half over.
-await turn();
+// The load holds the only thread: a signal that came meanwhile is heard in the turn after it.
 await turn();
 process.on('uncaughtException', () => {
   // Node would print the error with its message.

@@ -13,9 +13,7 @@ for (const [signal, code] of [
   process.on(signal, () => process.exit(code));
 }
 const { run } = await import('./command-run.ts');
-// The load holds the only thread: a signal that came meanwhile is heard in the turns of the
-// loop after it, of which the first may be half over.
-await turn();
+// The load holds the only thread: a signal that came meanwhile is heard in the turn after it.
 await turn();
 
 // eslint-disable-next-line rcm/log-calls -- a command for a person or a release: its lines are its answer, and `run` keeps addresses and database texts out of them

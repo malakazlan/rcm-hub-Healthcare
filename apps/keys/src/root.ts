@@ -12,9 +12,7 @@ for (const [signal, code] of [
 }
 const { makeRoot } = await import('./root-run.ts');
 const { writeOutput } = await import('./sink.ts');
-// The load holds the only thread: a signal that came meanwhile is heard in the turns of the
-// loop after it, of which the first may be half over.
-await turn();
+// The load holds the only thread: a signal that came meanwhile is heard in the turn after it.
 await turn();
 // It gives the thread back when it is done, so no signal ends it half way.
 process.exitCode = makeRoot(process.argv.slice(2), writeOutput);
