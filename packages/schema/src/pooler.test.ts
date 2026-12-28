@@ -516,8 +516,9 @@ test('pooler: after its callers went away in a statement, a role works again wit
   // Not before every one of them is running: a slow machine needs more than a moment.
   const running = `SELECT count(*) FROM pg_stat_activity
                     WHERE usename = 'rcm_emergency' AND state = 'active' AND query LIKE '%pg_sleep%'`;
-  for (let tries = 0; server.sql(database, running) !== String(declared); tries += 1) {
-    if (tries === 50) {
+  const latest = Date.now() + 11_000;
+  while (server.sql(database, running) !== String(declared)) {
+    if (Date.now() > latest) {
       const answers = await Promise.all(
         asked.map((one) => Promise.race([one, pause(10).then(() => 'still running')])),
       );
