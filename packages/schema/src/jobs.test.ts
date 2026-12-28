@@ -443,7 +443,7 @@ test('jobs: a job takes a right row and no other [FR-P2-067, SR-P2-012]', async 
       [{ progress: `{"a": ${'1'.repeat(3993)}}` }, 1],
       [{ progress: `{"a": ${'1'.repeat(3994)}}` }, '23514 job_progress'],
       // A cause belongs to a job that was stopped, and such a job has one.
-      ...['user_gone', 'right_gone', 'practice_archived', 'import_reversed'].map(
+      ...['user_gone', 'right_gone', 'practice_archived', 'import_reversed', 'firm_closed'].map(
         (end_cause): [object, number] => [{ state: 'stopped', finished_at: noon, end_cause }, 1],
       ),
       [{ state: 'stopped', end_cause: 'user_gone' }, '23514 job_finished'],
