@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { Agent, get } from 'node:http';
+import { Agent, get, ServerResponse } from 'node:http';
 import { Agent as SecureAgent } from 'node:https';
 import { connect, type Socket } from 'node:net';
 import { after, before, test, type TestContext } from 'node:test';
@@ -612,6 +612,32 @@ test('key door: a caller that is gone, or does not read, leaves no key behind [N
     assert.ok(overwritten[0]?.includes(long.texts.at(-1) ?? 'none'));
     assert.ok(long.keys.every(isNought));
   }
+});
+
+test('key door: a caller that goes between the head and the body of its answer harms nothing [NFR-KEY-09]', async (t) => {
+  const { answer, keys, texts } = given();
+  let turn = 0;
+  const place = await opened(t, () => {
+    turn += 1;
+    return Promise.resolve(turn === 1 ? answer : { ok: true });
+  });
+  const flush = Reflect.get(ServerResponse.prototype, 'flushHeaders') as () => void;
+  const cutting = function (this: ServerResponse): void {
+    Reflect.apply(flush, this, []);
+    this.socket?.destroy();
+  };
+  t.mock.method(ServerResponse.prototype, 'flushHeaders', cutting, { times: 1 });
+  const overwritten = await wiped(async () => {
+    const line = await lineTo(place, api);
+    line.socket.write(message(fetchLeaf));
+    await line.gone;
+    await pause(100);
+    assert.doesNotMatch(line.said(), /\{/);
+  });
+  assert.equal(overwritten.length, 1);
+  assert.ok(overwritten[0]?.includes(texts[0] ?? 'none'));
+  assert.ok(keys.every(isNought));
+  assert.equal((await ask(place, api, fetchLeaf)).text, '{"ok":true}');
 });
 
 test('key door: what is still held is overwritten when the process has to end [NFR-KEY-09]', async (t) => {
