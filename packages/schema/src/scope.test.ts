@@ -501,6 +501,8 @@ test('scope: every reader answers null for a head whose signature is wrong [ADR-
       'platform.scope_origin() true',
       'platform.scope_practices() true',
       'platform.scope_purpose() true',
+      // And this one answers the owner of the queue alone, by the lease of a step.
+      'platform.step_cause(uuid,bytea) false',
     ].join(','),
   );
 });
