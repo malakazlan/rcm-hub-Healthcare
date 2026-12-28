@@ -7,6 +7,14 @@ export const revokedFunctions =
   '^(pg_(try_)?advisory_|lo_|loread$|lowrite$|pg_notify$|pg_cancel_backend$|pg_terminate_backend$)';
 
 /**
+ * What an owner executes of these all the same. The take of the queue holds one lock for
+ * each class to the end of its transaction, and no lock of a session (record 014 point 3).
+ */
+const ownersExecute: Record<string, string> = {
+  rcm_owner_queue: 'pg_advisory_xact_lock(integer, integer)',
+};
+
+/**
  * How often, in milliseconds, PostgreSQL looks whether the caller of a running statement
  * is still there. Without it a statement runs to its end after the pooler hung up on its
  * caller, and holds one of the role's connections all that time. Like every limit of a
@@ -116,7 +124,10 @@ BEGIN
   END LOOP;
 END
 $$;
-REVOKE ALL ON SCHEMA public FROM PUBLIC;
+${ownerNames
+  .filter((name) => Object.hasOwn(ownersExecute, name))
+  .map((name) => `GRANT EXECUTE ON FUNCTION pg_catalog.${ownersExecute[name] ?? ''} TO ${name};\n`)
+  .join('')}REVOKE ALL ON SCHEMA public FROM PUBLIC;
 REVOKE USAGE ON LANGUAGE plpgsql FROM PUBLIC;
 -- An owner writes functions in it; a role that logs in could run any block of it.
 GRANT USAGE ON LANGUAGE plpgsql TO ${ownerNames.join(', ')};

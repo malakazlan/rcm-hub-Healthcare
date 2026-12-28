@@ -1209,6 +1209,75 @@ $$;
 ALTER FUNCTION queue.enqueue_platform(purpose text, run text, concerned_firm uuid, recurring boolean, step_kind text, subject_kind text, subject_id uuid, due_at timestamp with time zone, priority smallint) OWNER TO rcm_owner_queue;
 
 --
+-- Name: extend(uuid[], bytea[]); Type: FUNCTION; Schema: queue; Owner: rcm_owner_queue
+--
+
+CREATE FUNCTION queue.extend(ids uuid[], tokens bytea[]) RETURNS TABLE(id uuid, answer text)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    SET enable_seqscan TO 'off'
+    AS $$
+DECLARE
+  over constant text[] := '{done,failed,stopped}';
+  given record;
+  hash bytea;
+  mine record;
+  is_over boolean;
+BEGIN
+  IF (cardinality(ids) <= 200 AND cardinality(ids) = cardinality(tokens)) IS NOT TRUE
+     OR EXISTS (SELECT FROM unnest(ids, tokens) AS pair (step, token)
+                 WHERE pair.step IS NULL OR (octet_length(pair.token) = 32) IS NOT TRUE) THEN
+    RAISE EXCEPTION 'an extension names at most 200 steps, each with its token of 32 bytes'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  FOR given IN
+    SELECT pair.step, pair.token FROM unnest(ids, tokens) WITH ORDINALITY AS pair (step, token, place)
+     ORDER BY pair.step, pair.place
+  LOOP
+    id := given.step;
+    hash := sha256(given.token);
+    SELECT 'firm' AS side, s.firm_id, s.job_id AS job INTO mine
+      FROM queue.step AS s WHERE s.id = given.step AND s.lease_hash = hash
+       FOR NO KEY UPDATE SKIP LOCKED;
+    IF NOT FOUND THEN
+      SELECT 'platform' AS side, s.firm_id, s.platform_job_id AS job INTO mine
+        FROM queue.platform_step AS s WHERE s.id = given.step AND s.lease_hash = hash
+         FOR NO KEY UPDATE SKIP LOCKED;
+    END IF;
+    IF NOT FOUND THEN
+      -- Not to be locked, or not the caller's: the token says which, and nothing else does.
+      answer := CASE
+        WHEN EXISTS (SELECT FROM queue.step AS s WHERE s.id = given.step AND s.lease_hash = hash)
+          OR EXISTS (SELECT FROM queue.platform_step AS s WHERE s.id = given.step AND s.lease_hash = hash)
+        THEN 'held' ELSE 'gone' END;
+      RETURN NEXT;
+      CONTINUE;
+    END IF;
+    IF mine.side = 'firm' THEN
+      SELECT j.state = ANY (over) INTO STRICT is_over
+        FROM identity.job AS j WHERE j.firm_id = mine.firm_id AND j.id = mine.job;
+    ELSE
+      SELECT j.state = ANY (over) INTO STRICT is_over
+        FROM identity.platform_job AS j WHERE j.id = mine.job;
+    END IF;
+    IF is_over THEN
+      answer := 'ended';
+    ELSIF mine.side = 'firm' THEN
+      UPDATE queue.step AS s SET lease_until = now() + queue.lease_time() WHERE s.id = given.step;
+      answer := 'extended';
+    ELSE
+      UPDATE queue.platform_step AS s SET lease_until = now() + queue.lease_time() WHERE s.id = given.step;
+      answer := 'extended';
+    END IF;
+    RETURN NEXT;
+  END LOOP;
+END
+$$;
+
+
+ALTER FUNCTION queue.extend(ids uuid[], tokens bytea[]) OWNER TO rcm_owner_queue;
+
+--
 -- Name: job_open(text, boolean, uuid[], text, text, uuid, timestamp with time zone, smallint); Type: FUNCTION; Schema: queue; Owner: rcm_owner_queue
 --
 
@@ -1284,6 +1353,18 @@ $$;
 
 
 ALTER FUNCTION queue.job_open(purpose text, all_practices boolean, practices uuid[], step_kind text, subject_kind text, subject_id uuid, due_at timestamp with time zone, priority smallint) OWNER TO rcm_owner_queue;
+
+--
+-- Name: lease_time(); Type: FUNCTION; Schema: queue; Owner: rcm_owner_queue
+--
+
+CREATE FUNCTION queue.lease_time() RETURNS interval
+    LANGUAGE sql IMMUTABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN '00:01:30'::interval;
+
+
+ALTER FUNCTION queue.lease_time() OWNER TO rcm_owner_queue;
 
 --
 -- Name: step_add(uuid, uuid, text, text, uuid, timestamp with time zone, smallint); Type: FUNCTION; Schema: queue; Owner: rcm_owner_queue
@@ -1375,6 +1456,265 @@ CREATE FUNCTION queue.step_key(step_kind text, subject_kind text, subject_id uui
 
 
 ALTER FUNCTION queue.step_key(step_kind text, subject_kind text, subject_id uuid, due_at timestamp with time zone) OWNER TO rcm_owner_queue;
+
+--
+-- Name: steps_used_up(uuid[], uuid[]); Type: FUNCTION; Schema: queue; Owner: rcm_owner_queue
+--
+
+CREATE FUNCTION queue.steps_used_up(firm_steps uuid[], platform_steps uuid[]) RETURNS void
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  UPDATE queue.step AS s
+     SET state = 'failed', failed_code = 'crashes_used_up', failed_at = now(),
+         lease_until = NULL, lease_hash = NULL
+   WHERE s.id = ANY (firm_steps);
+  UPDATE queue.platform_step AS s
+     SET state = 'failed', failed_code = 'crashes_used_up', failed_at = now(),
+         lease_until = NULL, lease_hash = NULL
+   WHERE s.id = ANY (platform_steps);
+END
+$$;
+
+
+ALTER FUNCTION queue.steps_used_up(firm_steps uuid[], platform_steps uuid[]) OWNER TO rcm_owner_queue;
+
+--
+-- Name: sweep(integer); Type: FUNCTION; Schema: queue; Owner: rcm_owner_queue
+--
+
+CREATE FUNCTION queue.sweep(n integer) RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    SET enable_seqscan TO 'off'
+    AS $$
+DECLARE
+  firm_steps uuid[];
+  platform_steps uuid[];
+BEGIN
+  IF (n BETWEEN 1 AND 1000) IS NOT TRUE THEN
+    RAISE EXCEPTION 'a sweep is of 1 to 1000 steps' USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  SELECT coalesce(array_agg(u.id), '{}') INTO firm_steps
+    FROM (SELECT s.id FROM queue.step AS s
+           WHERE s.state = 'ready' AND s.crashes = s.max_crashes
+             AND (s.lease_until IS NULL OR s.lease_until <= now())
+           ORDER BY s.lease_until LIMIT n FOR NO KEY UPDATE SKIP LOCKED) AS u;
+  SELECT coalesce(array_agg(u.id), '{}') INTO platform_steps
+    FROM (SELECT s.id FROM queue.platform_step AS s
+           WHERE s.state = 'ready' AND s.crashes = s.max_crashes
+             AND (s.lease_until IS NULL OR s.lease_until <= now())
+           ORDER BY s.lease_until LIMIT n - cardinality(firm_steps) FOR NO KEY UPDATE SKIP LOCKED) AS u;
+  PERFORM queue.steps_used_up(firm_steps, platform_steps);
+  RETURN cardinality(firm_steps) + cardinality(platform_steps);
+END
+$$;
+
+
+ALTER FUNCTION queue.sweep(n integer) OWNER TO rcm_owner_queue;
+
+--
+-- Name: take(text, text, text[], integer, integer); Type: FUNCTION; Schema: queue; Owner: rcm_owner_queue
+--
+
+CREATE FUNCTION queue.take(of_class text, of_runtime text, kinds text[], n integer, firm_cap integer) RETURNS TABLE(id uuid, side text, job uuid, class text, kind text, token bytea)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    SET enable_seqscan TO 'off'
+    AS $_$
+DECLARE
+  -- No firm has this identifier.
+  nobody constant uuid := '00000000-0000-0000-0000-000000000000';
+  class_key constant integer := array_position('{interactive,normal,bulk,import,reading}'::text[], of_class);
+  still integer := n;
+  -- The parties that may get a step, in their turn, and how many more each may run.
+  parties uuid[];
+  rooms integer[];
+  next_parties uuid[];
+  next_rooms integer[];
+  share integer;
+  wanted integer;
+  chosen integer;
+  handed integer;
+  found_step record;
+BEGIN
+  IF class_key IS NULL
+     OR (of_runtime IN ('none', 'node', 'python')) IS NOT TRUE
+     OR (cardinality(kinds) BETWEEN 1 AND 200) IS NOT TRUE
+     OR EXISTS (SELECT FROM unnest(kinds) AS asked (code)
+                 WHERE (asked.code ~ '^[a-z][a-z0-9_.]{0,62}$') IS NOT TRUE)
+     OR (n BETWEEN 1 AND 100) IS NOT TRUE
+     OR (firm_cap BETWEEN 1 AND 1000) IS NOT TRUE THEN
+    RAISE EXCEPTION 'a take names a class, a child program, 1 to 200 kinds, 1 to 100 steps and a cap of 1 to 1000'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+
+  -- One take of a class after the other, to the end of the transaction: two at once would
+  -- each count what a firm runs without the steps of the other. 14 is for the take alone.
+  PERFORM pg_advisory_xact_lock(14, class_key);
+
+  -- A step runs while its lease does. One whose lease has run out runs as well when its row
+  -- cannot be locked: its own transaction is alive and holds it.
+  WITH RECURSIVE
+  firms (party) AS (
+    (SELECT s.firm_id FROM queue.step AS s
+      WHERE s.state = 'ready' AND s.class = of_class AND s.runtime = of_runtime
+      ORDER BY s.firm_id LIMIT 1)
+    UNION ALL
+    SELECT (SELECT s.firm_id FROM queue.step AS s
+             WHERE s.state = 'ready' AND s.class = of_class AND s.runtime = of_runtime
+               AND s.firm_id > f.party
+             ORDER BY s.firm_id LIMIT 1)
+      FROM firms AS f WHERE f.party IS NOT NULL
+  ),
+  runs (party) AS (
+    (SELECT s.concerns FROM queue.platform_step AS s
+      WHERE s.state = 'ready' AND s.class = of_class AND s.runtime = of_runtime
+      ORDER BY s.concerns LIMIT 1)
+    UNION ALL
+    SELECT (SELECT s.concerns FROM queue.platform_step AS s
+             WHERE s.state = 'ready' AND s.class = of_class AND s.runtime = of_runtime
+               AND s.concerns > r.party
+             ORDER BY s.concerns LIMIT 1)
+      FROM runs AS r WHERE r.party IS NOT NULL
+  ),
+  free_steps AS (
+    SELECT s.id FROM queue.step AS s
+     WHERE s.class = of_class AND s.lease_until <= now()
+       FOR NO KEY UPDATE SKIP LOCKED
+  ),
+  free_platform_steps AS (
+    SELECT s.id FROM queue.platform_step AS s
+     WHERE s.class = of_class AND s.lease_until <= now()
+       FOR NO KEY UPDATE SKIP LOCKED
+  ),
+  running AS (
+    SELECT held.party, count(*)::integer AS steps
+      FROM (SELECT s.firm_id AS party FROM queue.step AS s
+             WHERE s.class = of_class AND s.lease_until IS NOT NULL
+               AND s.id NOT IN (SELECT f.id FROM free_steps AS f)
+            UNION ALL
+            SELECT s.concerns FROM queue.platform_step AS s
+             WHERE s.class = of_class AND s.lease_until IS NOT NULL
+               AND s.id NOT IN (SELECT f.id FROM free_platform_steps AS f)) AS held
+     GROUP BY held.party
+  )
+  SELECT array_agg(w.party ORDER BY t.served_at NULLS FIRST, w.party),
+         array_agg(firm_cap - coalesce(r.steps, 0) ORDER BY t.served_at NULLS FIRST, w.party)
+    INTO parties, rooms
+    FROM (SELECT f.party FROM firms AS f UNION SELECT r.party FROM runs AS r) AS w
+    LEFT JOIN running AS r ON r.party = w.party
+    LEFT JOIN queue.turn AS t ON t.class = of_class AND coalesce(t.firm_id, nobody) = w.party
+   WHERE w.party IS NOT NULL AND coalesce(r.steps, 0) < firm_cap;
+
+  -- One step a party in turn. Where everybody can have several, they are read at once: as
+  -- many rounds as fit into what is left, and then the rest from the first party on.
+  WHILE still > 0 AND cardinality(parties) > 0 LOOP
+    share := greatest(still / cardinality(parties), 1);
+    next_parties := '{}';
+    next_rooms := '{}';
+    FOR at IN 1 .. cardinality(parties) LOOP
+      EXIT WHEN still = 0;
+      wanted := least(share, rooms[at]);
+      chosen := 0;
+      handed := 0;
+      -- The kinds that wait for this party are looked up first, and of each the next steps.
+      FOR found_step IN
+        SELECT ready.*
+          FROM (
+            SELECT 'firm' AS side, s.*
+              FROM (WITH RECURSIVE waiting (code) AS (
+                      (SELECT s.step_kind FROM queue.step AS s
+                        WHERE s.state = 'ready' AND s.class = of_class AND s.runtime = of_runtime
+                          AND s.firm_id = parties[at]
+                        ORDER BY s.step_kind LIMIT 1)
+                      UNION ALL
+                      SELECT (SELECT s.step_kind FROM queue.step AS s
+                               WHERE s.state = 'ready' AND s.class = of_class AND s.runtime = of_runtime
+                                 AND s.firm_id = parties[at] AND s.step_kind > w.code
+                               ORDER BY s.step_kind LIMIT 1)
+                        FROM waiting AS w WHERE w.code IS NOT NULL)
+                    SELECT w.code FROM waiting AS w WHERE w.code = ANY (kinds)) AS k
+             CROSS JOIN LATERAL (
+                    SELECT s.id, s.job_id AS job, s.step_kind, s.crashes, s.max_crashes, s.priority, s.due_at
+                      FROM queue.step AS s
+                     WHERE s.state = 'ready' AND s.class = of_class AND s.runtime = of_runtime
+                       AND s.firm_id = parties[at] AND s.step_kind = k.code
+                       AND s.due_at <= now() AND (s.lease_until IS NULL OR s.lease_until <= now())
+                     ORDER BY s.priority, s.due_at LIMIT wanted
+                       FOR NO KEY UPDATE SKIP LOCKED) AS s
+            UNION ALL
+            SELECT 'platform', s.*
+              FROM (WITH RECURSIVE waiting (code) AS (
+                      (SELECT s.step_kind FROM queue.platform_step AS s
+                        WHERE s.state = 'ready' AND s.class = of_class AND s.runtime = of_runtime
+                          AND s.concerns = parties[at]
+                        ORDER BY s.step_kind LIMIT 1)
+                      UNION ALL
+                      SELECT (SELECT s.step_kind FROM queue.platform_step AS s
+                               WHERE s.state = 'ready' AND s.class = of_class AND s.runtime = of_runtime
+                                 AND s.concerns = parties[at] AND s.step_kind > w.code
+                               ORDER BY s.step_kind LIMIT 1)
+                        FROM waiting AS w WHERE w.code IS NOT NULL)
+                    SELECT w.code FROM waiting AS w WHERE w.code = ANY (kinds)) AS k
+             CROSS JOIN LATERAL (
+                    SELECT s.id, s.platform_job_id, s.step_kind, s.crashes, s.max_crashes, s.priority, s.due_at
+                      FROM queue.platform_step AS s
+                     WHERE s.state = 'ready' AND s.class = of_class AND s.runtime = of_runtime
+                       AND s.concerns = parties[at] AND s.step_kind = k.code
+                       AND s.due_at <= now() AND (s.lease_until IS NULL OR s.lease_until <= now())
+                     ORDER BY s.priority, s.due_at LIMIT wanted
+                       FOR NO KEY UPDATE SKIP LOCKED) AS s
+          ) AS ready
+         ORDER BY ready.priority, ready.due_at LIMIT wanted
+      LOOP
+        chosen := chosen + 1;
+        IF found_step.crashes = found_step.max_crashes THEN
+          PERFORM queue.steps_used_up(
+            CASE WHEN found_step.side = 'firm' THEN ARRAY[found_step.id] END,
+            CASE WHEN found_step.side = 'platform' THEN ARRAY[found_step.id] END);
+          CONTINUE;
+        END IF;
+        handed := handed + 1;
+        id := found_step.id;
+        side := found_step.side;
+        job := found_step.job;
+        class := of_class;
+        kind := found_step.step_kind;
+        -- Random bytes of the server's strong source, more than 32 of them: a uuid of this
+        -- kind has 122 random bits, and the hash of three has 32 bytes without a pattern.
+        token := sha256(uuid_send(gen_random_uuid()) || uuid_send(gen_random_uuid()) || uuid_send(gen_random_uuid()));
+        IF side = 'firm' THEN
+          UPDATE queue.step AS s
+             SET crashes = s.crashes + 1, lease_until = now() + queue.lease_time(), lease_hash = sha256(token)
+           WHERE s.id = found_step.id;
+        ELSE
+          UPDATE queue.platform_step AS s
+             SET crashes = s.crashes + 1, lease_until = now() + queue.lease_time(), lease_hash = sha256(token)
+           WHERE s.id = found_step.id;
+        END IF;
+        RETURN NEXT;
+      END LOOP;
+      still := still - chosen;
+      IF handed > 0 THEN
+        INSERT INTO queue.turn AS t (class, firm_id, served_at)
+        VALUES (of_class, nullif(parties[at], nobody), clock_timestamp())
+        ON CONFLICT ON CONSTRAINT turn_party DO UPDATE SET served_at = excluded.served_at;
+      END IF;
+      IF chosen = wanted AND handed < rooms[at] THEN
+        next_parties := next_parties || parties[at];
+        next_rooms := next_rooms || (rooms[at] - handed);
+      END IF;
+    END LOOP;
+    parties := next_parties;
+    rooms := next_rooms;
+  END LOOP;
+END
+$_$;
+
+
+ALTER FUNCTION queue.take(of_class text, of_runtime text, kinds text[], n integer, firm_cap integer) OWNER TO rcm_owner_queue;
 
 --
 -- Name: action; Type: TABLE; Schema: audit; Owner: rcm_owner_tables
@@ -4037,6 +4377,7 @@ REVOKE ALL ON FUNCTION pg_catalog.pg_advisory_xact_lock(bigint) FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION pg_catalog.pg_advisory_xact_lock(integer, integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION pg_catalog.pg_advisory_xact_lock(integer, integer) TO rcm_owner_queue;
 
 
 --
@@ -4405,11 +4746,25 @@ REVOKE ALL ON FUNCTION queue.enqueue_platform(purpose text, run text, concerned_
 
 
 --
+-- Name: FUNCTION extend(ids uuid[], tokens bytea[]); Type: ACL; Schema: queue; Owner: rcm_owner_queue
+--
+
+REVOKE ALL ON FUNCTION queue.extend(ids uuid[], tokens bytea[]) FROM PUBLIC;
+
+
+--
 -- Name: FUNCTION job_open(purpose text, all_practices boolean, practices uuid[], step_kind text, subject_kind text, subject_id uuid, due_at timestamp with time zone, priority smallint); Type: ACL; Schema: queue; Owner: rcm_owner_queue
 --
 
 REVOKE ALL ON FUNCTION queue.job_open(purpose text, all_practices boolean, practices uuid[], step_kind text, subject_kind text, subject_id uuid, due_at timestamp with time zone, priority smallint) FROM PUBLIC;
 GRANT ALL ON FUNCTION queue.job_open(purpose text, all_practices boolean, practices uuid[], step_kind text, subject_kind text, subject_id uuid, due_at timestamp with time zone, priority smallint) TO rcm_application;
+
+
+--
+-- Name: FUNCTION lease_time(); Type: ACL; Schema: queue; Owner: rcm_owner_queue
+--
+
+REVOKE ALL ON FUNCTION queue.lease_time() FROM PUBLIC;
 
 
 --
@@ -4438,6 +4793,27 @@ REVOKE ALL ON FUNCTION queue.step_is_right(side text, step_kind text, subject_ki
 --
 
 REVOKE ALL ON FUNCTION queue.step_key(step_kind text, subject_kind text, subject_id uuid, due_at timestamp with time zone) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION steps_used_up(firm_steps uuid[], platform_steps uuid[]); Type: ACL; Schema: queue; Owner: rcm_owner_queue
+--
+
+REVOKE ALL ON FUNCTION queue.steps_used_up(firm_steps uuid[], platform_steps uuid[]) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION sweep(n integer); Type: ACL; Schema: queue; Owner: rcm_owner_queue
+--
+
+REVOKE ALL ON FUNCTION queue.sweep(n integer) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION take(of_class text, of_runtime text, kinds text[], n integer, firm_cap integer); Type: ACL; Schema: queue; Owner: rcm_owner_queue
+--
+
+REVOKE ALL ON FUNCTION queue.take(of_class text, of_runtime text, kinds text[], n integer, firm_cap integer) FROM PUBLIC;
 
 
 --
