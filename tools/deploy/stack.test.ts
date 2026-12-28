@@ -55,7 +55,7 @@ test('stack: the file is what the data gives, and says nothing that the data doe
   assert.doesNotMatch(text, /latest|password|secret|token|ports|privileged|docker\.sock/i);
   // An image is named once a service, and only by a value that is given.
   const images = text.match(/^ {4}image: .*$/gm) ?? [];
-  assert.equal(images.length, 12);
+  assert.equal(images.length, 15);
   for (const image of images) {
     assert.match(
       image,
@@ -141,6 +141,9 @@ test('stack: Compose reads in the file what the data says, and nothing more [LD-
       entrypoint: more.entrypoint ?? null,
       mem_limit: String(Number(more.mem_limit.replace(/m$/, '')) * 1024 ** 2),
       ...(more.shm_size !== undefined && { shm_size: String(1024 ** 2) }),
+      ...(more.memswap_limit !== undefined && { memswap_limit: String(192 * 1024 ** 2) }),
+      // Compose leaves a nought out here. That it reaches the container is a test of the stack.
+      ...(more.ulimits !== undefined && { ulimits: { core: {} } }),
       ...(isClosed && { read_only: true }),
       ...(period !== undefined && { stop_grace_period: period }),
       ...(more.environment && {
@@ -174,11 +177,12 @@ test('stack: Compose reads in the file what the data says, and nothing more [LD-
     proxy: { name: right.RCM_PROXY_NETWORK, ipam: {}, external: true },
   });
 
-  // Without the profile, the three that stay and nothing else.
+  // Without the profile, the four that stay and nothing else.
   const plain = compose(right, 'config', '--services');
   assert.deepEqual(plain.stdout.trim().split('\n').sort(), [
     'rcm-api',
     'rcm-database',
+    'rcm-keys',
     'rcm-pooler',
   ]);
 });
