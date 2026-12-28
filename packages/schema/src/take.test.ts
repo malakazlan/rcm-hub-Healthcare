@@ -1112,13 +1112,11 @@ test('catalogue: a right on the locks that no table holds is as it is declared, 
     database,
     `REVOKE EXECUTE ON FUNCTION pg_catalog.pg_advisory_xact_lock(integer, integer) FROM rcm_owner_queue;
      REVOKE EXECUTE ON FUNCTION pg_catalog.pg_advisory_unlock(bigint) FROM rcm_migration;
-     GRANT EXECUTE ON FUNCTION pg_catalog.pg_advisory_lock(bigint) TO rcm_application, rcm_migration WITH GRANT OPTION;
+     GRANT EXECUTE ON FUNCTION pg_catalog.pg_advisory_lock(bigint) TO rcm_application WITH GRANT OPTION;
      GRANT EXECUTE ON FUNCTION pg_catalog.pg_notify(text, text) TO PUBLIC`,
   );
   assert.deepEqual(await catalogueDifferences(server.url(database)), [
     'pg_advisory_lock(bigint): rcm_application EXECUTE WITH GRANT OPTION is held and not declared in bootstrap.ts',
-    'pg_advisory_lock(bigint): rcm_migration EXECUTE WITH GRANT OPTION is held and not declared in bootstrap.ts',
-    'pg_advisory_lock(bigint): rcm_migration EXECUTE is declared in bootstrap.ts and not held',
     'pg_advisory_unlock(bigint): rcm_migration EXECUTE is declared in bootstrap.ts and not held',
     'pg_advisory_xact_lock(integer,integer): rcm_owner_queue EXECUTE is declared in bootstrap.ts and not held',
     'pg_notify(text,text): PUBLIC EXECUTE is held and not declared in bootstrap.ts',

@@ -1264,10 +1264,10 @@ BEGIN
     IF is_over THEN
       answer := 'ended';
     ELSIF mine.side = 'firm' THEN
-      UPDATE queue.step AS s SET lease_until = now() + queue.lease_time() WHERE s.id = given.step;
+      UPDATE queue.step AS s SET lease_until = greatest(s.lease_until, clock_timestamp() + queue.lease_time()) WHERE s.id = given.step;
       answer := 'extended';
     ELSE
-      UPDATE queue.platform_step AS s SET lease_until = now() + queue.lease_time() WHERE s.id = given.step;
+      UPDATE queue.platform_step AS s SET lease_until = greatest(s.lease_until, clock_timestamp() + queue.lease_time()) WHERE s.id = given.step;
       answer := 'extended';
     END IF;
     RETURN NEXT;
@@ -1523,6 +1523,7 @@ ALTER FUNCTION queue.sweep(n integer) OWNER TO rcm_owner_queue;
 CREATE FUNCTION queue.take(of_class text, of_runtime text, kinds text[], n integer, firm_cap integer) RETURNS TABLE(id uuid, side text, job uuid, class text, kind text, token bytea)
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
+    SET plan_cache_mode TO 'force_generic_plan'
     SET enable_seqscan TO 'off'
     SET enable_sort TO 'off'
     AS $_$
@@ -1530,6 +1531,8 @@ DECLARE
   -- No firm has this identifier.
   nobody constant uuid := '00000000-0000-0000-0000-000000000000';
   class_key constant integer := array_position('{interactive,normal,bulk,import,reading}'::text[], of_class);
+  -- How many steps one call ends: they are of nobody's n, and a take stays short.
+  most_ended constant integer := 100;
   still integer := n;
   -- The parties that may get a step, in their turn, and how many more each may run.
   parties uuid[];
@@ -1540,6 +1543,8 @@ DECLARE
   wanted integer;
   chosen integer;
   handed integer;
+  ended integer;
+  ended_in_all integer := 0;
   found_step record;
 BEGIN
   IF class_key IS NULL
@@ -1559,28 +1564,51 @@ BEGIN
 
   -- A step runs while its lease does. One whose lease has run out runs as well when its row
   -- cannot be locked: its own transaction is alive and holds it.
+  -- Asked first: which kinds each party waits with, and of those the caller can run,
+  -- whether one step could be taken now. A party without one is not asked again.
   WITH RECURSIVE
-  firms (party) AS (
-    (SELECT s.firm_id FROM queue.step AS s
+  firms (party, code) AS (
+    (SELECT s.firm_id, s.step_kind FROM queue.step AS s
       WHERE s.state = 'ready' AND s.class = of_class AND s.runtime = of_runtime
-      ORDER BY s.firm_id LIMIT 1)
+      ORDER BY s.firm_id, s.step_kind LIMIT 1)
     UNION ALL
-    SELECT (SELECT s.firm_id FROM queue.step AS s
+    SELECT following.*
+      FROM firms AS f
+     CROSS JOIN LATERAL (
+            SELECT s.firm_id, s.step_kind FROM queue.step AS s
              WHERE s.state = 'ready' AND s.class = of_class AND s.runtime = of_runtime
-               AND s.firm_id > f.party
-             ORDER BY s.firm_id LIMIT 1)
-      FROM firms AS f WHERE f.party IS NOT NULL
+               AND (s.firm_id, s.step_kind) > (f.party, f.code)
+             ORDER BY s.firm_id, s.step_kind LIMIT 1) AS following
   ),
-  runs (party) AS (
-    (SELECT s.concerns FROM queue.platform_step AS s
+  runs (party, code) AS (
+    (SELECT s.concerns, s.step_kind FROM queue.platform_step AS s
       WHERE s.state = 'ready' AND s.class = of_class AND s.runtime = of_runtime
-      ORDER BY s.concerns LIMIT 1)
+      ORDER BY s.concerns, s.step_kind LIMIT 1)
     UNION ALL
-    SELECT (SELECT s.concerns FROM queue.platform_step AS s
+    SELECT following.*
+      FROM runs AS r
+     CROSS JOIN LATERAL (
+            SELECT s.concerns, s.step_kind FROM queue.platform_step AS s
              WHERE s.state = 'ready' AND s.class = of_class AND s.runtime = of_runtime
-               AND s.concerns > r.party
-             ORDER BY s.concerns LIMIT 1)
-      FROM runs AS r WHERE r.party IS NOT NULL
+               AND (s.concerns, s.step_kind) > (r.party, r.code)
+             ORDER BY s.concerns, s.step_kind LIMIT 1) AS following
+  ),
+  waiting (party) AS (
+    SELECT f.party FROM firms AS f
+     WHERE f.code = ANY (kinds)
+       AND (SELECT true FROM queue.step AS s
+             WHERE s.state = 'ready' AND s.class = of_class AND s.runtime = of_runtime
+               AND s.firm_id = f.party AND s.step_kind = f.code
+               AND s.due_at <= now() AND (s.lease_until IS NULL OR s.lease_until <= now())
+             ORDER BY s.priority, s.due_at LIMIT 1)
+    UNION
+    SELECT r.party FROM runs AS r
+     WHERE r.code = ANY (kinds)
+       AND (SELECT true FROM queue.platform_step AS s
+             WHERE s.state = 'ready' AND s.class = of_class AND s.runtime = of_runtime
+               AND s.concerns = r.party AND s.step_kind = r.code
+               AND s.due_at <= now() AND (s.lease_until IS NULL OR s.lease_until <= now())
+             ORDER BY s.priority, s.due_at LIMIT 1)
   ),
   free_steps AS (
     SELECT s.id FROM queue.step AS s
@@ -1606,10 +1634,10 @@ BEGIN
   SELECT array_agg(w.party ORDER BY t.served_at NULLS FIRST, w.party),
          array_agg(firm_cap - coalesce(r.steps, 0) ORDER BY t.served_at NULLS FIRST, w.party)
     INTO parties, rooms
-    FROM (SELECT f.party FROM firms AS f UNION SELECT r.party FROM runs AS r) AS w
+    FROM waiting AS w
     LEFT JOIN running AS r ON r.party = w.party
     LEFT JOIN queue.turn AS t ON t.class = of_class AND coalesce(t.firm_id, nobody) = w.party
-   WHERE w.party IS NOT NULL AND coalesce(r.steps, 0) < firm_cap;
+   WHERE coalesce(r.steps, 0) < firm_cap;
 
   -- One step a party in turn. Where everybody can have several, they are read at once: as
   -- many rounds as fit into what is left, and then the rest from the first party on.
@@ -1622,6 +1650,7 @@ BEGIN
       wanted := least(share, rooms[at]);
       chosen := 0;
       handed := 0;
+      ended := 0;
       -- The kinds that wait for this party are looked up first, and of each the next steps.
       FOR found_step IN
         SELECT ready.*
@@ -1645,6 +1674,7 @@ BEGIN
                      WHERE s.state = 'ready' AND s.class = of_class AND s.runtime = of_runtime
                        AND s.firm_id = parties[at] AND s.step_kind = k.code
                        AND s.due_at <= now() AND (s.lease_until IS NULL OR s.lease_until <= now())
+                       AND (s.crashes < s.max_crashes OR ended_in_all < most_ended)
                      ORDER BY s.priority, s.due_at LIMIT wanted
                        FOR NO KEY UPDATE SKIP LOCKED) AS s
             UNION ALL
@@ -1667,6 +1697,7 @@ BEGIN
                      WHERE s.state = 'ready' AND s.class = of_class AND s.runtime = of_runtime
                        AND s.concerns = parties[at] AND s.step_kind = k.code
                        AND s.due_at <= now() AND (s.lease_until IS NULL OR s.lease_until <= now())
+                       AND (s.crashes < s.max_crashes OR ended_in_all < most_ended)
                      ORDER BY s.priority, s.due_at LIMIT wanted
                        FOR NO KEY UPDATE SKIP LOCKED) AS s
           ) AS ready
@@ -1674,6 +1705,9 @@ BEGIN
       LOOP
         chosen := chosen + 1;
         IF found_step.crashes = found_step.max_crashes THEN
+          CONTINUE WHEN ended_in_all = most_ended;
+          ended := ended + 1;
+          ended_in_all := ended_in_all + 1;
           PERFORM queue.steps_used_up(
             CASE WHEN found_step.side = 'firm' THEN ARRAY[found_step.id] END,
             CASE WHEN found_step.side = 'platform' THEN ARRAY[found_step.id] END);
@@ -1690,17 +1724,17 @@ BEGIN
         token := sha256(uuid_send(gen_random_uuid()) || uuid_send(gen_random_uuid()) || uuid_send(gen_random_uuid()));
         IF side = 'firm' THEN
           UPDATE queue.step AS s
-             SET crashes = s.crashes + 1, lease_until = now() + queue.lease_time(), lease_hash = sha256(token)
+             SET crashes = s.crashes + 1, lease_until = clock_timestamp() + queue.lease_time(), lease_hash = sha256(token)
            WHERE s.id = found_step.id;
         ELSE
           UPDATE queue.platform_step AS s
-             SET crashes = s.crashes + 1, lease_until = now() + queue.lease_time(), lease_hash = sha256(token)
+             SET crashes = s.crashes + 1, lease_until = clock_timestamp() + queue.lease_time(), lease_hash = sha256(token)
            WHERE s.id = found_step.id;
         END IF;
         RETURN NEXT;
       END LOOP;
-      still := still - chosen;
-      IF handed > 0 THEN
+      still := still - handed;
+      IF handed + ended > 0 THEN
         INSERT INTO queue.turn AS t (class, firm_id, served_at)
         VALUES (of_class, nullif(parties[at], nobody), clock_timestamp())
         ON CONFLICT ON CONSTRAINT turn_party DO UPDATE SET served_at = excluded.served_at;
