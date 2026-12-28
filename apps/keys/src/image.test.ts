@@ -20,8 +20,10 @@ const {
   attempted,
   buildContext,
   buildImage,
+  exitOf,
   isHealthy,
   logOf,
+  madeName,
   makeNetwork,
   makeVolume,
   once,
@@ -300,4 +302,118 @@ test('key image: it holds what the three programs run and nothing of their tests
     assert.match(stdout, said);
   }
   assert.equal(attempted(['container', 'inspect', pooler]).status, 0, 'the control');
+});
+
+/**
+ * Holds a program at the moment it begins to load this file, until the test lets it go. It
+ * holds the only thread, as the load itself does, and so needs no time to be hit.
+ */
+const heldAt = (file: string): string => {
+  const hold = `
+    import { existsSync, writeSync } from 'node:fs';
+    import { registerHooks } from 'node:module';
+    const rest = new Int32Array(new SharedArrayBuffer(4));
+    registerHooks({
+      load(url, context, next) {
+        if (url.endsWith('/${file}')) {
+          writeSync(1, 'held\\n');
+          while (!existsSync('/tmp/go')) Atomics.wait(rest, 0, 0, 20);
+        }
+        return next(url, context);
+      },
+    });`;
+  return `--env=NODE_OPTIONS=--import=data:text/javascript,${encodeURIComponent(hold)}`;
+};
+const signals = [
+  ['SIGTERM', 143],
+  ['SIGINT', 130],
+] as const;
+/** How long a program may take that ends by itself. Then it is killed, as a stop does it. */
+const patience = 30;
+
+/**
+ * What becomes of a first process that is given a signal as soon as this is so: how it ended,
+ * and all it wrote. If it was held, it goes on after the signal.
+ */
+async function told(
+  signal: string,
+  options: string[],
+  command: string[],
+  isThere: (name: string) => boolean,
+): Promise<[string, string]> {
+  const name = madeName('told');
+  try {
+    run(['run', '--detach', `--name=${name}`, ...options, image, ...command]);
+    await until('it is there', 60, () => isThere(name));
+    run(['kill', `--signal=${signal}`, name]);
+    attempted(['exec', name, 'touch', '/tmp/go']);
+    await until('it ends', patience, () => exitOf(name).startsWith('exited')).catch(() => {
+      attempted(['kill', name]);
+    });
+    return [exitOf(name), logOf(name)];
+  } finally {
+    attempted(['container', 'rm', '--force', '--volumes', name]);
+  }
+}
+
+test('key image: each program that is told to stop while it loads ends by itself, and begins nothing [NFR-AVL, LD-169]', async () => {
+  const ends: Record<string, [string, string]> = {};
+  const expected: typeof ends = {};
+  for (const [program, held, options] of [
+    ['apps/api/src/main.ts', 'api/src/serve.ts', confined],
+    ['apps/keys/src/main.ts', 'keys/src/serve.ts', [...ofBoth(), ...ofDoor]],
+    ['apps/keys/src/init.ts', 'init-run.ts', ofBoth()],
+    ['apps/keys/src/root.ts', 'root-run.ts', confined],
+    ['apps/api/src/release.ts', 'release-run.ts', confined],
+    ['packages/schema/src/command.ts', 'schema/src/command-run.ts', confined],
+    ['packages/key-store/src/command.ts', 'target.ts', confined],
+    ['packages/shipped-tables/src/command.ts', 'shipped-tables/src/command-run.ts', confined],
+  ] as const) {
+    for (const [signal, status] of signals) {
+      const which = `${program} ${signal}`;
+      ends[which] = await told(signal, [...options, heldAt(held)], ['node', program], (name) =>
+        logOf(name).includes('held'),
+      );
+      expected[which] = [`exited ${String(status)}`, 'held\n'];
+    }
+  }
+  assert.deepEqual(ends, expected);
+});
+
+test('key image: a command of a release that waits for its database ends when it is told to stop [NFR-AVL, LD-181]', async () => {
+  // It takes the connection and says nothing.
+  const silent = start(
+    'silent',
+    [...confined, `--network=${network}`, '--network-alias=silent'],
+    image,
+    ...['node', '--eval'],
+    `require('node:net').createServer((socket) => {
+       socket.on('error', () => undefined);
+       console.log('taken');
+     }).listen(5432, () => console.log('listening'));`,
+  );
+  await until('it listens', 30, () => logOf(silent).includes('listening'));
+  const taken = (): number => logOf(silent).split('taken').length;
+  const ends: Record<string, [string, string]> = {};
+  const expected: typeof ends = {};
+  for (const [program, variable, role, database] of [
+    ['packages/schema', 'RCM_DATABASE_SUPERUSER_URL', 'postgres', 'rcm'],
+    ['packages/key-store', 'RCM_KEYS_DATABASE_SUPERUSER_URL', 'postgres', 'rcm_keys'],
+    ['apps/api', 'RCM_DATABASE_MIGRATION_URL', 'rcm_migration', 'rcm'],
+  ] as const) {
+    for (const [signal, status] of signals) {
+      const before = taken();
+      const file = program === 'apps/api' ? 'release' : 'command';
+      const options = [
+        ...confined,
+        `--network=${network}`,
+        `--env=${variable}=postgres://${role}@silent/${database}`,
+      ];
+      const which = `${program} ${signal}`;
+      const command = ['node', `${program}/src/${file}.ts`, 'check'];
+      ends[which] = await told(signal, options, command, () => taken() > before);
+      expected[which] = [`exited ${String(status)}`, ''];
+    }
+  }
+  assert.deepEqual(ends, expected);
 });
