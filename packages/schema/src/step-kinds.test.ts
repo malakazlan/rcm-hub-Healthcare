@@ -769,7 +769,7 @@ test('step kinds: a step in an open transaction holds its kind: the release wait
   const [ofFirm, ofRun] = [kind('sample.firm'), kind('sample.platform', ofPlatform)];
   await applyRows(url, withKinds(ofFirm, ofRun), first);
   const before = everything(database);
-  const waits = `SELECT count(*) FROM pg_stat_activity
+  const waits = `SELECT FROM pg_stat_activity
                   WHERE datname = '${database}' AND usename = 'rcm_migration' AND wait_event_type = 'Lock'`;
   for (const [adds, wanted] of [
     [addStep('sample.firm'), withKinds(ofRun)],
@@ -786,11 +786,15 @@ test('step kinds: a step in an open transaction holds its kind: the release wait
         () => 'done',
         (error: unknown) => error,
       );
-      const started = Date.now();
-      while (server.sql('postgres', waits) !== '1') {
-        assert.ok(Date.now() - started < 1500, 'the release did not wait for the open insert');
-        await pause(10);
-      }
+      // Asked over one connection: a program that is started for each question takes most of
+      // the time in which the release waits.
+      await connected(server.url('postgres'), async (watch) => {
+        const started = Date.now();
+        while ((await watch.query(waits)).rowCount !== 1) {
+          assert.ok(Date.now() - started < 1500, 'the release did not wait for the open insert');
+          await pause(10);
+        }
+      });
       await client.query('COMMIT');
       refusedWith(
         'step kinds: while this ran, a step was queued of a kind that goes, or changes its side or where its purpose is from: run it again to read which',
