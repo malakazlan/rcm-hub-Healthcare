@@ -211,3 +211,19 @@ test('rows: the same seed gives the same rows', async () => {
   seedRows(server, fourth, all, places, everySample, 2);
   assert.equal(dump(fourth), dump(third));
 });
+
+test('rows: the order in which the database lists its tables changes no row', async () => {
+  const listing = (database: string): string =>
+    server.sql(database, "SELECT relname FROM pg_class WHERE relkind = 'r'");
+  const moved = await made();
+  // The catalogue holds the same tables in another order, as a cleaning of the server that
+  // runs beside the migrations can leave it.
+  server.sql(moved, 'CLUSTER pg_class USING pg_class_relname_nsp_index');
+  assert.notEqual(listing(moved), listing(firstDatabase));
+  const again = seedRows(server, moved, all, places, everySample);
+  assert.deepEqual(
+    again.rows.map(({ table }) => table),
+    first.rows.map(({ table }) => table),
+  );
+  assert.deepEqual(again.rows, first.rows);
+});
