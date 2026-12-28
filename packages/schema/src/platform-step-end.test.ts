@@ -1203,7 +1203,7 @@ test('platform job drop: with a scope open nothing goes, and nothing is told of 
           client.query(call),
           {
             code: underWay,
-            message: 'a step of an ended run is removed where no scope was opened',
+            message: 'a step of an ended job is removed where no scope was opened',
           },
           what,
         );
@@ -1520,117 +1520,118 @@ interface Player {
   error?: DatabaseError;
 }
 /**
- * Plays the statements of each in turn, one of the first, one of the second and so on. One
- * that waits for a lock is left waiting, and the other goes on; `once` is done when nobody can.
+ * Plays the statements of each in turn, one of the first, one of the second and so on, to the
+ * end of both. One that waits for a lock is left waiting, and the other goes on; `release` is
+ * done once, when neither can or when both have ended.
  */
-async function played(database: string, players: Player[], once: () => Promise<void>) {
-  await connected(server.url('postgres'), async (watch) => {
-    const isStill = async (): Promise<boolean> => {
-      const waiting = players.filter(({ isWaiting }) => isWaiting).length;
-      if (waiting === 0) return true;
-      const { rows } = await watch.query<{ count: number }>(
-        `SELECT count(*)::integer AS count FROM pg_stat_activity
+async function played(
+  watch: Client,
+  database: string,
+  players: Player[],
+  release: () => Promise<unknown>,
+): Promise<void> {
+  const started = Date.now();
+  let isHeld = true;
+  /** Whether every statement that has not ended waits for a lock, as far as the server says. */
+  const isStill = async (): Promise<boolean> => {
+    assert.ok(Date.now() - started < 30_000, 'they come to no end');
+    const { rows } = await watch.query<{ count: number }>(
+      `SELECT count(*)::integer AS count FROM pg_stat_activity
           WHERE datname = $1 AND wait_event_type = 'Lock'`,
-        [database],
+      [database],
+    );
+    return (rows[0]?.count ?? 0) >= players.filter(({ isWaiting }) => isWaiting).length;
+  };
+  while (players.some(({ left, isWaiting }) => isWaiting || left.length > 0)) {
+    let hasMoved = false;
+    for (const player of players) {
+      const next = player.isWaiting ? undefined : player.left.shift();
+      if (next === undefined) continue;
+      hasMoved = true;
+      player.isWaiting = true;
+      void next(player.client).then(
+        () => {
+          player.isWaiting = false;
+        },
+        (error: unknown) => {
+          player.error = error as DatabaseError;
+          player.left = [];
+          player.isWaiting = false;
+        },
       );
-      return rows[0]?.count === players.filter(({ isWaiting }) => isWaiting).length;
-    };
-    const untilStill = async (): Promise<void> => {
-      const started = Date.now();
-      while (!(await isStill())) {
-        assert.ok(Date.now() - started < 30_000, 'one neither waits nor ends');
-      }
-    };
-    let isReleased = false;
-    for (;;) {
-      let hasMoved = false;
-      for (const player of players) {
-        const next = player.isWaiting ? undefined : player.left.shift();
-        if (next === undefined) continue;
-        hasMoved = true;
-        player.isWaiting = true;
-        void next(player.client).then(
-          () => {
-            player.isWaiting = false;
-          },
-          (error: unknown) => {
-            player.error = error as DatabaseError;
-            player.left = [];
-            player.isWaiting = false;
-          },
-        );
-        await untilStill();
-      }
-      if (hasMoved) continue;
-      if (isReleased) return;
-      isReleased = true;
-      await once();
-      await untilStill();
+      while (!(await isStill()));
     }
-  });
+    if (hasMoved) continue;
+    if (isHeld) await release();
+    isHeld = false;
+    while (!(await isStill()));
+  }
+  if (isHeld) await release();
 }
 
 test('platform step end: whatever two do in one run at once, neither waits for ever, and the run is never done with a step that waits [ADR-055, ADR-014, LD-198]', async (t) => {
   await eachSort((of, database, a) =>
     on(database, (b) =>
-      on(database, async (holder) => {
-        let pairs = 0;
-        for (const [firstName, first] of acts) {
-          for (const [secondName, second] of acts) {
-            // Each goes on by itself as far as it can, or both come to wait for the run with
-            // whatever they hold by then.
-            for (const isHeld of [false, true]) {
-              pairs += 1;
-              const what = `${String(of)}: ${firstName}, ${secondName}, ${String(isHeld)}`;
-              const run = `run ${String(pairs)}`;
-              const { job } = await enqueue(holder, of, run, 1);
-              await enqueue(holder, of, run, 2);
-              const handed = await take(a);
-              const [ofA, ofB] = rowsOf(
-                server,
-                database,
-                'SELECT id FROM queue.platform_step ORDER BY subject_id',
-              ).map(({ id }) => handed.find((step) => step.id === id));
-              assert.ok(ofA && ofB);
-              // One more waits, one has used its crashes up, and one has failed.
-              putIn(database, of, job);
-              putIn(database, of, job, 1, { crashes: '5' });
-              putIn(database, of, job, 1, crashedAlready);
+      on(database, (holder) =>
+        on('postgres', async (watch) => {
+          let pairs = 0;
+          for (const [at, [firstName, first]] of acts.entries()) {
+            for (const [secondAt, [secondName, second]] of acts.entries()) {
+              // Each goes on by itself as far as it can, in both orders; or both come to wait for the
+              // run with whatever they hold by then.
+              for (const isHeld of secondAt < at ? [false] : [false, true]) {
+                pairs += 1;
+                const what = `${String(of)}: ${firstName}, ${secondName}, ${String(isHeld)}`;
+                const run = `run ${String(pairs)}`;
+                const { job } = await enqueue(holder, of, run, 1);
+                await enqueue(holder, of, run, 2);
+                const handed = await take(a);
+                const [ofA, ofB] = rowsOf(
+                  server,
+                  database,
+                  'SELECT id FROM queue.platform_step ORDER BY subject_id',
+                ).map(({ id }) => handed.find((step) => step.id === id));
+                assert.ok(ofA && ofB);
+                // One more waits, one has used its crashes up, and one has failed.
+                putIn(database, of, job);
+                putIn(database, of, job, 1, { crashes: '5' });
+                putIn(database, of, job, 1, crashedAlready);
 
-              if (isHeld) {
-                await holder.query('BEGIN');
-                await holder.query(
-                  `SELECT FROM identity.platform_job WHERE id = '${job}' FOR NO KEY UPDATE`,
+                if (isHeld) {
+                  await holder.query('BEGIN');
+                  await holder.query(
+                    `SELECT FROM identity.platform_job WHERE id = '${job}' FOR NO KEY UPDATE`,
+                  );
+                }
+                const players = (
+                  [
+                    [a, first(of, run, ofA)],
+                    [b, second(of, run, ofB)],
+                  ] as const
+                ).map(([client, statements]): Player => ({
+                  client,
+                  left: [...statements, (last) => last.query('COMMIT')],
+                  isWaiting: false,
+                }));
+                await Promise.all([a.query('BEGIN'), b.query('BEGIN')]);
+                await played(watch, database, players, () =>
+                  holder.query(isHeld ? 'COMMIT' : 'SELECT 1'),
                 );
+                assert.deepEqual(
+                  players.map(({ error }) => error?.message),
+                  [undefined, undefined],
+                  what,
+                );
+                if (jobOf(database, job) === 'done and over') {
+                  assert.deepEqual(stepsLeft(database, "state = 'ready'"), [], what);
+                }
+                noSteps(database);
               }
-              const players = (
-                [
-                  [a, first(of, run, ofA)],
-                  [b, second(of, run, ofB)],
-                ] as const
-              ).map(([client, statements]): Player => ({
-                client,
-                left: [...statements, (last) => last.query('COMMIT')],
-                isWaiting: false,
-              }));
-              await Promise.all([a.query('BEGIN'), b.query('BEGIN')]);
-              await played(database, players, async () => {
-                if (isHeld) await holder.query('COMMIT');
-              });
-              assert.deepEqual(
-                players.map(({ error }) => error?.message),
-                [undefined, undefined],
-                what,
-              );
-              if (jobOf(database, job) === 'done and over') {
-                assert.deepEqual(stepsLeft(database, "state = 'ready'"), [], what);
-              }
-              noSteps(database);
             }
           }
-        }
-        t.diagnostic(`${String(of)}: ${String(pairs)} pairs`);
-      }),
+          t.diagnostic(`${String(of)}: ${String(pairs)} pairs`);
+        }),
+      ),
     ),
   );
 });
