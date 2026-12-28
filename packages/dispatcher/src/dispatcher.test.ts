@@ -707,9 +707,9 @@ test('dispatch: every name the catalogue takes is in the log as it is [ADR-006, 
     ...twos,
     ...twos.flatMap((two) => parts.map((part) => `${two}.${part}`)),
     ...twos.slice(0, 10).flatMap((two) => parts.map((part) => `${two}.${part}.z9`)),
-  ].filter((of) => of.length <= 80);
+  ].filter((of) => of.length <= 63);
   names.push(`sample.${'n'.repeat(32)}`);
-  assert.ok(names.length > 190, String(names.length));
+  assert.ok(names.length > 180, String(names.length));
   const written: string[] = [];
   const { dispatch } = dispatcher({
     registry: registryOf(...names.map((of) => ({ ...noteAdd, name: of }))),

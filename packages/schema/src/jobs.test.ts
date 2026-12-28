@@ -360,8 +360,8 @@ const ends = (table: string): Cases => [
 ];
 
 test('jobs: a job takes a right row and no other [FR-P2-067, SR-P2-012]', async () => {
-  const longest = `${'a'.repeat(32)}.${'b'.repeat(32)}.${'c'.repeat(14)}`;
-  assert.equal(longest.length, 80);
+  const longest = `${'a'.repeat(32)}.${'b'.repeat(20)}.${'c'.repeat(9)}`;
+  assert.equal(longest.length, 63);
   await taken(
     'identity.job',
     [

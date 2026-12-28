@@ -7,7 +7,7 @@ const pattern =
   'its name is not of the form area.verb; write small letters, digits and underscores, with a dot between the parts';
 const doubled =
   'its name holds two underscores in a row; write one: two stand for a dot in a tool name';
-const long = 'its name is longer than 80 characters; shorten it';
+const long = 'its name is longer than 63 characters; shorten it';
 const longPart = 'a part of its name is longer than 32 characters; shorten the part';
 const manyParts = 'its name has more than four parts; write area.verb, with two parts more at most';
 
@@ -37,12 +37,10 @@ test('catalogue: a name is stable, unique and maps to a tool name and back [ADR-
     assert.deepEqual(problemsOf(noteRead, { ...noteAdd, name }), [`entry 2: ${pattern}`]);
   }
 
-  const of80 = `${'a'.repeat(32)}.${'b'.repeat(32)}.${'c'.repeat(14)}`;
-  assert.equal(of80.length, 80);
-  assert.deepEqual(problemsOf({ ...noteAdd, name: of80 }), []);
-  assert.deepEqual(problemsOf({ ...noteAdd, name: `${of80}a` }), [
-    `entry 1 ("${of80.slice(0, 79)}…"): ${long}`,
-  ]);
+  const of63 = `${'a'.repeat(32)}.${'b'.repeat(20)}.${'c'.repeat(9)}`;
+  assert.equal(of63.length, 63);
+  assert.deepEqual(problemsOf({ ...noteAdd, name: of63 }), []);
+  assert.deepEqual(problemsOf({ ...noteAdd, name: `${of63}a` }), [`entry 1 ("${of63}a"): ${long}`]);
   const of32 = 'a'.repeat(32);
   for (const name of [`sample.${of32}`, `${of32}.add`, 'a.b.c.d']) {
     assert.deepEqual(problemsOf({ ...noteAdd, name }), [], name);
