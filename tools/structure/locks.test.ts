@@ -39,6 +39,8 @@ const allowed: Record<string, string[]> = {
   'packages/schema/migrations/20261228060100_step_end.sql': ['FOR NO KEY UPDATE'],
   // The stop of a job, in the same order, and the job alone that is settled.
   'packages/schema/migrations/20261228071100_job_stop.sql': ['FOR NO KEY UPDATE'],
+  // The ends of a step of the platform, and those of its run that no step can end.
+  'packages/schema/migrations/20261228091100_platform_step_end.sql': ['FOR NO KEY UPDATE'],
   'packages/schema/schema.sql': ['FOR NO KEY UPDATE', 'FOR SHARE', 'pg_advisory'],
   'packages/key-store/bootstrap.sql': ['pg_advisory'],
   // The scanner names what it looks for.
