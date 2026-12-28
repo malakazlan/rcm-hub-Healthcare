@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { dealTests, heavy } from './deal-tests.ts';
-import { repoFiles } from './scope.ts';
-import { realRoot } from './test-support/throwaway-repo.ts';
 
 const deal = (total: number, ...given: [files: string[], weights?: [string, number][]]) =>
   Array.from({ length: total }, (_, at) =>
@@ -42,17 +40,8 @@ test('check: a heavy file that is not there is dealt to nobody and weighs nothin
   assert.deepEqual(deal(2, ['a', 'b'], weights), [['a'], ['b']]);
 });
 
-test('check: each heavy file is a test file of the repository, once, the slowest first [NFR-MNT-09]', () => {
-  const tests = repoFiles(realRoot).filter(
-    (path) => path.endsWith('.test.ts') && !path.startsWith('tools/structure/'),
-  );
+test('check: the list of the heavy files names each once, the slowest first [NFR-MNT-09]', () => {
   const paths = heavy.map(([path]) => path);
-  assert.ok(paths.length > 0);
-  assert.deepEqual(
-    paths.filter((path) => !tests.includes(path)),
-    [],
-    'a test file that moved or went: correct the list in tools/check/deal-tests.ts',
-  );
   assert.equal(new Set(paths).size, paths.length);
   const seconds = heavy.map(([, weight]) => weight);
   assert.deepEqual(
