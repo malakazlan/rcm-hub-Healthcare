@@ -11,6 +11,14 @@ if (process.argv[2] === 'init') {
     openKeyDatabase({ connectionString, connections: 1 });
   process.exitCode = await initialise(process.env, writeOutput, { openDatabase });
 } else {
+  const { gc } = globalThis as { gc?: () => void };
+  // Under `--expose-gc` a test can have collected what nothing holds any more.
+  if (gc !== undefined) {
+    process.on('SIGUSR2', () => {
+      gc();
+      writeOutput('{"code":"test.collected"}\n');
+    });
+  }
   await serve(process.env, {
     openDatabase: (_address, connections) => openKeyDatabase({ connectionString, connections }),
     openDoor: (options) => {

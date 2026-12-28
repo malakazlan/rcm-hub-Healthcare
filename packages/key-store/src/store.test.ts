@@ -809,26 +809,46 @@ function neverAsked(bench: Bench): KeyStore {
 test('key store: the bytes that held a key are nought when a function returns [ADR-021]', async () => {
   const bench = await filled();
   const { store } = bench;
-  const keysOf = async (...whats: string[]): Promise<string[]> =>
-    hexOf(await Promise.all(whats.map((what) => bench.keyOf(what))));
+  const [root, firm, practice] = ['root', `firm ${firmA} 1`, `practice ${a1} 1`];
+  /** Contents by the names of the keys they are, each as often as it was overwritten. */
+  const named = async (contents: Buffer[]): Promise<string[]> => {
+    const names = new Map((await bench.open()).map(({ what, key }) => [hex(key), what]));
+    for (const key of bench.root.bytes.values()) names.set(hex(key), root);
+    // What is no key of the store is the key of one wrapped key alone, made of the key above it.
+    return contents.map((key) => names.get(hex(key)) ?? 'sub-key').sort();
+  };
   const after = async (work: () => Promise<{ ok: boolean }>): Promise<string[]> =>
-    hexOf(
+    named(
       await wiped(async () => {
         assert.ok((await work()).ok);
       }),
     );
-  const [firm, practice] = [`firm ${firmA} 1`, `practice ${a1} 1`];
+  // The store overwrites each key that it held. The package that wraps overwrites its own copy
+  // of the key above and the sub-key, each time, and of the key that it wraps, not of one that
+  // it opens for the store. The root is a key object: its bytes are read out of it, and copied.
+  const rootRead = [root, root, 'sub-key'];
+  const by = (key: string): string[] => [key, 'sub-key'];
+  const list = (...parts: (string | string[])[]): string[] => parts.flat().sort();
+  const firmOpened = [...rootRead, firm];
+  const practiceOpened = [...firmOpened, ...by(firm), practice];
 
-  const newFirm = await after(() => store.createFirm(nowhere));
+  const [f, d, h] = ['firm', 'data', 'hash'].map((kind) => `${kind} ${nowhere} 1`) as [
+    string,
+    string,
+    string,
+  ];
   assert.deepEqual(
-    newFirm,
-    await keysOf(`firm ${nowhere} 1`, `data ${nowhere} 1`, `hash ${nowhere} 1`),
+    await after(() => store.createFirm(nowhere)),
+    list([...rootRead, f, f], [...by(f), d, d], [...by(f), h, h]),
   );
-  const newPractice = await after(() => store.createPractice(firmA, nowhere));
-  assert.deepEqual(newPractice, await keysOf(firm, `practice ${nowhere} 1`));
+  const p = `practice ${nowhere} 1`;
+  assert.deepEqual(
+    await after(() => store.createPractice(firmA, nowhere)),
+    list(firmOpened, by(firm), [p, p]),
+  );
 
   // The key that is given out is the caller's, and is not touched.
-  let named: Reference | undefined;
+  let given: { about: Reference; key: Uint8Array } | undefined;
   const newObject = await after(async () => {
     const answer = await store.newObjectKey({
       firm: firmA,
@@ -836,36 +856,52 @@ test('key store: the bytes that held a key are nought when a function returns [A
       objectToken: token('01'),
     });
     assert.ok(answer.ok);
-    named = { firm: firmA, practice: a1, objectToken: token('01'), reference: answer.reference };
+    const { reference, key } = answer;
+    given = { about: { firm: firmA, practice: a1, objectToken: token('01'), reference }, key };
     return answer;
   });
-  assert.deepEqual(newObject, await keysOf(firm, practice));
+  const { about, key: givenKey } = given ?? assert.fail();
+  const object = `object ${about.reference}`;
+  // Its one copy is the one that was wrapped.
+  assert.deepEqual(newObject, list(practiceOpened, by(practice), object));
+  assert.equal(hex(givenKey), hex(await bench.keyOf(object)));
   assert.deepEqual(
-    await after(() => store.openObjectKey(named ?? assert.fail())),
-    await keysOf(firm, practice),
+    await after(async () => {
+      const answer = await store.openObjectKey(about);
+      assert.ok(answer.ok);
+      assert.equal(hex(answer.key), hex(givenKey));
+      return answer;
+    }),
+    list(practiceOpened, by(practice)),
   );
   assert.deepEqual(
     await after(() => store.leafKeys(firmA)),
-    await keysOf(firm, `data ${firmA} 1`, `hash ${firmA} 1`),
+    list(firmOpened, [...by(firm), `data ${firmA} 1`], [...by(firm), `hash ${firmA} 1`]),
   );
   assert.deepEqual(
     await after(() => store.platformHashKeys()),
-    await keysOf('platform - 1', 'platform_hash - 1'),
+    list([...rootRead, 'platform - 1'], [...by('platform - 1'), 'platform_hash - 1']),
   );
   const { named: moving } = await made(store, { firm: firmA, objectToken: token('02') });
-  // Once for the way out of the firm, and once for the way into the practice.
+  // Opened once for the way out of the firm, and once for the way into the practice.
   assert.deepEqual(
     await after(() => store.moveObjectKeyToPractice({ ...moving, firm: firmA, practice: a1 })),
-    await keysOf(firm, firm, practice),
+    list(
+      [firmOpened, practiceOpened].flat(),
+      [...by(firm), `object ${moving.reference}`],
+      by(practice),
+    ),
   );
   const bare = await newBench();
-  const newPlatform = await after(() => bare.store.createPlatform());
-  assert.deepEqual(
-    newPlatform,
-    hexOf([await bare.keyOf('platform - 1'), await bare.keyOf('platform_hash - 1')]),
-  );
+  const newPlatform = await wiped(() => bare.store.createPlatform());
+  const [bareRoot = assert.fail()] = bare.root.bytes.values();
+  const [own, ownHash] = [await bare.keyOf('platform - 1'), await bare.keyOf('platform_hash - 1')];
+  const known = [bareRoot, bareRoot, own, own, own, ownHash, ownHash];
+  const isKnown = (key: Buffer): boolean => known.some((one) => one.equals(key));
+  assert.deepEqual(hexOf(newPlatform.filter(isKnown)), hexOf(known));
+  assert.equal(newPlatform.length, known.length + 2);
 
-  // Nor is one left behind by a call that fails: the two above it, and the one it had made.
+  // Nor is one left behind by a call that fails.
   const refusing = bench.over({
     database: between(bench.database, {
       before: (text) => {
@@ -879,20 +915,21 @@ test('key store: the bytes that held a key are nought when a function returns [A
       /refused by the test/,
     ),
   );
-  assert.equal(left.length, 3);
-  assert.equal(new Set(hexOf(left)).size, 3);
-  for (const key of await keysOf(firm, practice)) assert.ok(hexOf(left).includes(key));
+  const repeated = hexOf(left).filter((key, at, all) => all.indexOf(key) !== all.lastIndexOf(key));
+  assert.deepEqual(await named(left), list(practiceOpened, by(practice), ['sub-key', 'sub-key']));
+  // The one it had made is in no row, and has no name here. It was overwritten twice, as were
+  // the root and the two above it, and no true sub-key was.
+  assert.equal(new Set(repeated).size, 4);
 
   // A key that was opened and whose transaction was not ended is not given out either.
   const unanswered = bench.over({ database: unansweredOf(bench) });
-  const about = named ?? assert.fail();
   assert.deepEqual(
-    hexOf(
+    await named(
       await wiped(async () => {
         assert.deepEqual(await unanswered.openObjectKey(about), no('unavailable'));
       }),
     ),
-    await keysOf(firm, practice, `object ${about.reference}`),
+    list(practiceOpened, by(practice), object),
   );
 });
 

@@ -7,10 +7,12 @@ import {
   generateKeyPairSync,
   hkdfSync,
   KeyObject,
+  randomBytes,
 } from 'node:crypto';
 import { test } from 'node:test';
 import { inspect } from 'node:util';
 import {
+  KeyWrapError,
   rewrap,
   unwrap,
   wrap,
@@ -610,6 +612,173 @@ test('key wrap: no two results share their memory [ADR-021]', () => {
   apart((stored) => unwrap(keys, dataKey, stored));
   apart((stored) => rewrap(keys, dataKey, stored, byFirm));
   apart((stored) => wrap(byFirm, dataKey, stored === one ? key : other));
+});
+
+interface Made {
+  bytes: Uint8Array;
+  /** What it was made from by the package, or the function of the platform that gave it. */
+  from?: unknown;
+  by?: string;
+}
+
+/** Every array of bytes that the package makes or is given by the platform while this runs. */
+function madeBy(act: () => unknown): { made: Made[]; end: unknown } {
+  const made: Made[] = [];
+  const decipher = createDecipheriv('aes-256-gcm', counting(1), counting(1).subarray(0, 12));
+  const secretKeys = Object.getPrototypeOf(createSecretKey(counting(1))) as object;
+  // What the platform gives: the pieces of an opened key, and the bytes of a key object.
+  const restored = (
+    [
+      [Object.getPrototypeOf(decipher), 'update'],
+      [secretKeys, 'export'],
+    ] as [object, string][]
+  ).map(([place, name]) => {
+    const before = Object.getOwnPropertyDescriptor(place, name) ?? assert.fail(name);
+    Object.defineProperty(place, name, {
+      ...before,
+      value(...given: unknown[]): unknown {
+        const bytes = Reflect.apply(before.value as () => unknown, this, given) as Uint8Array;
+        made.push({ bytes, by: name });
+        return bytes;
+      },
+    });
+    return () => Object.defineProperty(place, name, before);
+  });
+  const { Uint8Array: own } = globalThis;
+  globalThis.Uint8Array = new Proxy(own, {
+    construct(target, given: unknown[]) {
+      const bytes = Reflect.construct(target, given) as Uint8Array;
+      made.push({ bytes, from: given[0] });
+      return bytes;
+    },
+  });
+  try {
+    return { end: act(), made };
+  } catch (error) {
+    return { end: error, made };
+  } finally {
+    globalThis.Uint8Array = own;
+    for (const restore of restored) restore();
+  }
+}
+
+test('key wrap: of its own copies of a key none is left, however a call ends [NFR-KEY-09]', () => {
+  const inside = Uint8Array.from(randomBytes(32));
+  const above = Uint8Array.from(randomBytes(32));
+  const next = Uint8Array.from(randomBytes(32));
+  const short = Uint8Array.from(randomBytes(31));
+  const by: Wrapping = { level: 'firm', version: 1, key: above };
+  const newer: Wrapping = { level: 'firm', version: 2, key: next };
+  const objects = {
+    by: { ...by, key: createSecretKey(above) },
+    newer: { ...newer, key: createSecretKey(next) },
+    short: { ...by, key: createSecretKey(short) },
+  };
+  const wrongAbout = { ...dataKey, firm: 'INVENTED' };
+  const lying = Object.defineProperty(Uint8Array.from(inside), 'length', { value: 31 });
+  const [salt, nonce] = [randomBytes(16), randomBytes(12)];
+  const stored = wrapWith(by, dataKey, inside, salt, nonce);
+  const badTag = turned(stored, 80);
+  const noughts = sealedByHand(above, headerByHand('data', 'firm', 1), dataKey, new Uint8Array(32));
+  const none = new Uint8Array();
+  const noText = Symbol('no bytes') as unknown as Uint8Array;
+  const get: WrappingKeys = () => above;
+  const failure = new Error('INVENTED failure');
+  const failing: WrappingKeys = () => {
+    throw failure;
+  };
+  const again = (
+    keysOf = get,
+    bytes = stored,
+    wrapping = newer,
+    aboutNew = dataKey,
+    newSalt: Uint8Array = salt,
+    newNonce: Uint8Array = nonce,
+  ): Uint8Array => rewrapWith(keysOf, dataKey, bytes, wrapping, aboutNew, newSalt, newNonce);
+
+  const calls: [what: string, end: string, act: () => unknown][] = [
+    ['wrap', 'ok', () => wrapWith(by, dataKey, inside, salt, nonce)],
+    ['wrap by an object', 'ok', () => wrapWith(objects.by, dataKey, inside, salt, nonce)],
+    ['wrap, another level', 'not_allowed', () => wrap({ ...by, level: 'root' }, dataKey, inside)],
+    ['wrap, no such about', 'TypeError', () => wrap(by, wrongAbout, inside)],
+    ['wrap, a short key', 'TypeError', () => wrap(by, dataKey, short)],
+    ['wrap, a key of another length', 'TypeError', () => wrap(by, dataKey, lying)],
+    ['wrap, by a short key', 'TypeError', () => wrap({ ...by, key: short }, dataKey, inside)],
+    ['wrap, by a short object', 'TypeError', () => wrap(objects.short, dataKey, inside)],
+    ['wrap, no salt', 'TypeError', () => wrapWith(by, dataKey, inside, noText, nonce)],
+    ['wrap, no nonce', 'TypeError', () => wrapWith(by, dataKey, inside, salt, none)],
+
+    ['unwrap', 'ok', () => unwrap(get, dataKey, stored)],
+    ['unwrap by an object', 'ok', () => unwrap(() => objects.by.key, dataKey, stored)],
+    ['unwrap, no key', 'no_key', () => unwrap(() => undefined, dataKey, stored)],
+    ['unwrap, no key to be had', 'Error', () => unwrap(failing, dataKey, stored)],
+    ['unwrap, another key', 'not_this_key', () => unwrap(() => next, dataKey, stored)],
+    ['unwrap, a changed tag', 'not_this_key', () => unwrap(get, dataKey, badTag)],
+    ['unwrap, noughts', 'malformed', () => unwrap(get, dataKey, noughts)],
+    ['unwrap by a short key', 'TypeError', () => unwrap(() => short, dataKey, stored)],
+    [
+      'unwrap by a short object',
+      'TypeError',
+      () => unwrap(() => objects.short.key, dataKey, stored),
+    ],
+
+    ['rewrap', 'ok', () => again()],
+    ['rewrap by objects', 'ok', () => again(() => objects.by.key, stored, objects.newer)],
+    ['rewrap, another level', 'not_allowed', () => again(get, stored, { ...newer, level: 'root' })],
+    ['rewrap as another', 'not_allowed', () => again(get, stored, newer, objectOfFirm)],
+    ['rewrap, no such about', 'TypeError', () => again(get, stored, newer, wrongAbout)],
+    ['rewrap, no key', 'no_key', () => again(() => undefined)],
+    ['rewrap, no key to be had', 'Error', () => again(failing)],
+    ['rewrap, a changed tag', 'not_this_key', () => again(get, badTag)],
+    ['rewrap, noughts', 'malformed', () => again(get, noughts)],
+    ['rewrap, other bytes', 'malformed', () => again(get, stored.subarray(1))],
+    ['rewrap by a short key', 'TypeError', () => again(get, stored, { ...newer, key: short })],
+    ['rewrap, no salt', 'TypeError', () => again(get, stored, newer, dataKey, noText)],
+    ['rewrap, no nonce', 'TypeError', () => again(get, stored, newer, dataKey, salt, none)],
+  ];
+
+  const saltOfNoughts = noughts.subarray(5, 21);
+  const secrets: Record<string, Uint8Array> = { inside, above, next, short };
+  for (const [name, one] of Object.entries({ above, next })) {
+    for (const [at, given] of [salt, saltOfNoughts].entries()) {
+      secrets[`sub-key ${String(at)} of ${name}`] = new Uint8Array(
+        hkdfSync('sha256', one, given, 'rcm key wrap 1', 32),
+      );
+    }
+  }
+  const before = Object.values(secrets).map(hex);
+  for (const [what, expected, act] of calls) {
+    const { made, end } = madeBy(act);
+    const said =
+      end instanceof KeyWrapError ? end.reason : end instanceof Error ? end.constructor.name : 'ok';
+    assert.equal(said, expected, what);
+    if (said === 'ok') {
+      assert.ok(
+        made.some(({ bytes }) => bytes === end),
+        `${what}: what it makes is watched`,
+      );
+    }
+    for (const { bytes, from, by: giver } of made) {
+      if (bytes === end) continue;
+      const left = Buffer.from(bytes.buffer);
+      for (const [name, secret] of Object.entries(secrets)) {
+        for (let at = 0; at + 8 <= secret.length; at += 1) {
+          assert.ok(
+            !left.includes(Buffer.from(secret.subarray(at, at + 8))),
+            `${what}: ${name} is left`,
+          );
+        }
+      }
+      // The platform gives memory back with what it opened still in it, one such piece in each.
+      if (giver === 'update') assert.ok(bytes.length <= 8, `${what}: opened in too large a piece`);
+      // From a number or from other bytes it could be one that the runtime copies by itself.
+      if (giver === undefined && (bytes.length === 32 || bytes.length === 31)) {
+        assert.ok(from instanceof ArrayBuffer, `${what}: bytes in the heap of the runtime`);
+      }
+    }
+  }
+  // What the caller gave is the caller's to overwrite.
+  assert.deepEqual(Object.values(secrets).map(hex), before);
 });
 
 test('key wrap: an error tells nothing of a key, the stored bytes or the reference [ADR-021]', () => {
