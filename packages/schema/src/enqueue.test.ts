@@ -637,15 +637,19 @@ test('queue functions: a step that has failed is told so, and is not queued agai
     }
     assert.deepEqual(await both(), ['failed', { answer: 'failed', job: run }]);
   });
-  // Another step of the same job is not touched by it.
-  assert.equal(
-    await under(database, personA, (client) => enqueue(client, job, { due_at: later })),
-    'queued',
-  );
-  assert.equal(
-    (await asQueue(database, (client) => platform(client, { due_at: later }))).answer,
-    'queued',
-  );
+  // It is that step of that job: another step, and the same one of another job, are themselves.
+  const next = await opened(database, personA);
+  for (const answer of ['queued', 'there']) {
+    await under(database, personA, async (client) => {
+      assert.equal(await enqueue(client, job, { due_at: later }), answer);
+      assert.equal(await enqueue(client, next), 'there');
+    });
+    await asQueue(database, async (client) => {
+      assert.equal((await platform(client, { due_at: later })).answer, answer);
+      assert.equal((await platform(client, { run: 'next' })).answer, answer);
+    });
+  }
+  assert.deepEqual(await both(), ['failed', { answer: 'failed', job: run }]);
 });
 
 test('step key: each part goes in with its length, and so no two steps have one key [ADR-014, ADR-053]', async () => {
