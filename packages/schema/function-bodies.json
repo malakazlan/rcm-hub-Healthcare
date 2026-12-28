@@ -38,7 +38,7 @@
   "queue.job_settle(integer)": "bb7d7ef6ec73e95f652e278a3edb1c68f2417cad6ff469f0cd4cf9827d2f37b4",
   "queue.job_stop(uuid,bytea)": "804cb7efb8ee435e38e295faf347bf726e1433813da20a727a55bca3b1330f8b",
   "queue.lease_time()": "804c7eb1763d7991f1dff848bf35e5b10d6f5a3d147cd18e25a6397c13476bea",
-  "queue.platform_job_drop(uuid,bytea)": "3c44a443380c7ba68a9bf381f3e4611a82b4e3d32c1b24cc811ab7113f7ed2ce",
+  "queue.platform_job_drop(uuid,bytea)": "4df8b68077dc15e9fa2bdd5a348553bb195e8bdfffc4ff6ca641c569aaa51de8",
   "queue.platform_job_settle(integer)": "7c51f83e08b2812125fcc807d9ad4e93a3a046c8681b922722bedb1e4d802d22",
   "queue.platform_step_fail(uuid,bytea)": "c3f9aef9b5448f1d68c56b0dccb08ccfdddb9f88cb6bad7f597d5cc84fb7c1c4",
   "queue.platform_step_finish(uuid,bytea)": "5aaf11c2b56a8d1f292e4c4f3559015571d2c003df03962fa123618fff06e88b",

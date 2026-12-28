@@ -1846,6 +1846,9 @@ BEGIN
     RETURN 'gone';
   END IF;
 
+  IF (SELECT j.state IN ('queued', 'running') FROM identity.platform_job AS j WHERE j.id = job) THEN
+    RETURN 'not_ended';
+  END IF;
   SELECT array_agg(o.id) INTO others
     FROM (SELECT s.id FROM queue.platform_step AS s
            WHERE s.id = ANY (ARRAY(SELECT w.id FROM queue.platform_step AS w WHERE w.platform_job_id = job))

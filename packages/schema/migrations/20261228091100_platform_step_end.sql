@@ -169,9 +169,11 @@ $$;
 
 -- Removes a step whose job has ended, and what waits in that job: "removed". The opener says
 -- "ended" for it and opens no scope, so it has no other end. The caller is believed in nothing
--- but the token: whether the job has ended is read here, when the job is held. While it has
--- not, nothing changes and the answer is "not_ended": nothing stops a platform job for a
--- person's sake, for none started it, and the step is taken again.
+-- but the token: whether the job has ended is read here. While it has not, nothing changes and
+-- the answer is "not_ended": nothing stops a platform job for a person's sake, for none started
+-- it, and the step is taken again. That is read before anything but the step is held, so that
+-- such a call keeps nobody from the job or from its other steps; and once more when the job is
+-- held.
 --
 -- The steps that wait go as with queue.job_stop: those that failed stay, one that a
 -- transaction holds is passed over, and one that is queued meanwhile finds the job ended.
@@ -204,6 +206,9 @@ BEGIN
     RETURN 'gone';
   END IF;
 
+  IF (SELECT j.state IN ('queued', 'running') FROM identity.platform_job AS j WHERE j.id = job) THEN
+    RETURN 'not_ended';
+  END IF;
   SELECT array_agg(o.id) INTO others
     FROM (SELECT s.id FROM queue.platform_step AS s
            WHERE s.id = ANY (ARRAY(SELECT w.id FROM queue.platform_step AS w WHERE w.platform_job_id = job))
