@@ -908,6 +908,14 @@ test('step scope: a right that is lost while the opener waits for the step opens
   assert.equal(await afterWaiting(withdraws, withdrawn), changedMeanwhile, 'a permission');
   const after = await answerOf(database, withdraws);
   assert.deepEqual([after.answer, after.permissions], ['opened', ['claim.read']]);
+  // Another in its place, with the same mark.
+  const exchanged = leased(database);
+  const instead = `UPDATE identity.role_permission AS held SET permission_id = other.id
+                     FROM identity.permission AS other, identity.role AS r
+                    WHERE other.name = 'user.role.assign' AND r.id = held.role_id AND r.code = 'biller'
+                      AND held.permission_id = (SELECT id FROM identity.permission WHERE name = 'claim.read')`;
+  assert.equal(await afterWaiting(exchanged, instead), changedMeanwhile, 'another permission');
+  assert.deepEqual((await answerOf(database, exchanged)).permissions, ['user.role.assign']);
   // Its mark alone, which is not in the scope but is told beside it.
   const marked = leased(database);
   const wider = `UPDATE identity.role_permission SET scope_mark = 'firm' WHERE scope_mark = 'assigned'`;
@@ -917,7 +925,7 @@ test('step scope: a right that is lost while the opener waits for the step opens
   assert.equal(await afterWaiting(leaves, firm('leaving', 'false')), changedMeanwhile);
   assert.equal((await answerOf(database, leaves)).firm_state, 'leaving');
   const restricts = leased(database);
-  assert.equal(await afterWaiting(restricts, firm('active', 'true')), changedMeanwhile);
+  assert.equal(await afterWaiting(restricts, firm('leaving', 'true')), changedMeanwhile);
   assert.equal((await answerOf(database, restricts)).restricted_administration, true);
 
   // A wait alone, and a change that touches nothing of this scope, take nothing away: the
