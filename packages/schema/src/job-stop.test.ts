@@ -1468,9 +1468,10 @@ test('job stop: no login and no other owner stops, settles or asks for a cause [
   await on(database, async (client) => {
     const step = await one(client, database);
     server.sql(database, personGone.change(1));
+    // The settling first: it is refused in a transaction that has written.
     const calls = [
-      stopping(step.id, step.token),
       settling(1),
+      stopping(step.id, step.token),
       causing(step.id, hashOf(step.token)),
     ];
     const answers = async (as: Client): Promise<(string | number)[]> => {

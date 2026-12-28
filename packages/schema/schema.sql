@@ -1724,6 +1724,9 @@ BEGIN
   IF platform.scope_kind() IS NOT NULL THEN
     RAISE EXCEPTION 'jobs are settled where no scope is open' USING ERRCODE = 'active_sql_transaction';
   END IF;
+  IF pg_current_xact_id_if_assigned() IS NOT NULL THEN
+    RAISE EXCEPTION 'a settling is the first of its transaction that writes' USING ERRCODE = 'active_sql_transaction';
+  END IF;
   IF current_setting('transaction_isolation') <> 'read committed' THEN
     RAISE EXCEPTION 'jobs are settled in a transaction that reads what is committed'
       USING ERRCODE = 'active_sql_transaction';
@@ -1917,6 +1920,9 @@ BEGIN
   END IF;
   IF platform.scope_kind() IS NOT NULL THEN
     RAISE EXCEPTION 'jobs are settled where no scope is open' USING ERRCODE = 'active_sql_transaction';
+  END IF;
+  IF pg_current_xact_id_if_assigned() IS NOT NULL THEN
+    RAISE EXCEPTION 'a settling is the first of its transaction that writes' USING ERRCODE = 'active_sql_transaction';
   END IF;
   IF current_setting('transaction_isolation') <> 'read committed' THEN
     RAISE EXCEPTION 'jobs are settled in a transaction that reads what is committed'
@@ -2454,6 +2460,9 @@ BEGIN
   IF platform.scope_kind() IS NOT NULL THEN
     RAISE EXCEPTION 'a sweep runs where no scope is open' USING ERRCODE = 'active_sql_transaction';
   END IF;
+  IF pg_current_xact_id_if_assigned() IS NOT NULL THEN
+    RAISE EXCEPTION 'a sweep is the first of its transaction that writes' USING ERRCODE = 'active_sql_transaction';
+  END IF;
   SELECT coalesce(array_agg(u.id), '{}') INTO firm_steps
     FROM (SELECT s.id FROM queue.step AS s
            WHERE s.state = 'ready' AND s.crashes = s.max_crashes
@@ -2515,6 +2524,9 @@ BEGIN
   END IF;
   IF platform.scope_kind() IS NOT NULL THEN
     RAISE EXCEPTION 'a take runs where no scope is open' USING ERRCODE = 'active_sql_transaction';
+  END IF;
+  IF pg_current_xact_id_if_assigned() IS NOT NULL THEN
+    RAISE EXCEPTION 'a take is the first of its transaction that writes' USING ERRCODE = 'active_sql_transaction';
   END IF;
 
   -- One take of a class after the other, to the end of the transaction: two at once would

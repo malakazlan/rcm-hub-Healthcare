@@ -289,7 +289,7 @@ test('scope: the signature of a head equals HMAC-SHA-256 computed outside the da
           origin,
           purpose: '',
         });
-        assert.deepEqual(await seen(client), [third]);
+        assert.deepEqual(await seen(client), kind === 'staff' ? [third] : []);
       });
     }
   });

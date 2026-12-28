@@ -3,14 +3,21 @@
 -- The four functions of the queue that work across firms refuse a transaction with a scope
 -- open. Each is for the process that hands steps out, which has none. The work of a step has
 -- one, and through the take it would be handed the tokens of other firms' steps, and each token
--- opens the scope of its firm. The test comes after that of the arguments and before anything
--- is locked or read; the rest of each body is as it was, and so are the arguments, the owner
--- and the rights: nobody may call them yet.
+-- opens the scope of its firm.
 --
--- `queue.extend` is not among them. It answers for the steps whose tokens the caller holds, a
--- step's own worker among them, and says "gone" of every other.
+-- The kind of the scope is not enough to ask: the head of a scope is a setting, and whoever
+-- has the scope can empty it. That the transaction has its identifier nobody can undo, and
+-- the opener gives it one (record 002 point 4). So each of the four also refuses a transaction
+-- that has written or has held a row, and one of them a transaction is the rule.
+--
+-- Both are asked after the arguments and before anything is locked or read. The rest of each
+-- body is as it was, and so are the arguments, the owner and the rights: nobody may call them
+-- yet. `queue.extend` is not among them. It answers for the steps whose tokens the caller
+-- holds, a step's own worker among them, and says "gone" of every other.
 
--- Hands out steps, as it did (20261228041100). A scope is refused before the lock is asked for.
+-- Hands out steps, as it did (20261228041100).
+-- One a transaction, and before anything else that writes: no scope may be open, and the head
+-- of one is a setting that its holder can empty, but the identifier of the transaction is not.
 CREATE OR REPLACE FUNCTION queue.take(of_class text, of_runtime text, kinds text[], n integer, firm_cap integer)
   RETURNS TABLE (id uuid, side text, job uuid, class text, kind text, token bytea)
   LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
@@ -50,6 +57,9 @@ BEGIN
   END IF;
   IF platform.scope_kind() IS NOT NULL THEN
     RAISE EXCEPTION 'a take runs where no scope is open' USING ERRCODE = 'active_sql_transaction';
+  END IF;
+  IF pg_current_xact_id_if_assigned() IS NOT NULL THEN
+    RAISE EXCEPTION 'a take is the first of its transaction that writes' USING ERRCODE = 'active_sql_transaction';
   END IF;
 
   -- One take of a class after the other, to the end of the transaction: two at once would
@@ -247,6 +257,8 @@ END
 $$;
 
 -- Ends steps whose crashes are used up, as it did (20261228041100).
+-- One a transaction, and before anything else that writes: no scope may be open, and the head
+-- of one is a setting that its holder can empty, but the identifier of the transaction is not.
 CREATE OR REPLACE FUNCTION queue.sweep(n integer) RETURNS integer
   LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
   SET enable_seqscan = off
@@ -261,6 +273,9 @@ BEGIN
   END IF;
   IF platform.scope_kind() IS NOT NULL THEN
     RAISE EXCEPTION 'a sweep runs where no scope is open' USING ERRCODE = 'active_sql_transaction';
+  END IF;
+  IF pg_current_xact_id_if_assigned() IS NOT NULL THEN
+    RAISE EXCEPTION 'a sweep is the first of its transaction that writes' USING ERRCODE = 'active_sql_transaction';
   END IF;
   SELECT coalesce(array_agg(u.id), '{}') INTO firm_steps
     FROM (SELECT s.id FROM queue.step AS s
@@ -278,6 +293,8 @@ END
 $$;
 
 -- Fails jobs of firms whose work cannot go on, as it did (20261228071100).
+-- One a transaction, and before anything else that writes: no scope may be open, and the head
+-- of one is a setting that its holder can empty, but the identifier of the transaction is not.
 CREATE OR REPLACE FUNCTION queue.job_settle(n integer) RETURNS integer
   LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
   SET enable_seqscan = off SET enable_sort = off SET plan_cache_mode = force_custom_plan
@@ -291,6 +308,9 @@ BEGIN
   END IF;
   IF platform.scope_kind() IS NOT NULL THEN
     RAISE EXCEPTION 'jobs are settled where no scope is open' USING ERRCODE = 'active_sql_transaction';
+  END IF;
+  IF pg_current_xact_id_if_assigned() IS NOT NULL THEN
+    RAISE EXCEPTION 'a settling is the first of its transaction that writes' USING ERRCODE = 'active_sql_transaction';
   END IF;
   IF current_setting('transaction_isolation') <> 'read committed' THEN
     RAISE EXCEPTION 'jobs are settled in a transaction that reads what is committed'
@@ -316,6 +336,8 @@ END
 $$;
 
 -- And those of the platform (20261228091100).
+-- One a transaction, and before anything else that writes: no scope may be open, and the head
+-- of one is a setting that its holder can empty, but the identifier of the transaction is not.
 CREATE OR REPLACE FUNCTION queue.platform_job_settle(n integer) RETURNS integer
   LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
   SET enable_seqscan = off SET enable_sort = off SET plan_cache_mode = force_custom_plan
@@ -329,6 +351,9 @@ BEGIN
   END IF;
   IF platform.scope_kind() IS NOT NULL THEN
     RAISE EXCEPTION 'jobs are settled where no scope is open' USING ERRCODE = 'active_sql_transaction';
+  END IF;
+  IF pg_current_xact_id_if_assigned() IS NOT NULL THEN
+    RAISE EXCEPTION 'a settling is the first of its transaction that writes' USING ERRCODE = 'active_sql_transaction';
   END IF;
   IF current_setting('transaction_isolation') <> 'read committed' THEN
     RAISE EXCEPTION 'jobs are settled in a transaction that reads what is committed'
