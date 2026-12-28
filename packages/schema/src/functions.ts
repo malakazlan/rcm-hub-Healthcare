@@ -34,7 +34,11 @@ export const bodiesFile = resolve(import.meta.dirname, '../function-bodies.json'
 const scope = 'rcm_owner_scope';
 const runtime = ['rcm_application', 'rcm_emergency'];
 const audit = 'rcm_owner_audit';
+const queue = 'rcm_owner_queue';
 const opening = ['uuid', 'uuid', 'text', 'text', 'boolean', 'uuid[]', 'text[]', 'text'];
+
+/** How the call that queues a step ends: its subject, when it is due and its priority. */
+const ofAStep = ['text', 'uuid', 'timestamp with time zone', 'smallint'] as const;
 
 const reader = (
   name: string,
@@ -119,14 +123,15 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     definer: true,
     execute: runtime,
   },
-  // The function of audit events reads who acts and where from these (LD 159).
-  reader('scope_firm', [], [audit]),
-  reader('scope_account', [], [audit]),
-  reader('scope_kind'),
+  // The function of audit events reads who acts and where from these (LD 159), and the
+  // functions of the queue who opens a job or queues a step, and for what (record 014).
+  reader('scope_firm', [], [audit, queue]),
+  reader('scope_account', [], [audit, queue]),
+  reader('scope_kind', [], [queue]),
   reader('scope_origin', [], [audit]),
-  reader('scope_all', [], [audit]),
-  reader('scope_practices', [], [audit]),
-  reader('scope_has', ['text']),
+  reader('scope_all', [], [audit, queue]),
+  reader('scope_practices', [], [audit, queue]),
+  reader('scope_has', ['text'], [queue]),
   reader('scope_purpose'),
   inner('scope_checked'),
   inner('scope_list', 'text'),
@@ -173,6 +178,34 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     definer: true,
     execute: ['rcm_application'],
   },
+  // The only ways by which a job or a step comes to be, and what they share. The platform's
+  // is for the process that finds what is due, which is not there yet.
+  ...(
+    [
+      ['job_open', ['rcm_application'], 'text', 'boolean', 'uuid[]', 'text', ...ofAStep],
+      ['enqueue', ['rcm_application'], 'uuid', 'text', ...ofAStep],
+      ['enqueue_platform', [], 'text', 'text', 'uuid', 'boolean', 'text', ...ofAStep],
+    ] as const
+  ).map(([name, execute, ...types]) => ({
+    name: `queue.${name}`,
+    arguments: types,
+    owner: queue,
+    definer: true,
+    execute: [...execute],
+  })),
+  ...(
+    [
+      ['step_is_right', 'text', 'text', ...ofAStep],
+      ['step_key', 'text', 'text', 'uuid', 'timestamp with time zone'],
+      ['step_add', 'uuid', 'uuid', 'text', ...ofAStep],
+    ] as const
+  ).map(([name, ...types]) => ({
+    name: `queue.${name}`,
+    arguments: types,
+    owner: queue,
+    definer: false,
+    execute: [],
+  })),
   {
     name: 'platform.scope_key_renew',
     arguments: [],

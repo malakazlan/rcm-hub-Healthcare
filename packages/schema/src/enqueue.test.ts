@@ -161,8 +161,9 @@ interface Opened {
 }
 const calledFor = async (client: Client, name: string, given: object): Promise<Opened> => {
   const { rows } = await client.query<Opened>(callOf(name, given));
-  assert.equal(rows.length, 1);
-  return rows[0]!;
+  const [row] = rows;
+  assert.ok(row && rows.length === 1);
+  return row;
 };
 const jobOpen = (client: Client, more: Changed<typeof opening> = {}): Promise<Opened> =>
   calledFor(client, 'queue.job_open', { ...opening, ...more });
@@ -186,9 +187,10 @@ async function opened(database: string, scope: Stated, more?: Changed<typeof ope
   return job;
 }
 
-/** Work as the owner of the queue, through the migration login: the one that can become it. */
+/** Work as the owner of the queue, whom a superuser becomes here: tests need more at once
+ * than the migration login has connections. */
 const asQueue = <T>(database: string, work: (client: Client) => Promise<T>): Promise<T> =>
-  connected(server.url(database, 'rcm_migration'), async (client) => {
+  connected(server.url(database), async (client) => {
     await client.query(`SET ROLE ${queueOwner}`);
     return await work(client);
   });
@@ -491,7 +493,7 @@ test('two firms: a job of another firm, of a colleague, one that ended and one t
   const database = await made();
   const mine = await opened(database, personA);
   const ofColleague = await opened(database, colleague);
-  const ofOther = await opened(database, personB);
+  const ofOther = await opened(database, personB, { practices: [b1] });
   const ended: string[] = [];
   for (const state of ['done', 'failed', 'stopped']) {
     const job = await opened(database, personA);

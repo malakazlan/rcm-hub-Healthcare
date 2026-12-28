@@ -88,5 +88,15 @@
     "file": "20261228030100_step_waits_for_kind.sql",
     "rule": "function-replaced",
     "reason": "The trigger function that keeps a step, with the same name, owner and rights: it lets the two new generated columns follow the state and is otherwise as before. No program calls it. Its definition is pinned."
+  },
+  {
+    "file": "20261228031200_queue_functions_begin.sql",
+    "rule": "grant",
+    "reason": "The right to make things in the schema of the queue, for the owner of its functions and for the one file that makes them (20261228031300): the file after it takes the right away, and the check of the catalogue reports it where it is still held."
+  },
+  {
+    "file": "20261228031300_job_open_and_enqueue.sql",
+    "rule": "definer",
+    "reason": "The three functions by which a job or a step comes to be: no role that logs in holds a right on their tables (record 014 point 2). Two are for the application and take the firm and the person from the scope; the third is for no login yet. Each is declared in functions.ts and its definition is pinned."
   }
 ]

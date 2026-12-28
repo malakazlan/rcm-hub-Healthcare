@@ -270,6 +270,8 @@ export const tables: Table[] = [
       reason: 'the operations of the product, shipped with a release; no firm has a row in it',
     },
     rights: { rcm_application: ['SELECT'], rcm_emergency: ['SELECT'] },
+    // The function that opens a job asks what its purpose needs.
+    ownerReads: [{ owner: queueOwner, columns: ['name', 'permissions', 'proof', 'second_person'] }],
     dataClass: 'C2',
     erase: { kept: 'it is shipped with the release and holds nothing of a customer' },
     export: { not: 'nothing of a firm is in it' },
@@ -371,8 +373,12 @@ export const tables: Table[] = [
     kind: 'editable',
     shape: { by: 'practice', column: 'id' },
     rights: { rcm_application: ['SELECT'] },
-    // The function of audit events asks whether a practice is of the scope's firm.
-    ownerReads: [{ owner: auditOwner, columns: ['id', 'firm_id'] }],
+    // The function of audit events and the one that opens a job ask whether a practice is of
+    // the scope's firm.
+    ownerReads: [
+      { owner: auditOwner, columns: ['id', 'firm_id'] },
+      { owner: queueOwner, columns: ['id', 'firm_id'] },
+    ],
     text: { state: 'code' },
     // 1/1 is the place of the firm's own roles.
     lockPlace: { place: 1, within: 2 },
