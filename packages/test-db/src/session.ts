@@ -1,8 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import { MessageChannel, receiveMessageOnPort, Worker } from 'node:worker_threads';
 import { poolerPlace } from './pooler.ts';
-import { runToEnd, type Ended, type Program } from './removal.ts';
-import { CutOff, needsRuntime, printed } from './run.ts';
+import type { Ended, Program } from './removal.ts';
+import { CutOff, printed, run } from './run.ts';
 import { places, type Asked, type Reply, type WorkerInput } from './session-protocol.ts';
 
 export const superuser = 'postgres';
@@ -30,15 +30,8 @@ export interface Session {
 }
 
 /** Runs psql in a container with a program of its own for this one call. */
-export function psqlOnce(cli: string, container: string, options: string[], text: string): string {
-  const args = ['exec', '--interactive', '--user=root', container, 'psql', ...options];
-  const { status, stdout, stderr, error } = runToEnd(cli, args, { input: text });
-  // It may end before it has read all of the text: how it ended says why, and not that write.
-  if (error && !('code' in error && error.code === 'EPIPE')) {
-    throw new Error(needsRuntime, { cause: error });
-  }
-  return printed(`${cli} exec`, { status: status ?? -1, stdout, stderr });
-}
+export const psqlOnce = (cli: string, container: string, options: string[], text: string): string =>
+  run(cli, ['exec', '--interactive', '--user=root', container, 'psql', ...options], text);
 
 /** One program that is held, and the worker that listens to it while this thread waits. */
 interface Held {
