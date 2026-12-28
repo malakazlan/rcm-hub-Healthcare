@@ -1812,6 +1812,218 @@ CREATE FUNCTION queue.lease_time() RETURNS interval
 ALTER FUNCTION queue.lease_time() OWNER TO rcm_owner_queue;
 
 --
+-- Name: platform_job_drop(uuid, bytea); Type: FUNCTION; Schema: queue; Owner: rcm_owner_queue
+--
+
+CREATE FUNCTION queue.platform_job_drop(step uuid, token bytea) RETURNS text
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    SET enable_seqscan TO 'off'
+    SET plan_cache_mode TO 'force_custom_plan'
+    AS $$
+DECLARE
+  job uuid;
+  is_open boolean;
+  others uuid[];
+BEGIN
+  IF step IS NULL OR token IS NULL THEN
+    RAISE EXCEPTION 'a step of an ended job is removed by its identifier and its token'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  IF platform.scope_kind() IS NOT NULL THEN
+    RAISE EXCEPTION 'a step of an ended job is removed where no scope was opened'
+      USING ERRCODE = 'active_sql_transaction';
+  END IF;
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'a step of an ended job is removed in a transaction that reads what is committed'
+      USING ERRCODE = 'active_sql_transaction';
+  END IF;
+  SELECT s.platform_job_id INTO job
+    FROM queue.platform_step AS s
+   WHERE s.id = platform_job_drop.step AND s.lease_hash = sha256(token) AND s.state = 'ready'
+     FOR NO KEY UPDATE;
+  IF NOT FOUND OR octet_length(token) <> 32 THEN
+    RETURN 'gone';
+  END IF;
+
+  SELECT array_agg(o.id) INTO others
+    FROM (SELECT s.id FROM queue.platform_step AS s
+           WHERE s.id = ANY (ARRAY(SELECT w.id FROM queue.platform_step AS w WHERE w.platform_job_id = job))
+             AND s.state = 'ready' AND s.id <> platform_job_drop.step
+           ORDER BY s.id FOR NO KEY UPDATE SKIP LOCKED) AS o;
+  SELECT j.state IN ('queued', 'running') INTO STRICT is_open
+    FROM identity.platform_job AS j WHERE j.id = job
+     FOR NO KEY UPDATE;
+  IF is_open THEN
+    RETURN 'not_ended';
+  END IF;
+  DELETE FROM queue.platform_step AS s WHERE s.id = ANY (array_append(others, platform_job_drop.step));
+  RETURN 'removed';
+END
+$$;
+
+
+ALTER FUNCTION queue.platform_job_drop(step uuid, token bytea) OWNER TO rcm_owner_queue;
+
+--
+-- Name: platform_job_settle(integer); Type: FUNCTION; Schema: queue; Owner: rcm_owner_queue
+--
+
+CREATE FUNCTION queue.platform_job_settle(n integer) RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    SET enable_seqscan TO 'off'
+    SET enable_sort TO 'off'
+    SET plan_cache_mode TO 'force_custom_plan'
+    AS $$
+DECLARE
+  jobs uuid[];
+  settled integer;
+BEGIN
+  IF (n BETWEEN 1 AND 1000) IS NOT TRUE THEN
+    RAISE EXCEPTION 'a settling is of 1 to 1000 jobs' USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'jobs are settled in a transaction that reads what is committed'
+      USING ERRCODE = 'active_sql_transaction';
+  END IF;
+  SELECT array_agg(o.id) INTO jobs
+    FROM (SELECT j.id FROM identity.platform_job AS j
+           WHERE j.state IN ('queued', 'running')
+             AND (SELECT true FROM queue.platform_step AS s
+                   WHERE s.platform_job_id = j.id AND s.state = 'failed' LIMIT 1)
+             AND (SELECT true FROM queue.platform_step AS s
+                   WHERE s.platform_job_id = j.id AND s.state = 'ready'
+                   ORDER BY s.firm_id, s.step_key LIMIT 1) IS NULL
+           ORDER BY j.state, j.id LIMIT n FOR NO KEY UPDATE SKIP LOCKED) AS o;
+  UPDATE identity.platform_job AS j SET state = 'failed', finished_at = clock_timestamp()
+   WHERE j.id = ANY (jobs)
+     AND (SELECT true FROM queue.platform_step AS s
+           WHERE s.platform_job_id = j.id AND s.state = 'ready'
+           ORDER BY s.firm_id, s.step_key LIMIT 1) IS NULL;
+  GET DIAGNOSTICS settled = ROW_COUNT;
+  RETURN settled;
+END
+$$;
+
+
+ALTER FUNCTION queue.platform_job_settle(n integer) OWNER TO rcm_owner_queue;
+
+--
+-- Name: platform_step_fail(uuid, bytea); Type: FUNCTION; Schema: queue; Owner: rcm_owner_queue
+--
+
+CREATE FUNCTION queue.platform_step_fail(step uuid, token bytea) RETURNS text
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    SET enable_seqscan TO 'off'
+    SET plan_cache_mode TO 'force_custom_plan'
+    AS $$
+DECLARE
+  firm uuid;
+  job uuid;
+  others uuid[];
+BEGIN
+  IF step IS NULL OR token IS NULL THEN
+    RAISE EXCEPTION 'a step ends by its identifier and its token' USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'a step ends in a transaction that reads what is committed'
+      USING ERRCODE = 'active_sql_transaction';
+  END IF;
+  SELECT s.firm_id, s.platform_job_id INTO firm, job
+    FROM queue.platform_step AS s
+   WHERE s.id = platform_step_fail.step AND s.lease_hash = sha256(token) AND s.state = 'ready'
+     FOR NO KEY UPDATE;
+  IF NOT FOUND OR octet_length(token) <> 32 THEN
+    RETURN 'gone';
+  END IF;
+  IF (CASE WHEN firm IS NULL THEN platform.scope_kind() IS NULL
+           ELSE platform.scope_kind() = 'platform' AND platform.scope_firm() = firm END) IS NOT TRUE THEN
+    RAISE EXCEPTION 'a platform step ends in the scope of its job' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+
+  -- The steps of the job are looked up by the job alone, and only then by what they are and in
+  -- their order: asked for at once, they are looked for among the steps of everybody.
+  SELECT array_agg(o.id) INTO others
+    FROM (SELECT s.id FROM queue.platform_step AS s
+           WHERE s.id = ANY (ARRAY(SELECT w.id FROM queue.platform_step AS w WHERE w.platform_job_id = job))
+             AND s.state = 'ready' AND s.id <> platform_step_fail.step
+           ORDER BY s.id FOR NO KEY UPDATE SKIP LOCKED) AS o;
+  -- A job that has ended stays as it ended.
+  UPDATE identity.platform_job AS j SET state = 'failed', finished_at = clock_timestamp()
+   WHERE j.id = job AND j.state IN ('queued', 'running');
+  UPDATE queue.platform_step AS s
+     SET state = 'failed', failed_code = 'failures_used_up', failed_at = now(),
+         failures = s.max_failures, crashes = 0, lease_until = NULL, lease_hash = NULL
+   WHERE s.id = platform_step_fail.step;
+  UPDATE queue.platform_step AS s
+     SET state = 'failed', failed_code = 'job_ended', failed_at = now(), lease_until = NULL, lease_hash = NULL
+   WHERE s.id = ANY (others);
+  RETURN 'failed';
+END
+$$;
+
+
+ALTER FUNCTION queue.platform_step_fail(step uuid, token bytea) OWNER TO rcm_owner_queue;
+
+--
+-- Name: platform_step_finish(uuid, bytea); Type: FUNCTION; Schema: queue; Owner: rcm_owner_queue
+--
+
+CREATE FUNCTION queue.platform_step_finish(step uuid, token bytea) RETURNS text
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    SET enable_seqscan TO 'off'
+    SET plan_cache_mode TO 'force_custom_plan'
+    AS $$
+DECLARE
+  firm uuid;
+  job uuid;
+  is_open boolean;
+BEGIN
+  IF step IS NULL OR token IS NULL THEN
+    RAISE EXCEPTION 'a step ends by its identifier and its token' USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'a step ends in a transaction that reads what is committed'
+      USING ERRCODE = 'active_sql_transaction';
+  END IF;
+  SELECT s.firm_id, s.platform_job_id INTO firm, job
+    FROM queue.platform_step AS s
+   WHERE s.id = platform_step_finish.step AND s.lease_hash = sha256(token) AND s.state = 'ready'
+     FOR NO KEY UPDATE;
+  -- The length is asked after the read, which is so the same for whatever is wrong.
+  IF NOT FOUND OR octet_length(token) <> 32 THEN
+    RETURN 'gone';
+  END IF;
+  IF (CASE WHEN firm IS NULL THEN platform.scope_kind() IS NULL
+           ELSE platform.scope_kind() = 'platform' AND platform.scope_firm() = firm END) IS NOT TRUE THEN
+    RAISE EXCEPTION 'a platform step ends in the scope of its job' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+
+  -- One end of a job after the other, each to its commit: the last one counts none left. A
+  -- step that is being queued holds the job too, and is there when the count is made.
+  SELECT j.state IN ('queued', 'running') INTO STRICT is_open
+    FROM identity.platform_job AS j WHERE j.id = job
+     FOR NO KEY UPDATE;
+  DELETE FROM queue.platform_step AS s WHERE s.id = platform_step_finish.step;
+  IF NOT is_open THEN
+    RETURN 'finished';
+  END IF;
+  IF EXISTS (SELECT FROM queue.platform_step AS s WHERE s.platform_job_id = job) THEN
+    UPDATE identity.platform_job AS j SET state = 'running' WHERE j.id = job AND j.state = 'queued';
+    RETURN 'finished';
+  END IF;
+  UPDATE identity.platform_job AS j SET state = 'done', finished_at = clock_timestamp() WHERE j.id = job;
+  RETURN 'job_done';
+END
+$$;
+
+
+ALTER FUNCTION queue.platform_step_finish(step uuid, token bytea) OWNER TO rcm_owner_queue;
+
+--
 -- Name: platform_step_hold(uuid, bytea); Type: FUNCTION; Schema: queue; Owner: rcm_owner_queue
 --
 
@@ -1829,6 +2041,59 @@ $$;
 
 
 ALTER FUNCTION queue.platform_step_hold(step uuid, hash bytea) OWNER TO rcm_owner_queue;
+
+--
+-- Name: platform_step_retry(uuid, bytea, integer, boolean); Type: FUNCTION; Schema: queue; Owner: rcm_owner_queue
+--
+
+CREATE FUNCTION queue.platform_step_retry(step uuid, token bytea, wait_seconds integer, counted boolean) RETURNS text
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    SET enable_seqscan TO 'off'
+    SET plan_cache_mode TO 'force_custom_plan'
+    AS $$
+DECLARE
+  firm uuid;
+  job uuid;
+  is_last boolean;
+BEGIN
+  IF step IS NULL OR token IS NULL OR (wait_seconds BETWEEN 0 AND 86400) IS NOT TRUE OR counted IS NULL THEN
+    RAISE EXCEPTION 'a step goes back by its identifier and its token, for 0 to 86400 seconds, counted or not'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'a step ends in a transaction that reads what is committed'
+      USING ERRCODE = 'active_sql_transaction';
+  END IF;
+  SELECT s.firm_id, s.platform_job_id, s.failures >= s.max_failures - 1 INTO firm, job, is_last
+    FROM queue.platform_step AS s
+   WHERE s.id = platform_step_retry.step AND s.lease_hash = sha256(token) AND s.state = 'ready'
+     FOR NO KEY UPDATE;
+  IF NOT FOUND OR octet_length(token) <> 32 THEN
+    RETURN 'gone';
+  END IF;
+  IF (CASE WHEN firm IS NULL THEN platform.scope_kind() IS NULL
+           ELSE platform.scope_kind() = 'platform' AND platform.scope_firm() = firm END) IS NOT TRUE THEN
+    RAISE EXCEPTION 'a platform step ends in the scope of its job' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF counted AND is_last THEN
+    RETURN 'used_up';
+  END IF;
+
+  -- Locks and writes the job only when this is the first end of a step of it.
+  UPDATE identity.platform_job AS j SET state = 'running' WHERE j.id = job AND j.state = 'queued';
+  UPDATE queue.platform_step AS s
+     SET failures = s.failures + counted::integer,
+         crashes = CASE WHEN counted THEN 0 ELSE greatest(s.crashes - 1, 0) END,
+         lease_until = NULL, lease_hash = NULL,
+         due_at = clock_timestamp() + make_interval(secs => wait_seconds)
+   WHERE s.id = platform_step_retry.step;
+  RETURN 'waits';
+END
+$$;
+
+
+ALTER FUNCTION queue.platform_step_retry(step uuid, token bytea, wait_seconds integer, counted boolean) OWNER TO rcm_owner_queue;
 
 --
 -- Name: step_add(uuid, uuid, text, text, uuid, timestamp with time zone, smallint); Type: FUNCTION; Schema: queue; Owner: rcm_owner_queue
@@ -3725,6 +3990,13 @@ CREATE UNIQUE INDEX permission_in_force ON identity.permission USING btree (name
 
 
 --
+-- Name: platform_job_under_way; Type: INDEX; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE INDEX platform_job_under_way ON identity.platform_job USING btree (state, id) WHERE (state = ANY (ARRAY['queued'::text, 'running'::text]));
+
+
+--
 -- Name: practice_assignment_all; Type: INDEX; Schema: identity; Owner: rcm_owner_tables
 --
 
@@ -3771,6 +4043,13 @@ CREATE INDEX operator_table_version_answers ON platform.operator_table_version U
 --
 
 CREATE INDEX request_key_by_time ON platform.request_key USING btree (firm_id, account_id, created_at);
+
+
+--
+-- Name: platform_step_failed; Type: INDEX; Schema: queue; Owner: rcm_owner_tables
+--
+
+CREATE INDEX platform_step_failed ON queue.platform_step USING btree (platform_job_id) WHERE (state = 'failed'::text);
 
 
 --
@@ -5539,11 +5818,46 @@ REVOKE ALL ON FUNCTION queue.lease_time() FROM PUBLIC;
 
 
 --
+-- Name: FUNCTION platform_job_drop(step uuid, token bytea); Type: ACL; Schema: queue; Owner: rcm_owner_queue
+--
+
+REVOKE ALL ON FUNCTION queue.platform_job_drop(step uuid, token bytea) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION platform_job_settle(n integer); Type: ACL; Schema: queue; Owner: rcm_owner_queue
+--
+
+REVOKE ALL ON FUNCTION queue.platform_job_settle(n integer) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION platform_step_fail(step uuid, token bytea); Type: ACL; Schema: queue; Owner: rcm_owner_queue
+--
+
+REVOKE ALL ON FUNCTION queue.platform_step_fail(step uuid, token bytea) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION platform_step_finish(step uuid, token bytea); Type: ACL; Schema: queue; Owner: rcm_owner_queue
+--
+
+REVOKE ALL ON FUNCTION queue.platform_step_finish(step uuid, token bytea) FROM PUBLIC;
+
+
+--
 -- Name: FUNCTION platform_step_hold(step uuid, hash bytea); Type: ACL; Schema: queue; Owner: rcm_owner_queue
 --
 
 REVOKE ALL ON FUNCTION queue.platform_step_hold(step uuid, hash bytea) FROM PUBLIC;
 GRANT ALL ON FUNCTION queue.platform_step_hold(step uuid, hash bytea) TO rcm_owner_scope;
+
+
+--
+-- Name: FUNCTION platform_step_retry(step uuid, token bytea, wait_seconds integer, counted boolean); Type: ACL; Schema: queue; Owner: rcm_owner_queue
+--
+
+REVOKE ALL ON FUNCTION queue.platform_step_retry(step uuid, token bytea, wait_seconds integer, counted boolean) FROM PUBLIC;
 
 
 --
