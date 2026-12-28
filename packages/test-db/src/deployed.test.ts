@@ -59,6 +59,20 @@ test(
   },
 );
 
+test(
+  'db: a context that changed gives another image, though its name and its sizes are the same',
+  limit,
+  () => {
+    const builtWith = (word: string): string => {
+      const folder = one.makeFolder();
+      writeFileSync(join(folder, 'Dockerfile'), `FROM scratch\nLABEL word=${word}\n`);
+      const built = one.buildImage('sample', folder);
+      return one.run(['image', 'inspect', '--format={{.Config.Labels.word}}', built]).trim();
+    };
+    assert.deepEqual(['one', 'two', 'one'].map(builtWith), ['one', 'two', 'one']);
+  },
+);
+
 /** All that is there under a name with this beginning, running or not. */
 const leftOf = (prefix: string): string[] => [
   ...[

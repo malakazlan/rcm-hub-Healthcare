@@ -163,9 +163,14 @@ export async function publish(
   copy: CommittedCopy,
   settings: NodeJS.ProcessEnv,
 ): Promise<Ended> {
+  // Docker makes a random identifier in a new folder of its settings, and finds the copy of an
+  // earlier build context by it and by the name of the context. With the same identifier in
+  // every run it brings that copy up to date, where it would leave one more in its cache.
+  const buildx = suite.makeFolder();
+  writeFileSync(join(buildx, '.buildNodeID'), 'rcm-tests');
   const program = spawn(process.execPath, ['tools/deploy/publish.ts'], {
     cwd: copy.folder,
-    env: { ...process.env, TMPDIR: suite.makeFolder(), ...settings },
+    env: { ...process.env, TMPDIR: suite.makeFolder(), BUILDX_CONFIG: buildx, ...settings },
     stdio: ['ignore', 'pipe', 'pipe'],
     // With the programs it runs it is a group of its own, which is ended as one.
     detached: true,
