@@ -1,8 +1,11 @@
 export interface SecretShape {
   name: string;
   pattern: RegExp;
-  /** A further test of the first group, for shapes that a pattern alone finds too often. */
-  accepts?: (value: string) => boolean;
+  /**
+   * A further test of the first group, for shapes that a pattern alone finds too often. It is
+   * told what stands behind the match on the line.
+   */
+  accepts?: (value: string, restOfLine: string) => boolean;
 }
 
 // Patterns are joined from parts, so that neither our scan nor another one finds this file.
@@ -16,17 +19,19 @@ const typeAnnotation = '(?:\\s*:\\s*\\w+(?=\\s*=))?';
 const quotedValue = '["\'`]([^\\s"\'`]{20,})["\'`]';
 const bareValue = '([\\w+/=-]{20,})(?=[\\s,;]|$)';
 
-const filePath = '/[A-Za-z0-9/._-]+';
+const filePath = '/run/rcm/(?![a-z_./-]*\\.\\.)[a-z_./-]{1,80}';
 const plainSetting = `(?:sslmode=verify-full|ssl(?:rootcert|cert|key)=${filePath})`;
 /**
- * The whole of one address of a database, with a user and no password: a look at the server's
- * certificate and paths of files are all that its query may name, each once.
+ * The whole of one address as the stack writes it: names of ours and paths of its folders,
+ * each short and without a digit, so that nothing else has room in it. Each setting stands once.
  */
-const addressWithoutSecret = new RegExp(
+const addressOfTheStack = new RegExp(
   '^(?!.*[?&](ssl[a-z]+)=.*&\\1=)' +
-    'postgres(?:ql)?://[a-z0-9_]+@[a-z0-9.-]+(?::[0-9]+)?/[a-z0-9_]+' +
+    'postgres(?:ql)?://rcm_[a-z_]{1,40}@rcm-[a-z]{1,40}(?::[0-9]{1,5})?/rcm[a-z_]{0,40}' +
     `(?:\\?${plainSetting}(?:&${plainSetting})*)?$`,
 );
+/** What may stand behind it on its line. A text that goes on there could hold a secret. */
+const endOfLine = /^\s*[,;]?\s*$/;
 
 export const secretShapes: SecretShape[] = [
   shape('private key', '-----BEGIN ', '(?:[A-Z]+ )*', 'PRIVATE KEY', '(?: BLOCK)?-----'),
@@ -43,7 +48,8 @@ export const secretShapes: SecretShape[] = [
       `${secretName}${typeAnnotation}\\s*[:=]\\s*(?:${quotedValue}|${bareValue})`,
       'i',
     ),
-    accepts: (value) => !addressWithoutSecret.test(value) && isRandom(value),
+    accepts: (value, rest) =>
+      !(addressOfTheStack.test(value) && endOfLine.test(rest)) && isRandom(value),
   },
 ];
 
