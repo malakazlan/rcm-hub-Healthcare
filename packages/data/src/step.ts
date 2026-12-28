@@ -54,9 +54,11 @@ export type StepEnd =
   { end: 'finish' } | { end: 'retry'; waitSeconds: number; counted: boolean } | { end: 'fail' };
 
 /**
- * What the audit trail says of the work of `actStep`. `done`, which is also meant when
- * nothing is said: the work wrote its events. `refused` and `failed`: the package writes the
- * one event, of the subject of the act. `nothing`: there is no event to write, because the
+ * What the audit trail says of the work of `actStep`, and so what is kept of it. `done`,
+ * which is also meant when nothing is said: the work wrote its events, and they are kept with
+ * all that it wrote. With every other word all that the work wrote is undone, its locks are
+ * let go, and the step ends without it: `refused` and `failed`, where the package writes the
+ * one event, of the subject of the act; and `nothing`, where there is no event, because the
  * step found its work done or only goes back to wait.
  */
 export type StepRecord = 'done' | 'refused' | 'failed' | 'nothing';
@@ -117,17 +119,21 @@ export interface StepDatabase extends Database {
     whenUsedUp?: (tx: StepTransaction) => Promise<void>,
   ) => Promise<StepResult<T>>;
   /**
-   * `inStep` for a step that changes something: what it wrote, its audit event and its end
-   * are kept together or not at all. `act` is what the events have in common, or a function
+   * `inStep` for a step that changes something. Only with an event of the outcome `done` is
+   * kept what the work wrote; that event, the effect and the end of the step are kept
+   * together or not at all. `act` is what the events have in common, or a function
    * that says it from what the opener read, called before the work; when it throws it is as
    * if the work had.
    *
    * The work writes its events with `audit`, and at least one, or says otherwise with
    * `recorded`. The two have to agree with the end, or it is a "defect" and nothing is kept:
    * `done` goes with `finish` and `retry`, `refused` with `fail`, `failed` with `fail` and
-   * `retry`, and `nothing` with each. With every one but `done` the work has written none.
+   * `retry`, and `nothing` with each. With every one but `done` the work has written none,
+   * and whatever else it wrote is undone before the package writes its event and the step
+   * ends. The value comes back all the same.
    *
-   * When `whenUsedUp` ran there has to be an event too, its own or one before it.
+   * What `whenUsedUp` wrote is kept, whatever is recorded of the work. When it ran there has
+   * to be an event, its own or one before it.
    *
    * An error that the work throws leaves no event, unlike that of an act: the step is still
    * the caller's, who says in a next call how it ends and what is recorded of it.

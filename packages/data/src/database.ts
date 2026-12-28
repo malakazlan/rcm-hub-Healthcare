@@ -405,6 +405,10 @@ const valuesOf = (
 
 /** Copied before the work runs, which may hold what the caller gave and change it. */
 function copied({ action, origin, subject }: Act) {
+  // Asked of what was given, which the types may not have seen.
+  if (typeof (action as unknown) !== 'string' || action === '') {
+    throw new TypeError('an act has the code of its action');
+  }
   const { practice, record } = subject ?? {};
   return {
     action,
@@ -708,6 +712,9 @@ export function openDatabase({
           act && { action: act.action, origin: act.origin, outcome, sessionId: null, jobId };
 
         const { value, answer } = await limited(state, async (limit) => {
+          const within = (text: string) => Promise.race([send(text), limit]);
+          // No attempt of the work has this name, and no statement of the work reaches it.
+          if (act) await within('SAVEPOINT of_the_work');
           const made = handle({ ...its, writing: writing('done') });
           const done = await worked(made, work, limit);
           const { value: returned } = done;
@@ -715,11 +722,18 @@ export function openDatabase({
           const how = endOf(returned);
           const { value } = returned;
           const recorded = act && recordOf(returned, how, events);
+          if (act && recorded !== 'done') {
+            await within('ROLLBACK TO SAVEPOINT of_the_work');
+            // The locks that the work took went with it, and nobody took one before it: the
+            // next handle begins a record of its own.
+            record = undefined;
+          }
+          if (act) await within('RELEASE SAVEPOINT of_the_work');
           if (act && (recorded === 'refused' || recorded === 'failed')) {
-            const own = handle({ ...its, writing: writing(recorded), record });
+            const own = handle({ ...its, writing: writing(recorded) });
             const write = ({ attempt }: ActStepTransaction): Promise<void> =>
               writeAbout(act.subject, (event) => attempt((tx) => tx.audit(event)));
-            ({ events, record } = await worked(own, write, limit));
+            ({ events } = await worked(own, write, limit));
           }
           /** An end of the step, by the package's own step and token. The limit is for it too. */
           const ends = async <Answer extends string>(
