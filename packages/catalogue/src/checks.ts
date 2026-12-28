@@ -12,7 +12,7 @@ import {
   shown,
   unknownField,
 } from './plain.ts';
-import { noAuditReasons, noPermissionReasons } from './reasons.ts';
+import { noAuditReasons, noChangeAuditReasons, noPermissionReasons } from './reasons.ts';
 import { inputProblems, isObjectSchema } from './schemas.ts';
 
 /** The fields of an entry as they come: every value is unknown until it is checked. */
@@ -175,6 +175,7 @@ function auditProblems(held: unknown, entry: Entry, _field: string, around: Arou
         ];
   }
   if (holdsOnly(values, 'none')) {
+    if (entry.kind === 'change' && isReason(noChangeAuditReasons, values.none)) return [];
     if (entry.kind === 'change' || entry.kind === 'system') {
       return ['only a read leaves no audit event; write audit: { action: ... }'];
     }

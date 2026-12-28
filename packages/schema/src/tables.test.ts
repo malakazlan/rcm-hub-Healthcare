@@ -252,7 +252,7 @@ test('kinds: the columns that may be changed are apart from those that may be st
     `GRANT INSERT (id) ${on}`,
     `GRANT UPDATE (note) ${on}`,
   ]);
-  // Without the field nothing is another than it was, and one table of the product has it.
+  // Without the field nothing is another than it was, and two tables of the product have it.
   assert.deepEqual(grantsOf(partly({ writableColumns: ['note'] })), [
     `GRANT SELECT ${on}`,
     `GRANT INSERT (note) ${on}`,

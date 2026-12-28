@@ -21,6 +21,8 @@ export const codes = [
   'keys.no_root',
   'keys.no_platform',
   'keys.ready',
+  'upload.quarantine_missing',
+  'upload.firm_without_keys',
 ] as const;
 
 export type Code = (typeof codes)[number];

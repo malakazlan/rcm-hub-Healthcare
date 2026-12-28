@@ -1,5 +1,5 @@
 import type { $ZodObject, $ZodType } from 'zod/v4/core';
-import type { NoAuditReason, NoPermissionReason } from './reasons.ts';
+import type { NoAuditReason, NoChangeAuditReason, NoPermissionReason } from './reasons.ts';
 
 /** Who may call an operation. */
 export const callers = Object.freeze([
@@ -52,7 +52,7 @@ export interface Operation<Input = unknown, Output = unknown, Context = unknown>
   idempotency: 'client_key' | 'execution_key' | 'step_key' | 'none';
   input: Schema<Input>;
   output: Schema<Output>;
-  audit: { action: string } | { none: NoAuditReason };
+  audit: { action: string } | { none: NoAuditReason | NoChangeAuditReason };
   freshness: 'none' | 'recent' | 'new';
   /** Whether a call counts as activity of the session. */
   activity: boolean;

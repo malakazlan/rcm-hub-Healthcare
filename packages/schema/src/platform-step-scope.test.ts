@@ -617,6 +617,19 @@ const judged: Record<
     run: string | null;
   }
 > = {
+  // A file is received from a person, and here is none.
+  'files.receive_file(uuid,uuid,uuid,bytea,bytea,bigint,text)': {
+    verdict: 'refuses',
+    call: `(SELECT outcome FROM files.receive_file('${uuid(1)}', '${uuid(1)}', '${uuid(1)}', '', '', 1, 'invented'))`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'files.upload_bytes_awaited()': {
+    verdict: 'passes',
+    call: 'files.upload_bytes_awaited()',
+    none: '0',
+    run: '0',
+  },
   'platform.answering_version(text,date,date)': {
     verdict: 'asks no scope',
     call: `platform.answering_version('invented', '2026-01-01', '2026-01-01')`,
