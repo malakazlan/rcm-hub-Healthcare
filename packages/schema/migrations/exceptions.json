@@ -208,5 +208,15 @@
     "file": "20261228091100_platform_step_end.sql",
     "rule": "definer",
     "reason": "The five functions by which a step of the platform and its job end: no role that logs in holds a right on their tables (record 014 point 2), and none may call the five yet. An end and a removal ask for the token of a lease, and the settling for nothing it could be told. Each is declared in functions.ts and its definition is pinned."
+  },
+  {
+    "file": "20261228100200_audit_append_job.sql",
+    "rule": "removal",
+    "reason": "The function that writes an audit event, made again in the same file with every argument of the old one, in the same order, and one more, the job. An argument more makes another function, and beside the old one a call without a job would be ambiguous. Every caller names its arguments, none names the old signature, and the right to execute goes to the one role that held it."
+  },
+  {
+    "file": "20261228100200_audit_append_job.sql",
+    "rule": "definer",
+    "reason": "The function that writes an audit event, made again with one argument more and the same owner and rights (record 005, FR-P3-005). It is declared in functions.ts and its definition is pinned."
   }
 ]

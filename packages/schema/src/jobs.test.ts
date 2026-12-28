@@ -252,6 +252,7 @@ test('jobs: no login reads or writes any of the six, by a query or in the catalo
       ...six.flatMap((table) =>
         ['SELECT', 'INSERT', 'UPDATE', 'DELETE'].map((one) => `${table} ${queueOwner} ${one}`),
       ),
+      'identity.job rcm_owner_audit SELECT',
       'identity.job rcm_owner_scope SELECT',
       'identity.job_practice rcm_owner_scope SELECT',
       'identity.platform_job rcm_owner_scope SELECT',

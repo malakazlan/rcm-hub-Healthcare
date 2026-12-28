@@ -732,6 +732,7 @@ test('tables: the scope owner reads the opener’s columns and no other [ADR-002
       // The queue is written by functions of its owner, and the scope of a job is read.
       'identity.job rcm_owner_queue all',
       'identity.job rcm_owner_scope all',
+      'identity.job rcm_owner_audit id,firm_id,started_by',
       'identity.job_practice rcm_owner_queue all',
       'identity.job_practice rcm_owner_scope firm_id,job_id,practice_id',
       'identity.platform_job rcm_owner_queue all',
