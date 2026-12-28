@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { dealTests, shardName, type Shard } from './deal-tests.ts';
 import { describePastFinding, findSecretsInHistory } from './history.ts';
 import { runNode, runTool, type Outcome } from './run-tool.ts';
 import { repoFiles, type Scope } from './scope.ts';
@@ -11,7 +12,7 @@ export interface Step {
   name: string;
   /** What to do when the step fails, in one line. */
   fix: string;
-  run: (root: string, scope: Scope) => Outcome;
+  run: (root: string, scope: Scope, shard: Shard | null) => Outcome;
 }
 
 const nothingToDo: Outcome = { passed: true, output: '' };
@@ -36,7 +37,15 @@ export const steps: Step[] = [
   {
     name: 'tests',
     fix: 'correct the code, not the test, unless the specification changed; `node --test <file>` runs one file',
-    run: (root, scope) => nodeTests(root, testsOf(root, scope)),
+    run: (root, scope, shard) => {
+      const tests = testsOf(root, scope);
+      if (!shard) return nodeTests(root, tests);
+      const own = dealTests(shard, tests);
+      // Nothing to run is no success here: it would say that a part passed that is not there.
+      return own.length === 0
+        ? { passed: false, output: `no test file is in shard ${shardName(shard)}` }
+        : nodeTests(root, own);
+    },
   },
   {
     name: 'structure',
