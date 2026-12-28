@@ -1244,6 +1244,35 @@ test('job settle: a job that ended, one without a step and one with a step that 
   });
 });
 
+test('job settle: with a scope open no job is settled, read or told of, whatever its kind [ADR-014, ADR-002, SR-P2-014, LD-202]', async () => {
+  const database = await made();
+  for (const party of [1, 2]) {
+    put(server, database, {
+      of: party,
+      more: { state: "'failed'", failed_code: "'crashes_used_up'", failed_at: 'now()' },
+    });
+  }
+  const before = all(database);
+  await on(database, async (client) => {
+    for (const kind of ['job', 'staff', 'portal', 'operator', 'platform', 'link']) {
+      await inTransaction(client, async () => {
+        await writeScope(client, kind);
+        const start = await readsOf(client);
+        await client.query('SAVEPOINT asked');
+        await assert.rejects(
+          client.query(settling(10)),
+          { code: underWay, message: 'jobs are settled where no scope is open' },
+          kind,
+        );
+        await client.query('ROLLBACK TO asked');
+        assert.deepEqual(await readsOf(client), start, 'no job was read');
+      });
+    }
+    assert.deepEqual(all(database), before);
+    assert.equal(await settle(client), 2, 'the control');
+  });
+});
+
 test('job settle: beside the end of the last step that waits nobody stops, and the job is never done [ADR-014, ADR-055]', async () => {
   const database = await made();
   await on(database, (client) =>

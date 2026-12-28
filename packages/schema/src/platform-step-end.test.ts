@@ -1411,6 +1411,30 @@ test('platform job settle: a run that ended, one without a step and one with a s
   });
 });
 
+test('platform job settle: with a scope open no run is settled, read or told of, whatever its kind [ADR-014, ADR-002, SR-P2-014, LD-202]', async () => {
+  await eachSort(async (of, database, client) => {
+    putIn(database, of, runOf(of), 1, crashedAlready);
+    const before = all(database);
+    for (const kind of ['job', 'staff', 'portal', 'operator', 'platform', 'link']) {
+      await inTransaction(client, async () => {
+        await writeScope(client, kind);
+        const start = await readsOf(client);
+        await client.query('SAVEPOINT asked');
+        await assert.rejects(
+          client.query('SELECT queue.platform_job_settle(10)'),
+          { code: underWay, message: 'jobs are settled where no scope is open' },
+          kind,
+        );
+        await client.query('ROLLBACK TO asked');
+        assert.deepEqual(await readsOf(client), start, 'no run was read');
+      });
+    }
+    assert.deepEqual(all(database), before);
+    const { rows } = await client.query('SELECT queue.platform_job_settle(10) AS settled');
+    assert.deepEqual(rows, [{ settled: 1 }], 'the control');
+  });
+});
+
 test('platform job settle: a run that is being queued into is passed over, and settled when it is time [ADR-014, ADR-055, LD-198]', async () => {
   await eachSort((of, database, client) =>
     on(database, async (scheduler) => {
