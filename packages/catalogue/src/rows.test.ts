@@ -54,16 +54,28 @@ function everythingIn(value: unknown): unknown[] {
 test('catalogue: the rows for the database are derived from the list, and from nothing else [ADR-006]', () => {
   const entries = [noteSweep, addedByAny, status, noteRead];
   const actions = [swept, gone, added, byFunction, viewed];
+  const asksNone = { proof: 'none', secondPerson: 'none' };
   const expected = {
     operations: [
-      { name: 'a.status', permissions: [], agentToolKind: null },
+      { name: 'a.status', permissions: [], agentToolKind: null, ...asksNone },
       {
         name: 'sample.note_add',
         permissions: ['sample.note.manage', 'sample.note.add', 'sample.a'],
         agentToolKind: null,
+        ...asksNone,
       },
-      { name: 'sample.note_read', permissions: ['sample.note.read'], agentToolKind: null },
-      { name: 'sample.note_sweep', permissions: ['sample.note.sweep'], agentToolKind: null },
+      {
+        name: 'sample.note_read',
+        permissions: ['sample.note.read'],
+        agentToolKind: null,
+        ...asksNone,
+      },
+      {
+        name: 'sample.note_sweep',
+        permissions: ['sample.note.sweep'],
+        agentToolKind: null,
+        ...asksNone,
+      },
     ],
     actions: [
       { code: 'other.change', class: 'change', detailKeys: [], retired: false },
