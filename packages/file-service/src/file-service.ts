@@ -1,0 +1,280 @@
+import { createHash, createSecretKey, randomUUID, type Hash, type KeyObject } from 'node:crypto';
+import type { Transaction } from '@rcm/data';
+import { ObjectStoreError, type ObjectStore, type ObjectStoreReason } from '@rcm/object-store';
+import {
+  seal,
+  SealedObjectError,
+  unseal,
+  type Binding,
+  type SealedObjectReason,
+} from '@rcm/sealed-object';
+import { FileServiceError, type FileServiceReason } from './error.ts';
+import type { KeyRefusal, ObjectKeys, Why } from './keys.ts';
+
+export interface FileServicePorts {
+  store: ObjectStore;
+  keys: ObjectKeys;
+}
+
+export interface ObjectToStore {
+  /** The table that owns the object, without its schema, and the row in it. */
+  owner: { type: string; id: string };
+  /** Null for an object that belongs to no single practice: the firm's key wraps it. */
+  practice: string | null;
+  actor: Why['actor'];
+}
+
+export interface Stored {
+  id: string;
+  objectToken: string;
+  location: string;
+  /** The bytes in the store, sealed. */
+  size: number;
+  /** The SHA-256 of the clear bytes. */
+  contentHash: Uint8Array;
+  keyReference: string;
+}
+
+/** The one way to put bytes away as an object and to have them back. */
+export interface FileService {
+  /**
+   * Seals the source under a new key, puts it in the store and writes its row, in the
+   * caller's transaction. The caller writes the row of the owner after it, in the same one.
+   */
+  storeObject: (
+    tx: Transaction,
+    named: ObjectToStore,
+    source: AsyncIterable<Uint8Array>,
+  ) => Promise<Stored>;
+  /**
+   * The clear bytes of an object the scope may see. They outlive the transaction. What was
+   * read is the object only when the reading ends without an error.
+   */
+  openObject: (
+    tx: Transaction,
+    id: string,
+    actor: Why['actor'],
+  ) => Promise<AsyncIterable<Uint8Array>>;
+  /**
+   * Reads a whole object and notes when it was found sound. One that is not is withheld from
+   * then on. The row is locked at the end, in the place of its table in the lock order.
+   */
+  checkObject: (tx: Transaction, id: string, actor: Why['actor']) => Promise<'ok' | 'withheld'>;
+}
+
+const table = 'files.stored_object';
+
+const ofStore: Readonly<Record<ObjectStoreReason, FileServiceReason>> = {
+  io: 'store_unavailable',
+  not_found: 'lost',
+  exists: 'defect',
+  bad_location: 'defect',
+  bad_root: 'defect',
+};
+const ofSealing: Readonly<Record<SealedObjectReason, FileServiceReason>> = {
+  too_large: 'too_large',
+  integrity: 'integrity',
+  bad_format: 'integrity',
+  bad_key: 'defect',
+  bad_binding: 'defect',
+};
+/** What a caller learns when no key is had: for a new object, and for one that is there. */
+const ofNewKey: Readonly<Record<KeyRefusal['reason'], FileServiceReason>> = {
+  unavailable: 'keys_unavailable',
+  not_allowed: 'keys_unavailable',
+  bad_request: 'keys_unavailable',
+  // The firm or the practice has no key, or a fresh token is taken: neither can be.
+  not_found: 'defect',
+  exists: 'defect',
+  destroyed: 'defect',
+};
+const ofOpenKey: Readonly<Record<KeyRefusal['reason'], FileServiceReason>> = {
+  ...ofNewKey,
+  // Without its key an object is as good as gone.
+  not_found: 'not_found',
+  destroyed: 'not_found',
+};
+
+/** The error to throw on: ours for one of the store or the sealing, else the source's own. */
+function told(error: unknown): unknown {
+  if (error instanceof ObjectStoreError) return new FileServiceError(ofStore[error.reason]);
+  if (error instanceof SealedObjectError) return new FileServiceError(ofSealing[error.reason]);
+  return error;
+}
+
+/** The key as the runtime holds it. The bytes that were given are overwritten here. */
+function taken(bytes: Uint8Array): KeyObject {
+  try {
+    return createSecretKey(bytes);
+  } finally {
+    bytes.fill(0);
+  }
+}
+
+/** The source as it is, with its bytes in the hash. */
+async function* hashed(source: AsyncIterable<Uint8Array>, hash: Hash): AsyncGenerator<Uint8Array> {
+  for await (const chunk of source) {
+    hash.update(chunk);
+    yield chunk;
+  }
+}
+
+/** The clear bytes, which end in an error unless they are all of what was stored. */
+async function* verified(
+  clear: AsyncIterable<Uint8Array>,
+  contentHash: Uint8Array,
+): AsyncGenerator<Uint8Array> {
+  const hash = createHash('sha256');
+  try {
+    yield* hashed(clear, hash);
+  } catch (error) {
+    throw told(error);
+  }
+  if (!hash.digest().equals(contentHash)) throw new FileServiceError('integrity');
+}
+
+interface Row {
+  practice_id: string | null;
+  object_token: string;
+  location: string;
+  content_hash: Uint8Array;
+  key_reference: string;
+  state: string;
+}
+
+export function fileService({ store, keys }: FileServicePorts): FileService {
+  async function storeObject(
+    tx: Transaction,
+    { owner, practice, actor }: ObjectToStore,
+    source: AsyncIterable<Uint8Array>,
+  ): Promise<Stored> {
+    // Both are made here and are in no input: nobody chooses where an object goes.
+    const objectToken = randomUUID();
+    const location = `${objectToken.slice(0, 2)}/${objectToken}`;
+    const binding: Binding = { firm: tx.principal.firmId, practice, objectToken };
+
+    const made = await keys.newKey({ ...binding, actor, reason: 'write' });
+    if (!made.ok) throw new FileServiceError(ofNewKey[made.reason]);
+    const key = taken(made.key);
+
+    const hash = createHash('sha256');
+    let size: number;
+    try {
+      ({ size } = await store.put(location, seal(key, binding, hashed(source, hash))));
+    } catch (error) {
+      throw told(error);
+    }
+    const contentHash = hash.digest();
+
+    // When the caller's transaction is undone after this, the sealed object stays in the
+    // store without a row. Nothing can open it, because no row holds the reference of its
+    // key, and nothing here removes it: the comparison of the store with the rows lists it
+    // (FR-P4-088).
+    try {
+      const [row] = await tx.query<{ id: string }>(
+        `INSERT INTO ${table}
+           (firm_id, practice_id, owner_type, owner_id, object_token, size, location, content_hash, key_reference)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         RETURNING id`,
+        [
+          binding.firm,
+          practice,
+          owner.type,
+          owner.id,
+          objectToken,
+          size,
+          location,
+          contentHash,
+          made.reference,
+        ],
+      );
+      if (row === undefined) throw new FileServiceError('defect');
+      return {
+        id: row.id,
+        objectToken,
+        location,
+        size,
+        contentHash,
+        keyReference: made.reference,
+      };
+    } catch (error) {
+      // The error of the row is the one to tell.
+      await store.delete(location).catch(() => undefined);
+      throw error;
+    }
+  }
+
+  async function openObject(
+    tx: Transaction,
+    id: string,
+    actor: Why['actor'],
+  ): Promise<AsyncIterable<Uint8Array>> {
+    const [row] = await tx.query<Row>(
+      `SELECT practice_id, object_token, location, content_hash, key_reference, state
+         FROM ${table} WHERE id = $1`,
+      [id],
+    );
+    if (row === undefined) throw new FileServiceError('not_found');
+    // Before the key is asked for. A state this code does not know is not served either.
+    if (row.state !== 'stored') throw new FileServiceError('withheld');
+
+    const binding: Binding = {
+      firm: tx.principal.firmId,
+      practice: row.practice_id,
+      objectToken: row.object_token,
+    };
+    const answer = await keys.openKey({
+      ...binding,
+      actor,
+      reason: 'read',
+      reference: row.key_reference,
+    });
+    if (!answer.ok) throw new FileServiceError(ofOpenKey[answer.reason]);
+    try {
+      const clear = unseal(taken(answer.key), binding, store.get(row.location));
+      return verified(clear, row.content_hash);
+    } catch (error) {
+      throw told(error);
+    }
+  }
+
+  /** Whether all of an object is as it was stored. */
+  async function isSound(tx: Transaction, id: string, actor: Why['actor']): Promise<boolean> {
+    const reading = (await openObject(tx, id, actor))[Symbol.asyncIterator]();
+    try {
+      while ((await reading.next()).done !== true);
+      return true;
+    } catch (error) {
+      if (error instanceof FileServiceError && error.reason === 'integrity') return false;
+      throw error;
+    }
+  }
+
+  async function checkObject(
+    tx: Transaction,
+    id: string,
+    actor: Why['actor'],
+  ): Promise<'ok' | 'withheld'> {
+    let sound: boolean;
+    try {
+      sound = await isSound(tx, id, actor);
+    } catch (error) {
+      if (error instanceof FileServiceError && error.reason === 'withheld') return 'withheld';
+      throw error;
+    }
+    await tx.takeLocks([{ table, ids: [id] }]);
+    if (!sound) {
+      await tx.query(`UPDATE ${table} SET state = 'withheld' WHERE id = $1`, [id]);
+      return 'withheld';
+    }
+    // Another may have withheld it while this one read: then it stays so.
+    const noted = await tx.query(
+      `UPDATE ${table} SET last_checked_at = clock_timestamp()
+        WHERE id = $1 AND state = 'stored' RETURNING id`,
+      [id],
+    );
+    return noted.length === 1 ? 'ok' : 'withheld';
+  }
+
+  return { storeObject, openObject, checkObject };
+}
