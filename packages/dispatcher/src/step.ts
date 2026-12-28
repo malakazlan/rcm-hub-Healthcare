@@ -67,18 +67,26 @@ type Plan =
   /** With what the log says of it. */
   | { not: Exclude<FailedFor, 'used_up'>; answer: RefusalAnswer; reason?: Reason };
 
-/** What the first transaction learned, for the second and for the log. */
+/** What is known of a step by now, for its second transaction and for the log. */
 interface Known {
+  /** Whether the first transaction came past the opener. Before that nothing of the step ran. */
+  isOpened: boolean;
   fields: Fields;
-  /** The code of the action, for an operation that is there and that declares one. */
-  action?: string;
+  /** The code of the action. Null: there is none to write. Left out: not looked up yet. */
+  action?: string | null;
   subject: NonNullable<Act['subject']>;
   /** Whether the work is over, after which a lost connection can be a commit that was kept. */
   isWorked: boolean;
 }
 
-/** How a work ends, with the outcome that it comes to when its step does end so. */
-type Ended = { value: StepOutcome } & StepEnd & { recorded: StepRecord };
+/** What a work comes to when its step does end so. */
+interface Value {
+  outcome: StepOutcome;
+  /** What the log says of a refusal, once it stands. */
+  refusal?: Fields;
+}
+type Ended = { value: Value } & StepEnd & { recorded: StepRecord };
+type Result = StepResult<Value>;
 
 /** How long a step waits for a firm that is suspended: it may come back. */
 const waitForFirm = 900;
@@ -95,18 +103,25 @@ export function stepsOf({
   told,
 }: StepsOptions): (call: StepCall) => Promise<StepOutcome> {
   /** By the name alone, which is only looked up. A later release may know more or fewer. */
-  function planOf(principal: StepPrincipal, known: Known): Plan {
-    const { purpose, jobId, subject } = principal;
+  function operationOf({ purpose, jobId }: StepPrincipal, known: Known): Operation | undefined {
     known.fields = { op: purpose, job: jobId };
     const run = registry.find(purpose);
+    known.action = run && 'action' in run.audit ? run.audit.action : null;
+    return run;
+  }
+
+  /** The act of a transaction, once the operation was looked up. */
+  const actOf = ({ action, subject }: Known): Act => ({ action: action ?? noAction, subject });
+
+  function planOf(principal: StepPrincipal, known: Known): Plan {
+    const run = operationOf(principal, known);
     if (run === undefined) {
       return { not: 'no_operation', answer: 'not_found', reason: 'unknown_operation' };
     }
-    if ('action' in run.audit) known.action = run.audit.action;
     if (!run.callers.includes('job')) {
       return { not: 'refused', answer: 'not_found', reason: 'caller' };
     }
-    const { kind, id } = subject;
+    const { kind, id } = principal.subject;
     const parsed = parsedBy(run.input, copied({ subject: { kind, id } }));
     if ('fields' in parsed) return { not: 'bad_input', answer: 'invalid_input' };
     const target = targetFrom(run.target(structuredClone(parsed.value)));
@@ -116,11 +131,16 @@ export function stepsOf({
 
   /** What the audit trail says of a work: nothing, of an operation that declares no action. */
   const inTrail = ({ action }: Known, recorded: StepRecord): StepRecord =>
-    action === undefined ? 'nothing' : recorded;
+    typeof action === 'string' ? recorded : 'nothing';
 
   /** A step that has failed for good, for a reason that no waiting mends. */
-  const failed = (known: Known, because: FailedFor, recorded: StepRecord): Ended => ({
-    value: { outcome: 'failed', because },
+  const failed = (
+    known: Known,
+    because: FailedFor,
+    recorded: StepRecord,
+    refusal: Fields,
+  ): Ended => ({
+    value: { outcome: { outcome: 'failed', because }, refusal },
     end: 'fail',
     recorded: inTrail(known, recorded),
   });
@@ -129,14 +149,13 @@ export function stepsOf({
   async function workOf(plan: Plan, known: Known, tx: ActStepTransaction): Promise<Ended> {
     if ('not' in plan) {
       const { not, ...fields } = plan;
-      told('operation.refused', { ...known.fields, ...fields });
-      return failed(known, not, not === 'refused' ? 'refused' : 'failed');
+      return failed(known, not, not === 'refused' ? 'refused' : 'failed', fields);
     }
     const { run, input, target } = plan;
     try {
       // An attempt, so that a refusal takes back an event and a failed statement too.
       await tx.attempt(async (inner) => {
-        const context = stepContextOf(inner, known.action !== undefined);
+        const context = stepContextOf(inner, typeof known.action === 'string');
         const subject = context.principal;
         const verdict = authorize({ registry, operation: run, caller: 'job', subject, target });
         if (!verdict.allowed) throw new NotAuthorized(verdict);
@@ -145,37 +164,43 @@ export function stepsOf({
     } catch (error) {
       const { answer, code, reason } = endingOf(error);
       if (code !== 'operation.refused') throw error;
-      told(code, { ...known.fields, answer, ...(reason && { reason }) });
-      if (answer !== 'firm_state') return failed(known, 'refused', 'refused');
+      // Not told here: the limit of the work may have come, and then it is not what happened.
+      const refusal = { answer, ...(reason && { reason }) };
+      if (answer !== 'firm_state') return failed(known, 'refused', 'refused', refusal);
       return {
-        value: { outcome: 'waits', because: answer },
+        value: { outcome: { outcome: 'waits', because: answer }, refusal },
         ...{ end: 'retry', waitSeconds: waitForFirm, counted: false },
         recorded: 'nothing',
       };
     }
-    return { value: { outcome: 'finished' }, end: 'finish', recorded: inTrail(known, 'done') };
+    const value: Value = { outcome: { outcome: 'finished' } };
+    return { value, end: 'finish', recorded: inTrail(known, 'done') };
   }
 
   /** The step back to its queue, or failed when that was the last failure that is allowed. */
   function sentBack(
     { step, token }: StepCall,
-    { action, subject }: Known,
+    known: Known,
     { because, counted }: Retry,
-  ): Promise<StepResult<StepOutcome>> {
+  ): Promise<Result> {
     const { least, more } = waitForNext;
     const waitSeconds = least + Math.floor(random() * (more + 1));
-    const value: StepOutcome = { outcome: 'waits', because };
+    const value: Value = { outcome: { outcome: 'waits', because } };
     const back = { value, end: 'retry', waitSeconds, counted } as const;
-    if (action === undefined) return database.inStep(step, token, () => Promise.resolve(back));
-    const recorded = because === 'failed' ? 'failed' : 'nothing';
+    if (known.action === null) return database.inStep(step, token, () => Promise.resolve(back));
+    const recorded = because === 'failed' && counted ? 'failed' : 'nothing';
     return database.actStep(
       step,
       token,
-      { action, subject },
+      (principal) => {
+        // The first may have ended before it knew.
+        operationOf(principal, known);
+        return actOf(known);
+      },
       () => Promise.resolve({ ...back, recorded }),
       async (tx) => {
         try {
-          await tx.attempt((inner) => inner.audit(subject));
+          await tx.attempt((inner) => inner.audit(known.subject));
         } catch {
           // What the work was about can be outside its scope: then without it.
           await tx.audit();
@@ -185,22 +210,19 @@ export function stepsOf({
   }
 
   /** What a transaction came to, for the caller. */
-  async function outcomeOf(
-    { step, token }: StepCall,
-    result: StepResult<StepOutcome>,
-  ): Promise<StepOutcome> {
+  async function outcomeOf({ step, token }: StepCall, result: Result): Promise<StepOutcome> {
     switch (result.answer) {
       case 'finished':
       case 'job_done':
       case 'gone':
         return { outcome: result.answer };
       case 'waits':
-        return result.value;
-      case 'failed':
+        return result.value.outcome;
+      case 'failed': {
+        const { outcome } = result.value;
         // It was to wait, and this was its last failure.
-        return result.value.outcome === 'waits'
-          ? { outcome: 'failed', because: 'used_up' }
-          : result.value;
+        return outcome.outcome === 'waits' ? { outcome: 'failed', because: 'used_up' } : outcome;
+      }
       case 'changed':
         return { outcome: 'again' };
       case 'ended':
@@ -212,14 +234,15 @@ export function stepsOf({
   }
 
   /** The first transaction: opens the step, does its work and ends it. */
-  function worked({ step, token }: StepCall, known: Known): Promise<StepResult<StepOutcome>> {
+  function worked({ step, token }: StepCall, known: Known): Promise<Result> {
     let plan: Plan;
     return database.actStep(
       step,
       token,
       (principal) => {
+        known.isOpened = true;
         plan = planOf(principal, known);
-        return { action: known.action ?? noAction, subject: known.subject };
+        return actOf(known);
       },
       async (tx) => {
         const ended = await workOf(plan, known, tx);
@@ -235,22 +258,30 @@ export function stepsOf({
   };
 
   return async (given) => {
-    const known: Known = { fields: {}, subject: {}, isWorked: false };
+    const known: Known = { isOpened: false, fields: {}, subject: {}, isWorked: false };
     try {
       const { step, token } = given;
       const call = { step, token };
       let result;
       try {
         result = await onceMore(() => worked(call, known));
+        const refusal = 'value' in result ? result.value.refusal : undefined;
+        if (refusal) told('operation.refused', { ...known.fields, ...refusal });
       } catch (error) {
         if (known.isWorked && kindOf(error) === 'gone') {
           // Its commit may have been kept: a failure that is recorded now could be a lie.
           told('operation.unrecorded', { ...known.fields, answer: 'failed' }, { error });
           return { outcome: 'unknown' };
         }
-        failing(known, error);
-        const retry = retryOf(error);
-        result = await onceMore(() => sentBack(call, known, retry));
+        const { because, counted } = retryOf(error);
+        // Before the step was opened the trouble is the platform's, and not a failure of the job.
+        const retry = { because, counted: counted && known.isOpened };
+        try {
+          result = await onceMore(() => sentBack(call, known, retry));
+        } finally {
+          // Told now: the second transaction may be the first to know of which job it is.
+          failing(known, error);
+        }
       }
       return await outcomeOf(call, result);
     } catch (error) {
@@ -261,9 +292,7 @@ export function stepsOf({
 }
 
 /** What changed while a step was opened is asked for again, at once and once. */
-async function onceMore(
-  run: () => Promise<StepResult<StepOutcome>>,
-): Promise<StepResult<StepOutcome>> {
+async function onceMore(run: () => Promise<Result>): Promise<Result> {
   const result = await run();
   return result.answer === 'changed' ? run() : result;
 }
