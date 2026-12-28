@@ -35,6 +35,7 @@ const scope = 'rcm_owner_scope';
 const runtime = ['rcm_application', 'rcm_emergency'];
 const audit = 'rcm_owner_audit';
 const queue = 'rcm_owner_queue';
+const files = 'rcm_owner_files';
 const opening = ['uuid', 'uuid', 'text', 'text', 'boolean', 'uuid[]', 'text[]', 'text'];
 
 /** How the call that queues a step ends: its subject, when it is due and its priority. */
@@ -124,9 +125,10 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     execute: runtime,
   },
   // The function of audit events reads who acts and where from these (LD 159), and the
-  // functions of the queue who opens a job or queues a step, and for what (record 014).
-  reader('scope_firm', [], [audit, queue]),
-  reader('scope_account', [], [audit, queue]),
+  // functions of the queue who opens a job or queues a step, and for what (record 014). The
+  // functions of received files read whose file it is.
+  reader('scope_firm', [], [audit, queue, files]),
+  reader('scope_account', [], [audit, queue, files]),
   reader('scope_kind', [], [audit, queue]),
   reader('scope_origin', [], [audit, queue]),
   reader('scope_all', [], [audit, queue]),
@@ -308,6 +310,21 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     definer: true,
     execute: [],
   })),
+  // The receipt of an uploaded file (SR-P4-029), and what the uploads of the firm still wait for.
+  {
+    name: 'files.receive_file',
+    arguments: ['uuid', 'uuid', 'uuid', 'bytea', 'bytea', 'bigint', 'text'],
+    owner: files,
+    definer: true,
+    execute: ['rcm_application'],
+  },
+  {
+    name: 'files.upload_bytes_awaited',
+    arguments: [],
+    owner: files,
+    definer: true,
+    execute: ['rcm_application'],
+  },
   {
     name: 'platform.scope_key_renew',
     arguments: [],

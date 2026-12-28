@@ -260,7 +260,7 @@ test('kinds: the columns that may be changed are apart from those that may be st
   ]);
   assert.deepEqual(
     tables.filter((table) => 'updatableColumns' in table).map(({ name }) => name),
-    ['files.stored_object'],
+    ['files.stored_object', 'files.upload'],
   );
 
   const reads: Table['rights'] = { rcm_application: ['SELECT', 'INSERT'] };
