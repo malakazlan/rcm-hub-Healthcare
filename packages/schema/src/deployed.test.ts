@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash, randomBytes, sign, X509Certificate } from 'node:crypto';
+import { createHash, createPrivateKey, randomBytes, sign, X509Certificate } from 'node:crypto';
 import { cpSync, readFileSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { join, resolve } from 'node:path';
@@ -1266,6 +1266,146 @@ test("deployed: the certificates are made once, last 90 days, and the authority'
     [capitals.status, capitals.stderr],
     [1, 'rcm-certificates: a role of the pooler is not a plain name in lower case\n'],
   );
+});
+
+test('deployed: the door of the keys and an identity get certificates of the same authority, and neither passes for another [LD-190]', () => {
+  const folder = '/tmp/families';
+  const own = makes.map((word) => (word === '/certificates' ? folder : word));
+  const more = ['--key-door-names', 'rcm-keys', '--identity', 'api=1000'];
+  const [command = ''] = own;
+  assert.equal(inKeeper(['mkdir', folder]).status, 0);
+  const ends = (...options: string[]): Ended => inKeeper([command, '--ends', folder, ...options]);
+
+  // A set of before these options holds none of the two, and does not pass for one that does.
+  assert.equal(inKeeper(own).status, 0);
+  assert.equal(ends().status, 0);
+  for (const options of [more, more.slice(0, 2), more.slice(2)]) {
+    const { status, stderr } = ends(...options);
+    assert.equal(status, 2, options.join(' '));
+    assert.equal(stderr, `rcm-certificates: ${folder} does not hold a whole set of certificates\n`);
+  }
+
+  const longest = 'a'.repeat(32);
+  const made = inKeeper([...own, ...more, '--identity', `${longest}=1007`, '--replace']);
+  assert.deepEqual(made, {
+    status: 0,
+    stdout:
+      `made in ${folder}, for 90 days: authority.crt pooler` +
+      ` rcm_application rcm_emergency rcm_key_service keys id_api id_${longest}\n`,
+    stderr: '',
+  });
+  const whole = ends(...more, '--identity', `${longest}=1007`);
+  assert.deepEqual([whole.status, whole.stderr], [0, '']);
+  assert.match(
+    whole.stdout,
+    /rcm_key_service\/client\.crt\n\S+ keys\/server\.crt\n\S+ id_api\/client\.crt\n\S+ id_a+\/client\.crt\n$/,
+  );
+  // Those of before are asked for as before.
+  assert.match(ends().stdout, /^([^\n]+\n){5}$/);
+
+  const listing =
+    `cd ${folder}/keys/ && find . -printf 'keys/%P %m %U\\n' | LC_ALL=C sort; ` +
+    `cd ${folder}/id_api/ && find . -printf 'id_api/%P %m %U\\n' | LC_ALL=C sort`;
+  assert.deepEqual(inKeeper(['sh', '-c', listing]).stdout.trimEnd().split('\n'), [
+    'keys/ 500 2003',
+    'keys/authority.crt 400 2003',
+    'keys/server.crt 400 2003',
+    'keys/server.key 400 2003',
+    'id_api/ 500 1000',
+    'id_api/authority.crt 400 1000',
+    'id_api/client.crt 400 1000',
+    'id_api/client.key 400 1000',
+  ]);
+
+  const authority = new X509Certificate(read(`${folder}/authority.crt`));
+  const purposeOf = (file: string, purpose: string): number =>
+    inKeeper(
+      ['openssl', 'verify', '-CAfile', `${folder}/authority.crt`, '-purpose', purpose].concat(
+        `${folder}/${file}`,
+      ),
+    ).status;
+  for (const [part, file, subject, usage, name, isServer] of [
+    ['keys', 'server', 'rcm stage 1 key door', '1.3.6.1.5.5.7.3.1', 'DNS:rcm-keys', true],
+    ['id_api', 'client', 'id.api', '1.3.6.1.5.5.7.3.2', undefined, false],
+  ] as const) {
+    const certificate = new X509Certificate(read(`${folder}/${part}/${file}.crt`));
+    assert.equal(certificate.subject, `CN=${subject}`);
+    assert.deepEqual(
+      [certificate.ca, certificate.keyUsage, certificate.subjectAltName],
+      [false, [usage], name],
+    );
+    assert.ok(certificate.checkIssued(authority) && certificate.verify(authority.publicKey), part);
+    assert.equal(read(`${folder}/${part}/authority.crt`), authority.toString());
+    assert.ok(certificate.checkPrivateKey(createPrivateKey(read(`${folder}/${part}/${file}.key`))));
+    assert.equal(purposeOf(`${part}/${file}.crt`, 'sslserver') === 0, isServer, part);
+    assert.equal(purposeOf(`${part}/${file}.crt`, 'sslclient') === 0, !isServer, part);
+  }
+  assert.equal(inKeeper(['ls', '-A', '/dev/shm']).stdout, '', "the authority's key is gone");
+
+  // A set that is made without them has neither.
+  assert.equal(inKeeper([...own, '--replace']).status, 0);
+  assert.deepEqual(inKeeper(['ls', folder]).stdout.trimEnd().split('\n'), [
+    'authority.crt',
+    'current',
+    'pooler',
+    ...Object.keys(numbers),
+    inKeeper(['readlink', `${folder}/current`]).stdout.trim(),
+  ]);
+
+  const kept = inKeeper(['readlink', `${folder}/current`]).stdout;
+  const refused = (options: string[], said: RegExp, status = 2): void => {
+    const found = inKeeper([...own, ...options, '--replace']);
+    assert.deepEqual([found.status, found.stdout], [status, ''], options.join(' '));
+    assert.match(found.stderr, said, options.join(' '));
+  };
+  for (const value of [
+    ...['', 'api', '=1000', 'api=', 'api=0', 'api=root', 'api=1000=1', 'api 1000', 'api=1000\n'],
+    ...['Api=1000', 'api_2=1000', 'api-x=1000', 'id.api=1000', '../x=1000', 'a/b=1000'],
+    `${longest}a=1000`,
+  ]) {
+    refused(['--identity', value], /^rcm-certificates: --identity takes <name>=<number>/);
+  }
+  refused(['--identity', 'rcm_application=1000'], /rcm_application is a role of the pooler\n$/);
+  refused(['--identity', 'api=1000', '--identity', 'api=1000'], /api is given twice\n$/);
+  // A number is one process, which is not two identities, nor the pooler.
+  refused(['--identity', 'api=1000', '--identity', 'web=1000'], /the number of web is /);
+  refused(['--identity', 'api=1101'], /the number of api is /);
+  for (const names of ['', 'A', 'a b', 'a,,b', 'a,DNS:b', '*.a', 'a\nb']) {
+    refused(['--key-door-names', names], /--key-door-names takes host names/);
+  }
+  // Under a name of the pooler the door of the keys could take the pooler's calls.
+  refused(['--key-door-names', 'rcm-keys,localhost'], /localhost is a name of the pooler\n$/);
+  for (const option of ['--identity', '--key-door-names']) {
+    const { status, stderr } = inKeeper([...own, option]);
+    assert.deepEqual([status, stderr], [2, `rcm-certificates: ${option} needs a value\n`]);
+  }
+  assert.equal(ends('--days', '3').status, 2);
+  assert.equal(ends('--identity', 'api').status, 2);
+  assert.equal(inKeeper(['readlink', `${folder}/current`]).stdout, kept);
+
+  // A folder of a role would be that of an identity, of the door of the keys or of the pooler.
+  for (const role of ['id_api', 'keys', 'pooler']) {
+    const { status, stderr } = once(['--user=root', '--network=none'], image, [
+      'sh',
+      '-c',
+      `printf '"${role}" ""\\n' > /etc/rcm/pgbouncer_users.txt
+       exec ${command} /run/rcm/certificates --pooler-names a --owner ${role}=2001`,
+    ]);
+    assert.deepEqual(
+      [status, stderr],
+      [1, 'rcm-certificates: a role of the pooler has a name that is kept for another folder\n'],
+    );
+  }
+  // Without the role of the key service nobody is known to hold its door.
+  const nobodys = once(['--user=root', '--network=none'], image, [
+    'sh',
+    '-c',
+    `printf '"rcm_application" ""\\n' > /etc/rcm/pgbouncer_users.txt
+     exec ${command} /run/rcm/certificates --pooler-names a --owner rcm_application=2001 \
+       --key-door-names rcm-keys`,
+  ]);
+  assert.deepEqual([nobodys.status, nobodys.stdout], [2, '']);
+  assert.match(nobodys.stderr, /rcm_key_service is not a role of the pooler/);
 });
 
 test('deployed: the image is built from the pinned parts and nothing fetched while building [ADR-001]', () => {

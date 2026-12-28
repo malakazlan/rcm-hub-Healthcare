@@ -2,8 +2,13 @@
 # Makes the certificates of the pooler's door, once at a deployment, or says when they end.
 #
 #   rcm-certificates <folder> --pooler-names <name,...> --owner <role>=<number> ...
+#                    [--key-door-names <name,...>] [--identity <name>=<number>] ...
 #                    [--days <1 to 90>] [--replace]
-#   rcm-certificates --ends <folder>
+#   rcm-certificates --ends <folder> [--key-door-names <name,...>] [--identity <name>=<number>] ...
+#
+# With `--key-door-names` the door of the key service gets one too, in the folder `keys`, which
+# is that service's. With `--identity` a process gets one that names it to that door, as
+# `id.<name>`, in the folder `id_<name>`: no role has such a name, so neither is the other.
 #
 # Every process gets a folder of its own, and with it no key but its own. The folders are
 # links into one set, so that a new set takes the place of the old one in a single step.
@@ -33,13 +38,47 @@ if [ -z "$roles" ] || echo "$roles" | grep -Evqx '[a-z][a-z0-9_]*'; then
   say 'a role of the pooler is not a plain name in lower case'
   exit 1
 fi
+if echo "$roles" | grep -Eqx 'id_.*|keys|pooler'; then
+  say 'a role of the pooler has a name that is kept for another folder'
+  exit 1
+fi
+
+# Every value goes into a file of settings or a command, so each is plain or refused.
+label='[a-z0-9]([a-z0-9-]*[a-z0-9])?'
+hosts="$label(\\.$label)*(,$label(\\.$label)*)*"
+matches() {
+  [ "$(printf '%s' "$1" | wc -l)" -eq 0 ] && printf '%s\n' "$1" | grep -Eqx "$2"
+}
+
+# The two options that ask for more folders than those of the pooler and its roles.
+key_names=
+identities=
+more=
+family() {
+  case $1 in
+    --key-door-names)
+      matches "$2" "$hosts" || misused '--key-door-names takes host names, with commas between'
+      key_names=$2
+      more="$more keys/server.crt"
+      ;;
+    --identity)
+      matches "$2" '[a-z_]{1,32}=[1-9][0-9]{0,8}' ||
+        misused '--identity takes <name>=<number>, the name of at most 32 small letters and _'
+      name=${2%%=*}
+      if echo "$roles" | grep -Fqx "$name"; then misused "$name is a role of the pooler"; fi
+      case " $identities" in *" $name="*) misused "$name is given twice" ;; esac
+      identities="$identities$2 "
+      more="$more id_$name/client.crt"
+      ;;
+  esac
+}
 
 ends() {
   folder=$1
   code=0
   now=$(date +%s)
   # By the roles, not by what is there: a set of before one of them was added is not whole.
-  for part in authority.crt pooler/server.crt $(echo "$roles" | sed 's|$|/client.crt|'); do
+  for part in authority.crt pooler/server.crt $(echo "$roles" | sed 's|$|/client.crt|') $more; do
     certificate=$folder/$part
     [ -e "$certificate" ] || misused "$folder does not hold a whole set of certificates"
     end=$(openssl x509 -in "$certificate" -noout -enddate -dateopt iso_8601 2>/dev/null) ||
@@ -57,8 +96,18 @@ ends() {
 }
 
 if [ "${1:-}" = --ends ]; then
-  [ $# -eq 2 ] || misused 'give --ends and one folder'
-  ends "${2%/}"
+  [ $# -ge 2 ] || misused 'give --ends and one folder'
+  folder=${2%/}
+  shift 2
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --key-door-names | --identity) [ $# -ge 2 ] || misused "$1 needs a value" ;;
+      *) misused "$1 is not known beside --ends" ;;
+    esac
+    family "$1" "$2"
+    shift 2
+  done
+  ends "$folder"
 fi
 
 folder=${1:-}
@@ -80,24 +129,21 @@ while [ $# -gt 0 ]; do
       shift
       continue
       ;;
-    --pooler-names | --owner | --days) [ $# -ge 2 ] || misused "$1 needs a value" ;;
+    --pooler-names | --owner | --days | --key-door-names | --identity)
+      [ $# -ge 2 ] || misused "$1 needs a value"
+      ;;
     *) misused "$1 is not known" ;;
   esac
   case $1 in
     --pooler-names) names=$2 ;;
     --owner) owners="$owners $2" ;;
     --days) days=$2 ;;
+    *) family "$1" "$2" ;;
   esac
   shift 2
 done
 
-# Every value goes into a file of settings or a command, so each is plain or refused.
-label='[a-z0-9]([a-z0-9-]*[a-z0-9])?'
-matches() {
-  [ "$(printf '%s' "$1" | wc -l)" -eq 0 ] && printf '%s\n' "$1" | grep -Eqx "$2"
-}
-matches "$names" "$label(\\.$label)*(,$label(\\.$label)*)*" ||
-  misused '--pooler-names takes host names, with commas between'
+matches "$names" "$hosts" || misused '--pooler-names takes host names, with commas between'
 matches "$days" '[1-9]|[1-8][0-9]|90' || misused '--days takes 1 to 90'
 
 owner_of() {
@@ -121,6 +167,24 @@ for role in $roles; do
   esac
   taken="$taken$owner "
 done
+# An identity is a process that can have the number of a role as well, but not of another one.
+taken=" $(id -u pgbouncer) "
+for identity in $identities; do
+  case $taken in
+    *" ${identity#*=} "*)
+      misused "the number of ${identity%%=*} is that of the pooler or of another identity"
+      ;;
+  esac
+  taken="$taken${identity#*=} "
+done
+if [ -n "$key_names" ]; then
+  echo "$roles" | grep -Fqx rcm_key_service ||
+    misused 'rcm_key_service is not a role of the pooler, and its process holds the door of the keys'
+  # Under a name of the pooler it could take the calls that are for the pooler.
+  for name in $(echo "$key_names" | tr , ' '); do
+    case ",$names," in *",$name,"*) misused "$name is a name of the pooler" ;; esac
+  done
+fi
 
 exec 9<"$folder"
 if ! flock --nonblock 9; then
@@ -205,19 +269,36 @@ openssl req -x509 -config /dev/null -key "$secret/authority.key" -days "$days" \
   -addext 'subjectKeyIdentifier = hash'
 
 mkdir "$folder/$new/pooler"
-issue "$folder/$new/pooler/server" 'rcm stage 1 pooler' "extendedKeyUsage = serverAuth
-subjectAltName = DNS:$(echo "$names" | sed 's/,/, DNS:/g')"
+door_of() {
+  echo 'extendedKeyUsage = serverAuth'
+  echo "subjectAltName = DNS:$(echo "$1" | sed 's/,/, DNS:/g')"
+}
+issue "$folder/$new/pooler/server" 'rcm stage 1 pooler' "$(door_of "$names")"
 close pooler "$(id -u pgbouncer)"
 for role in $roles; do
   mkdir "$folder/$new/$role"
   issue "$folder/$new/$role/client" "$role" 'extendedKeyUsage = clientAuth'
   close "$role" "$(owner_of "$role")"
 done
+parts="pooler $(echo $roles)"
+if [ -n "$key_names" ]; then
+  mkdir "$folder/$new/keys"
+  issue "$folder/$new/keys/server" 'rcm stage 1 key door' "$(door_of "$key_names")"
+  close keys "$(owner_of rcm_key_service)"
+  parts="$parts keys"
+fi
+for identity in $identities; do
+  part=id_${identity%%=*}
+  mkdir "$folder/$new/$part"
+  issue "$folder/$new/$part/client" "id.${identity%%=*}" 'extendedKeyUsage = clientAuth'
+  close "$part" "${identity#*=}"
+  parts="$parts $part"
+done
 cp "$secret/authority.crt" "$folder/$new/authority.crt"
 chmod 0444 "$folder/$new/authority.crt"
 chmod 0755 "$folder/$new"
 
-for part in authority.crt pooler $roles; do
+for part in authority.crt $parts; do
   [ "$(readlink "$folder/$part" || :)" = "current/$part" ] ||
     ln --symbolic --force --no-dereference "current/$part" "$folder/$part"
 done
@@ -232,5 +313,5 @@ mv --no-target-directory "$folder/.next" "$folder/current"
 for link in "$folder"/*; do
   [ -e "$link" ] || rm -f "$link"
 done
-echo "made in $folder, for $days days: authority.crt pooler $(echo $roles)"
+echo "made in $folder, for $days days: authority.crt $parts"
 code=0
