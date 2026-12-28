@@ -16,6 +16,18 @@ const typeAnnotation = '(?:\\s*:\\s*\\w+(?=\\s*=))?';
 const quotedValue = '["\'`]([^\\s"\'`]{20,})["\'`]';
 const bareValue = '([\\w+/=-]{20,})(?=[\\s,;]|$)';
 
+const filePath = '/[A-Za-z0-9/._-]+';
+const plainSetting = `(?:sslmode=verify-full|ssl(?:rootcert|cert|key)=${filePath})`;
+/**
+ * The whole of one address of a database, with a user and no password: a look at the server's
+ * certificate and paths of files are all that its query may name, each once.
+ */
+const addressWithoutSecret = new RegExp(
+  '^(?!.*[?&](ssl[a-z]+)=.*&\\1=)' +
+    'postgres(?:ql)?://[a-z0-9_]+@[a-z0-9.-]+(?::[0-9]+)?/[a-z0-9_]+' +
+    `(?:\\?${plainSetting}(?:&${plainSetting})*)?$`,
+);
+
 export const secretShapes: SecretShape[] = [
   shape('private key', '-----BEGIN ', '(?:[A-Z]+ )*', 'PRIVATE KEY', '(?: BLOCK)?-----'),
   shape('AWS access key', '\\b(?:AK', 'IA|AS', 'IA)[A-Z0-9]{16}\\b'),
@@ -31,7 +43,7 @@ export const secretShapes: SecretShape[] = [
       `${secretName}${typeAnnotation}\\s*[:=]\\s*(?:${quotedValue}|${bareValue})`,
       'i',
     ),
-    accepts: isRandom,
+    accepts: (value) => !addressWithoutSecret.test(value) && isRandom(value),
   },
 ];
 
