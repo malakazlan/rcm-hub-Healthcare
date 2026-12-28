@@ -52,7 +52,7 @@ jobs:
       matrix:
         shard: [1, 2, 3]
     runs-on: ubuntu-24.04
-    timeout-minutes: 25${setUp}
+    timeout-minutes: 15${setUp}
       - run: ${check}
         env:
           SHARD: \${{ matrix.shard }}
@@ -313,8 +313,8 @@ test("publish: the job has the registry's right and no other, on main alone [08-
       '  contents: read\n  packages: write\n\n',
     ],
     'the tests may write': [
-      '    timeout-minutes: 25\n    steps:\n',
-      '    timeout-minutes: 25\n    permissions: write-all\n    steps:\n',
+      '    timeout-minutes: 15\n    steps:\n',
+      '    timeout-minutes: 15\n    permissions: write-all\n    steps:\n',
     ],
     'the token in the environment of the job': [
       '    needs: check\n',
@@ -333,7 +333,7 @@ test("publish: the job has the registry's right and no other, on main alone [08-
     'another registry': ['ghcr.io', 'registry.example.test'],
     'another name': ['malakazlan/rcm-hub-healthcare', 'somebody/else'],
     'another commit': ['${{ github.sha }}', '${{ github.head_ref }}'],
-    'no end to its time': ['    timeout-minutes: 25\n', ''],
+    'no end to its time': ['    timeout-minutes: 15\n', ''],
   });
 });
 
