@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { dealTests, shardName, type Shard } from './deal-tests.ts';
 import { describePastFinding, findSecretsInHistory } from './history.ts';
-import { runNode, runTool, type Outcome } from './run-tool.ts';
+import { runNode, runNodeAtOnce, runTool, type Outcome } from './run-tool.ts';
 import { repoFiles, type Scope } from './scope.ts';
 import { describeFinding, findSecrets, secretsFix } from './secrets.ts';
 import { typeProjects } from './type-projects.ts';
@@ -40,11 +40,23 @@ export const steps: Step[] = [
     run: (root, scope, shard) => {
       const tests = testsOf(root, scope);
       if (!shard) return nodeTests(root, tests);
-      const own = dealTests(shard, tests);
+      const { heavy, others } = dealTests(shard, tests);
+      // Three files at once, as Node does by itself on the pipeline, but no three heavy ones.
+      const runs = [
+        { atOnce: 2, files: heavy },
+        { atOnce: 1, files: others },
+      ].filter(({ files }) => files.length > 0);
       // Nothing to run is no success here: it would say that a part passed that is not there.
-      return own.length === 0
+      return runs.length === 0
         ? { passed: false, output: `no test file is in shard ${shardName(shard)}` }
-        : nodeTests(root, own);
+        : runNodeAtOnce(
+            root,
+            runs.map(({ atOnce, files }) => [
+              ...testOptions,
+              `--test-concurrency=${String(atOnce)}`,
+              ...files,
+            ]),
+          );
     },
   },
   {
@@ -110,12 +122,15 @@ function typeCheck(root: string): Outcome {
   };
 }
 
-const failedTestsReporter = pathToFileURL(join(import.meta.dirname, 'failed-tests.ts')).href;
+// Each failed test with its file and its error, then one line of counts.
+const testOptions = [
+  '--test',
+  `--test-reporter=${pathToFileURL(join(import.meta.dirname, 'failed-tests.ts')).href}`,
+];
 
 function nodeTests(root: string, files: string[]): Outcome {
   if (files.length === 0) return nothingToDo;
-  // Dots, then each failed test with its file and its error.
-  return runNode(root, ['--test', `--test-reporter=${failedTestsReporter}`, ...files]);
+  return runNode(root, [...testOptions, ...files]);
 }
 
 const testFiles = (root: string): string[] =>
