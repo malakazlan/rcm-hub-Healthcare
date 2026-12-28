@@ -762,6 +762,7 @@ test(
           '{{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}}',
         ),
         'exited 0 false',
+        service,
       );
       assert.ok(seconds < longest, service);
     }
