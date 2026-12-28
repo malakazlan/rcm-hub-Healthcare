@@ -94,8 +94,8 @@ export function keyDoor({
   const calls = new Map<Socket, ServerResponse>();
   /** Ends the wait for a body that will not come. */
   const waiting = new Map<Socket, () => void>();
-  /** The connections that are at their handshake, the oldest first, and the end of their time. */
-  const handshakes = new Map<Socket, NodeJS.Timeout>();
+  /** The connections that are at their handshake, the oldest first. */
+  const handshakes = new Set<Socket>();
   /** When a connection that a limit closed was last told of. */
   let toldAt = -Infinity;
   /** The answers that are not yet written. */
@@ -113,6 +113,7 @@ export function keyDoor({
       minVersion: 'TLSv1.3',
       // A session that is taken up again would bring a certificate that has ended meanwhile.
       secureOptions: constants.SSL_OP_NO_TICKET,
+      handshakeTimeout: handshakeLimit,
       requestTimeout: timeLimit,
       headersTimeout: timeLimit / 2,
       keepAliveTimeout: timeLimit,
@@ -126,23 +127,21 @@ export function keyDoor({
   );
   server.maxConnections = mostConnections;
   server.on('connection', (socket: Socket) => {
-    const [oldest] = handshakes.keys();
-    if (handshakes.size >= mostHandshakes && oldest !== undefined) cut(oldest, 'handshakes');
-    // The time of all of it: that of the runtime begins again with every byte.
-    const timer = setTimeout(() => {
-      cut(socket, 'handshake_late');
-    }, handshakeLimit);
-    handshakes.set(socket, timer);
-    socket.once('close', () => {
-      settle(socket);
-    });
+    const [oldest] = handshakes;
+    if (handshakes.size >= mostHandshakes && oldest !== undefined) {
+      closed('handshakes');
+      handshakes.delete(oldest);
+      oldest.destroy();
+    }
+    handshakes.add(socket);
+    socket.once('close', () => handshakes.delete(socket));
   });
   server.on('secureConnection', (socket) => {
     connections.set(socket, identityOf(socket));
     socket.once('close', () => connections.delete(socket));
-    for (const one of handshakes.keys()) {
+    for (const one of handshakes) {
       if (one.remotePort === socket.remotePort && one.remoteAddress === socket.remoteAddress) {
-        settle(one);
+        handshakes.delete(one);
       }
     }
   });
@@ -153,7 +152,8 @@ export function keyDoor({
   server.on('tlsClientError', (error: NodeJS.ErrnoException, socket) => {
     // One that is gone, by itself or by a limit, and not for what its certificate is.
     const hasNoError = (socket.authorizationError as Error | null | undefined) == null;
-    if (error.code === 'ECONNRESET' && hasNoError) closed('hung_up');
+    if (error.code === 'ERR_TLS_HANDSHAKE_TIMEOUT') closed('handshake_late');
+    else if (error.code === 'ECONNRESET' && hasNoError) closed('hung_up');
     else recorded('not_allowed');
   });
   server.on('checkExpectation', (request: IncomingMessage, response: ServerResponse) => {
@@ -175,17 +175,6 @@ export function keyDoor({
     else refuseRaw(socket, 400);
   });
 
-  /** Ends a handshake that a limit does not let go on. */
-  function cut(socket: Socket, reason: string): void {
-    closed(reason);
-    settle(socket);
-    socket.destroy();
-  }
-  /** Forgets a handshake, however it ended. */
-  function settle(socket: Socket): void {
-    clearTimeout(handshakes.get(socket));
-    handshakes.delete(socket);
-  }
   /** Tells of a connection that was closed before it could be judged: now and then, not of each. */
   function closed(reason: string): void {
     const now = performance.now();
