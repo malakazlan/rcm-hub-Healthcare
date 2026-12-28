@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
+import { copyFileSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { after, before, test } from 'node:test';
+import { setTimeout as pause } from 'node:timers/promises';
 import { startServer } from '@rcm/test-db';
 import type { DatabaseError } from 'pg';
 import { renderBootstrap } from './bootstrap.ts';
 import { catalogueDifferences } from './check-catalogue.ts';
-import { migrationsFolder } from './files.ts';
+import { migrationsFolder, readExceptions } from './files.ts';
 import { migrate, NotTheMigrationLogin } from './migrate.ts';
 import {
   applyRows,
@@ -106,9 +110,10 @@ interface Queued {
   of?: string;
   failed?: boolean;
   leased?: boolean;
+  purpose?: string;
 }
 const queue = (database: string, code: string, ...steps: Queued[]): void => {
-  for (const { id, of = jobA, failed = false, leased = false } of steps) {
+  for (const { id, of = jobA, failed = false, leased = false, purpose } of steps) {
     const [into, column, firm] = {
       [jobA]: ['queue.step', 'job_id', `'${firmA}'`],
       [jobB]: ['queue.step', 'job_id', `'${firmB}'`],
@@ -120,11 +125,11 @@ const queue = (database: string, code: string, ...steps: Queued[]): void => {
       `INSERT INTO ${into}
          (id, firm_id, ${column}, class, runtime, step_kind, subject_kind, subject_id, step_key,
           priority, due_at, crashes, failures, max_crashes, max_failures, state,
-          failed_code, failed_at, lease_until, lease_hash)
+          failed_code, failed_at, lease_until, lease_hash${purpose === undefined ? '' : ', purpose'})
        VALUES ('${uuid(id)}', ${firm}, '${of}', 'normal', 'none', '${code}', 'sample', '${uuid('51')}',
                '\\x${id.repeat(32)}', 5, '2027-01-04T12:00:00Z', 0, 0, 5, 3,
                ${failed ? "'failed', 'gave_up', '2027-01-04T13:00:00Z'" : "'ready', NULL, NULL"},
-               ${leased ? `'2027-01-04T12:01:30Z', '\\x${'0c'.repeat(32)}'` : 'NULL, NULL'})`,
+               ${leased ? `'2027-01-04T12:01:30Z', '\\x${'0c'.repeat(32)}'` : 'NULL, NULL'}${purpose === undefined ? '' : `, '${purpose}'`})`,
     );
   }
 };
@@ -459,51 +464,51 @@ test('step kinds: the check names each difference and a row changed by hand, and
 test('step kinds: a kind whose step waits is not removed, and nothing of the step is written [ADR-014, LD-188]', async () => {
   const database = await made();
   const url = asMigration(database);
-  const gone = kind('sample.gone');
-  await applyRows(url, withKinds(kind('sample.kept'), gone), first);
+  const [gone, over] = [kind('sample.gone'), kind('sample.over', ofPlatform)];
+  await applyRows(url, withKinds(kind('sample.kept'), gone, over), first);
   // A release that would also add an operation, an action and a kind, and change another.
   const next = withKinds(kind('sample.kept', { maxCrashes: 7 }), kind('sample.new'));
   next.operations.push({ name: 'sample.read', permissions: [], agentToolKind: null });
   next.actions.push({ code: 'note.new', class: 'view', detailKeys: [], retired: false });
-  const refused = (steps: string) =>
-    refusedWith(
-      `step kind sample.gone: it is not on the list any more and ${steps}: keep it until none waits`,
-    );
+  const said = (code: string, steps: string): string =>
+    `step kind ${code}: it is not on the list any more and ${steps}: keep it until none waits`;
 
   // Of either firm, of a run that concerns a firm and of one that concerns none, and one
   // that a worker holds: each alone keeps the kind.
-  const waiting: Queued[] = [
-    { id: '01', of: jobA },
-    { id: '02', of: jobB },
-    { id: '03', of: runA },
-    { id: '04', of: run },
-    { id: '05', of: jobB, leased: true },
+  const waiting: [string, Queued][] = [
+    ['sample.gone', { id: '01', of: jobA }],
+    ['sample.gone', { id: '02', of: jobB }],
+    ['sample.over', { id: '03', of: runA }],
+    ['sample.over', { id: '04', of: run }],
+    ['sample.gone', { id: '05', of: jobB, leased: true }],
   ];
   const before = everything(database);
-  for (const step of waiting) {
-    queue(database, 'sample.gone', step);
-    await assert.rejects(applyRows(url, next, second), refused('1 step waits'));
+  for (const [code, step] of waiting) {
+    queue(database, code, step);
+    await assert.rejects(applyRows(url, next, second), refusedWith(said(code, '1 step waits')));
     assert.deepEqual(everything(database), before);
     finish(database, step.id);
   }
-  // Every one is counted. A step of a kind that stays, or that no list knew, is no reason.
-  queue(database, 'sample.gone', ...waiting);
+  // Every one is counted. A step of a kind that stays is no reason, and neither is a failed
+  // one of a kind that no list knew.
+  for (const [code, step] of waiting) queue(database, code, step);
   queue(database, 'sample.kept', { id: '06' });
-  queue(database, 'sample.never', { id: '07' });
-  await assert.rejects(applyRows(url, next, second), refused('5 steps wait'));
+  queue(database, 'sample.never', { id: '07', failed: true });
+  const both = [said('sample.gone', '3 steps wait'), said('sample.over', '2 steps wait')];
+  await assert.rejects(applyRows(url, next, second), refusedWith(...both));
   // With what else is wrong, all at once.
   await assert.rejects(
     applyRows(url, { ...next, actions: [] }, second),
     refusedWith(
       'action setting.change: it is not on the list any more: declare it with retired: true',
-      'step kind sample.gone: it is not on the list any more and 5 steps wait: keep it until none waits',
+      ...both,
     ),
   );
   assert.deepEqual(everything(database), before);
 
-  for (const { id } of waiting) finish(database, id);
+  for (const [, { id }] of waiting) finish(database, id);
   assert.deepEqual((await applyRows(url, next, second)).stepKinds, {
-    ...{ added: 1, changed: 1, removed: 1, left: 0 },
+    ...{ added: 1, changed: 1, removed: 2, left: 0 },
   });
   assert.deepEqual(await rowDifferences(url, next), []);
 });
@@ -566,7 +571,13 @@ test('step kinds: a kind whose step waits keeps where its purpose is from [ADR-0
   assert.equal((await applyRows(url, withKinds(...start), first)).stepKinds.changed, 2);
 
   queue(database, 'sample.job', { id: '03' });
-  queue(database, 'sample.agent', { id: '04', of: jobB }, { id: '05', leased: true });
+  const own = { purpose: 'sample.run' };
+  queue(
+    database,
+    'sample.agent',
+    { id: '04', of: jobB, ...own },
+    { id: '05', leased: true, ...own },
+  );
   const before = everything(database);
   const told = (code: string, field: string, waiting: string): string =>
     `step kind ${code}: its ${field} is another than before and ${waiting}: give what is new a code of its own`;
@@ -694,4 +705,171 @@ test('step kinds: a row of a wrong form is told before anything is sent [ADR-014
   const database = await made();
   await applyRows(asMigration(database), rows, first);
   assert.deepEqual(await rowDifferences(asMigration(database), rows), []);
+});
+
+test('step kinds: a waiting step holds its kind by a reference, and a failed one holds nothing [ADR-014, LD-189]', async () => {
+  const database = await made();
+  await applyRows(
+    asMigration(database),
+    withKinds(kind('sample.firm'), kind('sample.platform', ofPlatform)),
+    first,
+  );
+  const [ofStep, ofRun] = [/"step_waits_for_kind"/, /"platform_step_waits_for_kind"/];
+  // A kind that is not on the list, and one of the other side.
+  for (const code of ['sample.never', 'sample.platform']) {
+    assert.throws(() => {
+      queue(database, code, { id: '01' });
+    }, ofStep);
+  }
+  for (const code of ['sample.never', 'sample.firm']) {
+    assert.throws(() => {
+      queue(database, code, { id: '01', of: run });
+    }, ofRun);
+  }
+
+  queue(database, 'sample.firm', { id: '01' });
+  queue(database, 'sample.platform', { id: '02', of: run, leased: true });
+  // By hand, and not by the step of a release: nothing is counted here first.
+  const removes = (code: string): string => `DELETE FROM ${table} WHERE code = '${code}'`;
+  const turns = `BEGIN; ALTER TABLE ${table} DROP CONSTRAINT step_kind_of_platform;
+                 UPDATE ${table} SET of = 'platform' WHERE code = 'sample.firm'`;
+  assert.throws(() => server.sql(database, removes('sample.firm')), ofStep);
+  assert.throws(() => server.sql(database, removes('sample.platform')), ofRun);
+  assert.throws(() => server.sql(database, turns), ofStep);
+
+  // The owner of the queue lets go of one by its failure, which the trigger allows.
+  await connected(asMigration(database), async (client) => {
+    await client.query(`SET ROLE ${queueOwner}`);
+    for (const envelopes of ['queue.step', 'queue.platform_step']) {
+      const { rows } = await client.query(
+        `UPDATE ${envelopes} SET state = 'failed', failed_code = 'gave_up', failed_at = now(),
+                lease_until = NULL, lease_hash = NULL RETURNING waits_kind, waits_of, waits_from`,
+      );
+      assert.deepEqual(rows, [{ waits_kind: null, waits_of: null, waits_from: null }]);
+    }
+  });
+  server.sql(database, removes('sample.firm'));
+  server.sql(database, removes('sample.platform'));
+  assert.deepEqual(held(database), []);
+});
+
+/** What a step holds but its job, for a statement of a test. */
+const columns = `class, runtime, step_kind, subject_kind, subject_id, step_key, priority, due_at,
+                 crashes, failures, max_crashes, max_failures, state`;
+const valuesOf = (code: string): string =>
+  `'normal', 'none', '${code}', 'sample', uuidv7(), sha256(uuid_send(uuidv7())), 5, now(), 0, 0, 5, 3, 'ready'`;
+const addStep = (code: string): string =>
+  `INSERT INTO queue.step (firm_id, job_id, ${columns}) SELECT '${firmA}', '${jobA}', ${valuesOf(code)}`;
+const addPlatformStep = (code: string): string =>
+  `INSERT INTO queue.platform_step (platform_job_id, ${columns}) SELECT '${run}', ${valuesOf(code)}`;
+
+test('step kinds: a step in an open transaction holds its kind: the release waits and is refused [ADR-014, LD-189]', async () => {
+  const database = await made();
+  const url = asMigration(database);
+  const [ofFirm, ofRun] = [kind('sample.firm'), kind('sample.platform', ofPlatform)];
+  await applyRows(url, withKinds(ofFirm, ofRun), first);
+  const before = everything(database);
+  const waits = `SELECT count(*) FROM pg_stat_activity
+                  WHERE datname = '${database}' AND usename = 'rcm_migration' AND wait_event_type = 'Lock'`;
+  for (const [adds, wanted] of [
+    [addStep('sample.firm'), withKinds(ofRun)],
+    [addPlatformStep('sample.platform'), withKinds(ofFirm)],
+    // One that changes its side.
+    [addStep('sample.firm'), withKinds(kind('sample.firm', ofPlatform), ofRun)],
+    // And one that changes where its purpose is from, and nothing else.
+    [addStep('sample.firm'), withKinds(kind('sample.firm', { purposeFrom: 'step' }), ofRun)],
+  ] as const) {
+    await connected(server.url(database), async (client) => {
+      await client.query('BEGIN');
+      await client.query(adds);
+      const release = applyRows(url, wanted, second).then(
+        () => 'done',
+        (error: unknown) => error,
+      );
+      const started = Date.now();
+      while (server.sql('postgres', waits) !== '1') {
+        assert.ok(Date.now() - started < 1500, 'the release did not wait for the open insert');
+        await pause(10);
+      }
+      await client.query('COMMIT');
+      refusedWith(
+        'step kinds: while this ran, a step was queued of a kind that goes, or changes its side or where its purpose is from: run it again to read which',
+      )(await release);
+    });
+    assert.deepEqual(everything(database), before);
+    await assert.rejects(applyRows(url, wanted, second), /1 step waits/);
+    server.sql(database, 'DELETE FROM queue.step; DELETE FROM queue.platform_step');
+  }
+  // One that is undone holds nothing.
+  await connected(server.url(database), (client) =>
+    inTransaction(client, () => client.query(addStep('sample.firm'))),
+  );
+  assert.equal((await applyRows(url, withKinds(), third)).stepKinds.removed, 2);
+});
+
+test('step kinds: the steps that wait for a kind are found through an index [ADR-014]', async () => {
+  const database = await made();
+  await applyRows(
+    asMigration(database),
+    withKinds(kind('sample.firm'), kind('sample.gone'), kind('sample.platform', ofPlatform)),
+    first,
+  );
+  server.sql(
+    database,
+    `${addStep('sample.firm')} FROM generate_series(1, 20000);
+     ${addPlatformStep('sample.platform')} FROM generate_series(1, 20000);
+     ANALYZE queue.step; ANALYZE queue.platform_step`,
+  );
+  await connected(server.url(database), (client) =>
+    inTransaction(client, async () => {
+      const removal = `DELETE FROM ${table} WHERE code = 'sample.gone'`;
+      assert.equal((await client.query(removal)).rowCount, 1);
+      const { rows } = await client.query(
+        `SELECT pg_stat_get_xact_numscans('queue.step_waiting'::regclass) > 0 AS step,
+                pg_stat_get_xact_numscans('queue.platform_step_waiting'::regclass) > 0 AS platform,
+                pg_stat_get_xact_numscans('queue.step'::regclass)::integer AS steps,
+                pg_stat_get_xact_numscans('queue.platform_step'::regclass)::integer AS runs`,
+      );
+      assert.deepEqual(rows, [{ step: true, platform: true, steps: 0, runs: 0 }]);
+    }),
+  );
+});
+
+test('step kinds: the migration of the reference refuses a table that holds a step [ADR-041, LD-189]', async () => {
+  const from = '20261228030000_no_step_yet.sql';
+  const folder = mkdtempSync(join(tmpdir(), 'step-kinds-'));
+  try {
+    for (const name of readdirSync(migrationsFolder).filter((one) => one < from)) {
+      if (name.endsWith('.sql')) copyFileSync(join(migrationsFolder, name), join(folder, name));
+    }
+    writeFileSync(
+      join(folder, 'exceptions.json'),
+      JSON.stringify(readExceptions(migrationsFolder).filter(({ file }) => file < from)),
+    );
+    const database = server.createDatabase();
+    server.sql(database, renderBootstrap(owners, logins));
+    const url = asMigration(database);
+    await migrate({ url, folder });
+    server.sql(database, work);
+    // One that waits, and one that has failed.
+    for (const step of [
+      { id: '01', of: jobB },
+      { id: '01', of: run, failed: true },
+    ]) {
+      queue(database, 'sample.kind', step);
+      await assert.rejects(migrate({ url, folder: migrationsFolder }), { code: '55000' });
+      assert.equal(
+        server.sql(
+          database,
+          `SELECT count(*) FROM platform.schema_migration WHERE name >= '${from}'`,
+        ),
+        '0',
+      );
+      finish(database, '01');
+    }
+    await migrate({ url, folder: migrationsFolder });
+    assert.deepEqual(await catalogueDifferences(server.url(database)), []);
+  } finally {
+    rmSync(folder, { recursive: true });
+  }
 });

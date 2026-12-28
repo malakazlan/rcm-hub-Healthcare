@@ -43,9 +43,16 @@ export const samples: Samples = {
     // Its practices are not known yet, so their number is none.
     practice_count: () => '0',
   },
-  'queue.step': step,
-  'queue.platform_step': step,
+  'queue.step': { ...step, step_kind: () => 'generated.kind' },
+  // It has failed, and so holds no kind: the one generated kind is of a firm's steps.
+  'queue.platform_step': {
+    ...step,
+    state: () => 'failed',
+    failed_code: () => 'generated',
+    failed_at: () => '2027-01-15T00:00:00Z',
+  },
   'queue.step_kind': {
+    code: () => 'generated.kind',
     owner_table: () => 'generated.page',
     release: () => 'a1b2c3d',
   },

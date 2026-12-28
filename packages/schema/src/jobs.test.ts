@@ -79,7 +79,12 @@ const right: Record<Name, Record<string, unknown>> = {
     recurring: false,
   },
   'queue.step': { ...envelope, firm_id: firmA, job_id: jobA },
-  'queue.platform_step': { ...envelope, firm_id: firmA, platform_job_id: runA },
+  'queue.platform_step': {
+    ...envelope,
+    step_kind: 'sample.run_kind',
+    firm_id: firmA,
+    platform_job_id: runA,
+  },
   'queue.turn': { class: 'normal', firm_id: firmA, served_at: noon },
 };
 
@@ -109,7 +114,12 @@ VALUES ('${jobA}', '${firmA}', '${userA}', 'sample.run', false, 0, false, 'queue
 INSERT INTO identity.platform_job (id, purpose, run_key, concerned_firm_id, state, recurring)
 VALUES ('${runA}', 'deletion', '${bytes('0a')}', '${firmA}', 'queued', false),
        ('${runB}', 'deletion', '${bytes('0b')}', '${firmB}', 'queued', false),
-       ('${run}', 'metering', '${bytes('0c')}', NULL, 'queued', true);`;
+       ('${run}', 'metering', '${bytes('0c')}', NULL, 'queued', true);
+INSERT INTO queue.step_kind (code, of, class, runtime, role, max_crashes, max_failures,
+                             purpose_from, owner_table, owner_key, release)
+VALUES ('sample.kind', 'firm', 'normal', 'none', 'job_normal', 5, 3, 'job', 'sample.page', 'page_key', 'a1b2c3d'),
+       ('sample.own_kind', 'firm', 'normal', 'none', 'job_normal', 5, 3, 'step', 'sample.page', 'page_key', 'a1b2c3d'),
+       ('sample.run_kind', 'platform', 'normal', 'none', 'job_platform', 5, 3, 'job', 'sample.page', 'page_key', 'a1b2c3d');`;
 
 async function made(): Promise<string> {
   const database = server.createDatabase();
@@ -246,8 +256,8 @@ test('jobs: no login reads or writes any of the six, by a query or in the catalo
       'identity.platform_job rcm_owner_scope SELECT',
     ].sort(),
   );
-  // No view stands on them, nothing that is made later comes with a right on it, and the
-  // schema of the queue is open to its owner alone.
+  // No view stands on them, nothing that is made later comes with a right on it, and in the
+  // schema of the queue the application finds functions, and nobody makes anything.
   assert.equal(
     server.sql(
       shared,
@@ -263,11 +273,11 @@ test('jobs: no login reads or writes any of the six, by a query or in the catalo
   assert.equal(
     server.sql(
       shared,
-      `SELECT string_agg(a.grantee::regrole || ' ' || a.privilege_type, ', ')
+      `SELECT string_agg(a.grantee::regrole || ' ' || a.privilege_type, ', ' ORDER BY a.grantee::regrole::text)
          FROM pg_namespace n, aclexplode(n.nspacl) a
         WHERE n.nspname = 'queue' AND a.grantee <> n.nspowner`,
     ),
-    `${queueOwner} USAGE`,
+    `rcm_application USAGE, ${queueOwner} USAGE`,
   );
 });
 
@@ -536,6 +546,8 @@ test('jobs: a platform job is one of twelve runs, and a run is there once [FR-P2
   ]);
 });
 
+const failedOnce = { state: 'failed', failed_code: 'no_answer', failed_at: noon };
+
 /** What an envelope holds, of a firm's job and of a platform job alike. */
 const envelopes = (table: 'step' | 'platform_step'): Cases => [
   [{}, 1],
@@ -549,9 +561,11 @@ const envelopes = (table: 'step' | 'platform_step'): Cases => [
   [{ runtime: 'node' }, 1],
   [{ runtime: 'python' }, 1],
   [{ runtime: 'ruby' }, `23514 ${table}_runtime`],
+  // A failed step is kept when its kind is gone; a waiting one has a kind of its side.
+  [{ step_kind: 'other.kind' }, `23503 ${table}_waits_for_kind`],
   ...['step_kind', 'subject_kind'].flatMap((column): Cases => [
-    [{ [column]: 'a' }, 1],
-    [{ [column]: `a${'_.9'.repeat(20)}zz` }, 1],
+    [{ ...failedOnce, [column]: 'a' }, 1],
+    [{ ...failedOnce, [column]: `a${'_.9'.repeat(20)}zz` }, 1],
     ...[`a${'z'.repeat(63)}`, '', 'Kind', '1kind', 'a kind', 'kind\n'].map(
       (text): [object, string] => [{ [column]: text }, `23514 ${table}_${column}`],
     ),
@@ -637,7 +651,10 @@ test('queue: a step takes a right row and no other, and is of the firm of its jo
     [{ firm_id: firmB, job_id: jobB }, 1],
     [{ job_id: nowhere }, '23503 step_job'],
     [{ job_id: runA }, '23503 step_job'],
-    [{ purpose: 'sample.other' }, 1],
+    // A step names a purpose where its kind says so, and nowhere else.
+    [{ step_kind: 'sample.own_kind', purpose: 'sample.other' }, 1],
+    [{ step_kind: 'sample.own_kind' }, '23503 step_waits_for_kind'],
+    [{ purpose: 'sample.other' }, '23503 step_waits_for_kind'],
     [{ purpose: 'other' }, '23514 step_purpose'],
     [{ purpose: 'sample.other__run' }, '23514 step_purpose'],
     [{ purpose: 'sample.other\n' }, '23514 step_purpose'],
@@ -973,7 +990,12 @@ test('queue: a step keeps all but its due time, its counts, its lease and its fa
   await tried(async (told, client) => {
     const id = uuid('f1');
     await client.query(
-      insertion('queue.step', { ...right['queue.step'], id, purpose: 'sample.run' }),
+      insertion('queue.step', {
+        ...right['queue.step'],
+        id,
+        step_kind: 'sample.own_kind',
+        purpose: 'sample.run',
+      }),
     );
     const change = changer(told, 'queue.step', id);
     assert.equal(await change({ purpose: 'sample.other' }), neverChanged);
@@ -1200,8 +1222,8 @@ test('queue: the next steps of a firm are read from the index, with 100,000 wait
   // third of each class for each runtime.
   const columns = `class, runtime, step_kind, subject_kind, subject_id, step_key, priority, due_at,
                    crashes, failures, max_crashes, max_failures, state, firm_id`;
-  const values = (of: string, key: string): string =>
-    `${of}, (ARRAY['none','node','python'])[1 + n % 3], 'sample.kind', 'sample', uuidv7(),
+  const values = (of: string, key: string, kind = 'sample.kind'): string =>
+    `${of}, (ARRAY['none','node','python'])[1 + n % 3], '${kind}', 'sample', uuidv7(),
      sha256(('${key}' || n)::bytea), n % 10, timestamptz '${noon}' + n * interval '1 second', 0, 0, 5, 3, 'ready'`;
   const classes = "(ARRAY['interactive','normal','bulk','import','reading'])[1 + n % 5]";
   server.sql(
@@ -1220,7 +1242,7 @@ test('queue: the next steps of a firm are read from the index, with 100,000 wait
         [firmB, runB],
       ].map(
         ([firm, job]) => `INSERT INTO queue.platform_step (${columns}, platform_job_id)
-          SELECT ${values(classes, 'p')}, '${String(firm)}', '${String(job)}' FROM generate_series(1, 5000) n;`,
+          SELECT ${values(classes, 'p', 'sample.run_kind')}, '${String(firm)}', '${String(job)}' FROM generate_series(1, 5000) n;`,
       ),
       'ANALYZE queue.step; ANALYZE queue.platform_step;',
     ].join('\n'),
