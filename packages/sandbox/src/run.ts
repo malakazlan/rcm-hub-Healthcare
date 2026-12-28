@@ -1,17 +1,8 @@
 import { names } from '@rcm/file-child-contract';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import {
-  chmod,
-  copyFile,
-  lstat,
-  mkdir,
-  open,
-  readFile,
-  readdir,
-  rm,
-  writeFile,
-} from 'node:fs/promises';
+import { readdirSync, readFileSync } from 'node:fs';
+import { chmod, copyFile, lstat, mkdir, open, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import type { FailedRun, Limits, Outcome, Run } from './sandbox.ts';
@@ -181,7 +172,7 @@ async function endGroup(pid: number | undefined): Promise<void> {
       if ((error as { code?: unknown }).code === 'ESRCH') return;
       break;
     }
-    if (!(await runs(pid))) return;
+    if (!runs(pid)) return;
     await setTimeout(5);
   }
   throw new Error('sandbox.not_ended');
@@ -191,15 +182,24 @@ async function endGroup(pid: number | undefined): Promise<void> {
  * Whether a process of the group still runs. One that has ended, and that the first process of
  * the machine has not yet cleared away, is there for the kernel and does nothing any more.
  */
-async function runs(group: number): Promise<boolean> {
-  for (const name of await readdir('/proc')) {
+function runs(group: number): boolean {
+  for (const name of readdirSync('/proc')) {
     if (!/^\d+$/.test(name)) continue;
-    const stat = await readFile(`/proc/${name}/stat`, 'latin1').catch(() => '');
+    const stat = statOf(name);
     // After the name, which may hold any sign: the state, the parent, the group.
     const [state, , found] = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
     if (Number(found) === group && state !== 'Z' && state !== 'X') return true;
   }
   return false;
+}
+
+function statOf(name: string): string {
+  try {
+    return readFileSync(`/proc/${name}/stat`, 'latin1');
+  } catch {
+    // It ended since the list was read.
+    return '';
+  }
 }
 
 /** Looks at the answer without opening it: it can be a pipe or a link in place of a file. */
