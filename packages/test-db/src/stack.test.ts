@@ -745,13 +745,19 @@ test(
 test(
   'stack: each stops by itself inside its time, and what was there is there again [NFR-AVL]',
   limit,
-  (t) => {
-    for (const [service, longest] of [
+  async (t) => {
+    const services = [
       ['rcm-keys', 10],
       ['rcm-api', 30],
       ['rcm-pooler', 15],
       ['rcm-database', 60],
-    ] as const) {
+    ] as const;
+    // This is about services that run, and the test before restarted them: one that is told to
+    // stop while it still loads ends with another status, which the image tests hold.
+    for (const [service] of services) {
+      await until(`${service} is healthy`, 120, () => isHealthy(project.of(service)));
+    }
+    for (const [service, longest] of services) {
       const began = Date.now();
       works(compose('stop', service));
       const seconds = (Date.now() - began) / 1000;
