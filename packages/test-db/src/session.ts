@@ -44,6 +44,7 @@ interface Held {
 /** In seconds: a program that is ended by force is gone long before that. */
 const toEnd = 10;
 
+/** A worker that fails to load is not heard: after 70 s the call goes the old way. */
 function hold(cli: string, container: string, programs: Set<Program>): Held {
   const { port1: port, port2 } = new MessageChannel();
   const shared = new Int32Array(new SharedArrayBuffer(4 * Object.keys(places).length));

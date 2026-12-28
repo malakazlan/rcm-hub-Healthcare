@@ -7,6 +7,7 @@ import { places, type Asked, type Reply, type WorkerInput } from './session-prot
  * options of psql, then the text, and then a line with the marker again, which runs it. The
  * text is kept in a file until then, and reaches psql through a pipe, as with a program of its
  * own. What psql prints passes through; after it comes the marker, on each of the two ways out.
+ * A background job that a text starts with `\!` can print into the answer of a later call.
  *
  * The `psql` of the image is a script that looks for a server and then starts the newest psql
  * with this one setting. No server is to be looked for here, and the script takes four times as

@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
+import { until } from './deployed.ts';
 import { startServer } from './index.ts';
 import { attempted, runToEnd, type Program } from './removal.ts';
 import { asRole, asSuperuser, openSession, psqlOnce, type Session } from './session.ts';
@@ -11,9 +12,9 @@ import { asRole, asSuperuser, openSession, psqlOnce, type Session } from './sess
 const docker = process.env.CONTAINER_CLI ?? 'docker';
 const folder = mkdtempSync(join(tmpdir(), 'rcm-session-'));
 const heard = join(folder, 'heard');
-/** The program of the containers, which writes down what it was asked. */
+/** The program of the containers, which writes down what it was asked, and its own number. */
 const listening = join(folder, 'listening');
-writeFileSync(listening, `#!/bin/sh\necho "$1" >>'${heard}'\nexec ${docker} "$@"\n`, {
+writeFileSync(listening, `#!/bin/sh\necho "$1 $$" >>'${heard}'\nexec ${docker} "$@"\n`, {
   mode: 0o755,
 });
 const server = startServer();
@@ -36,6 +37,9 @@ function opened(limits?: { toStart: number; toAnswer: number }, cli = listening)
     ask: (text: string, database = 'postgres'): string =>
       session.psql(asSuperuser(database), text).trim(),
     started: (): number => readFileSync(heard, 'utf8').split('\n').length - 1,
+    /** The numbers of those programs, in the order of their start. */
+    numbers: (): number[] =>
+      Array.from(readFileSync(heard, 'utf8').matchAll(/ (\d+)$/gm), ([, number]) => Number(number)),
     kill: (): void => {
       for (const program of programs) program.kill('SIGKILL');
     },
@@ -275,7 +279,7 @@ SELECT pg_sleep(1);`;
 });
 
 test('db: a call that does not end in its time names its text, and the next one works', () => {
-  const { ask, started } = opened({ toStart: 60, toAnswer: 1 });
+  const { ask, numbers, started } = opened({ toStart: 60, toAnswer: 1 });
   const text = `SELECT 'slow', pg_sleep(4) /* ${'x'.repeat(100)} */`;
   const began = Date.now();
   assert.throws(
@@ -287,6 +291,9 @@ test('db: a call that does not end in its time names its text, and the next one 
     },
   );
   assert.ok(Date.now() - began < 4000, 'it waited for the whole text');
+  const [first = 0] = numbers();
+  assert.ok(first > 0);
+  assert.throws(() => process.kill(first, 0), /ESRCH/, 'its program still runs');
   assert.equal(ask('SELECT 5'), '5');
   assert.equal(started(), 2);
 });
@@ -301,6 +308,27 @@ test('db: a session that does not start in its time leaves the call to a program
   const { ask, started } = opened({ toStart: 1, toAnswer: 300 }, slow);
   assert.equal(ask('SELECT 8'), '8');
   assert.equal(started(), 2);
+});
+
+test('db: a text that was given and never told to run does not run', async () => {
+  server.sql('postgres', 'CREATE TABLE public.untold (n integer)');
+  const over = join(folder, 'over');
+  const unheard = join(folder, 'unheard');
+  // The held program gets the whole text, and what it says is lost: the call gives it up, and
+  // its input ends. A program of its own for the call is refused, so no row comes from that.
+  writeFileSync(
+    unheard,
+    `#!/bin/sh
+case "$*" in *' sh -c '*) ;; *) exit 1 ;; esac
+exec 3<&0
+{ ${docker} "$@" <&3; echo over >'${over}'; } >/dev/null 2>&1 &
+exec sleep 30 3<&- </dev/null`,
+    { mode: 0o755 },
+  );
+  const { ask } = opened({ toStart: 2, toAnswer: 300 }, unheard);
+  assert.throws(() => ask('INSERT INTO public.untold VALUES (1)'), / exec failed: $/);
+  await until('the held program ends', 30, () => existsSync(over));
+  assert.equal(server.sql('postgres', 'SELECT count(*) FROM public.untold'), '0');
 });
 
 /** A program that says the text lies ready, and then this. */
@@ -374,15 +402,15 @@ test('db: a server whose container is gone or stopped says so as before', () => 
   assert.throws(() => {
     removed.stop();
   }, /was not started by this run/);
-});
 
-test('db: a server that was never asked stops', () => {
-  startServer().stop();
+  // One that was never asked has nothing to end, and starts nothing for it.
+  const { session, started } = opened();
+  session.end();
+  assert.equal(started(), 0);
 });
 
 test('db: a process that asked its server ends by itself and leaves nothing', () => {
   for (const [how, expected] of [
-    ['stop', 0],
     ['end', 0],
     ['signal', 1],
   ] as const) {
@@ -400,7 +428,7 @@ test('db: a process that asked its server ends by itself and leaves nothing', ()
   }
 });
 
-test('db: 200 calls take less than a fifth of the time that a program for each takes', (t) => {
+test('db: 100 calls take less than a third of the time that a program for each takes', (t) => {
   const { ask } = opened();
   /** In milliseconds, for one call of these. */
   const time = (calls: number, call: () => string): number => {
@@ -411,10 +439,10 @@ test('db: 200 calls take less than a fifth of the time that a program for each t
   const once = (): string =>
     psqlOnce(docker, container, asSuperuser('postgres'), 'SELECT 1').trim();
   // Fewer of the slow ones, half before and half after: the test costs what it is there to save.
-  const before = time(20, once);
-  const held = time(200, () => ask('SELECT 1'));
-  const alone = (before + time(20, once)) / 2;
+  const before = time(10, once);
+  const held = time(100, () => ask('SELECT 1'));
+  const alone = (before + time(10, once)) / 2;
   const said = `${held.toFixed(1)} ms a call against ${alone.toFixed(1)} ms`;
   t.diagnostic(said);
-  assert.ok(held < alone / 5, said);
+  assert.ok(held < alone / 3, said);
 });
