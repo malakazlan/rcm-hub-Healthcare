@@ -62,7 +62,9 @@ test('db: the registry of a test takes one token, comes back where it was, and g
 test('db: an image that a command under test built goes with the suite, by its tag or its digest', async () => {
   const own = containers('rcm-pub');
   const registry = await startRegistry(own);
-  const folder = own.makeFolder();
+  // Its last part is the same in every run: see `buildImage`.
+  const folder = join(own.makeFolder(), 'labelled');
+  mkdirSync(folder);
   writeFileSync(join(folder, 'Dockerfile'), 'FROM scratch\nLABEL built=here\n');
   const name = `${registry.address}/own/${own.madeName('built')}`;
   suite.run(['build', '--quiet', '--provenance=false', `--tag=${name}:one`, folder]);
