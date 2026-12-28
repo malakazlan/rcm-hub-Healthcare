@@ -562,7 +562,7 @@ test('policies: an owner that writes gets the right to insert and a wall at the 
       .split('\n')
       .slice(1),
     [
-      `CREATE POLICY rcm_application_select ON sample.trail FOR SELECT TO rcm_application USING (${firm} and (select platform.scope_has('audit.view')));`,
+      `CREATE POLICY rcm_application_select ON sample.trail FOR SELECT TO rcm_application USING (${firm} and (select platform.scope_has('audit.view')) and ${ofStaff});`,
       'CREATE POLICY rcm_owner_audit_select ON sample.trail FOR SELECT TO rcm_owner_audit USING (true);',
       `CREATE POLICY rcm_owner_audit_insert ON sample.trail FOR INSERT TO rcm_owner_audit WITH CHECK (${firm});`,
       'GRANT SELECT ON sample.trail TO rcm_application;',

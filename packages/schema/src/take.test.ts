@@ -18,6 +18,8 @@ import {
   firm,
   kinds,
   madeQueue,
+  oneMoreJob,
+  oneMoreRun,
   put,
   queueOwner,
   readsOf,
@@ -132,12 +134,12 @@ test('take: a due step is handed out once, with a lease of 90 seconds and a toke
         { id: second, crashes: 0, failures: 0, state: 'ready', lease: null, hash: null },
       ],
     );
+    await client.query('COMMIT');
+    // Each take is of a transaction of its own.
     const [next] = await take(client);
     assert.ok(next);
     assert.equal(next.id, second);
     assert.notDeepEqual(next.token, step.token);
-    assert.deepEqual(await take(client), []);
-    await client.query('COMMIT');
     assert.deepEqual(await take(client), []);
     // Nobody finds the token anywhere: neither as it is nor as text.
     const kept = all(database);
@@ -225,25 +227,27 @@ test('take: a step that is not due, not asked for, failed, leased or held is not
 
 test('take: a step that is due just now, or whose lease ends just now, is handed out [ADR-014]', async () => {
   await withQueue(async (client, database) => {
-    put(server, database, { of: 1, count: 2 });
-    await client.query('BEGIN');
-    const [due, leased] = await told<{ id: string }>(client, 'SELECT id FROM queue.step');
-    await client.query('UPDATE queue.step SET due_at = now()');
-    await client.query(
-      "UPDATE queue.step SET lease_until = now(), lease_hash = sha256('invented') WHERE id = $1",
-      [leased?.id],
+    const [due, leased] = put(server, database, { of: 1, count: 2 });
+    // The take writes first in its transaction, so another one sets the rows, to the instant
+    // that this one has for now or to so much later.
+    const takenAt = async (later: string): Promise<Taken[]> =>
+      await inTransaction(client, async () => {
+        const [now] = await told<{ at: string }>(client, 'SELECT now()::text AS at');
+        const instant = `'${String(now?.at)}'::timestamptz + interval '${later}'`;
+        server.sql(
+          database,
+          `UPDATE queue.step SET due_at = ${instant} WHERE id = '${String(due)}';
+           UPDATE queue.step SET due_at = '2026-01-01', lease_until = ${instant}, lease_hash = sha256('invented')
+            WHERE id = '${String(leased)}'`,
+        );
+        return await take(client);
+      });
+    assert.deepEqual(
+      inOrder(ids(await takenAt('0 seconds'))),
+      inOrder([String(due), String(leased)]),
     );
-    assert.deepEqual(inOrder(ids(await take(client))), inOrder(ids([due, leased] as Taken[])));
     // One microsecond more, and both wait.
-    await client.query(
-      `UPDATE queue.step SET lease_until = now() + interval '1 microsecond' WHERE id = '${String(leased?.id)}'`,
-    );
-    await client.query(
-      `UPDATE queue.step SET lease_until = NULL, lease_hash = NULL, due_at = now() + interval '1 microsecond'
-        WHERE id = '${String(due?.id)}'`,
-    );
-    assert.deepEqual(await take(client), []);
-    await client.query('ROLLBACK');
+    assert.deepEqual(await takenAt('1 microsecond'), []);
   });
 });
 
@@ -1026,6 +1030,124 @@ test('take, sweep: with a scope open nothing is handed out, ended, read or waite
     });
     assert.deepEqual(await told(client, 'SELECT queue.sweep(10) AS ended'), [{ ended: 3 }]);
     assert.equal((await take(client)).length, 6);
+  });
+});
+
+/** The four that work across the firms, each with what it would do in a database of `busy`. */
+const ofTheTaker = [
+  [`SELECT * FROM queue.take('bulk', 'node', '{${kinds.join(',')}}', 10, 100)`, 3],
+  ['SELECT queue.sweep(10) AS count', 3],
+  ['SELECT queue.job_settle(10) AS count', 2],
+  ['SELECT queue.platform_job_settle(10) AS count', 3],
+] as const;
+/** Steps to hand out, steps to end and jobs to settle, of two firms and of none. */
+async function busy(): Promise<string> {
+  const database = await madeQueue(server);
+  for (const party of [1, 2, 0]) {
+    const more = { state: "'failed'", failed_code: "'crashes_used_up'", failed_at: 'now()' };
+    if (party > 0) put(server, database, { of: party, more });
+    put(server, database, { of: party, platform: true, more });
+    // Of jobs of their own: a job with a step that waits is not settled.
+    const [job, run] = [
+      party > 0 ? oneMoreJob(server, database, party) : '',
+      oneMoreRun(server, database, party),
+    ];
+    const own = party > 0 ? { job_id: `'${job}'` } : { platform_job_id: `'${run}'` };
+    put(server, database, { of: party, more: own });
+    put(server, database, { of: party, more: { ...own, crashes: '5' } });
+  }
+  return database;
+}
+const everything = (database: string): string =>
+  all(database) +
+  server.sql(
+    database,
+    'SELECT j FROM identity.job j ORDER BY id; SELECT j FROM identity.platform_job j ORDER BY id',
+  );
+const notFirst = { code: underWay, message: /is the first of its transaction that writes$/ };
+
+test('take, sweep, settle: a scope whose holder empties its head hands nothing out either [ADR-002, ADR-014, SR-P2-014, LD-202]', async () => {
+  const database = await busy();
+  const before = everything(database);
+  await connected(server.url(database), async (client) => {
+    for (const [text] of ofTheTaker) {
+      await inTransaction(client, async () => {
+        await writeScope(client, 'job');
+        // The head is a setting, so whoever has the scope can change it: no reader finds one.
+        await client.query("SELECT set_config('rcm.scope_head', '', true)");
+        assert.deepEqual(await told(client, 'SELECT platform.scope_kind() AS kind'), [
+          { kind: null },
+        ]);
+        const start = await readsOf(client);
+        await client.query('SAVEPOINT asked');
+        await assert.rejects(client.query(text), notFirst, text);
+        await client.query('ROLLBACK TO asked');
+        assert.deepEqual(await readsOf(client), start, 'nothing was read');
+      });
+    }
+  });
+  assert.equal(everything(database), before);
+});
+
+test('take, sweep, settle: after a write of its transaction each is refused, also when the write was undone [ADR-002, ADR-014, LD-202]', async () => {
+  const database = await busy();
+  const before = everything(database);
+  await connected(server.url(database), async (client) => {
+    for (const [text] of ofTheTaker) {
+      await inTransaction(client, async () => {
+        await client.query('SAVEPOINT written');
+        await client.query("UPDATE identity.firm SET state = 'active'");
+        await client.query('SAVEPOINT asked');
+        await assert.rejects(client.query(text), notFirst, text);
+        await client.query('ROLLBACK TO written');
+        await assert.rejects(client.query(text), notFirst, text);
+      });
+    }
+    assert.equal(everything(database), before);
+    // The control: each does its work in a transaction of its own, and only once in it.
+    for (const [text, count] of ofTheTaker) {
+      await inTransaction(client, async () => {
+        const rows = await told<{ count?: number }>(client, text);
+        assert.equal(rows[0]?.count ?? rows.length, count, text);
+        assert.equal(await attempt(client, text), underWay, text);
+      });
+    }
+  });
+});
+
+test('take: one that found nothing may be asked again in its transaction, unless it held a row on the way [ADR-014, LD-202]', async () => {
+  await withQueue(async (client, database) => {
+    const isMarked = async (): Promise<unknown> =>
+      (
+        await told<{ is: boolean }>(
+          client,
+          'SELECT pg_current_xact_id_if_assigned() IS NOT NULL AS is',
+        )
+      )[0]?.is;
+    await inTransaction(client, async () => {
+      assert.deepEqual(await take(client), []);
+      // It has the lock of its class, and that gives a transaction no identifier.
+      assert.equal(await isMarked(), false);
+      put(server, database, { of: 1 });
+      assert.equal((await take(client)).length, 1);
+      assert.equal(await isMarked(), true);
+    });
+    // A row that it holds does. Here the firm is at its cap, and to count what runs a step is
+    // held whose lease has run out: nothing is handed out, and the next take is refused.
+    const leased = (until: string): Record<string, string> => ({
+      crashes: '1',
+      lease_until: until,
+      lease_hash: "sha256('invented')",
+    });
+    put(server, database, { of: 2 });
+    put(server, database, { of: 2, more: leased("now() + interval '1 hour'") });
+    put(server, database, { of: 2, more: leased("'2026-01-01'") });
+    server.sql(database, `DELETE FROM queue.step WHERE firm_id = '${firm(1)}'`);
+    await inTransaction(client, async () => {
+      assert.deepEqual(await take(client, { cap: 1 }), []);
+      assert.equal(await isMarked(), true);
+      await assert.rejects(take(client, { cap: 1 }), notFirst);
+    });
   });
 });
 

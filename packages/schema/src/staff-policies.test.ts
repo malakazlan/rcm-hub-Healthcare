@@ -86,8 +86,8 @@ let shared: string;
 before(async () => {
   shared = await made();
 });
-async function made(): Promise<string> {
-  const database = await madeQueue(server);
+async function made(firms?: number): Promise<string> {
+  const database = await madeQueue(server, firms);
   server.sql(
     database,
     `${openerSql} GRANT EXECUTE ON FUNCTION platform.scope_open_for_test TO ${logins.map(({ name }) => name).join(', ')};
@@ -261,7 +261,7 @@ test('scope of the staff: yes for the staff, no for every other kind, and nothin
           assert.equal(await asks(on), kind === 'staff', kind);
           // What was signed for the staff is nothing once it is changed.
           await on.query(
-            `SELECT set_config('rcm.scope_head', overlay(current_setting('rcm.scope_head') PLACING '02' FROM 77), true)`,
+            `SELECT set_config('rcm.scope_head', overlay(current_setting('rcm.scope_head') PLACING 'ff' FROM 77), true)`,
           );
           assert.equal(await asks(on), null, `${kind}, changed`);
         });
@@ -306,13 +306,13 @@ interface Plan {
 const nodesOf = (plan: Plan): Plan[] => [plan, ...(plan.Plans ?? []).flatMap(nodesOf)];
 
 test('staff policies: over many rows the condition is asked once a statement, and the firm is still sought by its index [ADR-002, NF-P2-06]', async () => {
-  const database = await made();
+  const database = await made(100);
   server.sql(
     database,
     `INSERT INTO settings.setting (firm_id, key, value, version, replaced_version, weakens, reason, set_by)
      SELECT ('0193a000-0000-7000-8000-' || lpad(f::text, 12, '0'))::uuid, 'sample.key_' || n, 'one', 1, 0, false, 'invented',
             ('0193a000-0000-7000-8000-' || lpad(f::text, 12, '0'))::uuid
-       FROM generate_series(1, 2) f, generate_series(1, 10000) n;
+       FROM generate_series(1, 100) f, generate_series(1, 200) n;
      ANALYZE settings.setting`,
   );
   await connected(server.url(database, 'rcm_application'), async (on) => {
@@ -332,7 +332,7 @@ test('staff policies: over many rows the condition is asked once a statement, an
         .filter(({ Output }) => Output?.some((text) => text.includes('scope_is_of_staff')))
         .map((node) => node['Actual Loops']);
     const nodes = await planOf('staff');
-    assert.equal(nodes[0]?.['Actual Rows'], 10_002);
+    assert.equal(nodes[0]?.['Actual Rows'], 202);
     assert.deepEqual(asked(nodes), [1]);
     assert.ok(nodes.some((node) => node['Index Cond']?.includes('firm_id = ')));
     const ofJob = await planOf('job');
