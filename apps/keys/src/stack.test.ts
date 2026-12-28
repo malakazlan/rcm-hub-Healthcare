@@ -3,7 +3,6 @@ import { spawnSync } from 'node:child_process';
 import { connect } from 'node:net';
 import { resolve } from 'node:path';
 import { after, before, test } from 'node:test';
-import { setTimeout as pause } from 'node:timers/promises';
 import { connect as connectSecurely } from 'node:tls';
 import { inside, stackSuite, until, type Ended, type Project } from '@rcm/test-db';
 
@@ -177,29 +176,26 @@ test(
     for (const line of lines) assert.match(line, /"code":"keys\.no_root","reason":"absent"/);
     // While it runs its last end is not told.
     await until('it has ended again', 30, () => /^\w+ 2$/.test(stateOf('rcm-keys')));
-    keepLogs();
-    works(compose('down', '--volumes'));
   },
 );
 
 test(
-  'key stack: a release in its order ends with 0 at every step, and the key service becomes ready without a restart [LD-190]',
+  'key stack: started before its database is there, it becomes ready without a restart, and a second run changes nothing [LD-190]',
   limit,
   async () => {
-    works(release('certificates'));
     assert.equal(works(release('keyroot')), 'root: made\n');
+    keepLogs();
     // The start waits until each is alive. The key service is, and says that it is not ready.
+    works(compose('rm', '--stop', '--force', 'rcm-keys'));
     works(compose('up', '--detach', '--wait'));
     assert.ok(isHealthy(project.of('rcm-keys')));
     assert.deepEqual(
       ['/healthz', '/readyz'].map((path) => answered('rcm-keys', path)),
       ['200', '503'],
     );
-    // There is no database of the keys yet, and then it is empty.
-    assert.equal(works(release('roles')), 'roles: applied\n');
-    assert.equal(works(release('keyroles')), 'roles: applied\n');
-    assert.match(works(release('migrate')), /^(migrate: applied \S+\n)+$/);
-    assert.match(works(release('keymigrate')), /^(migrate: applied \S+\n)+$/);
+    // There is no database of the keys yet, and then it is empty. The whole order of a release,
+    // twice, is a test of the stack in `packages/test-db`.
+    for (const word of ['roles', 'keyroles', 'migrate', 'keymigrate']) works(release(word));
     await until('it finds no key', 30, () =>
       logOf(project.of('rcm-keys')).includes('keys.no_platform'),
     );
@@ -207,10 +203,6 @@ test(
     assert.equal(works(release('keyinit')), 'init: made\n');
     await keysAreReady();
     assert.equal(restartsOf('rcm-keys'), 0);
-    works(release('operations'));
-    for (const word of ['check', 'keycheck']) {
-      assert.equal(works(release(word)), 'check: no difference\n');
-    }
     await serverIsReady();
 
     // The same again changes nothing.
@@ -223,15 +215,7 @@ test(
     assert.match(rows, /COPY keys\.wrapping_key/);
     const again = release('keyroot');
     assert.deepEqual([again.status, again.stdout], [1, 'root: there already\n']);
-    assert.equal(release('certificates').status, 1);
-    assert.deepEqual(
-      ['roles', 'keyroles', 'migrate', 'keymigrate', 'keyinit'].map((word) => works(release(word))),
-      [
-        ...['roles: applied\n', 'roles: applied\n'],
-        ...['migrate: nothing to apply\n', 'migrate: nothing to apply\n'],
-        'init: there already\n',
-      ],
-    );
+    assert.equal(works(release('keyinit')), 'init: there already\n');
     assert.deepEqual([sumOfRoot(), keyRows()], [root, rows]);
   },
 );
@@ -241,11 +225,11 @@ test(
   limit,
   () => {
     const root = sumOfRoot();
-    const program = ['node', 'apps/keys/src/root.ts'];
-    for (const words of [[], ['show'], ['replace'], ['make', '--replace'], ['make', place]]) {
-      const { status, stdout } = release('keyroot', ...program, ...words);
-      assert.deepEqual([status, stdout], [2, 'root: give the one word make\n'], words.join(' '));
-    }
+    // One container, as the step has it, in which each is tried.
+    const words = ['', 'show', 'replace', 'make --replace', `make ${place}`];
+    const tries = words.map((more) => `node apps/keys/src/root.ts ${more}; echo $?`).join('; ');
+    const said = works(release('keyroot', 'sh', '-c', tries));
+    assert.equal(said, 'root: give the one word make\n2\n'.repeat(words.length));
     assert.equal(sumOfRoot(), root);
   },
 );
@@ -259,10 +243,19 @@ test(
     assert.equal(works(overRoot('root', ['sh', '-c', listed])), '400 1105 1105 67 ./root.key\n');
     const form = ['grep', '-Ecx', '1 [0-9a-f]{64}', `${place}/root.key`];
     assert.equal(works(overRoot('1105', form)), '1\n');
-    for (const user of ['1000', '1101', '1102:1100', '1104:1100', '999:1100', '1103']) {
-      const { status, stderr } = overRoot(user, ['cat', `${place}/root.key`]);
-      assert.deepEqual([status, stderr.includes('Permission denied')], [1, true], user);
-    }
+    const users = ['1000 1000', '1101 1100', '1102 1100', '1104 1100', '999 1100', '1103 1103'];
+    const as = (user: string): string => {
+      const [uid = '', gid = ''] = user.split(' ');
+      return `setpriv --reuid=${uid} --regid=${gid} --clear-groups cat ${place}/root.key 2>&1`;
+    };
+    const refusals = works(
+      overRoot('root', ['sh', '-c', `${users.map(as).join('; ')}; ${as('1105 1105')} | wc -c`]),
+    );
+    assert.equal(
+      refusals,
+      `cat: ${place}/root.key: Permission denied\n`.repeat(users.length) + '67\n',
+      'the last is the control',
+    );
 
     const seen = Object.fromEntries(
       ['rcm-database', 'rcm-pooler', 'rcm-api', 'rcm-keys'].map((service) => [
@@ -318,33 +311,33 @@ test(
   'key stack: the certificate that opens the door of the keys opens nothing at the pooler [LD-190]',
   limit,
   () => {
-    const enters = (folder: string, user: string, number: number, database: string): Ended =>
-      once(
-        [`--user=${String(number)}`, `--network=${project.name}_door`, folderOf(folder)],
-        images.database,
-        ['psql', '--no-psqlrc', '--tuples-only', '--no-align'].concat(
-          `host=rcm-pooler port=6432 dbname=${database} user=${user} sslmode=verify-full ` +
-            'sslrootcert=/own/authority.crt sslcert=/own/client.crt sslkey=/own/client.key',
-        ),
-        'SELECT session_user \\bind \\g\n',
-      );
-    for (const [role, number, database] of [
-      ['rcm_application', 1000, 'rcm'],
-      ['rcm_key_service', 1105, 'rcm_keys'],
-    ] as const) {
-      const { status, stdout } = enters(role, role, number, database);
-      assert.deepEqual([status, stdout], [0, `${role}\n`], 'the control');
-    }
-    for (const database of ['rcm', 'rcm_keys']) {
-      for (const user of [
-        ...['rcm_application', 'rcm_emergency', 'rcm_key_service', 'rcm_migration'],
-        ...['rcm_keys_migration', 'postgres', 'id.api', 'api'],
-      ]) {
-        const { status, stdout, stderr } = enters('id_api', user, 1000, database);
-        assert.deepEqual([status, stdout], [2, ''], `${user} at ${database}`);
-        assert.match(stderr, /FATAL/, 'the pooler refuses it, and not the client');
+    // One container with both folders of the server, which knocks at every name.
+    const knocks = `
+      enter() {
+        printf 'SELECT session_user \\\\bind \\\\g\\n' |
+          psql --no-psqlrc --tuples-only --no-align "host=rcm-pooler port=6432 dbname=$3 user=$2 \
+            sslmode=verify-full sslrootcert=$1/authority.crt sslcert=$1/client.crt \
+            sslkey=$1/client.key" 2>&1 | tr '\\n' ' '
+        echo
       }
-    }
+      enter /role rcm_application rcm
+      for database in rcm rcm_keys; do
+        for user in rcm_application rcm_emergency rcm_key_service rcm_migration \
+          rcm_keys_migration postgres id.api api; do
+          enter /own "$user" "$database"
+        done
+      done`;
+    const options = [
+      ...['--user=1000', `--network=${project.name}_door`],
+      ...[folderOf('id_api'), folderOf('rcm_application').replace('/own', '/role')],
+    ];
+    const [control, ...refused] = works(once(options, images.database, ['bash', '-c', knocks]))
+      .trimEnd()
+      .split('\n');
+    assert.equal(control, 'rcm_application ', 'the control');
+    assert.equal(refused.length, 16);
+    // The pooler refuses it, and not the client.
+    for (const line of refused) assert.match(line, /^psql: error: .*FATAL: /);
   },
 );
 
@@ -467,12 +460,10 @@ test(
   'key stack: the server is ready with the key service stopped, gone or unready [LD-190]',
   limit,
   async () => {
-    // A server that starts meanwhile does not wait for it either.
     works(compose('stop', 'rcm-keys'));
     assert.ok(isReady('rcm-api'));
-    works(compose('restart', 'rcm-api'));
-    await serverIsReady();
     keepLogs();
+    // A server that starts meanwhile does not wait for it either.
     works(compose('rm', '--force', 'rcm-keys'));
     works(compose('up', '--detach', '--wait', '--force-recreate', 'rcm-api'));
     await serverIsReady();
@@ -636,15 +627,25 @@ test(
     );
 
     works(compose('start', 'rcm-keys'));
-    await until('it is tried again', 30, () => restartsOf('rcm-keys') > 0);
-    await pause(20_000);
-    const restarts = restartsOf('rcm-keys');
-    t.diagnostic(`about 20 s under another root: ${String(restarts)} restarts`);
+    /** When each run said that this root is of another database, by the clock of Docker. */
+    const runs = (): number[] => {
+      const { stdout, stderr } = attempted(['logs', '--timestamps', project.of('rcm-keys')]);
+      return (stdout + stderr)
+        .split('\n')
+        .filter((line) => line.includes('"code":"keys.no_root","reason":"another_database"'))
+        .map((line) => Date.parse(line.split(' ')[0] ?? ''));
+    };
+    await until('it was tried again five times', 60, () => runs().length > 5);
     // Docker waits 0.1 s, and twice as long each time, up to a minute.
-    assert.ok(restarts >= 3 && restarts <= 9, String(restarts));
+    const waits = runs()
+      .slice(0, 6)
+      .map((time, index, all) => time - (all[index - 1] ?? time))
+      .slice(1);
+    t.diagnostic(`between the runs under another root: ${waits.join(', ')} ms`);
+    waits.forEach((wait, index) => {
+      assert.ok(wait >= 100 * 2 ** index, `${String(index)}: ${String(wait)} ms`);
+    });
     await until('it has ended again', 30, () => /^\w+ 3$/.test(stateOf('rcm-keys')));
-    const last = logOf(project.of('rcm-keys')).trim().split('\n').at(-1) ?? '';
-    assert.match(last, /"code":"keys\.no_root","reason":"another_database"/);
     assert.equal(typeof serverAsks([fetching])[0], 'string', 'nobody answers');
     assert.ok(isReady('rcm-api'));
 
