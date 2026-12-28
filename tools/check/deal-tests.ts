@@ -27,12 +27,6 @@ export const heavy: readonly (readonly [path: string, seconds: number])[] = [
   ['packages/data/src/audit.test.ts', 66],
 ];
 
-/** The files of one shard. */
-export interface Dealt {
-  heavy: string[];
-  others: string[];
-}
-
 /** The seconds of the steps that shard 1 runs beside its tests. */
 const otherSteps = 60;
 
@@ -45,7 +39,7 @@ export function dealTests(
   files: string[],
   weights = heavy,
   handicap = otherSteps,
-): Dealt {
+): string[] {
   const shards = Array.from({ length: total }, (_, at) => ({
     load: at === 0 ? handicap : 0,
     files: [] as string[],
@@ -58,8 +52,8 @@ export function dealTests(
   }
   const dealt = new Set(present.map(([path]) => path));
   const others = files.filter((path) => !dealt.has(path)).sort();
-  return {
-    heavy: shards[index - 1]?.files ?? [],
-    others: others.filter((_, at) => at % total === index - 1),
-  };
+  return [
+    ...(shards[index - 1]?.files ?? []),
+    ...others.filter((_, at) => at % total === index - 1),
+  ];
 }

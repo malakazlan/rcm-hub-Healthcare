@@ -25,7 +25,3 @@ export function runNode(root: string, args: string[]): Outcome {
   if (error) throw error;
   return { passed: status === 0, output: `${stdout}${stderr}` };
 }
-
-/** Runs this Node several times at once, and waits for all of them. */
-export const runNodeAtOnce = (root: string, runs: string[][]): Outcome =>
-  runNode(root, [join(import.meta.dirname, 'run-at-once.ts'), JSON.stringify(runs)]);
