@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { dealTests, heavy } from './deal-tests.ts';
+import { dealTests } from './deal-tests.ts';
 import { repoFiles } from './scope.ts';
 import { realRoot, throwawayRepo } from './test-support/throwaway-repo.ts';
 
@@ -11,13 +11,10 @@ const failing = passing.replace(
   '() => undefined',
   () => "() => Promise.reject(new Error('seeded'))",
 );
-/** Node hands the options of a run on to its files, so each can say how many run beside it. */
-const atOnce =
-  "process.execArgv.filter((option) => option.startsWith('--test-concurrency')).join()";
-/** A test that writes down its run and its path, so that what ran is read and not computed. */
+/** A test that writes down its own path, so that what ran is read and not computed. */
 const recorded = (path: string): string =>
   `import { appendFileSync } from 'node:fs';\nimport { test } from 'node:test';\n\n` +
-  `test('runs', () => {\n  appendFileSync('.git/ran', \`\${${atOnce}} ${path}\\n\`);\n});\n`;
+  `test('runs', () => {\n  appendFileSync('.git/ran', '${path}\\n');\n});\n`;
 
 const withoutSeconds = (output: string): string => output.replace(/\d+\.\d+s$/gm, 'Ns');
 const noWarnings = { 'versions.json': '{}\n' };
@@ -84,44 +81,16 @@ test('check: the three shards together run every test file of the repository onc
     const shard = `${String(index)}/3`;
     const { output } = await repo.node('tools/check/main.ts', '--all', '--shard', shard);
     assert.match(output, /^PASS tests/m, output);
-    const lines = readFileSync(join(repo.dir, '.git/ran'), 'utf8').trimEnd().split('\n');
-    const ran = lines.map((line) => line.split(' ')[1] ?? '');
-    const own = dealTests({ index, total: 3 }, tests);
-    // Two heavy files at once and one of the others beside them, and never three heavy ones.
+    const ran = readFileSync(join(repo.dir, '.git/ran'), 'utf8').trim().split('\n');
     assert.deepEqual(
-      lines.filter((line) => !isStructure(line.split(' ')[1] ?? '')).sort(),
-      [
-        ...own.heavy.map((path) => `--test-concurrency=2 ${path}`),
-        ...own.others.map((path) => `--test-concurrency=1 ${path}`),
-      ].sort(),
+      ran.filter((path) => !isStructure(path)).sort(),
+      dealTests({ index, total: 3 }, tests).sort(),
       shard,
     );
     assert.equal(ran.some(isStructure), index === 1, 'the structure step is of shard 1');
     all.push(...ran);
   }
   assert.deepEqual(all.sort(), [...files].sort());
-});
-
-test('check: a shard fails when its heavy files do, and when its other files do, and shows both [NFR-MNT-02]', async (t) => {
-  const [first = ''] = heavy.map(([path]) => path);
-  const other = 'tools/one/one.test.ts';
-  const named = (name: string, text: string): string => text.replace('passes', name);
-  const repo = throwawayRepo(t);
-  const shard = async (files: Record<string, string>): Promise<[number | null, string]> => {
-    for (const [path, text] of Object.entries(files)) repo.write(path, text);
-    // One shard of one holds the heavy file and the other, so both runs have work.
-    const { code, output } = await repo.node('tools/check/main.ts', '--all', '--shard', '1/1');
-    const told = output.split('\n').filter((line) => /^(?:PASS tests|FAIL|failed:)/.test(line));
-    return [code, withoutSeconds(told.join('\n'))];
-  };
-  const bad = [named('heavy', failing), named('other', failing)] as const;
-  assert.deepEqual(await shard({ [first]: passing, [other]: passing }), [0, 'PASS tests Ns']);
-  assert.deepEqual(await shard({ [first]: bad[0] }), [1, 'FAIL tests Ns\nfailed: heavy']);
-  assert.deepEqual(await shard({ [other]: bad[1] }), [
-    1,
-    'FAIL tests Ns\nfailed: heavy\nfailed: other',
-  ]);
-  assert.deepEqual(await shard({ [first]: passing }), [1, 'FAIL tests Ns\nfailed: other']);
 });
 
 test('check: a shard without a test file fails', async (t) => {

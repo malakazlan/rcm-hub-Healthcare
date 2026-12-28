@@ -16,27 +16,19 @@ test('check: the heavy files go one at a time to the shard with the least, and s
   ];
   // Loads 3 and 0; h to 2 (9), g to 1 (8), f to 1 (12), e to 2 (12).
   assert.deepEqual(deal(2, ['e', 'f', 'g', 'h'], weights), [
-    { heavy: ['g', 'f'], others: [] },
-    { heavy: ['h', 'e'], others: [] },
+    ['g', 'f'],
+    ['h', 'e'],
   ]);
   // Loads 3, 0 and 0; h to 2 (9), g to 3 (5), f to 1 (7), e to 3 (8).
-  assert.deepEqual(deal(3, ['e', 'f', 'g', 'h'], weights), [
-    { heavy: ['f'], others: [] },
-    { heavy: ['h'], others: [] },
-    { heavy: ['g', 'e'], others: [] },
-  ]);
+  assert.deepEqual(deal(3, ['e', 'f', 'g', 'h'], weights), [['f'], ['h'], ['g', 'e']]);
 });
 
 test('check: the other files are dealt in turn by their path, whatever the order they come in', () => {
-  assert.deepEqual(deal(3, ['d', 'b', 'a', 'e', 'c']), [
-    { heavy: [], others: ['a', 'd'] },
-    { heavy: [], others: ['b', 'e'] },
-    { heavy: [], others: ['c'] },
-  ]);
+  assert.deepEqual(deal(3, ['d', 'b', 'a', 'e', 'c']), [['a', 'd'], ['b', 'e'], ['c']]);
   const weights: [string, number][] = [['c', 9]];
   assert.deepEqual(deal(2, ['d', 'b', 'a', 'e', 'c'], weights), [
-    { heavy: [], others: ['a', 'd'] },
-    { heavy: ['c'], others: ['b', 'e'] },
+    ['a', 'd'],
+    ['c', 'b', 'e'],
   ]);
 });
 
@@ -45,10 +37,7 @@ test('check: a heavy file that is not there is dealt to nobody and weighs nothin
     ['gone', 9],
     ['b', 5],
   ];
-  assert.deepEqual(deal(2, ['a', 'b'], weights), [
-    { heavy: [], others: ['a'] },
-    { heavy: ['b'], others: [] },
-  ]);
+  assert.deepEqual(deal(2, ['a', 'b'], weights), [['a'], ['b']]);
 });
 
 test('check: the list of the heavy files names each once, the slowest first [NFR-MNT-09]', () => {
