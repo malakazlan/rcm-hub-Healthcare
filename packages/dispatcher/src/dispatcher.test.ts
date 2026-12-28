@@ -589,18 +589,21 @@ test('dispatch: a handler never runs for a caller that authorize refuses [FR-P2-
 
   // Whom it lets through runs, and the handler sees the person that was checked.
   let seen: HandlerContext['principal'] | undefined;
+  let session: HandlerContext['session'];
   const allowed = sample(noteRead, async (input: ReadInput, context) => {
     seen = context.principal;
+    ({ session } = context);
     await context.audit();
     return readNote(input, context);
   });
   assert.deepEqual(await allowed.dispatch(reading()), firstNote);
-  assert.ok(seen);
+  assert.ok(seen && session);
   assert.deepEqual([seen.accountId, seen.practices], [people.worker.account, [a1]]);
   for (const held of [
     seen,
     seen.practices,
-    seen.abroadPractices,
+    session,
+    session.abroadPractices,
     seen.permissions,
     ...seen.permissions,
   ]) {
@@ -626,24 +629,22 @@ test('dispatch: whom authorize lets through once is asked again before a second 
 test('dispatch: the principal cannot be changed by the handler [FR-P2-020]', async () => {
   const seen: unknown[] = [];
   const of = sample(noteRead, async (input: ReadInput, context) => {
-    const { principal } = context;
-    const { lastAuthenticatedAt } = principal;
+    const { principal, session } = context;
+    assert.ok(session);
+    const { lastAuthenticatedAt } = session;
     const at = lastAuthenticatedAt.getTime();
     lastAuthenticatedAt.setTime(0);
     await context.attempt((inner) => {
-      seen.push(
-        inner.principal === principal,
-        inner.principal.lastAuthenticatedAt.getTime() === at,
-      );
+      seen.push(inner.principal === principal, inner.session?.lastAuthenticatedAt.getTime() === at);
       return Promise.resolve();
     });
-    seen.push(principal.lastAuthenticatedAt.getTime() === at, at > 0);
+    seen.push(session.lastAuthenticatedAt.getTime() === at, at > 0);
     for (const change of [
       () => principal.practices.push(a2),
       () => principal.permissions.pop(),
       () => Object.assign(principal.permissions[0] ?? {}, { mark: 'firm' }),
       () => Object.assign(principal, { firmId: a2 }),
-      () => Object.assign(principal, { lastAuthenticatedAt: new Date(0) }),
+      () => Object.assign(session, { lastAuthenticatedAt: new Date(0) }),
     ]) {
       try {
         change();
@@ -1409,7 +1410,7 @@ test('dispatch: a context that is kept is over with its transaction [ADR-006]', 
   for (const context of kept) {
     assert.ok(Object.isFrozen(context));
     assert.deepEqual(Object.keys(context).sort(), [
-      ...['attempt', 'audit', 'made', 'principal', 'query', 'takeLocks'],
+      ...['attempt', 'audit', 'made', 'principal', 'query', 'session', 'takeLocks'],
     ]);
     assert.equal(context.principal, kept[0]?.principal);
   }
