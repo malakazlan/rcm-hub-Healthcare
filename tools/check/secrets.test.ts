@@ -99,6 +99,7 @@ test('secrets: the address of a database that holds no password is no secret, an
     `${address}&password=${word}`,
     `${address}&options=${word}`,
     `${address}&host=elsewhere`,
+    `${address}&password=/${word}`,
     address.replace('verify-full', 'require'),
     `${address}&sslmode=verify-full`,
     `${address}&sslkey=${folder}/other.key`,

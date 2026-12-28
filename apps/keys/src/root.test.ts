@@ -49,7 +49,10 @@ test('key root: it is made once, in the form that the service reads, for its own
   assert.equal(keys(1)?.export().toString('hex'), text.slice(2, 66));
 
   // A second one would make every key of the database unopenable.
-  assert.deepEqual(make(folder), [1, 'root: there already\n']);
+  const makesNone = (): never => {
+    throw new Error('Seeded');
+  };
+  assert.deepEqual(make(folder, { random: makesNone }), [1, 'root: there already\n']);
   assert.equal(readFileSync(path, 'latin1'), text);
   assert.deepEqual(readdirSync(folder), ['root.key']);
   // Each is another.
