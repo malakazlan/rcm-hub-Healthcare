@@ -213,12 +213,23 @@ test('logger: a field that is not on the list is a type error and is dropped at 
     });
   for (const why of [
     ...['late', 'busy', 'unknown', '28000', '08P01', 'ECONNREFUSED', 'EAI_AGAIN', 'E2BIG'],
+    ...['not_believed', 'away', 'files', 'refused'],
     ...['DEPTH_ZERO_SELF_SIGNED_CERT', 'ERR_TLS_CERT_ALTNAME_INVALID', `E${'A'.repeat(39)}`],
   ]) {
     assert.equal(whyOf(why).why, why);
   }
   for (const why of [
-    ...['', 'refused', 'E', '2800', '28000\n', 'ECONNREFUSED 127.0.0.1:6432', '/etc/ssl/ca.crt'],
+    ...[
+      '',
+      'Refused',
+      'away ',
+      'believed',
+      'E',
+      '2800',
+      '28000\n',
+      'ECONNREFUSED 127.0.0.1:6432',
+      '/etc/ssl/ca.crt',
+    ],
     ...['econnrefused', 'EXAMPLE_', 'late ', 'NOBODY', 'RCM1234', `E${'A'.repeat(40)}`],
   ]) {
     const line = whyOf(why);
@@ -255,6 +266,8 @@ test('logger: the codes are these, and no others [ADR-044]', () => {
     'keys.unopenable',
     'keys.zero',
     'keys.no_root',
+    'keys.no_platform',
+    'keys.ready',
   ]);
 });
 

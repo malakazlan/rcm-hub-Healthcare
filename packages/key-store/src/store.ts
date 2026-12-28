@@ -8,7 +8,7 @@ import {
   type Kind,
   type Wrapping,
 } from '@rcm/key-wrap';
-import { KeyDatabaseError, type KeyDatabase, type Query } from './database.ts';
+import { KeyDatabaseError, type KeyDatabase, type Query, type Why } from './database.ts';
 import { namesOf, uuidOf, type Whose } from './input.ts';
 import type { Root } from './root.ts';
 
@@ -42,7 +42,9 @@ export type Cause = 'absent' | 'unopenable';
 
 export type Refusal =
   | { ok: false; reason: 'not_found'; cause: Cause }
-  | { ok: false; reason: Exclude<Reason, 'not_found'> };
+  /** `why` is for the log of the caller too. */
+  | { ok: false; reason: 'unavailable'; why: Why }
+  | { ok: false; reason: Exclude<Reason, 'not_found' | 'unavailable'> };
 
 export type Answer<T = object> = Promise<({ ok: true } & T) | Refusal>;
 
@@ -91,7 +93,7 @@ export interface KeyStore {
 class Stop extends Error {
   readonly answer: Refusal;
 
-  constructor(why: Cause | Exclude<Reason, 'not_found'>) {
+  constructor(why: Cause | Exclude<Reason, 'not_found' | 'unavailable'>) {
     super(why);
     this.answer =
       why === 'absent' || why === 'unopenable'
@@ -174,7 +176,9 @@ export function keyStore({ database, root }: { database: KeyDatabase; root: Root
         if (error instanceof Stop) return error.answer;
         if (!(error instanceof KeyDatabaseError)) throw error;
         // Another call made the same at the same time, and was kept: now it is found.
-        if (error.code !== uniqueViolation || isSecond) return { ok: false, reason: 'unavailable' };
+        if (error.code !== uniqueViolation || isSecond) {
+          return { ok: false, reason: 'unavailable', why: error.why };
+        }
       } finally {
         for (const key of held) if (key !== given) key.fill(0);
       }

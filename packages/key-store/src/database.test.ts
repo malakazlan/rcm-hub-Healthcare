@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { createServer, type AddressInfo, type Socket } from 'node:net';
 import { after, before, test, type TestContext } from 'node:test';
 import { inspect } from 'node:util';
 import { startServer } from '@rcm/test-db';
 import {
   KeyDatabaseError,
+  keyStore,
   openKeyDatabase,
   type KeyDatabase,
   type KeyDatabaseOptions,
@@ -151,6 +153,60 @@ test(
     await holder;
   },
 );
+
+test('key store: why the database did not do it is one word of ours, and none of the driver [LD-187]', async (t) => {
+  const missing = '/nowhere/Seeded.crt';
+  const heard = async (
+    connectionString: string,
+    options: Partial<KeyDatabaseOptions> = {},
+  ): Promise<{ why: string; said: string }> => {
+    const database = opened(t, { connectionString, ...options });
+    const error = await database
+      .transaction((query) => query('SELECT 1'))
+      .then(
+        () => assert.fail('it was done'),
+        (thrown: unknown) => thrown,
+      );
+    assert.ok(error instanceof KeyDatabaseError);
+    return { why: error.why, said: inspect(error, { depth: null, showHidden: true }) };
+  };
+  const closed = createServer().listen(0, '127.0.0.1');
+  await once(closed, 'listening');
+  const { port } = closed.address() as AddressInfo;
+  closed.close();
+  await once(closed, 'close');
+  const secured = `${service()}?sslmode=verify-full`;
+  for (const [address, why] of [
+    [`postgres://rcm_key_service@127.0.0.1:${String(port)}/keys`, 'away'],
+    ['postgres://rcm_key_service@nowhere.invalid:6432/keys', 'away'],
+    [`${secured}&sslrootcert=${missing}`, 'files'],
+    [`${secured}&sslkey=/etc`, 'files'],
+    // The server knows no such role, no such database, and no encryption.
+    [service().replace('rcm_key_service', 'nobody'), 'refused'],
+    [`${service()}_not`, 'unknown'],
+    [secured, 'unknown'],
+  ] as const) {
+    const told = await heard(address);
+    assert.equal(told.why, why, address);
+    for (const part of ['nowhere', 'ENO', 'ECONN', '127.0.0.1', 'nobody', '_not']) {
+      assert.ok(!told.said.includes(part), told.said);
+    }
+  }
+  // An answer that does not come.
+  assert.equal((await heard(`${service()}_not`, { waitForConnection: 1 })).why, 'unknown');
+
+  const store = keyStore({
+    database: opened(t, {
+      connectionString: `postgres://rcm_key_service@127.0.0.1:${String(port)}/keys`,
+    }),
+    root: { keys: () => undefined, newest: 1 },
+  });
+  assert.deepEqual(await store.platformHashKeys(), {
+    ok: false,
+    reason: 'unavailable',
+    why: 'away',
+  });
+});
 
 test('key store: a connection that is lost ends its transaction and nothing else [ADR-021]', async (t) => {
   const database = opened(t, { connections: 1 });

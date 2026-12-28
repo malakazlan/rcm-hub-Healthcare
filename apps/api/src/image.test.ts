@@ -220,7 +220,7 @@ test('image: it starts and loads every package [ADR-001]', async () => {
     console.log(names.join(' '));`;
   const loaded = once(confined, image, ['node', '--input-type=module', '--eval', loads]);
   assert.deepEqual([loaded.status, loaded.stderr], [0, '']);
-  const packages = [...needed().folders].filter((folder) => folder !== 'apps/api');
+  const packages = [...needed().folders].filter((folder) => folder.startsWith('packages/'));
   assert.ok(packages.includes('packages/data'));
   assert.deepEqual(
     loaded.stdout.trim().split(' '),
@@ -796,6 +796,7 @@ function needed(): Needed {
   const [importers, snapshots] = [branch(whole, 'importers'), branch(whole, 'snapshots')];
   const folders = new Set([
     'apps/api',
+    'apps/keys',
     'packages/schema',
     'packages/shipped-tables',
     'packages/key-store',

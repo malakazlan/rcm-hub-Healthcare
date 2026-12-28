@@ -37,6 +37,69 @@ export interface KeyDatabaseOptions {
 
 const sqlState = /^[0-9A-Z]{5}$/;
 
+/** Why the database did not do it, in words of ours: all that is told of the driver's error. */
+export type Why =
+  /** The certificate of the other side is not one that we believe. */
+  | 'not_believed'
+  /** Nobody is there, or nobody any more. */
+  | 'away'
+  /** A file of the certificates is not there or cannot be read. */
+  | 'files'
+  /** It does not let this login in. */
+  | 'refused'
+  | 'unknown';
+
+/** Codes of the runtime: those of a failed check of a certificate, of a network, of a file. */
+const words: Record<string, Why> = Object.fromEntries(
+  (
+    [
+      [
+        'not_believed',
+        [
+          'CERT_CHAIN_TOO_LONG',
+          'CERT_HAS_EXPIRED',
+          'CERT_NOT_YET_VALID',
+          'CERT_REJECTED',
+          'CERT_REVOKED',
+          'CERT_SIGNATURE_FAILURE',
+          'CERT_UNTRUSTED',
+          'DEPTH_ZERO_SELF_SIGNED_CERT',
+          'ERROR_IN_CERT_NOT_AFTER_FIELD',
+          'ERROR_IN_CERT_NOT_BEFORE_FIELD',
+          'ERR_TLS_CERT_ALTNAME_INVALID',
+          'HOSTNAME_MISMATCH',
+          'INVALID_CA',
+          'INVALID_PURPOSE',
+          'PATH_LENGTH_EXCEEDED',
+          'SELF_SIGNED_CERT_IN_CHAIN',
+          'UNABLE_TO_DECODE_ISSUER_PUBLIC_KEY',
+          'UNABLE_TO_DECRYPT_CERT_SIGNATURE',
+          'UNABLE_TO_GET_ISSUER_CERT',
+          'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+          'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+        ],
+      ],
+      [
+        'away',
+        // A container that is stopped has no name either.
+        [
+          ...['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EPIPE'],
+          ...['ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH'],
+        ],
+      ],
+      ['files', ['ENOENT', 'EACCES', 'EISDIR', 'ENOTDIR', 'ELOOP']],
+    ] as const
+  ).flatMap(([why, codes]) => codes.map((code) => [code, why])),
+);
+
+function whyOf(code: unknown): Why {
+  if (typeof code !== 'string') return 'unknown';
+  if (sqlState.test(code)) return code.startsWith('28') ? 'refused' : 'unknown';
+  // So does OpenSSL say that a file holds no certificate or no key.
+  if (code.startsWith('ERR_OSSL_')) return 'files';
+  return Object.hasOwn(words, code) ? (words[code] ?? 'unknown') : 'unknown';
+}
+
 /**
  * What a failure of the database looks like outside this file. Its message, its detail and
  * its context can hold a value of a row, so nothing of them is kept, not as a cause either.
@@ -47,18 +110,23 @@ export class KeyDatabaseError extends Error {
   readonly code: string | null;
   /** The rule of the table that was broken, where it was one. */
   readonly constraint: string | null;
+  readonly why: Why;
 
-  constructor(code: string | null = null, constraint: string | null = null) {
+  constructor(code: string | null = null, constraint: string | null = null, why: Why = 'unknown') {
     super('the database of the keys did not do it');
     this.code = code;
     this.constraint = constraint;
+    this.why = why;
   }
 }
 
 function mapped(error: unknown): KeyDatabaseError {
   const { code, constraint } = (error ?? {}) as Record<string, unknown>;
-  if (typeof code !== 'string' || !sqlState.test(code)) return new KeyDatabaseError();
-  return new KeyDatabaseError(code, typeof constraint === 'string' ? constraint : null);
+  const why = whyOf(code);
+  if (typeof code !== 'string' || !sqlState.test(code)) {
+    return new KeyDatabaseError(null, null, why);
+  }
+  return new KeyDatabaseError(code, typeof constraint === 'string' ? constraint : null, why);
 }
 
 /** Every statement goes by the extended protocol and without a name, as the pooler asks. */

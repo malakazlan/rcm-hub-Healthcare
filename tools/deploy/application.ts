@@ -12,8 +12,14 @@ import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { layers, supportIsForTests } from '../lint/layers.ts';
 import { packageFolders, readManifest, statedKind } from '../lint/packages.ts';
 
-/** What the image runs: the server, the commands of the two databases and of the shipped tables. */
-const programs = ['apps/api', 'packages/schema', 'packages/shipped-tables', 'packages/key-store'];
+/** What the image runs: the two servers, the commands of the two databases and of the shipped tables. */
+const programs = [
+  'apps/api',
+  'apps/keys',
+  'packages/schema',
+  'packages/shipped-tables',
+  'packages/key-store',
+];
 /** What a package needs at run time beside its manifest and its sources. */
 const besides: Record<string, string[]> = {
   'packages/schema': ['bootstrap.sql', 'function-bodies.json', 'migrations'],

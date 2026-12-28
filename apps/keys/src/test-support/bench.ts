@@ -70,6 +70,9 @@ export function serviceOver(
 }
 
 export interface Bench {
+  /** The address of its database for the service. */
+  url: string;
+  database: KeyDatabase;
   store: KeyStore;
   /** The store with something done before each statement, and awaited. */
   over: (before: (text: string, number: number) => unknown) => KeyStore;
@@ -102,8 +105,9 @@ export async function benchOf(server: Server): Promise<Bench> {
   }
   // The databases of a file stand on one server side by side, under one login.
   server.sql(name, 'ALTER ROLE rcm_key_service CONNECTION LIMIT -1');
+  const url = server.url(name, 'rcm_key_service');
   const database = openKeyDatabase({
-    connectionString: server.url(name, 'rcm_key_service'),
+    connectionString: url,
     connections: 20,
   });
   const rootBytes = randomBytes(32);
@@ -111,6 +115,8 @@ export async function benchOf(server: Server): Promise<Bench> {
   const root: Root = { keys: (version) => (version === 1 ? key : undefined), newest: 1 };
   const sql = (text: string): string => server.sql(name, text);
   return {
+    url,
+    database,
     store: keyStore({ database, root }),
     over: (before) => keyStore({ database: watched(database, before), root }),
     root,
