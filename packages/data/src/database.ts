@@ -2,9 +2,9 @@
  * The one way a request or a step of a job reaches the database. `inScope` takes a
  * connection, begins a transaction, makes the opener of the scope its first statement,
  * hands the work a handle, and commits or rolls back. `act` does the same for work that has
- * to leave an audit event, and sees to it that one is left; `inStep` for a step, and ends
- * it. Which role that is, the connection string says. The pool, the client and the driver
- * stay in this file.
+ * to leave an audit event, and sees to it that one is left; `inStep` and `actStep` for a
+ * step, and end it. Which role that is, the connection string says. The pool, the client and
+ * the driver stay in this file.
  */
 import { Pool, type PoolClient, type QueryResult } from 'pg';
 import { DatabaseError, mapped, Refused } from './errors.ts';
@@ -26,11 +26,16 @@ import {
   mostLeases,
   opener,
   openings,
+  recordOf,
   retries,
   stepPrincipalOf,
   stops,
   withTokens,
+  type ActStepTransaction,
   type StepDatabase,
+  type StepEnd,
+  type StepPrincipal,
+  type StepResult,
 } from './step.ts';
 
 /** Who a transaction works for: what the opener read from the rows at its first statement. */
@@ -191,14 +196,14 @@ const longestLimit = 2 ** 31 - 1;
  * itself, which a role may do to its own settings. A guard against a mistake, not the
  * wall: the walls are the role's rights, the signed scope, and the pooler that clears a
  * connection after every transaction. The function of audit events is called by `audit`
- * alone, which states the outcome and the session. A function that runs a text as a
- * statement (`query_to_xml` and its like, `ts_stat`) and a name or a text written in
- * escapes (`U&`) would go past the list, and no statement of ours needs either.
+ * alone, which states the outcome, the session and the job. A function that runs a text as a
+ * statement (`query_to_xml` and its like, `ts_stat`, `ts_rewrite`) and a name or a text
+ * written in escapes (`U&`) would go past the list, and no statement of ours needs either.
  */
 const sentWords = ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'MERGE', 'WITH', 'VALUES'];
 const notSent = `a statement of the work begins with ${sentWords.slice(0, -1).join(', ')} or ${sentWords.at(-1) ?? ''}`;
 const refusedInside =
-  /set_config|pg_(?:try_)?advisory|(?:platform\.)?audit_append|_to_xml|ts_stat|(?<![\w'"$])u&["']/i;
+  /set_config|pg_(?:try_)?advisory|(?:platform\.)?audit_append|_to_xml|ts_stat|ts_rewrite|(?<![\w'"$])u&["']/i;
 
 /**
  * Where the statement starts: after space and comments, as the server reads them. A
@@ -241,7 +246,7 @@ export function whyOf(error: unknown): string {
  * token, which the work is not given.
  */
 const refusedInStep =
-  /step_finish|step_retry|step_fail|job_stop|job_settle|job_open|scope_begin|enqueue|ts_rewrite/i;
+  /step_finish|step_retry|step_fail|job_stop|job_settle|job_open|scope_begin|enqueue/i;
 /** Three more have names that are ordinary words, and are refused with their schema alone. */
 const schemaOfSteps = /(?<![\w$])queue(?![\w$])"?/gi;
 const plainName = /^"?(take|extend|sweep)(?![\w$])/i;
@@ -323,9 +328,10 @@ interface Writing {
   origin: Origin | undefined;
   outcome: 'done' | 'refused' | 'failed';
 }
-/** The same when the scope is open, whose session the events name. */
+/** The same when the scope is open: the events name its session, or the job of a step. */
 interface WritingIn extends Writing {
-  sessionId: string;
+  sessionId: string | null;
+  jobId: string | null;
 }
 
 /** How far the transaction of an act came. */
@@ -339,7 +345,7 @@ const audited = `SELECT platform.audit_append(
   action => $1, outcome => $2, session => $3, source_address => $4, country => $5,
   practice => $6, record_type => $7, record => $8, patient => $9, page_number => $10,
   records => $11, version_before => $12, version_after => $13, content_hash => $14,
-  second_person => $15, reason_code => $16, record_count => $17, detail => $18) AS id`;
+  second_person => $15, reason_code => $16, record_count => $17, detail => $18, job => $19) AS id`;
 
 /** Whether a further value is written as it is. Of another, JSON makes `null` or a text. */
 const isWritten = (value: unknown): boolean =>
@@ -372,7 +378,7 @@ function recordsOf(records: NonNullable<AuditEvent['records']>): string {
 
 /** The values of `audited`: the named ones of the event and nothing else it may carry. */
 const valuesOf = (
-  { action, origin, outcome, sessionId }: WritingIn,
+  { action, origin, outcome, sessionId, jobId }: WritingIn,
   event: AuditEvent,
 ): unknown[] => [
   action,
@@ -394,7 +400,38 @@ const valuesOf = (
   event.reasonCode,
   event.recordCount,
   event.detail && detailOf(event.detail),
+  jobId,
 ];
+
+/** Copied before the work runs, which may hold what the caller gave and change it. */
+function copied({ action, origin, subject }: Act) {
+  const { practice, record } = subject ?? {};
+  return {
+    action,
+    origin: origin && Object.freeze({ ...origin }),
+    subject: Object.freeze({
+      ...(practice !== undefined && { practice }),
+      ...(record && { record: Object.freeze({ ...record }) }),
+    }),
+  };
+}
+
+/**
+ * Writes the event of a refusal or a failure with what the act was about, or without it when
+ * that is outside the scope, which may be why it was refused.
+ */
+async function writeAbout(
+  subject: NonNullable<Act['subject']>,
+  write: (event: AuditEvent) => Promise<unknown>,
+): Promise<void> {
+  try {
+    await write(subject);
+  } catch (error) {
+    const wasDenied = error instanceof DatabaseError && error.kind === 'denied';
+    if (!wasDenied || Object.keys(subject).length === 0) throw error;
+    await write({});
+  }
+}
 
 /** What the work did wrong when it ended before everything it had started. */
 const endedEarly = 'the work ended while a call or an attempt of its handle was still running';
@@ -626,7 +663,7 @@ export function openDatabase({
       const made = handle({
         principal: principalOf(row),
         send: line.send,
-        writing: writing && { ...writing, sessionId: row.session_id },
+        writing: writing && { ...writing, sessionId: row.session_id, jobId: null },
       });
       progress.wasOpened = true;
       const { value, events } = await limited(line.state, (limit) => worked(made, work, limit));
@@ -636,8 +673,16 @@ export function openDatabase({
       return { opened: true, value };
     });
 
-  const inStep: StepDatabase['inStep'] = async (step, given, work, whenUsedUp) => {
+  /** One transaction of a step: of one that acts when `acting` holds what is said of it. */
+  async function stepped<T>(
+    step: string,
+    given: Buffer,
+    acting: { of: Act | ((principal: StepPrincipal) => Act) } | null,
+    work: (tx: ActStepTransaction) => Promise<{ value: T } & StepEnd>,
+    whenUsedUp?: (tx: ActStepTransaction) => Promise<void>,
+  ): Promise<StepResult<T>> {
     if (!isStepId(step)) throw new DatabaseError('defect');
+    const stated = acting && (typeof acting.of === 'function' ? acting.of : copied(acting.of));
     return withTokens([given], ([token]) =>
       inTransaction(async (line) => {
         const { send, over, state } = line;
@@ -656,11 +701,26 @@ export function openDatabase({
           return { answer: opening };
         }
         const its = { principal: stepPrincipalOf(row), send, isStep: true };
+        // Of the row, and not of the principal, which others hold and could change.
+        const { jobId } = its.principal;
+        const act = typeof stated === 'function' ? copied(stated(its.principal)) : stated;
+        const writing = (outcome: Writing['outcome']): WritingIn | null =>
+          act && { action: act.action, origin: act.origin, outcome, sessionId: null, jobId };
 
         const { value, answer } = await limited(state, async (limit) => {
-          const { value: returned, record } = await worked(handle(its), work, limit);
+          const made = handle({ ...its, writing: writing('done') });
+          const done = await worked(made, work, limit);
+          const { value: returned } = done;
+          let { events, record } = done;
           const how = endOf(returned);
           const { value } = returned;
+          const recorded = act && recordOf(returned, how, events);
+          if (act && (recorded === 'refused' || recorded === 'failed')) {
+            const own = handle({ ...its, writing: writing(recorded), record });
+            const write = ({ attempt }: ActStepTransaction): Promise<void> =>
+              writeAbout(act.subject, (event) => attempt((tx) => tx.audit(event)));
+            ({ events, record } = await worked(own, write, limit));
+          }
           /** An end of the step, by the package's own step and token. The limit is for it too. */
           const ends = async <Answer extends string>(
             text: string,
@@ -679,7 +739,11 @@ export function openDatabase({
             const answer = await ends(retries, known, [waitSeconds, counted]);
             if (answer !== 'used_up') return { value, answer };
             // A handle of its own: that of the work is over, and what it locked is held.
-            if (whenUsedUp) await worked(handle({ ...its, record }), whenUsedUp, limit);
+            if (whenUsedUp) {
+              const last = handle({ ...its, writing: writing('failed'), record });
+              events += (await worked(last, whenUsedUp, limit)).events;
+              if (act && events === 0) throw new DatabaseError('defect');
+            }
           }
           return { value, answer: await ends(fails, ['failed', 'gone']) };
         });
@@ -691,7 +755,7 @@ export function openDatabase({
         return { answer, value };
       }),
     );
-  };
+  }
 
   /**
    * Records that an act was refused or failed, in a transaction of its own: that of the
@@ -702,18 +766,10 @@ export function openDatabase({
     writing: Writing,
     subject: NonNullable<Act['subject']>,
   ): Promise<void> {
-    const write = async (event: AuditEvent): Promise<void> => {
+    await writeAbout(subject, async (event) => {
       const { opened } = await transaction(token, writing, (tx) => tx.audit(event));
       if (!opened) throw new Error('the token opens nothing any more');
-    };
-    try {
-      await write(subject);
-    } catch (error) {
-      const wasDenied = error instanceof DatabaseError && error.kind === 'denied';
-      if (!wasDenied || Object.keys(subject).length === 0) throw error;
-      // What the act was about is outside the scope, which may be why it was refused.
-      await write({});
-    }
+    });
   }
 
   /** How far a question came: whether its time is over, and whether it has its connection. */
@@ -778,14 +834,7 @@ export function openDatabase({
     inScope: (token, work) => transaction(token, null, work),
 
     async act(token, act, work) {
-      // Copied before the work runs, which may hold what the caller gave and change it.
-      const { action } = act;
-      const origin = act.origin && Object.freeze({ ...act.origin });
-      const { practice, record } = act.subject ?? {};
-      const subject = Object.freeze({
-        ...(practice !== undefined && { practice }),
-        ...(record && { record: Object.freeze({ ...record }) }),
-      });
+      const { action, origin, subject } = copied(act);
       const tell = (reason: unknown): void => {
         void new Promise((resolve) => {
           resolve(onUnrecorded({ action, reason }));
@@ -814,7 +863,9 @@ export function openDatabase({
       }
     },
 
-    inStep,
+    inStep: (step, token, work, whenUsedUp) => stepped(step, token, null, work, whenUsedUp),
+    actStep: (step, token, act, work, whenUsedUp) =>
+      stepped(step, token, { of: act }, work, whenUsedUp),
 
     async extendLeases(leases) {
       if (leases.length === 0) return [];

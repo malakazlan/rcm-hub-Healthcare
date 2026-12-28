@@ -25,7 +25,7 @@ export const stepRights = `
 GRANT EXECUTE ON FUNCTION platform.scope_begin_step, queue.extend, queue.step_finish,
   queue.step_retry, queue.step_fail, queue.job_stop TO ${role};`;
 
-/** Two firms with their people, a kind of step, what an event may say, and tables that the role may write. */
+/** Two firms with their people, a step kind, words of an event, tables the role may write. */
 export const fixture = `
 INSERT INTO identity.firm (id, state, restricted_administration)
 VALUES ('${firmA}', 'active', false), ('${firmB}', 'active', true);

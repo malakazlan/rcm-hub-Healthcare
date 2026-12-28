@@ -231,14 +231,23 @@ test('actStep: a refusal or a failure is recorded in the transaction that ends t
     assert.deepEqual(answer, { answer: 'failed', value: 7 });
     assert.deepEqual(eventsOf(of), [{ ...seen, outcome: recorded, practice: a1, record: note1 }]);
     assert.equal(states(of), 'failed 3 of failed');
-    // The event, the step and the job were written by one transaction, that of the work.
+    // The step and its job were ended by the transaction of the work.
     assert.equal(
       sql(`SELECT string_agg(DISTINCT xmin::text, ' ') FROM (
-             SELECT xmin FROM audit.event WHERE job_id = '${of.job}'
-             UNION ALL SELECT xmin FROM queue.step WHERE id = '${of.id}'
+             SELECT xmin FROM queue.step WHERE id = '${of.id}'
              UNION ALL SELECT xmin FROM identity.job WHERE id = '${of.job}') AS written`),
       transaction,
     );
+    // And the event with them: when the end does not come to pass there is none.
+    const lost = leased(server, name);
+    assert.deepEqual(
+      await db.actStep(lost.id, lost.token, about, async (tx) => {
+        await tx.query('SELECT sample.take_away($1)', [lost.id]);
+        return { value: null, end: 'fail', recorded };
+      }),
+      { answer: 'gone' },
+    );
+    assert.deepEqual(eventsOf(lost), []);
   }
   // A failure that is tried again later.
   const later = leased(server, name);
@@ -388,7 +397,9 @@ test('actStep: the handler of the last failure writes its event, and has to [FR-
   assert.equal(kindOf(error), 'defect');
   assert.equal(notes('of a silent handler'), 0);
   assert.equal(rowsOf(server, name, silent), stands);
-  await db.actStep(silent.id, silent.token, act, nothing, async (tx) => void (await tx.audit()));
+  await db.actStep(silent.id, silent.token, act, nothing, async (tx) => {
+    await tx.audit();
+  });
   assert.deepEqual([outcomesOf(silent), states(silent)], [['failed'], 'failed 3 of failed']);
 
   // One event of the transaction is enough, and with no handler none is asked for.
@@ -417,7 +428,9 @@ test('actStep: the locks of the work are held for the handler and for the event 
         return { value: null, ...waits, recorded: 'failed' };
       },
       // Place 3 after the place 5 that the work took, with an event between the two.
-      async (tx) => void (await tx.takeLocks([{ table: 'sample.note', ids: [note1] }])),
+      async (tx) => {
+        await tx.takeLocks([{ table: 'sample.note', ids: [note1] }]);
+      },
     ),
   );
   assert.match(String(error), /locks are taken in ascending place/);
@@ -458,6 +471,13 @@ test('actStep: work that throws, or whose lease is lost, leaves no event [FR-P3-
   // A step that does not open runs nothing, and nothing is recorded of it.
   const never = (): never => assert.fail('it ran');
   const before = allEvents();
+  for (const unsaid of [undefined, null, () => undefined]) {
+    const error = await refused(
+      db.actStep(of.id, of.token, unsaid as unknown as Act, only({ end: 'finish' })),
+    );
+    assert.ok(error instanceof TypeError);
+  }
+  assert.equal(rowsOf(server, name, of), stands);
   assert.deepEqual(await db.actStep(uuid('ff'), of.token, never, never), { answer: 'gone' });
   assert.equal(allEvents(), before);
 });
@@ -474,6 +494,7 @@ test('actStep: the work names neither the job nor the person nor the outcome of 
     given.subject.record.id = uuid('18');
   };
   const smuggled = {
+    pageNumber: 2,
     job: other.job,
     jobId: other.job,
     sessionId: uuid('e1'),
@@ -594,7 +615,7 @@ test('actStep: a step whose job a sibling has ended meanwhile writes its event [
     .sql(
       name,
       `SELECT t.id || ' ' || encode(t.token, 'hex') FROM queue.take('normal', 'none', '{sample.kind}', 100, 1000) AS t
-        WHERE t.job_id = '${first.job}' ORDER BY t.id`,
+        WHERE t.job = '${first.job}' ORDER BY t.id`,
     )
     .split('\n')
     .map((row) => row.split(' '));

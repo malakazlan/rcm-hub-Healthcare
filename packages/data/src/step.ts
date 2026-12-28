@@ -3,7 +3,7 @@
  * what the functions of the database answer. The transaction itself is opened in
  * `database.ts`, where the client is.
  */
-import type { Database, Transaction } from './database.ts';
+import type { Act, AuditEvent, Database, Transaction } from './database.ts';
 import { DatabaseError } from './errors.ts';
 
 /**
@@ -35,12 +35,31 @@ export interface StepTransaction extends Pick<Transaction, 'query' | 'takeLocks'
   attempt: <T>(work: (tx: StepTransaction) => Promise<T>) => Promise<T>;
 }
 
+/** The same, of a step that leaves an audit event. Its attempts are handles of it too. */
+export interface ActStepTransaction extends Omit<StepTransaction, 'attempt'> {
+  /**
+   * Writes one event of the step, as `audit` of an act does: of the work with the outcome
+   * `done`, of `whenUsedUp` with `failed`. The job, and its person without a session, are
+   * the package's to say.
+   */
+  audit: (event?: AuditEvent) => Promise<string>;
+  attempt: <T>(work: (tx: ActStepTransaction) => Promise<T>) => Promise<T>;
+}
+
 /**
  * How a step ends: it is finished; it waits again, for 0 to 86,400 whole seconds, and the
  * failure is counted or not; or it has failed for good.
  */
 export type StepEnd =
   { end: 'finish' } | { end: 'retry'; waitSeconds: number; counted: boolean } | { end: 'fail' };
+
+/**
+ * What the audit trail says of the work of `actStep`. `done`, which is also meant when
+ * nothing is said: the work wrote its events. `refused` and `failed`: the package writes the
+ * one event, of the subject of the act. `nothing`: there is no event to write, because the
+ * step found its work done or only goes back to wait.
+ */
+export type StepRecord = 'done' | 'refused' | 'failed' | 'nothing';
 
 /** Why a step did not run, or why what it did was not kept. */
 export type StepRefusal =
@@ -96,6 +115,31 @@ export interface StepDatabase extends Database {
     token: Buffer,
     work: (tx: StepTransaction) => Promise<{ value: T } & StepEnd>,
     whenUsedUp?: (tx: StepTransaction) => Promise<void>,
+  ) => Promise<StepResult<T>>;
+  /**
+   * `inStep` for a step that changes something: what it wrote, its audit event and its end
+   * are kept together or not at all. `act` is what the events have in common, or a function
+   * that says it from what the opener read, called before the work; when it throws it is as
+   * if the work had.
+   *
+   * The work writes its events with `audit`, and at least one, or says otherwise with
+   * `recorded`. The two have to agree with the end, or it is a "defect" and nothing is kept:
+   * `done` goes with `finish` and `retry`, `refused` with `fail`, `failed` with `fail` and
+   * `retry`, and `nothing` with each. With every one but `done` the work has written none.
+   *
+   * When `whenUsedUp` ran there has to be an event too, its own or one before it.
+   *
+   * An error that the work throws leaves no event, unlike that of an act: the step is still
+   * the caller's, who says in a next call how it ends and what is recorded of it.
+   */
+  actStep: <T>(
+    step: string,
+    token: Buffer,
+    act: Act | ((principal: StepPrincipal) => Act),
+    work: (
+      tx: ActStepTransaction,
+    ) => Promise<{ value: T } & StepEnd & { recorded?: StepRecord | undefined }>,
+    whenUsedUp?: (tx: ActStepTransaction) => Promise<void>,
   ) => Promise<StepResult<T>>;
   /**
    * Keeps up to 200 leases for their holder, and says of each what became of it, in the
@@ -185,6 +229,24 @@ export function endOf(returned: unknown): StepEnd {
     typeof counted === 'boolean'
   ) {
     return { end, waitSeconds, counted };
+  }
+  throw new DatabaseError('defect');
+}
+
+/** The ends that go with what is recorded. */
+const endsWith: Record<StepRecord, readonly StepEnd['end'][]> = {
+  done: ['finish', 'retry'],
+  refused: ['fail'],
+  failed: ['fail', 'retry'],
+  nothing: ['finish', 'retry', 'fail'],
+};
+
+/** What the work said is recorded, or a defect when its end or its events say otherwise. */
+export function recordOf(returned: unknown, { end }: StepEnd, events: number): StepRecord {
+  const { recorded = 'done' } = returned as { recorded?: unknown };
+  for (const known of ['done', 'refused', 'failed', 'nothing'] as const) {
+    if (known !== recorded) continue;
+    if (endsWith[known].includes(end) && events > 0 === (known === 'done')) return known;
   }
   throw new DatabaseError('defect');
 }
