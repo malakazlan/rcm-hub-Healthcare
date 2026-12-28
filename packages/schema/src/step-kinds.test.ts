@@ -128,7 +128,7 @@ const queue = (database: string, code: string, ...steps: Queued[]): void => {
           failed_code, failed_at, lease_until, lease_hash${purpose === undefined ? '' : ', purpose'})
        VALUES ('${uuid(id)}', ${firm}, '${of}', 'normal', 'none', '${code}', 'sample', '${uuid('51')}',
                '\\x${id.repeat(32)}', 5, '2027-01-04T12:00:00Z', 0, 0, 5, 3,
-               ${failed ? "'failed', 'gave_up', '2027-01-04T13:00:00Z'" : "'ready', NULL, NULL"},
+               ${failed ? "'failed', 'failures_used_up', '2027-01-04T13:00:00Z'" : "'ready', NULL, NULL"},
                ${leased ? `'2027-01-04T12:01:30Z', '\\x${'0c'.repeat(32)}'` : 'NULL, NULL'}${purpose === undefined ? '' : `, '${purpose}'`})`,
     );
   }
@@ -742,7 +742,7 @@ test('step kinds: a waiting step holds its kind by a reference, and a failed one
     await client.query(`SET ROLE ${queueOwner}`);
     for (const envelopes of ['queue.step', 'queue.platform_step']) {
       const { rows } = await client.query(
-        `UPDATE ${envelopes} SET state = 'failed', failed_code = 'gave_up', failed_at = now(),
+        `UPDATE ${envelopes} SET state = 'failed', failed_code = 'failures_used_up', failed_at = now(),
                 lease_until = NULL, lease_hash = NULL RETURNING waits_kind, waits_of, waits_from`,
       );
       assert.deepEqual(rows, [{ waits_kind: null, waits_of: null, waits_from: null }]);
@@ -769,7 +769,7 @@ test('step kinds: a step in an open transaction holds its kind: the release wait
   const [ofFirm, ofRun] = [kind('sample.firm'), kind('sample.platform', ofPlatform)];
   await applyRows(url, withKinds(ofFirm, ofRun), first);
   const before = everything(database);
-  const waits = `SELECT count(*) FROM pg_stat_activity
+  const waits = `SELECT FROM pg_stat_activity
                   WHERE datname = '${database}' AND usename = 'rcm_migration' AND wait_event_type = 'Lock'`;
   for (const [adds, wanted] of [
     [addStep('sample.firm'), withKinds(ofRun)],
@@ -786,11 +786,15 @@ test('step kinds: a step in an open transaction holds its kind: the release wait
         () => 'done',
         (error: unknown) => error,
       );
-      const started = Date.now();
-      while (server.sql('postgres', waits) !== '1') {
-        assert.ok(Date.now() - started < 1500, 'the release did not wait for the open insert');
-        await pause(10);
-      }
+      // Asked over one connection: a program that is started for each question takes most of
+      // the time in which the release waits.
+      await connected(server.url('postgres'), async (watch) => {
+        const started = Date.now();
+        while ((await watch.query(waits)).rowCount !== 1) {
+          assert.ok(Date.now() - started < 1500, 'the release did not wait for the open insert');
+          await pause(10);
+        }
+      });
       await client.query('COMMIT');
       refusedWith(
         'step kinds: while this ran, a step was queued of a kind that goes, or changes its side or where its purpose is from: run it again to read which',

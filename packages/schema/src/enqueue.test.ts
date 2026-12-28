@@ -631,7 +631,7 @@ test('queue functions: a step that has failed is told so, and is not queued agai
     for (const table of ['queue.step', 'queue.platform_step']) {
       server.sql(
         database,
-        `UPDATE ${table} SET state = 'failed', failed_code = 'gave_up', failed_at = now(),
+        `UPDATE ${table} SET state = 'failed', failed_code = 'failures_used_up', failed_at = now(),
                 lease_until = NULL, lease_hash = NULL`,
       );
     }
@@ -817,10 +817,15 @@ test('queue functions: the application opens and queues; nobody but the owner qu
     [
       'queue.enqueue(uuid,text,text,uuid,timestamp with time zone,smallint) rcm_application',
       'queue.enqueue_platform(text,text,uuid,boolean,text,text,uuid,timestamp with time zone,smallint) nobody',
+      'queue.extend(uuid[],bytea[]) nobody',
       'queue.job_open(text,boolean,uuid[],text,text,uuid,timestamp with time zone,smallint) rcm_application',
+      'queue.lease_time() nobody',
       'queue.step_add(uuid,uuid,text,text,uuid,timestamp with time zone,smallint) nobody',
       'queue.step_is_right(text,text,text,uuid,timestamp with time zone,smallint) nobody',
       'queue.step_key(text,text,uuid,timestamp with time zone) nobody',
+      'queue.steps_used_up(uuid[],uuid[]) nobody',
+      'queue.sweep(integer) nobody',
+      'queue.take(text,text,text[],integer,integer) nobody',
     ].join('\n'),
   );
   const calls = [
