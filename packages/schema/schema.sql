@@ -1333,6 +1333,62 @@ $_$;
 ALTER FUNCTION platform.scope_write(firm uuid, account uuid, kind text, origin text, every_practice boolean, practices uuid[], permissions text[], purpose text) OWNER TO rcm_owner_scope;
 
 --
+-- Name: step_cause(uuid, bytea); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
+--
+
+CREATE FUNCTION platform.step_cause(step uuid, hash bytea) RETURNS text
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    SET enable_seqscan TO 'off'
+    SET plan_cache_mode TO 'force_custom_plan'
+    AS $$
+DECLARE
+  cause text;
+BEGIN
+  SELECT CASE
+           WHEN (j.state IN ('queued', 'running')) IS NOT TRUE THEN 'ended'
+           WHEN f.state = 'closed' THEN 'firm_closed'
+           WHEN (a.kind = 'firm_user' AND a.state = 'active') IS NOT TRUE THEN 'person_stopped'
+           WHEN (j.practices_resolved AND CASE WHEN j.all_practices THEN assigned.everywhere
+                                               ELSE named.kept = j.practice_count AND named.lost = 0 END) IS NOT TRUE
+             THEN 'rights_gone'
+           ELSE 'opened'
+         END
+    INTO cause
+    FROM queue.step AS s
+    JOIN identity.job AS j ON j.firm_id = s.firm_id AND j.id = s.job_id
+    JOIN identity.firm AS f ON f.id = j.firm_id
+    JOIN identity.account AS a ON a.firm_id = j.firm_id AND a.id = j.started_by
+   CROSS JOIN LATERAL (
+     SELECT EXISTS (SELECT FROM identity.practice_assignment AS p
+                     WHERE p.firm_id = a.firm_id AND p.account_id = a.id
+                       AND p.state = 'in_force' AND p.all_practices) AS everywhere
+   ) AS assigned
+   CROSS JOIN LATERAL (
+     -- An assignment stays when its practice is archived, so the practice is asked too.
+     SELECT count(*) AS kept,
+            count(*) FILTER (WHERE NOT (
+              EXISTS (SELECT FROM identity.practice AS c
+                       WHERE c.firm_id = n.firm_id AND c.id = n.practice_id
+                         AND c.state IN ('setup', 'active'))
+              AND (assigned.everywhere
+                   OR EXISTS (SELECT FROM identity.practice_assignment AS p
+                               WHERE p.firm_id = a.firm_id AND p.account_id = a.id
+                                 AND p.state = 'in_force' AND p.practice_id = n.practice_id))
+            )) AS lost
+       FROM identity.job_practice AS n
+      WHERE n.firm_id = j.firm_id AND n.job_id = j.id
+   ) AS named
+   WHERE s.id = step_cause.step AND s.lease_hash = step_cause.hash AND s.state = 'ready';
+  -- A step without its job, or a job without its person, is one the references refuse.
+  RETURN coalesce(cause, 'gone');
+END
+$$;
+
+
+ALTER FUNCTION platform.step_cause(step uuid, hash bytea) OWNER TO rcm_owner_scope;
+
+--
 -- Name: step_kept(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_tables
 --
 
@@ -1620,6 +1676,128 @@ $$;
 
 
 ALTER FUNCTION queue.job_open(purpose text, all_practices boolean, practices uuid[], step_kind text, subject_kind text, subject_id uuid, due_at timestamp with time zone, priority smallint) OWNER TO rcm_owner_queue;
+
+--
+-- Name: job_settle(integer); Type: FUNCTION; Schema: queue; Owner: rcm_owner_queue
+--
+
+CREATE FUNCTION queue.job_settle(n integer) RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    SET enable_seqscan TO 'off'
+    SET enable_sort TO 'off'
+    SET plan_cache_mode TO 'force_custom_plan'
+    AS $$
+DECLARE
+  jobs uuid[];
+  settled integer;
+BEGIN
+  IF (n BETWEEN 1 AND 1000) IS NOT TRUE THEN
+    RAISE EXCEPTION 'a settling is of 1 to 1000 jobs' USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'jobs are settled in a transaction that reads what is committed'
+      USING ERRCODE = 'active_sql_transaction';
+  END IF;
+  SELECT array_agg(o.id) INTO jobs
+    FROM (SELECT j.id FROM identity.job AS j
+           WHERE j.state IN ('queued', 'running')
+             AND (SELECT true FROM queue.step AS s
+                   WHERE s.firm_id = j.firm_id AND s.job_id = j.id AND s.state = 'failed' LIMIT 1)
+             AND (SELECT true FROM queue.step AS s
+                   WHERE s.firm_id = j.firm_id AND s.job_id = j.id AND s.state = 'ready'
+                   ORDER BY s.step_key LIMIT 1) IS NULL
+           ORDER BY j.state, j.id LIMIT n FOR NO KEY UPDATE SKIP LOCKED) AS o;
+  UPDATE identity.job AS j SET state = 'failed', finished_at = clock_timestamp()
+   WHERE j.id = ANY (jobs)
+     AND (SELECT true FROM queue.step AS s
+           WHERE s.firm_id = j.firm_id AND s.job_id = j.id AND s.state = 'ready'
+           ORDER BY s.step_key LIMIT 1) IS NULL;
+  GET DIAGNOSTICS settled = ROW_COUNT;
+  RETURN settled;
+END
+$$;
+
+
+ALTER FUNCTION queue.job_settle(n integer) OWNER TO rcm_owner_queue;
+
+--
+-- Name: job_stop(uuid, bytea); Type: FUNCTION; Schema: queue; Owner: rcm_owner_queue
+--
+
+CREATE FUNCTION queue.job_stop(step uuid, token bytea) RETURNS text
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    SET enable_seqscan TO 'off'
+    SET plan_cache_mode TO 'force_custom_plan'
+    AS $$
+DECLARE
+  hash constant bytea := sha256(token);
+  firm uuid;
+  job uuid;
+  cause text;
+  others uuid[];
+BEGIN
+  IF step IS NULL OR token IS NULL THEN
+    RAISE EXCEPTION 'a job is stopped by the identifier and the token of a step'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  IF platform.scope_kind() IS NOT NULL THEN
+    RAISE EXCEPTION 'a job is stopped where no scope was opened' USING ERRCODE = 'active_sql_transaction';
+  END IF;
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'a job is stopped in a transaction that reads what is committed'
+      USING ERRCODE = 'active_sql_transaction';
+  END IF;
+  SELECT s.firm_id, s.job_id INTO firm, job
+    FROM queue.step AS s
+   WHERE s.id = job_stop.step AND s.lease_hash = hash AND s.state = 'ready'
+     FOR NO KEY UPDATE;
+  -- The length is asked after the read, which is so the same for whatever is wrong.
+  IF NOT FOUND OR octet_length(token) <> 32 THEN
+    RETURN 'gone';
+  END IF;
+
+  -- Asked twice: before the job is waited for, so that a step that would open waits for
+  -- nobody, and when the job is held. The wait can be long: a right that is back since then,
+  -- or a job that has ended, is judged as it is now.
+  FOR reading IN 1..2 LOOP
+    cause := platform.step_cause(step, hash);
+    IF cause = 'opened' THEN
+      RETURN 'not_stopped';
+    ELSIF cause = 'gone' THEN
+      RETURN 'gone';
+    END IF;
+    IF reading = 1 THEN
+      -- The steps of the job are looked up by the job alone, and only then by what they are and
+      -- in their order: asked for at once, they are looked for among the steps of everybody.
+      SELECT array_agg(o.id) INTO others
+        FROM (SELECT s.id FROM queue.step AS s
+               WHERE s.id = ANY (ARRAY(SELECT w.id FROM queue.step AS w
+                                        WHERE w.firm_id = firm AND w.job_id = job))
+                 AND s.state = 'ready' AND s.id <> job_stop.step
+               ORDER BY s.id FOR NO KEY UPDATE SKIP LOCKED) AS o;
+      PERFORM FROM identity.job AS j WHERE j.firm_id = firm AND j.id = job FOR NO KEY UPDATE;
+    END IF;
+  END LOOP;
+
+  DELETE FROM queue.step AS s WHERE s.id = ANY (array_append(others, job_stop.step));
+  IF cause = 'ended' THEN
+    RETURN 'removed';
+  END IF;
+  -- A cause that is not among these is none, and the table refuses a stopped job without one.
+  UPDATE identity.job AS j
+     SET state = 'stopped', finished_at = clock_timestamp(),
+         end_cause = CASE cause WHEN 'person_stopped' THEN 'user_gone'
+                                WHEN 'rights_gone' THEN 'right_gone'
+                                WHEN 'firm_closed' THEN 'firm_closed' END
+   WHERE j.firm_id = firm AND j.id = job;
+  RETURN 'stopped';
+END
+$$;
+
+
+ALTER FUNCTION queue.job_stop(step uuid, token bytea) OWNER TO rcm_owner_queue;
 
 --
 -- Name: lease_time(); Type: FUNCTION; Schema: queue; Owner: rcm_owner_queue
@@ -2454,7 +2632,7 @@ CREATE TABLE identity.job (
     takes_over_id uuid,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT job_created_at CHECK (((created_at >= '2000-01-01 00:00:00+00'::timestamp with time zone) AND (created_at < '2100-01-01 00:00:00+00'::timestamp with time zone))),
-    CONSTRAINT job_end_cause CHECK ((end_cause = ANY (ARRAY['user_gone'::text, 'right_gone'::text, 'practice_archived'::text, 'import_reversed'::text]))),
+    CONSTRAINT job_end_cause CHECK ((end_cause = ANY (ARRAY['user_gone'::text, 'right_gone'::text, 'practice_archived'::text, 'import_reversed'::text, 'firm_closed'::text]))),
     CONSTRAINT job_end_cause_of_stopped CHECK (((state = 'stopped'::text) = (end_cause IS NOT NULL))),
     CONSTRAINT job_finished CHECK (((state = ANY (ARRAY['done'::text, 'failed'::text, 'stopped'::text])) = (finished_at IS NOT NULL))),
     CONSTRAINT job_finished_at CHECK (((finished_at >= '2000-01-01 00:00:00+00'::timestamp with time zone) AND (finished_at < '2100-01-01 00:00:00+00'::timestamp with time zone))),
@@ -3526,6 +3704,13 @@ CREATE INDEX job_taken_over ON identity.job USING btree (firm_id, takes_over_id)
 
 
 --
+-- Name: job_under_way; Type: INDEX; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE INDEX job_under_way ON identity.job USING btree (state, id) WHERE (state = ANY (ARRAY['queued'::text, 'running'::text]));
+
+
+--
 -- Name: location_setting_in_force; Type: INDEX; Schema: identity; Owner: rcm_owner_tables
 --
 
@@ -3621,6 +3806,13 @@ CREATE INDEX platform_step_used_up ON queue.platform_step USING btree (lease_unt
 --
 
 CREATE INDEX platform_step_waiting ON queue.platform_step USING btree (waits_kind, waits_of, waits_from) WHERE (waits_kind IS NOT NULL);
+
+
+--
+-- Name: step_failed; Type: INDEX; Schema: queue; Owner: rcm_owner_tables
+--
+
+CREATE INDEX step_failed ON queue.step USING btree (firm_id, job_id) WHERE (state = 'failed'::text);
 
 
 --
@@ -5274,6 +5466,14 @@ REVOKE ALL ON FUNCTION platform.scope_write(firm uuid, account uuid, kind text, 
 
 
 --
+-- Name: FUNCTION step_cause(step uuid, hash bytea); Type: ACL; Schema: platform; Owner: rcm_owner_scope
+--
+
+REVOKE ALL ON FUNCTION platform.step_cause(step uuid, hash bytea) FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.step_cause(step uuid, hash bytea) TO rcm_owner_queue;
+
+
+--
 -- Name: FUNCTION step_kept(); Type: ACL; Schema: platform; Owner: rcm_owner_tables
 --
 
@@ -5315,6 +5515,20 @@ REVOKE ALL ON FUNCTION queue.extend(ids uuid[], tokens bytea[]) FROM PUBLIC;
 
 REVOKE ALL ON FUNCTION queue.job_open(purpose text, all_practices boolean, practices uuid[], step_kind text, subject_kind text, subject_id uuid, due_at timestamp with time zone, priority smallint) FROM PUBLIC;
 GRANT ALL ON FUNCTION queue.job_open(purpose text, all_practices boolean, practices uuid[], step_kind text, subject_kind text, subject_id uuid, due_at timestamp with time zone, priority smallint) TO rcm_application;
+
+
+--
+-- Name: FUNCTION job_settle(n integer); Type: ACL; Schema: queue; Owner: rcm_owner_queue
+--
+
+REVOKE ALL ON FUNCTION queue.job_settle(n integer) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION job_stop(step uuid, token bytea); Type: ACL; Schema: queue; Owner: rcm_owner_queue
+--
+
+REVOKE ALL ON FUNCTION queue.job_stop(step uuid, token bytea) FROM PUBLIC;
 
 
 --

@@ -1,11 +1,13 @@
+import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
+import { setTimeout as pause } from 'node:timers/promises';
 import type { Client } from 'pg';
 import { renderBootstrap } from '../bootstrap.ts';
 import { migrationsFolder } from '../files.ts';
 import { migrate } from '../migrate.ts';
 import { applyRows, type ReleaseRows, type StepKindRow } from '../release-rows.ts';
 import { logins, owners } from '../roles.ts';
-import { connected } from './client.ts';
+import { attempt, connected, inTransaction } from './client.ts';
 
 /** What is asked of the server of a test. */
 interface Server {
@@ -201,6 +203,57 @@ export async function openStep(
     [id, token],
   );
   return rows[0]?.answer ?? '';
+}
+
+/** Rows as they stand, whole, for a comparison of before and after. */
+export const rowsOf = (server: Server, database: string, text: string): Record<string, unknown>[] =>
+  JSON.parse(
+    server.sql(database, `SELECT coalesce(jsonb_agg(r), '[]') FROM (${text}) AS r`),
+  ) as Record<string, unknown>[];
+
+/** Until so many sessions of the database wait for another transaction. */
+export async function waitingFor(server: Server, database: string, count = 1): Promise<void> {
+  await connected(server.url('postgres'), async (client) => {
+    const started = Date.now();
+    for (;;) {
+      const { rows } = await client.query<{ count: number }>(
+        `SELECT count(*)::integer AS count FROM pg_stat_activity
+          WHERE datname = $1 AND wait_event_type = 'Lock'`,
+        [database],
+      );
+      if (rows[0]?.count === count) return;
+      assert.ok(Date.now() - started < 8000, 'nobody waits for the lock');
+      await pause(10);
+    }
+  });
+}
+
+/** Whether a row can be locked now by somebody else. */
+export const canLock = (
+  server: Server,
+  database: string,
+  table: string,
+  id: string,
+  clause = 'NO KEY UPDATE',
+): Promise<boolean> =>
+  connected(server.url(database), (client) =>
+    inTransaction(
+      client,
+      async () =>
+        (await attempt(client, `SELECT FROM ${table} WHERE id = '${id}' FOR ${clause} NOWAIT`)) ===
+        1,
+    ),
+  );
+
+/** How often the transaction has read each table and index of the queue and of its jobs. */
+export async function readsOf(client: Client): Promise<Record<string, number>> {
+  const { rows } = await client.query<{ name: string; count: number }>(
+    `SELECT c.relname AS name, pg_stat_get_xact_numscans(c.oid)::integer AS count
+       FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname IN ('queue', 'identity') AND c.relkind IN ('r', 'i')
+        AND pg_stat_get_xact_numscans(c.oid) > 0`,
+  );
+  return Object.fromEntries(rows.map(({ name, count }) => [name, count]));
 }
 
 export interface LeasedRun {
