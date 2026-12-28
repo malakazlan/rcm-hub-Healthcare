@@ -1589,8 +1589,7 @@ BEGIN
     FROM (SELECT j.id FROM identity.job AS j
            WHERE j.state IN ('queued', 'running')
              AND (SELECT true FROM queue.step AS s
-                   WHERE s.firm_id = j.firm_id AND s.job_id = j.id AND s.state = 'failed'
-                   ORDER BY s.failed_at LIMIT 1)
+                   WHERE s.firm_id = j.firm_id AND s.job_id = j.id AND s.state = 'failed' LIMIT 1)
              AND (SELECT true FROM queue.step AS s
                    WHERE s.firm_id = j.firm_id AND s.job_id = j.id AND s.state = 'ready'
                    ORDER BY s.step_key LIMIT 1) IS NULL
@@ -3680,7 +3679,7 @@ CREATE INDEX platform_step_waiting ON queue.platform_step USING btree (waits_kin
 -- Name: step_failed; Type: INDEX; Schema: queue; Owner: rcm_owner_tables
 --
 
-CREATE INDEX step_failed ON queue.step USING btree (firm_id, job_id, failed_at) WHERE (state = 'failed'::text);
+CREATE INDEX step_failed ON queue.step USING btree (firm_id, job_id) WHERE (state = 'failed'::text);
 
 
 --

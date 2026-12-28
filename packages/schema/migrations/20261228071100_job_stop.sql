@@ -101,8 +101,9 @@ $$;
 -- a job that changed since is judged as it has become.
 --
 -- The jobs that have not ended are read from their index in its order, and of each one step
--- that failed and one that waits, each from the one index that has them in the order that is
--- asked: so no wrong idea of the size of a table leads through all of it.
+-- that failed and one that waits. The one that waits is asked for in the order of the key of a
+-- job's steps, which only that index gives: else, after one job had all the steps, it is
+-- looked for among the steps of everybody.
 CREATE FUNCTION queue.job_settle(n integer) RETURNS integer
   LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
   SET enable_seqscan = off SET enable_sort = off SET plan_cache_mode = force_custom_plan
@@ -122,8 +123,7 @@ BEGIN
     FROM (SELECT j.id FROM identity.job AS j
            WHERE j.state IN ('queued', 'running')
              AND (SELECT true FROM queue.step AS s
-                   WHERE s.firm_id = j.firm_id AND s.job_id = j.id AND s.state = 'failed'
-                   ORDER BY s.failed_at LIMIT 1)
+                   WHERE s.firm_id = j.firm_id AND s.job_id = j.id AND s.state = 'failed' LIMIT 1)
              AND (SELECT true FROM queue.step AS s
                    WHERE s.firm_id = j.firm_id AND s.job_id = j.id AND s.state = 'ready'
                    ORDER BY s.step_key LIMIT 1) IS NULL

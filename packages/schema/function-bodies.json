@@ -34,7 +34,7 @@
   "queue.enqueue(uuid,text,text,uuid,timestamp with time zone,smallint)": "eb4a57f858c0827803dbcaa29448fecacb24308739556d1d3f0adda9539ddd0e",
   "queue.extend(uuid[],bytea[])": "ae8ca9c76a7238113db9ef948e6a0c5489889155c57d56edcdc8010d6f46ad31",
   "queue.job_open(text,boolean,uuid[],text,text,uuid,timestamp with time zone,smallint)": "4d88465da1d49bc88bff891e49809f68b8a1e015dd5df3e6b216012aa8ca41cf",
-  "queue.job_settle(integer)": "85da68ace086f0fd65291c07b578c4538ffe6350ed6023ce61ff68b27c7f6cd3",
+  "queue.job_settle(integer)": "bb7d7ef6ec73e95f652e278a3edb1c68f2417cad6ff469f0cd4cf9827d2f37b4",
   "queue.job_stop(uuid,bytea)": "804cb7efb8ee435e38e295faf347bf726e1433813da20a727a55bca3b1330f8b",
   "queue.lease_time()": "804c7eb1763d7991f1dff848bf35e5b10d6f5a3d147cd18e25a6397c13476bea",
   "queue.step_add(uuid,uuid,text,text,uuid,timestamp with time zone,smallint)": "b0eca070ed2e9120795c19153ecdc472746e799448f26e2048669e576086df4f",
