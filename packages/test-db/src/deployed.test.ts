@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { containers, endOf, until } from './deployed.ts';
 import { image } from './image.ts';
+import { keptContexts, writeSizedContext } from './test-support/kept-contexts.ts';
 
 /** Many times what a test here takes, so that one that is stuck is ended and named. */
 const limit = { timeout: 600_000 };
@@ -33,6 +34,28 @@ test(
     assert.ok(isThere(second), 'the end of the first suite took the second away');
     other.removeAll();
     assert.ok(!isThere(first) && !isThere(second), 'an image is left');
+  },
+);
+
+test(
+  'db: an image that is built again and again leaves no context in the build cache each time',
+  limit,
+  () => {
+    const bytes = 3_000_000;
+    const before = keptContexts(one, bytes);
+    const builds = 5;
+    for (let count = 0; count < builds; count += 1) {
+      // As every run does: from a folder that is new.
+      const folder = one.makeFolder();
+      writeSizedContext(folder, bytes);
+      one.buildImage('sized', folder);
+    }
+    const after = keptContexts(one, bytes);
+    assert.notEqual(after.length, 0, 'the contexts were not found');
+    // The first build ever leaves one, and so does one that comes while another run of this
+    // test on this computer holds that. The builds of one run come one after another.
+    const added = after.filter((id) => !before.includes(id));
+    assert.ok(added.length <= 2, `${String(builds)} builds left ${String(added.length)}`);
   },
 );
 

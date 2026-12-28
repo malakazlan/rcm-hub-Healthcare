@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import {
   existsSync,
+  mkdirSync,
   readdirSync,
   readFileSync,
   readlinkSync,
@@ -14,7 +15,8 @@ import { tmpdir } from 'node:os';
 import { basename, delimiter, join } from 'node:path';
 import { after, test } from 'node:test';
 import { containers, until } from './deployed.ts';
-import { committedCopy, startRegistry } from './publishing.ts';
+import { committedCopy, publish, startRegistry } from './publishing.ts';
+import { keptContexts, writeSizedContext } from './test-support/kept-contexts.ts';
 
 const suite = containers('rcm-pub');
 after(suite.removeAll);
@@ -96,6 +98,45 @@ test('db: the copy of the repository is one commit of the tree in work [ADR-001]
     readFileSync(import.meta.filename, 'utf8'),
   );
   assert.ok(!existsSync(join(copy.folder, 'node_modules')));
+});
+
+test('db: a command under test that builds again leaves no context in the build cache each time', async () => {
+  const bytes = 5_000_000;
+  // It builds as the publishing command does: with settings of Docker in a folder of its own,
+  // and from a folder that is another each time under a name that is not.
+  const folder = suite.makeFolder();
+  mkdirSync(join(folder, 'tools/deploy'), { recursive: true });
+  writeFileSync(
+    join(folder, 'tools/deploy/publish.ts'),
+    `import { execFileSync } from 'node:child_process';
+import { cpSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+const folder = mkdtempSync(join(tmpdir(), 'sized-'));
+cpSync(process.env.TEST_CONTEXT ?? '', join(folder, 'sized'), { recursive: true });
+const tag = \`--tag=\${process.env.TEST_NAME ?? ''}\`;
+execFileSync('docker', ['build', '--quiet', '--provenance=false', tag, join(folder, 'sized')], {
+  env: { ...process.env, DOCKER_CONFIG: join(folder, 'docker') },
+});
+`,
+  );
+  const context = suite.makeFolder();
+  writeSizedContext(context, bytes);
+  const before = keptContexts(suite, bytes);
+  const builds = 5;
+  for (let count = 0; count < builds; count += 1) {
+    const copy = { folder, commit: '', git: () => '' };
+    const ended = await publish(suite, copy, {
+      TEST_CONTEXT: context,
+      TEST_NAME: suite.madeName('sized'),
+    });
+    assert.deepEqual([ended.status, ended.stderr], [0, '']);
+  }
+  const after = keptContexts(suite, bytes);
+  assert.notEqual(after.length, 0, 'the contexts were not found');
+  // As in `deployed.test.ts`: the first ever, and one more beside another run of this test.
+  const added = after.filter((id) => !before.includes(id));
+  assert.ok(added.length <= 2, `${String(builds)} builds left ${String(added.length)}`);
 });
 
 test('db: a suite that is interrupted while it publishes leaves no image, registry, folder or program', async () => {
