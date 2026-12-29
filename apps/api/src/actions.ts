@@ -1,5 +1,6 @@
 import { defineAction } from '@rcm/catalogue';
 import { fileActions } from '@rcm/file-service';
+import { sessionActions } from './session-operations.ts';
 
 /** The actions of a server: those of the files only beside their operations. */
 export const actionsWith = (hasFiles: boolean): readonly unknown[] => [
@@ -10,6 +11,7 @@ export const actionsWith = (hasFiles: boolean): readonly unknown[] => [
     // No operation changes a setting yet: the function of the settings store writes it.
     writtenBy: 'function',
   }),
+  ...sessionActions,
   ...(hasFiles ? fileActions : []),
 ];
 

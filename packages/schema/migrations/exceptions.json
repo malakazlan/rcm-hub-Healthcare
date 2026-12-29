@@ -415,6 +415,21 @@
     "reason": "The function by which a person opens a job, replaced with the same arguments, owner and rights: a permission of the operation has to reach what the job names and not only be held (LD 213). It is declared in functions.ts and its definition is pinned."
   },
   {
+    "file": "20261229110100_session_ended_before_causes.sql",
+    "rule": "type-change",
+    "reason": "The sessions that have ended already get the word before_causes, and the active ones nothing (LD 211): a default would fill both, and row security, which is forced, shows the owner no row to update. The type stays what it is, and the column was added empty by the file before. No released program opens a session, so the table that is written anew is empty or small."
+  },
+  {
+    "file": "20261229110500_session_read_by_its_owner.sql",
+    "rule": "rows",
+    "reason": "The kind of record that the events of a session name is a new row of a list that ships with a release (audit.record_type): no old row is changed."
+  },
+  {
+    "file": "20261229110600_session_functions.sql",
+    "rule": "definer",
+    "reason": "The three functions by which a person lists and ends sessions, whose table no role that logs in holds a right on (record 004, SR-P2-020). Each takes the firm and the person from the scope, asks that a person of the staff opened it, is declared in functions.ts, and its definition is pinned."
+  },
+  {
     "file": "20261229130000_ticket.sql",
     "rule": "rows",
     "reason": "The kind of record that the events of a ticket name is a new row of a list that ships with a release (audit.record_type): no old row is changed."

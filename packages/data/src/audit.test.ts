@@ -830,7 +830,7 @@ test('audit: when the session ends while the work runs, the error of the work is
     db.act(tokenOf('leaverA'), { action }, () => {
       server.sql(
         name,
-        `UPDATE identity.session SET state = 'ended', ended_at = clock_timestamp()
+        `UPDATE identity.session SET state = 'ended', ended_at = clock_timestamp(), end_cause = 'signed_out'
           WHERE id = '${people.leaverA.session}'`,
       );
       return Promise.reject(failure);

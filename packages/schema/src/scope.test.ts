@@ -698,8 +698,8 @@ test('scope: no login role can sign, read the key, or call the writer [ADR-002]'
     '0',
   );
   // What a runtime role may execute of ours: the readers, the staff opener, the opener of
-  // this test, the writer of audit events, the two readers of shipped tables, and the
-  // four functions of local dates.
+  // this test, the writer of audit events, the two readers of shipped tables, the four
+  // functions of local dates, and the three of sessions.
   assert.equal(
     server.sql(
       shared,
@@ -728,6 +728,9 @@ test('scope: no login role can sign, read the key, or call the writer [ADR-002]'
       'platform.scope_practices()',
       'platform.scope_purpose()',
       'platform.scope_reaches(text,uuid)',
+      'platform.session_end(uuid,text)',
+      'platform.sessions_end_of(uuid)',
+      'platform.sessions_of_self()',
     ].join(' '),
   );
 });
@@ -1309,11 +1312,13 @@ test('functions: the scope readers take no firm or account, and one takes a prac
   // writer of audit events. It names what was acted on; the firm and the actor it takes
   // from the scope, and a practice it is given has to be one the scope holds (audit.test.ts).
   // And scope_reaches is asked about a practice: it says whether the scope reaches it.
+  // And the two that end sessions, which name a session or a user inside the scope's own
+  // person or firm (session-end.test.ts).
   assert.equal(
     server.sql(
       database(),
       `SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-        WHERE n.nspname = 'platform' AND p.proname NOT IN ('scope_open_for_test', 'audit_append', 'scope_reaches')
+        WHERE n.nspname = 'platform' AND p.proname NOT IN ('scope_open_for_test', 'audit_append', 'scope_reaches', 'session_end', 'sessions_end_of')
           AND (has_function_privilege('rcm_application', p.oid, 'EXECUTE')
                OR has_function_privilege('rcm_emergency', p.oid, 'EXECUTE'))
           AND p.proargtypes::oid[] && ARRAY['uuid'::regtype::oid, 'uuid[]'::regtype::oid]`,

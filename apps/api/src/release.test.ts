@@ -211,8 +211,8 @@ test('release rows: the command says what it did, what differs and what it refus
   assert.deepEqual(
     await release(['apply'], environment, samples),
     done(
-      'apply: actions: 2 added, 0 extended, 0 retired, 16 left',
-      'apply: operations: 6 added, 0 changed, 0 removed, 13 left',
+      'apply: actions: 2 added, 0 extended, 0 retired, 19 left',
+      'apply: operations: 6 added, 0 changed, 0 removed, 17 left',
       'apply: step kinds: 1 added, 0 changed, 1 removed, 0 left',
     ),
   );
@@ -248,8 +248,8 @@ test('release rows: the command says what it did, what differs and what it refus
   assert.deepEqual(
     await release(['apply'], environmentOf(database, second), retired),
     done(
-      'apply: actions: 0 added, 1 extended, 2 retired, 16 left',
-      'apply: operations: 0 added, 0 changed, 6 removed, 13 left',
+      'apply: actions: 0 added, 1 extended, 2 retired, 19 left',
+      'apply: operations: 0 added, 0 changed, 6 removed, 17 left',
       'apply: step kinds: 0 added, 0 changed, 1 removed, 0 left',
     ),
   );

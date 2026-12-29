@@ -546,9 +546,9 @@ test('opener: a session past either limit opens nothing, and nothing is written 
   server.sql(
     name,
     `INSERT INTO identity.session (firm_id, account_id, identifier_hash, started_at, last_activity_at,
-                                   last_authenticated_at, state, ended_at)
+                                   last_authenticated_at, state, ended_at, end_cause)
      SELECT '${firmB}', '${people.adminB.account}', identifier_hash, started_at, last_activity_at,
-            last_authenticated_at, 'ended', now()
+            last_authenticated_at, 'ended', now(), 'signed_out'
        FROM identity.session WHERE ${session}`,
   );
   assert.equal(await opened(name, 'admin'), undefined, 'a hash that another firm holds too');
@@ -557,7 +557,7 @@ test('opener: a session past either limit opens nothing, and nothing is written 
 
   server.sql(
     name,
-    `UPDATE identity.session SET state = 'ended', ended_at = now() WHERE ${session}`,
+    `UPDATE identity.session SET state = 'ended', ended_at = now(), end_cause = 'signed_out' WHERE ${session}`,
   );
   assert.equal(await opened(name, 'admin'), undefined, 'a session that was ended');
 });
@@ -746,7 +746,9 @@ test('tables: the scope owner reads the opener’s columns and no other [ADR-002
       'identity.practice rcm_owner_audit id,firm_id',
       'identity.practice rcm_owner_queue id,firm_id',
       'identity.account rcm_owner_scope id,firm_id,kind,state',
+      'identity.account rcm_owner_session id,firm_id',
       'identity.session rcm_owner_scope id,firm_id,account_id,identifier_hash,started_at,last_activity_at,last_authenticated_at,state',
+      'identity.session rcm_owner_session id,firm_id,account_id,started_at,last_activity_at,last_authenticated_at,state,sign_in_method,device_type,approximate_location',
       ...lists.map((list) => `identity.${list} rcm_owner_scope all`),
       'identity.role_grant rcm_owner_scope firm_id,account_id,account_kind,role_code,role_side,state',
       'identity.practice_assignment rcm_owner_scope firm_id,account_id,all_practices,practice_id,state',
@@ -1049,7 +1051,7 @@ test('isolation: no runtime role writes a core table [ADR-003]', async () => {
       'firm C3 exported stays 1/0 ',
       'practice C3 exported erased with the firm 1/2 ',
       'account C3 exported erased with the firm 1/3 ',
-      'session C3 kept here erased with the firm - identifier_hash',
+      'session C3 kept here erased with the firm 7/5 identifier_hash,device_hash',
       'permission_key C2 kept here stays - ',
       'permission C2 kept here stays - ',
       'role_key C2 kept here stays - ',
@@ -1239,7 +1241,7 @@ test('isolation: a row cannot point at a row of another firm [SR-P2-012]', async
         ],
         [
           'a session ended without its time',
-          `UPDATE identity.session SET state = 'ended' WHERE id = '${admin.session}'`,
+          `UPDATE identity.session SET state = 'ended', end_cause = 'signed_out' WHERE id = '${admin.session}'`,
           notAllowed,
         ],
         [
