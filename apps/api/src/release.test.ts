@@ -149,6 +149,7 @@ test('release rows: a release brings the operations of the files and their actio
         'check: action missing: file.check_waiting',
         'check: action missing: file.checked',
         'check: action missing: file.downloaded',
+        'check: action missing: file.given_up',
         'check: action missing: file.received',
         'check: action missing: file.refused',
         'check: action missing: file.upload.begun',
@@ -159,6 +160,7 @@ test('release rows: a release brings the operations of the files and their actio
         'check: operation missing: file.download.take',
         'check: operation missing: file.download.ticket',
         'check: operation missing: file.download.withhold',
+        'check: operation missing: file.give_up',
         'check: operation missing: file.upload.begin',
         'check: operation missing: file.upload.cancel',
         'check: operation missing: file.upload.chunk',
@@ -176,7 +178,7 @@ test('release rows: a release brings the operations of the files and their actio
       `SELECT string_agg(code || ' ' || class, ',' ORDER BY code) FROM audit.action
         WHERE code LIKE 'file.%'`,
     ),
-    'file.checked change,file.check_failed other,file.check_waiting other,file.downloaded export,file.received change,file.refused change,file.upload.begun change,file.upload.cancelled change,file.upload.viewed view',
+    'file.checked change,file.check_failed other,file.check_waiting other,file.downloaded export,file.given_up change,file.received change,file.refused change,file.upload.begun change,file.upload.cancelled change,file.upload.viewed view',
   );
   assert.equal(
     server.sql(
@@ -211,8 +213,8 @@ test('release rows: the command says what it did, what differs and what it refus
   assert.deepEqual(
     await release(['apply'], environment, samples),
     done(
-      'apply: actions: 2 added, 0 extended, 0 retired, 19 left',
-      'apply: operations: 6 added, 0 changed, 0 removed, 17 left',
+      'apply: actions: 2 added, 0 extended, 0 retired, 23 left',
+      'apply: operations: 6 added, 0 changed, 0 removed, 21 left',
       'apply: step kinds: 1 added, 0 changed, 1 removed, 0 left',
     ),
   );
@@ -248,8 +250,8 @@ test('release rows: the command says what it did, what differs and what it refus
   assert.deepEqual(
     await release(['apply'], environmentOf(database, second), retired),
     done(
-      'apply: actions: 0 added, 1 extended, 2 retired, 19 left',
-      'apply: operations: 0 added, 0 changed, 6 removed, 17 left',
+      'apply: actions: 0 added, 1 extended, 2 retired, 23 left',
+      'apply: operations: 0 added, 0 changed, 6 removed, 21 left',
       'apply: step kinds: 0 added, 0 changed, 1 removed, 0 left',
     ),
   );

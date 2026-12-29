@@ -105,6 +105,12 @@ export const samples: Samples = {
     issued_at: () => '2026-01-01T00:00:00Z',
     expires_at: () => '2026-01-01T00:01:00Z',
   },
+  'files.removal': {
+    // Of a document, out of use now and not restored.
+    received_file_id: () => null,
+    restored_by: () => null,
+    restored_at: () => null,
+  },
   'files.refused_file_record': {
     content_hash: (n) => `\\x01${n.toString(16).padStart(64, '0')}`,
   },

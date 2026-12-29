@@ -87,14 +87,18 @@ const ofSessions = [
 const mayExecute: Record<string, string[]> = {
   rcm_migration: ['platform.scope_key_renew()'],
   rcm_application: [
+    'files.file_give_up(uuid,uuid,text)',
     'files.kind_decide(uuid,text,text)',
     'files.part_download(uuid)',
     'files.part_open(uuid)',
+    'files.part_remove(uuid,integer,text)',
+    'files.part_restore(uuid)',
     'files.parts_count(uuid,text[],text[])',
     'files.parts_list(uuid,text[],text[],uuid,integer)',
     'files.receive_file(uuid,uuid,uuid,bytea,bytea,bigint,text)',
     'files.ticket_issue(uuid,bytea,bytea,interval)',
     'files.ticket_take(uuid,bytea)',
+    'files.removals_of(uuid,integer)',
     'files.upload_bytes_awaited()',
     appends,
     ...dates,

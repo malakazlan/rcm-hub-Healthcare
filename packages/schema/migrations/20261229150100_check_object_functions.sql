@@ -5,7 +5,7 @@
 
 -- Begins a check as before, and one that is under a check too: a file has one step, and one
 -- lease of it at a time, so whoever began it last is gone. What that one still writes finds
--- its lease ended.
+-- its lease ended. A file that was given up stays left alone.
 CREATE OR REPLACE FUNCTION files.check_begin(received_file uuid) RETURNS TABLE (
   outcome text, object uuid, size bigint, practice uuid, account uuid, file_name text
 )
@@ -14,7 +14,7 @@ AS $$
 DECLARE
   held constant files.received_file := files.check_held(received_file, false);
 BEGIN
-  IF held.state NOT IN ('received', 'waiting', 'failed', 'checking') THEN
+  IF held.state NOT IN ('received', 'waiting', 'failed', 'checking') OR held.given_up_at IS NOT NULL THEN
     outcome := 'not_now';
   ELSIF held.state = 'failed' AND held.failed_attempts >= 3 THEN
     outcome := 'needs_person';
