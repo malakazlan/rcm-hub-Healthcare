@@ -12,6 +12,7 @@ test('structure: every pinned line has an end date; check warns within 6 months 
   // What the package manager cannot pin is pinned in its own file, named here.
   // PgBouncer names no end date for a line: the date here is when we look again.
   const pinnedElsewhere: Record<string, string> = {
+    clamav: 'deploy/scanner/pins.json',
     pgbouncer: 'deploy/database/pins.json',
     postgres: 'deploy/database/pins.json',
     python: 'workers/page-draw/pins.json',

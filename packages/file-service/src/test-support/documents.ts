@@ -93,6 +93,37 @@ export const readers = {
     mark: 'firm',
     permissions: ['file.upload'],
   },
+  /** Takes documents of the practice out of use, and brings them back. */
+  remover: {
+    account: uuid('ed'),
+    firm: firmA,
+    practice: a1,
+    mark: 'assigned',
+    permissions: ['file.view', 'file.remove', 'file.upload'],
+  },
+  /** The same for the other practice alone. */
+  partner: {
+    account: uuid('ee'),
+    firm: firmA,
+    practice: a2,
+    mark: 'assigned',
+    permissions: ['file.view', 'file.remove', 'file.upload'],
+  },
+  /** The same for the whole firm: every practice and its manuals. */
+  head: {
+    account: uuid('ef'),
+    firm: firmA,
+    practice: null,
+    mark: 'firm',
+    permissions: ['file.view', 'file.remove', 'playbook.view', 'file.upload'],
+  },
+  stranger: {
+    account: uuid('f0'),
+    firm: firmB,
+    practice: null,
+    mark: 'firm',
+    permissions: ['file.view', 'file.remove', 'playbook.view'],
+  },
   /** Views files for the whole firm, and what is restricted for one practice alone. */
   bounded: {
     account: uuid('f1'),
@@ -119,6 +150,24 @@ export const readers = {
     mark: 'assigned',
     permissions: ['file.view'],
     also: { 'feeschedule.view': 'team', 'coverage.answer.open': 'own' },
+  },
+  /** Opens everything of the firm, and removes for the practices they are assigned to, which is all. */
+  caretaker: {
+    account: uuid('f8'),
+    firm: firmA,
+    practice: null,
+    mark: 'firm',
+    permissions: ['file.view', 'playbook.view'],
+    also: { 'file.remove': 'assigned' },
+  },
+  /** Views the files of one practice, and removes no more than what is their own. */
+  helper: {
+    account: uuid('f9'),
+    firm: firmA,
+    practice: a1,
+    mark: 'assigned',
+    permissions: ['file.view'],
+    also: { 'file.remove': 'own' },
   },
   neighbour: {
     account: uuid('e8'),
@@ -175,7 +224,7 @@ export const readerToken = (who: Reader): string =>
 
 const everyone = Object.entries(readers) as [Reader, One][];
 const permissions = [
-  ...['file.view', 'file.classify.confirm', 'file.download'],
+  ...['file.view', 'file.classify.confirm', 'file.download', 'file.remove'],
   ...['feeschedule.view', 'coverage.answer.open', 'playbook.view'],
 ];
 

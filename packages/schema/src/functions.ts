@@ -460,6 +460,36 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     definer: true,
     execute: ['rcm_application'],
   })),
+  // The removals (FR-P4-025, FR-P4-124, FR-P4-157): what a member of the staff takes out of use,
+  // brings back and sees of it, and what these share.
+  ...(
+    [
+      ['part_remove', 'uuid', 'integer', 'text'],
+      ['part_restore', 'uuid'],
+      ['file_give_up', 'uuid', 'uuid', 'text'],
+      ['removals_of', 'uuid', 'integer'],
+    ] as const
+  ).map(([name, ...types]) => ({
+    name: `files.${name}`,
+    arguments: [...types],
+    owner: files,
+    definer: true,
+    execute: ['rcm_application'],
+  })),
+  ...(
+    [
+      ['removal_firm'],
+      ['removal_allowed', 'uuid'],
+      ['receipt_held', 'uuid'],
+      ['end_live_key', 'uuid'],
+    ] as const
+  ).map(([name, ...types]) => ({
+    name: `files.${name}`,
+    arguments: [...types],
+    owner: files,
+    definer: false,
+    execute: [],
+  })),
   // The trigger that closes the way out of a restricted kind (FR-P4-133).
   {
     name: 'files.kind_guard',
