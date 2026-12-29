@@ -94,7 +94,7 @@ export async function startScanner(
   await mkdir(databaseDirectory);
   await mkdir(socketDirectory);
   for (const file of await readdir(signatures)) {
-    if (file.endsWith('.ndb')) {
+    if (!file.endsWith('.sha256')) {
       await copyFile(join(signatures, file), join(databaseDirectory, file));
     }
   }

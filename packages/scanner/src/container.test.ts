@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,6 +10,7 @@ import { canaryBytes, scanner, testSignature } from './index.ts';
 import { limitProblems } from './test-support/configuration.ts';
 import { deployed, pins, run, startScanner, type TestScanner } from './test-support/container.ts';
 import { startFakeScanner } from './test-support/fake-scanner.ts';
+import { pdf } from './test-support/pdf.ts';
 import { zip } from './test-support/zip.ts';
 
 const { marker } = testSignature;
@@ -28,8 +30,8 @@ after(async () => {
   );
 });
 
-async function started(t: TestContext): Promise<TestScanner> {
-  const container = await startScanner(t);
+async function started(t: TestContext, signatures?: string): Promise<TestScanner> {
+  const container = await startScanner(t, signatures === undefined ? {} : { signatures });
   containers.push(container.container());
   return container;
 }
@@ -40,13 +42,17 @@ async function folderOf(t: TestContext): Promise<string> {
   return folder;
 }
 
-/** A stream of `size` invented bytes that no one holds whole, with the marker at one place. */
-async function* streamWithMarker(size: number, markerAt: number): AsyncGenerator<Uint8Array> {
+/** A stream of `size` invented bytes that no one holds whole, with the mark at one place. */
+async function* streamWithMarker(
+  size: number,
+  markerAt: number,
+  mark: Uint8Array = marker,
+): AsyncGenerator<Uint8Array> {
   const block = Uint8Array.from({ length: 1_000_000 }, (_, at) => (at * 13 + (at >> 8)) % 247);
   for (let at = 0; at < size; at += block.length) {
     const piece = block.slice(0, Math.min(block.length, size - at));
-    // The marker may lie across two pieces.
-    marker.forEach((byte, index) => {
+    // The mark may lie across two pieces.
+    mark.forEach((byte, index) => {
       const place = markerAt + index - at;
       if (place >= 0 && place < piece.length) piece[place] = byte;
     });
@@ -79,8 +85,8 @@ test("scanner: a stream over the scanner's limit, a heuristic finding and an enc
   const scanned = (bytes: Uint8Array) => client.scan(bytes, bytes.length);
   const refused = (reason: string) => ({ outcome: 'refused', reason });
   assert.deepEqual(await scanned(zip(3)), clean);
-  assert.deepEqual(await scanned(zip(1200)), refused('over_limit'));
-  assert.deepEqual(await scanned(zip(3, true)), refused('encrypted'));
+  assert.deepEqual(await scanned(zip(25_100)), refused('over_limit'));
+  assert.deepEqual(await scanned(zip(3, { isEncrypted: true })), refused('encrypted'));
 
   // No bytes of ours make the scanner in the container say this one.
   const { socket } = await startFakeScanner(t, {
@@ -101,6 +107,52 @@ test("scanner: the configuration file's limits are each above Table 2, and a 200
   }
 });
 
+test('scanner: a signature with a regular expression is found in a file of any size up to the limit [SR-P4-008]', async (t) => {
+  const folder = await folderOf(t);
+  // Another signature than the marker: words, then four figures that only the expression reads.
+  const words = 'INVENTED-WORDS-BEFORE-FIGURES-';
+  const signature = `RcmHub.Expression;Engine:81-255,Target:0;0&1;${Buffer.from(words).toString('hex')};0/FIGURES-[0-9]{4}/\n`;
+  await writeFile(join(folder, 'expression.ldb'), signature);
+  const sum = createHash('sha256').update(signature).digest('hex');
+  await writeFile(join(folder, 'expression.ldb.sha256'), `${sum}  expression.ldb\n`);
+  const client = scanner(await started(t, folder));
+  const mark = new TextEncoder().encode(`${words}2718`);
+  const wrong = new TextEncoder().encode(`${words}none`);
+  assert.deepEqual(await client.scan(wrong, wrong.length), clean);
+  // The scanner's own limit is 100 MB, and over it it says nothing.
+  for (const size of [99 * 1_048_576, 101 * 1_048_576, 209_715_200]) {
+    assert.deepEqual(
+      await client.scan(streamWithMarker(size, size - mark.length, mark), size),
+      { outcome: 'found', name: 'RcmHub.Expression' },
+      `${String(size)} bytes`,
+    );
+  }
+});
+
+test('scanner: the marker is found in a compressed stream of a PDF and in a compressed entry of an archive [FR-P4-004]', async (t) => {
+  const client = scanner(await started(t));
+  const words = Buffer.from(marker).toString();
+  const files = {
+    'a page': pdf(3, (page) => (page === 1 ? words : 'invented text')),
+    'an entry': zip(3, { lastWords: words }),
+  };
+  for (const [what, bytes] of Object.entries(files)) {
+    assert.equal(Buffer.from(bytes).includes(words), false, `${what}: the marker is in the open`);
+    assert.deepEqual(await client.scan(bytes, bytes.length), found, what);
+  }
+});
+
+test('scanner: a PDF of as many pages as Table 2 allows is read whole, to the stream of its last page [SR-P4-008]', async (t) => {
+  const client = scanner(await started(t));
+  const words = Buffer.from(marker).toString();
+  const invent = (page: number) => `invented text of page ${String(page)}`;
+  const good = pdf(2000, invent);
+  assert.deepEqual(await client.scan(good, good.length), clean);
+  const bad = pdf(2000, (page) => (page === 1999 ? words : invent(page)));
+  assert.equal(Buffer.from(bad).includes(words), false);
+  assert.deepEqual(await client.scan(bad, bad.length), found);
+});
+
 test('scanner: a configuration with a limit that is too low, no alert or a network socket is refused [SR-P4-008]', async (t) => {
   const folder = await folderOf(t);
   const text = await readFile(join(deployed, 'clamd.conf'), 'utf8');
@@ -111,7 +163,7 @@ test('scanner: a configuration with a limit that is too low, no alert or a netwo
   };
   const line = (name: string, value: string) => (whole: string) =>
     whole.replace(new RegExp(`^${name} .*$`, 'm'), `${name} ${value}`);
-  assert.deepEqual(await problemsOf((whole) => `# a remark\n\n${whole}`), []);
+  assert.deepEqual(await problemsOf((whole) => `# a remark\n  # another\n\n${whole}`), []);
   const cases: [change: (text: string) => string, problem: string][] = [
     [line('StreamMaxLength', '100M'), 'StreamMaxLength must be over 209715200'],
     // Exactly the limit is not above it.
@@ -119,9 +171,18 @@ test('scanner: a configuration with a limit that is too low, no alert or a netwo
     [line('MaxFileSize', '209715200'), 'MaxFileSize must be over 209715200'],
     [line('MaxScanSize', '2200M'), 'MaxScanSize must be over 2357198848'],
     [line('MaxScanSize', '2357198848'), 'MaxScanSize must be over 2357198848'],
-    [line('MaxFiles', '1000'), 'MaxFiles must be over 1000'],
+    // Ten for each page: the scanner counts each stream of a PDF as a file.
+    [line('MaxFiles', '20000'), 'MaxFiles must be over 20000'],
+    [line('PCREMaxFileSize', '100M'), 'PCREMaxFileSize must be over 209715200'],
+    // To the scanner 0 is no limit. Here it is over nothing.
+    [line('PCREMaxFileSize', '0'), 'PCREMaxFileSize must be over 209715200'],
+    [(whole) => whole.replace(/^PCREMaxFileSize .*\n/m, ''), 'PCREMaxFileSize must be stated once'],
+    [line('MaxHTMLNormalize', '40M'), 'MaxHTMLNormalize must be over 209715200'],
+    [line('MaxHTMLNoTags', '8M'), 'MaxHTMLNoTags must be over 209715200'],
+    [line('MaxScriptNormalize', '20M'), 'MaxScriptNormalize must be over 209715200'],
+    [line('MaxEmbeddedPE', '40M'), 'MaxEmbeddedPE must be over 209715200'],
     [line('MaxRecursion', '2'), 'MaxRecursion must be over 2'],
-    [line('MaxFiles', 'many'), 'MaxFiles must be over 1000'],
+    [line('MaxFiles', 'many'), 'MaxFiles must be over 20000'],
     [(whole) => whole.replace(/^MaxFileSize .*\n/m, ''), 'MaxFileSize must be stated once'],
     [(whole) => `${whole}MaxFileSize 1M\n`, 'MaxFileSize must be stated once'],
     [line('AlertExceedsMax', 'no'), 'AlertExceedsMax must be yes'],
@@ -129,6 +190,11 @@ test('scanner: a configuration with a limit that is too low, no alert or a netwo
     [(whole) => whole.replace(/^LocalSocket .*\n/m, ''), 'LocalSocket must be stated once'],
     [(whole) => `${whole}TCPSocket 3310\n`, 'TCPSocket must not be there'],
     [(whole) => `${whole}TCPAddr 127.0.0.1\n`, 'TCPAddr must not be there'],
+    // The scanner reads an indented line as any other.
+    [(whole) => `  TCPSocket 3310\n${whole}`, 'TCPSocket must not be there'],
+    [(whole) => `\tMaxFileSize 1M\n${whole}`, 'MaxFileSize must be stated once'],
+    [(whole) => `${whole}"MaxFileSize" 1M\n`, 'line 22 is neither an option nor a remark'],
+    [(whole) => `${whole}Example\n`, 'line 22 is neither an option nor a remark'],
   ];
   for (const [change, problem] of cases) assert.deepEqual(await problemsOf(change), [problem]);
 });
@@ -185,7 +251,7 @@ test('scanner: with the container stopped the client answers unavailable within 
 
   await writeFile(join(container.databaseDirectory, 'daily.cld'), 'invented');
   const age = await client.signatureAge(new Date());
-  assert.ok(age.ok && age.ageSeconds >= -1 && age.ageSeconds < 60, JSON.stringify(age));
+  assert.ok(age.ok && age.ageSeconds >= 0 && age.ageSeconds < 60, JSON.stringify(age));
 });
 
 test('scanner: the canary file is found; a scanner that answers clean to the canary is reported as captured [ADR-042]', async (t) => {

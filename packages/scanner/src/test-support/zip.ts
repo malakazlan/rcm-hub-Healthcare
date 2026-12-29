@@ -1,21 +1,26 @@
-import { crc32 } from 'node:zlib';
+import { crc32, deflateRawSync } from 'node:zlib';
 
 /**
- * An archive of small entries of invented text, stored as they are. An encrypted one says so
- * of each entry, and has the 12 bytes in front of the content that the method asks for.
+ * An archive of small entries of invented text, compressed, the last one with these words at its
+ * end. An encrypted one says so of each entry, and has the 12 bytes in front of the content that
+ * the method asks for.
  */
-export function zip(entries: number, isEncrypted = false): Uint8Array {
+export function zip(entries: number, { isEncrypted = false, lastWords = '' } = {}): Uint8Array {
   const locals: Buffer[] = [];
   const directory: Buffer[] = [];
   let offset = 0;
   for (let at = 0; at < entries; at += 1) {
     const name = Buffer.from(`entry-${String(at)}.txt`);
-    const text = Buffer.from(`invented text number ${String(at)}\n`);
-    const content = isEncrypted ? Buffer.concat([Buffer.alloc(12, 0x5a), text]) : text;
+    const text = Buffer.from(
+      `invented text number ${String(at)}\n${at === entries - 1 ? lastWords : ''}`,
+    );
+    const packed = deflateRawSync(text);
+    const content = isEncrypted ? Buffer.concat([Buffer.alloc(12, 0x5a), packed]) : packed;
     // From the version to the length of the extra field: the same in both headers.
     const common = Buffer.alloc(26);
     common.writeUInt16LE(20, 0);
     common.writeUInt16LE(isEncrypted ? 1 : 0, 2);
+    common.writeUInt16LE(8, 4);
     common.writeUInt32LE(crc32(text), 10);
     common.writeUInt32LE(content.length, 14);
     common.writeUInt32LE(text.length, 18);

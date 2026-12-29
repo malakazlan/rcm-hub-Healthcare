@@ -417,7 +417,11 @@ importers:
         specifier: workspace:*
         version: link:../file-child-contract
 
-  packages/scanner: {}
+  packages/scanner:
+    dependencies:
+      '@rcm/file-child-contract':
+        specifier: workspace:*
+        version: link:../file-child-contract
 
   packages/schema:
     dependencies:

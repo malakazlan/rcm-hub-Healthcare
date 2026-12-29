@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
+import { once } from 'node:events';
+import { mkdtemp, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -89,6 +91,44 @@ test('scanner: a scanner that is down, silent, slow, resets, or answers an unkno
   assert.equal(wasCut, true, 'the client read the megabyte to its end');
 });
 
+test('scanner: a socket that is no absolute path is connect_failed, and never a port of the network [SR-P4-007]', async (t) => {
+  let calls = 0;
+  const network = createServer((accepted) => {
+    calls += 1;
+    accepted.end('stream: OK\0');
+  }).listen(0, '127.0.0.1');
+  t.after(() => network.close());
+  await once(network, 'listening');
+  const { port } = network.address() as AddressInfo;
+  for (const socket of [String(port), '70000', '', 'clamd.sock', './clamd.sock']) {
+    const client = scanner({ socket, databaseDirectory: tmpdir() });
+    const failed = { outcome: 'unavailable', reason: 'connect_failed' };
+    assert.deepEqual(await client.scan(some, some.length), failed, socket);
+    assert.deepEqual(await client.ping(), { ok: false, reason: 'connect_failed' }, socket);
+  }
+  assert.equal(calls, 0);
+});
+
+test('scanner: a reset in the middle of a stream is cut_off, not a scanner that is not there [SR-P4-007]', async (t) => {
+  const { client, connections } = await clientOf(t, {
+    connected: ({ socket }) => {
+      socket.pause();
+    },
+  });
+  // More than the stand-in has read when it goes: what is left unread makes the end a reset.
+  const piece = new Uint8Array(150_000);
+  const over = Promise.withResolvers<undefined>();
+  async function* waiting() {
+    yield piece;
+    connections[0]?.socket.destroy();
+    await over.promise;
+  }
+  const answer = await client.scan(waiting(), 2 * piece.length);
+  over.resolve(undefined);
+  assert.deepEqual(answer, { outcome: 'refused', reason: 'cut_off' });
+  assert.equal(connections.length, 1);
+});
+
 test('scanner: the time limit is exact: nothing a millisecond before it, timed_out at it [SR-P4-007]', async (t) => {
   const waiting = Promise.withResolvers<undefined>();
   const { client, connections } = await clientOf(
@@ -150,6 +190,7 @@ test('scanner: each answer is matched whole, and what is not on the list is answ
     ['INSTREAM stream: X FOUND\0', unknown],
     ['stream: OK\n\0', unknown],
     ['stream: OK\0stream: OK\0', unknown],
+    ['stream:\0 OK\0', unknown],
     ['stream: X FOUND\nstream: OK\0', unknown],
     ['OK\0', unknown],
     ['\0', unknown],
@@ -160,11 +201,12 @@ test('scanner: each answer is matched whole, and what is not on the list is answ
     assert.deepEqual(await madeOf(t, words), answer, JSON.stringify(words.slice(0, 60)));
   }
 
-  // The end of the connection ends an answer too, and an answer can come in two pieces.
-  const ends = await clientOf(t, { whole: ({ socket }) => socket.end('stream: OK') });
-  assert.deepEqual(await ends.client.scan(some, some.length), clean);
-  const endsEarly = await clientOf(t, { whole: ({ socket }) => socket.end('stream: O') });
-  assert.deepEqual(await endsEarly.client.scan(some, some.length), unknown);
+  // Only its zero byte ends an answer: without it the scanner was cut off, whatever it had said.
+  for (const words of ['stream: OK', 'stream: O', 'stream: Invented.Name FOUND']) {
+    const ends = await clientOf(t, { whole: ({ socket }) => socket.end(words) });
+    assert.deepEqual(await ends.client.scan(some, some.length), refused('cut_off'), words);
+  }
+  // An answer can come in two pieces.
   const inPieces = await clientOf(t, {
     whole: ({ socket }) => {
       socket.write('stre');
@@ -256,12 +298,14 @@ test('scanner: a size over the limit of a file is refused without a connection, 
     ['no size', some, NaN],
   ];
   for (const [what, source, size] of sources) {
-    const before = connections.length;
+    const before: number = connections.length;
     assert.deepEqual(await client.scan(source, size), cutOff, what);
-    await wait(20);
+    // The client is done with a connection before the stand-in has seen it.
+    while (connections.length === before) await wait(1);
     const connection = connections[before];
-    await connection?.closed;
-    assert.ok(connection?.frames.includes(0) !== true, `${what}: the stream was ended as whole`);
+    assert.ok(connection);
+    await connection.closed;
+    assert.ok(!connection.frames.includes(0), `${what}: the stream was ended as whole`);
   }
 
   // A file that grows without an end is left at the first byte too many.
@@ -352,6 +396,14 @@ test('scanner: the age of the signatures is that of the newest file of the feed,
     await put(name, written);
     assert.deepEqual(await client.signatureAge(now), { ok: true, ageSeconds }, name);
   }
+  // A file that goes between the list and the look at it, as in an update of the feed.
+  await symlink(join(folder, 'gone'), join(folder, 'gone.cvd'));
+  assert.deepEqual(await client.signatureAge(now), { ok: true, ageSeconds: 3600 });
+  await put('now.cvd', '2026-12-29T12:00:00Z');
+  assert.deepEqual(await client.signatureAge(now), { ok: true, ageSeconds: 0 });
+  // A time to come says nothing of an age, and would hide an old feed for as long.
+  await put('late.cvd', '2026-12-29T12:00:01Z');
+  assert.deepEqual(await client.signatureAge(now), { ok: false, reason: 'in_future' });
   const nowhere = scanner({ socket: '/none', databaseDirectory: join(folder, 'none') });
   assert.deepEqual(await nowhere.signatureAge(now), none);
 });

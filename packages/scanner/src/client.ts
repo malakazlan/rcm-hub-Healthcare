@@ -1,9 +1,9 @@
+import { limits } from '@rcm/file-child-contract';
 import { readdir, stat } from 'node:fs/promises';
 import type { Socket } from 'node:net';
 import { join } from 'node:path';
 import { readAnswer, refused, type ScanAnswer } from './answer.ts';
 import { converse, write, type Heard } from './conversation.ts';
-import { limits } from './limits.ts';
 import { canaryBytes, testSignature } from './test-signature.ts';
 
 export interface ScannerOptions {
@@ -28,7 +28,9 @@ export interface Scanner {
   /** The age of the newest signature file of the feed. Our own files do not count. */
   signatureAge: (
     now: Date,
-  ) => Promise<{ ok: true; ageSeconds: number } | { ok: false; reason: 'no_database' }>;
+  ) => Promise<
+    { ok: true; ageSeconds: number } | { ok: false; reason: 'no_database' | 'in_future' }
+  >;
 }
 
 const frameLimit = 1_048_576;
@@ -82,14 +84,18 @@ export function scanner({
     },
     signatureAge: async (now) => {
       const files = await readdir(databaseDirectory).catch(() => []);
-      const written = await Promise.all(
+      const looks = await Promise.allSettled(
         files
           .filter((file) => feedFile.test(file))
-          .map(async (file) => (await stat(join(databaseDirectory, file))).mtimeMs),
+          .map(async (file) => Math.floor((await stat(join(databaseDirectory, file))).mtimeMs)),
       );
-      return written.length === 0
-        ? { ok: false, reason: 'no_database' }
-        : { ok: true, ageSeconds: Math.floor((now.getTime() - Math.max(...written)) / 1000) };
+      // An update of the feed can take a file away after it was listed.
+      const written = looks.flatMap((look) => (look.status === 'fulfilled' ? [look.value] : []));
+      if (written.length === 0) return { ok: false, reason: 'no_database' };
+      const age = now.getTime() - Math.max(...written);
+      return age < 0
+        ? { ok: false, reason: 'in_future' }
+        : { ok: true, ageSeconds: Math.floor(age / 1000) };
     },
   };
 }

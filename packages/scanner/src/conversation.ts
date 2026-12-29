@@ -1,4 +1,5 @@
 import { connect, type Socket } from 'node:net';
+import { isAbsolute } from 'node:path';
 
 /** An answer of the scanner has at most this many bytes, the one that ends it included. */
 const answerLimit = 512;
@@ -31,12 +32,14 @@ export function converse({
   send = () => Promise.resolve(true),
   last,
 }: Request): Promise<Heard> {
-  if (Buffer.byteLength(path) > pathLimit) return Promise.resolve({ heard: 'connect_failed' });
+  if (!isAbsolute(path) || Buffer.byteLength(path) > pathLimit) {
+    return Promise.resolve({ heard: 'connect_failed' });
+  }
   return new Promise((resolve) => {
     let isConnected = false;
     let isAllSent = false;
     let received = Buffer.alloc(0);
-    const socket = connect(path);
+    const socket = connect({ path });
     // Only the first call counts: a promise is settled once.
     const settle = (heard: Heard): void => {
       clearTimeout(timer);
@@ -68,9 +71,9 @@ export function converse({
         if (received.includes(0)) words();
       }
     });
+    // An answer that its zero byte did not end is not whole.
     socket.on('end', () => {
-      if (received.length > 0) words();
-      else settle({ heard: 'closed' });
+      settle({ heard: 'closed' });
     });
     socket.on('close', () => {
       settle({ heard: 'closed' });
