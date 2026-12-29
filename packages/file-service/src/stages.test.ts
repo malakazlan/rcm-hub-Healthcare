@@ -12,7 +12,7 @@ import { createLogger } from '@rcm/logger';
 import { directoryStore } from '@rcm/object-store';
 import { startServer } from '@rcm/test-db';
 import { bringRows, productDatabase, productPooler, tables } from '@rcm/test-product';
-import { discardObject, fileActions, fileOperations } from './index.ts';
+import { discardObject, fileActions, fileOperations, placeNotKnown } from './index.ts';
 import { memoryKeys } from './test-support/memory-keys.ts';
 import { memoryHashKeys, testQuarantine } from './test-support/quarantine.ts';
 import {
@@ -55,6 +55,7 @@ const registry = (() => {
       hashKeys: memoryHashKeys(),
       quarantine: testQuarantine(join(folder, 'quarantine')),
       acceptedHashes: null,
+      whereFrom: placeNotKnown,
       logger,
     }),
     fileActions,

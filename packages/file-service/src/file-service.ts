@@ -35,7 +35,10 @@ export interface Stored {
   keyReference: string;
 }
 
-/** What the writing of an object needs of a transaction: that of a person or of a step alike. */
+/**
+ * What the writing and the opening of an object need of a transaction: that of a person or of a
+ * step alike, and the context of a handler.
+ */
 export interface ObjectWriting extends Pick<Transaction, 'query'> {
   principal: Pick<Transaction['principal'], 'firmId'>;
 }
@@ -62,7 +65,7 @@ export interface FileService {
    * reads outside a transaction and marks within a short one.
    */
   openObject: (
-    tx: Transaction,
+    tx: ObjectWriting,
     id: string,
     actor: Why['actor'],
   ) => Promise<AsyncIterable<Uint8Array>>;
@@ -220,7 +223,7 @@ export function fileService({ store, keys }: FileServicePorts): FileService {
   }
 
   async function openObject(
-    tx: Transaction,
+    tx: ObjectWriting,
     id: string,
     actor: Why['actor'],
   ): Promise<AsyncIterable<Uint8Array>> {

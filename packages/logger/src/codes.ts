@@ -38,6 +38,8 @@ export const codes = [
   'file.check.wrong_runner',
   'files.on',
   'files.off',
+  'files.location_unknown',
+  'download.storage_unavailable',
 ] as const;
 
 export type Code = (typeof codes)[number];

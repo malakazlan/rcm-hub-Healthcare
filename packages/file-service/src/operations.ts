@@ -8,6 +8,7 @@ import {
 } from '@rcm/catalogue';
 import { RefusedWith, type HandlerContext } from '@rcm/dispatcher';
 import * as z from 'zod';
+import { downloadCauses, downloads, ticketText } from './download.ts';
 import { decideKind } from './kinds.ts';
 import { listParts, openPart, type OfPart } from './part.ts';
 import type { UploadPorts } from './ports.ts';
@@ -79,9 +80,18 @@ const partTarget = ({ practice, part }: OfPart) =>
     ? { firm: true as const }
     : { practices: [practice], records: [{ type: 'part', id: part }] };
 
-/** The operations by which files come in and are checked, and documents are read and sorted. */
+const ofPart = { practice: z.uuid().nullable(), part: z.uuid() };
+const placeTarget = ({ practice }: { practice: string | null }) =>
+  practice === null ? { firm: true as const } : { practices: [practice] };
+const eightHex = z.string().regex(/^[0-9a-f]{8}$/);
+
+/**
+ * The operations by which files come in and are checked, and documents are read, sorted and
+ * taken away.
+ */
 export function fileOperations(ports: UploadPorts): readonly unknown[] {
   const handle = uploads(ports);
+  const download = downloads(ports);
   return [
     defineOperation({
       ...shared(),
@@ -226,7 +236,7 @@ export function fileOperations(ports: UploadPorts): readonly unknown[] {
       name: 'document.list',
       kind: 'read',
       permission: opensSome(),
-      target: ({ practice }) => (practice === null ? { firm: true } : { practices: [practice] }),
+      target: placeTarget,
       idempotency: 'none',
       input: z.strictObject({
         // Null for the documents of the firm, which are of no practice.
@@ -257,6 +267,84 @@ export function fileOperations(ports: UploadPorts): readonly unknown[] {
       output: z.object({ kind: z.enum(documentKinds), restricted: z.boolean() }),
       audit: { action: 'document.kind.decided' },
       handler: (input, context: HandlerContext) => decideKind(input, context),
+    }),
+    // A replay of either tells that it was done and gives neither the ticket nor the file: the
+    // rows of a key hold nothing of them. Whoever lost the answer asks for a new ticket.
+    defineOperation({
+      ...shared(),
+      name: 'file.download.ticket',
+      kind: 'change',
+      permission: 'file.download',
+      target: partTarget,
+      idempotency: 'client_key',
+      input: z.strictObject(ofPart),
+      output: z.object({
+        outcome: z.enum(['issued', 'refused']),
+        ticket: z.string().optional(),
+        expires_at: z.iso.datetime().optional(),
+        name: z.string().optional(),
+        cause: z.enum(downloadCauses).optional(),
+      }),
+      audit: { action: 'ticket.issued' },
+      handler: (input, context: HandlerContext) => download.ticket(input, context),
+    }),
+    // It names the practice, since `authorize` asks for it before the ticket is looked at.
+    defineOperation({
+      ...shared(),
+      name: 'file.download.take',
+      kind: 'change',
+      permission: 'file.download',
+      target: placeTarget,
+      idempotency: 'client_key',
+      input: z.strictObject({
+        practice: z.uuid().nullable(),
+        ticket: z.string().refine(ticketText.isRight),
+      }),
+      output: z.object({
+        outcome: z.enum(['taken', 'refused']),
+        part: z.uuid().optional(),
+        name: z.string().optional(),
+        content_type: z.string().optional(),
+        reference: eightHex.optional(),
+        hash_short: eightHex.optional(),
+        /** For the route in this process: nothing of it is in an answer that is JSON. */
+        bytes: z.custom<AsyncIterable<Uint8Array>>().optional(),
+        cause: z.enum(downloadCauses).optional(),
+      }),
+      audit: { action: 'ticket.used' },
+      handler: (input, context: HandlerContext) => download.take(input, context),
+    }),
+    // What the route finds when it has read the file. No session calls these.
+    defineOperation({
+      ...shared(),
+      name: 'file.download.send',
+      kind: 'read',
+      permission: 'file.download',
+      callers: ['machine'],
+      target: partTarget,
+      idempotency: 'none',
+      input: z.strictObject({
+        ...ofPart,
+        reference: eightHex,
+        hash_short: eightHex,
+        size: z.int().min(0),
+      }),
+      output: z.object({}),
+      audit: { action: 'file.downloaded' },
+      handler: (input, context: HandlerContext) => download.send(input, context),
+    }),
+    defineOperation({
+      ...shared(),
+      name: 'file.download.withhold',
+      kind: 'system',
+      permission: 'file.download',
+      callers: ['machine'],
+      target: partTarget,
+      idempotency: 'client_key',
+      input: z.strictObject(ofPart),
+      output: z.object({}),
+      audit: { action: 'integrity_failure' },
+      handler: (input, context: HandlerContext) => download.withhold(input, context),
     }),
   ];
 }
