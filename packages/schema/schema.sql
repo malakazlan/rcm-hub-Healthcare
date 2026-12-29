@@ -347,6 +347,466 @@ $$;
 ALTER FUNCTION files.check_wait(received_file uuid, reason text) OWNER TO rcm_owner_files;
 
 --
+-- Name: kind_decide(uuid, text, text); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.kind_decide(part uuid, kind text, decision text) RETURNS TABLE(outcome text, restricted boolean, was text)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  held files.part;
+  fits boolean;
+BEGIN
+  IF (platform.scope_is_of_staff() AND platform.scope_has('file.classify.confirm')) IS NOT TRUE THEN
+    RAISE EXCEPTION 'a kind is decided by a person who may' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  held := files.kind_held(part);
+  IF files.part_visible(held.state, held.file_state_ok, held.restricted_kind, held.document_kind,
+                        held.practice_id) IS NOT TRUE THEN
+    RAISE EXCEPTION 'not_found' USING ERRCODE = 'check_violation', CONSTRAINT = 'not_found';
+  END IF;
+  fits := CASE decision
+            WHEN 'confirmed' THEN
+              EXISTS (SELECT FROM files.classification_and_link AS c
+                       WHERE c.firm_id = held.firm_id AND c.part_id = held.id AND c.subject = 'kind'
+                         AND c.state = 'proposed' AND c.document_kind = kind_decide.kind)
+            WHEN 'corrected' THEN kind_decide.kind IS DISTINCT FROM held.document_kind END;
+  IF fits IS NOT TRUE THEN
+    RAISE EXCEPTION 'conflict' USING ERRCODE = 'check_violation', CONSTRAINT = 'conflict';
+  END IF;
+  outcome := decision;
+  was := held.document_kind;
+  restricted := files.kind_move(held, kind);
+  INSERT INTO files.classification_and_link AS c
+         (firm_id, practice_id, part_id, subject, document_kind, decided_by, decided_at, state)
+  VALUES (held.firm_id, held.practice_id, held.id, 'kind', kind_decide.kind, platform.scope_account(),
+          clock_timestamp(), decision)
+  ON CONFLICT (firm_id, part_id, subject) WHERE subject IN ('kind', 'patient', 'insurer') DO UPDATE
+     SET document_kind = excluded.document_kind, none_found = false,
+         -- How sure code was says nothing of the kind that a person put in its place.
+         confidence = CASE excluded.state WHEN 'confirmed' THEN c.confidence END,
+         decided_by = excluded.decided_by, decided_at = excluded.decided_at, state = excluded.state,
+         version = c.version + 1;
+  RETURN NEXT;
+END
+$$;
+
+
+ALTER FUNCTION files.kind_decide(part uuid, kind text, decision text) OWNER TO rcm_owner_files;
+
+--
+-- Name: kind_guard(); Type: FUNCTION; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE FUNCTION files.kind_guard() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $_$
+DECLARE
+  -- By the mark that the gate reads, or by the kind where that says more.
+  was constant text := coalesce(files.restricted_permission(OLD.restricted_kind),
+                                files.restricted_permission(OLD.document_kind));
+BEGIN
+  IF was IS NOT NULL
+     AND (was IS DISTINCT FROM files.restricted_permission(NEW.document_kind)
+          OR was IS DISTINCT FROM files.restricted_permission(NEW.restricted_kind))
+     AND coalesce(current_setting('rcm.files_change_request', true), '')
+           !~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' THEN
+    RAISE EXCEPTION 'kind_two_people' USING ERRCODE = 'check_violation', CONSTRAINT = 'kind_two_people';
+  END IF;
+  RETURN NEW;
+END
+$_$;
+
+
+ALTER FUNCTION files.kind_guard() OWNER TO rcm_owner_tables;
+
+--
+-- Name: part; Type: TABLE; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE TABLE files.part (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    firm_id uuid NOT NULL,
+    token uuid DEFAULT uuidv7() NOT NULL,
+    practice_id uuid,
+    practice_count integer DEFAULT 0 NOT NULL,
+    practices_resolved boolean DEFAULT true NOT NULL,
+    receipt_id uuid NOT NULL,
+    received_file_id uuid,
+    number integer NOT NULL,
+    split_from_id uuid,
+    origin text NOT NULL,
+    origin_account_id uuid,
+    origin_connection_id uuid,
+    received_at timestamp with time zone NOT NULL,
+    received_file_hash bytea NOT NULL,
+    content_hash bytea NOT NULL,
+    byte_ranges jsonb,
+    page_range jsonb,
+    is_share_of_transfer boolean DEFAULT false NOT NULL,
+    transfer_trace_number text,
+    page_count integer,
+    file_name text,
+    document_kind text,
+    restricted_kind text,
+    is_protected boolean DEFAULT false NOT NULL,
+    file_state_ok boolean DEFAULT true NOT NULL,
+    retention_start date,
+    failed_attempts integer DEFAULT 0 NOT NULL,
+    reason text,
+    object uuid,
+    state text NOT NULL,
+    version integer DEFAULT 1 NOT NULL,
+    CONSTRAINT part_byte_ranges CHECK (((byte_ranges IS NULL) OR (
+CASE
+    WHEN (jsonb_typeof(byte_ranges) = 'object'::text) THEN (((byte_ranges - '{method,ranges}'::text[]) = '{}'::jsonb) AND ((byte_ranges ->> 'method'::text) = ANY (ARRAY['stored'::text, 'deflate'::text])) AND
+    CASE
+        WHEN (jsonb_typeof((byte_ranges -> 'ranges'::text)) = 'array'::text) THEN (jsonb_array_length((byte_ranges -> 'ranges'::text)) > 0)
+        ELSE NULL::boolean
+    END)
+    ELSE NULL::boolean
+END IS TRUE))),
+    CONSTRAINT part_content_hash CHECK ((octet_length(content_hash) = 32)),
+    CONSTRAINT part_document_kind CHECK ((document_kind = ANY (ARRAY['payment_file'::text, 'claim_file'::text, 'spreadsheet'::text, 'clinical_note'::text, 'denial_letter'::text, 'insurer_decision'::text, 'authorization_letter'::text, 'signed_statement'::text, 'patient_consent'::text, 'insurer_reference_document'::text, 'practice_agreement'::text, 'records_request'::text, 'refund_demand'::text, 'platform_document'::text, 'coverage_answer'::text, 'insurer_contract'::text, 'fee_schedule'::text, 'schedule_confirmation'::text, 'payment_statement'::text, 'patient_payment'::text, 'other'::text]))),
+    CONSTRAINT part_failed_attempts CHECK ((failed_attempts >= 0)),
+    CONSTRAINT part_file_name CHECK (((length(file_name) >= 1) AND (length(file_name) <= 255))),
+    CONSTRAINT part_number CHECK ((number >= 1)),
+    CONSTRAINT part_origin CHECK ((origin = ANY (ARRAY['upload'::text, 'clearinghouse'::text, 'client_user'::text, 'platform'::text]))),
+    CONSTRAINT part_page_count CHECK (((page_count >= 1) AND (page_count <= 2000))),
+    CONSTRAINT part_page_range CHECK (((page_range IS NULL) OR (
+CASE
+    WHEN (jsonb_typeof(page_range) = 'array'::text) THEN (jsonb_array_length(page_range) > 0)
+    ELSE NULL::boolean
+END IS TRUE))),
+    CONSTRAINT part_place CHECK ((num_nonnulls(byte_ranges, page_range) = 1)),
+    CONSTRAINT part_practice CHECK (((practice_id IS NOT NULL) OR (state = 'held'::text) OR ((document_kind = 'insurer_reference_document'::text) IS TRUE) OR (practice_count > 0))),
+    CONSTRAINT part_practice_count CHECK ((practice_count >= 0)),
+    CONSTRAINT part_reason CHECK ((reason = ANY (ARRAY['not_a_kind'::text, 'kind_not_yet_accepted'::text, 'over_limit'::text, 'failed_scan'::text, 'scan_partial'::text, 'scanner_down'::text, 'signatures_old'::text, 'over_plan_limit'::text, 'reader_down'::text, 'worker_failed'::text, 'card_data'::text, 'failed_later_scan'::text, 'confidence_low'::text]))),
+    CONSTRAINT part_received_file_hash CHECK ((octet_length(received_file_hash) = 33)),
+    CONSTRAINT part_restricted_kind CHECK ((restricted_kind = ANY (ARRAY['coverage_answer'::text, 'insurer_contract'::text, 'fee_schedule'::text, 'schedule_confirmation'::text]))),
+    CONSTRAINT part_state CHECK ((state = ANY (ARRAY['held'::text, 'waiting'::text, 'reading'::text, 'ready'::text, 'needs_attention'::text, 'failed'::text, 'removed'::text, 'quarantined'::text, 'replaced_by_split'::text, 'being_erased'::text]))),
+    CONSTRAINT part_transfer_trace_number CHECK ((is_share_of_transfer = (transfer_trace_number IS NOT NULL))),
+    CONSTRAINT part_version CHECK ((version > 0))
+);
+
+ALTER TABLE ONLY files.part FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE files.part OWNER TO rcm_owner_tables;
+
+--
+-- Name: kind_held(uuid); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.kind_held(part uuid) RETURNS files.part
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  held files.part;
+BEGIN
+  SELECT p.* INTO held FROM files.part AS p
+    WHERE p.firm_id = platform.scope_firm() AND p.id = kind_held.part
+      FOR NO KEY UPDATE;
+  RETURN held;
+END
+$$;
+
+
+ALTER FUNCTION files.kind_held(part uuid) OWNER TO rcm_owner_files;
+
+--
+-- Name: kind_move(files.part, text); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.kind_move(held files.part, kind text) RETURNS boolean
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  was constant text := files.restricted_permission(held.document_kind);
+  opens constant text := files.restricted_permission(kind);
+BEGIN
+  IF was IS NOT NULL AND was IS DISTINCT FROM opens THEN
+    RAISE EXCEPTION 'two_people_needed' USING ERRCODE = 'check_violation', CONSTRAINT = 'two_people_needed';
+  END IF;
+  UPDATE files.part AS p
+     SET document_kind = kind_move.kind,
+         restricted_kind = CASE WHEN opens IS NOT NULL THEN kind_move.kind END,
+         version = p.version + 1
+   WHERE p.firm_id = held.firm_id AND p.id = held.id;
+  -- 39: delete search_entry rows of the part here
+  RETURN opens IS NOT NULL;
+END
+$$;
+
+
+ALTER FUNCTION files.kind_move(held files.part, kind text) OWNER TO rcm_owner_files;
+
+--
+-- Name: kind_propose(uuid, text, numeric); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.kind_propose(part uuid, kind text, confidence numeric) RETURNS TABLE(outcome text, restricted boolean)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  held files.part;
+BEGIN
+  IF platform.scope_kind() IS DISTINCT FROM 'job' THEN
+    RAISE EXCEPTION 'a kind is proposed under the scope of a step' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  held := files.kind_held(part);
+  IF files.part_in_scope(held.state, held.file_state_ok, held.practice_id) IS NOT TRUE THEN
+    RAISE EXCEPTION 'not_found' USING ERRCODE = 'check_violation', CONSTRAINT = 'not_found';
+  END IF;
+  IF EXISTS (SELECT FROM files.classification_and_link AS c
+              WHERE c.firm_id = held.firm_id AND c.part_id = held.id AND c.subject = 'kind'
+                AND c.state <> 'proposed') THEN
+    RAISE EXCEPTION 'conflict' USING ERRCODE = 'check_violation', CONSTRAINT = 'conflict';
+  END IF;
+  outcome := 'proposed';
+  restricted := files.kind_move(held, kind);
+  INSERT INTO files.classification_and_link AS c
+         (firm_id, practice_id, part_id, subject, document_kind, confidence, state)
+  VALUES (held.firm_id, held.practice_id, held.id, 'kind', kind_propose.kind, kind_propose.confidence, 'proposed')
+  ON CONFLICT (firm_id, part_id, subject) WHERE subject IN ('kind', 'patient', 'insurer') DO UPDATE
+     SET document_kind = excluded.document_kind, none_found = false, confidence = excluded.confidence,
+         version = c.version + 1;
+  RETURN NEXT;
+END
+$$;
+
+
+ALTER FUNCTION files.kind_propose(part uuid, kind text, confidence numeric) OWNER TO rcm_owner_files;
+
+--
+-- Name: scope_checked(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
+--
+
+CREATE FUNCTION platform.scope_checked() RETURNS bytea
+    LANGUAGE plpgsql STABLE PARALLEL RESTRICTED
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $_$
+DECLARE
+  carried constant text := current_setting('rcm.scope_head', true);
+  practices constant text := current_setting('rcm.scope_practices', true);
+  permissions constant text := current_setting('rcm.scope_permissions', true);
+  raw bytea;
+  head bytea;
+  size integer;
+BEGIN
+  -- A head of 134 to 197 bytes and a signature of 32, in lower-case hex. (A pattern that
+  -- counts the digits itself costs half a millisecond a call.) These tests keep what
+  -- follows from raising an error; what decides is the signature.
+  IF carried IS NULL OR practices IS NULL OR permissions IS NULL
+     OR length(carried) NOT BETWEEN 332 AND 458 OR length(carried) % 2 = 1
+     OR carried !~ '^[0-9a-f]+$' THEN
+    RETURN NULL;
+  END IF;
+  raw := decode(carried, 'hex');
+  size := octet_length(raw) - 32;
+  head := substring(raw FROM 1 FOR size);
+  -- The label and the version of the format first: a value signed for another use is no
+  -- scope. The last field says how long it is, and the head ends where it says.
+  IF substring(head FROM 1 FOR 6) <> decode('73636f706501', 'hex') OR get_byte(head, 133) <> size - 134 THEN
+    RETURN NULL;
+  END IF;
+  -- The signature: under the present key, or under the one before it while the present
+  -- one is younger than an hour. The two sides are compared through a hash, so that the
+  -- time of the comparison says nothing about how many bytes of a guess were right.
+  IF NOT EXISTS (
+    SELECT
+      FROM (SELECT k.inner_pad, k.outer_pad,
+                   row_number() OVER newest_first AS place,
+                   first_value(k.made_at) OVER newest_first AS present_since
+              FROM platform.scope_key AS k
+            WINDOW newest_first AS (ORDER BY k.made_at DESC, k.id DESC)) AS signing
+     WHERE (signing.place = 1
+            OR (signing.place = 2 AND signing.present_since > now() - interval '1 hour'))
+       AND sha256(sha256(signing.outer_pad || sha256(signing.inner_pad || head)))
+           = sha256(substring(raw FROM size + 1))
+  ) THEN
+    RETURN NULL;
+  END IF;
+  -- This backend, the start of this transaction and its identifier. A transaction that
+  -- has no identifier reads nothing: the writer gives it one.
+  IF substring(head FROM 42 FOR 20) IS DISTINCT FROM
+     int4send(pg_backend_pid()) || timestamptz_send(now()) || xid8send(pg_current_xact_id_if_assigned())
+  THEN
+    RETURN NULL;
+  END IF;
+  -- The two lists beside the head are the signed ones.
+  IF substring(head FROM 62 FOR 72) <> platform.scope_list(practices) || platform.scope_list(permissions) THEN
+    RETURN NULL;
+  END IF;
+  RETURN head;
+END
+$_$;
+
+
+ALTER FUNCTION platform.scope_checked() OWNER TO rcm_owner_scope;
+
+--
+-- Name: scope_all(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
+--
+
+CREATE FUNCTION platform.scope_all() RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER PARALLEL RESTRICTED
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (get_byte(platform.scope_checked(), 40) = 1);
+
+
+ALTER FUNCTION platform.scope_all() OWNER TO rcm_owner_scope;
+
+--
+-- Name: scope_kind(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
+--
+
+CREATE FUNCTION platform.scope_kind() RETURNS text
+    LANGUAGE sql STABLE SECURITY DEFINER PARALLEL RESTRICTED
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (ARRAY['staff'::text, 'portal'::text, 'operator'::text, 'job'::text, 'platform'::text, 'link'::text])[get_byte(platform.scope_checked(), 38)];
+
+
+ALTER FUNCTION platform.scope_kind() OWNER TO rcm_owner_scope;
+
+--
+-- Name: scope_practices(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
+--
+
+CREATE FUNCTION platform.scope_practices() RETURNS uuid[]
+    LANGUAGE sql STABLE SECURITY DEFINER PARALLEL RESTRICTED
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN CASE WHEN (platform.scope_checked() IS NOT NULL) THEN COALESCE((string_to_array(NULLIF(current_setting('rcm.scope_practices'::text, true), ''::text), ','::text))::uuid[], '{}'::uuid[]) ELSE NULL::uuid[] END;
+
+
+ALTER FUNCTION platform.scope_practices() OWNER TO rcm_owner_scope;
+
+--
+-- Name: part_in_scope(text, boolean, uuid); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.part_in_scope(state text, file_state_ok boolean, practice_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE PARALLEL RESTRICTED
+    RETURN CASE WHEN ((file_state_ok AND (state = ANY (ARRAY['waiting'::text, 'reading'::text, 'ready'::text, 'needs_attention'::text, 'failed'::text]))) IS NOT TRUE) THEN false WHEN (practice_id IS NULL) THEN COALESCE((platform.scope_kind() = ANY (ARRAY['staff'::text, 'job'::text])), false) ELSE COALESCE((platform.scope_all() OR (practice_id = ANY (platform.scope_practices()))), false) END;
+
+
+ALTER FUNCTION files.part_in_scope(state text, file_state_ok boolean, practice_id uuid) OWNER TO rcm_owner_files;
+
+--
+-- Name: part_open(uuid); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.part_open(part uuid) RETURNS TABLE(id uuid, practice_id uuid, received_file_id uuid, number integer, document_kind text, restricted_kind text, is_protected boolean, state text, reason text, page_count integer, file_name text, received_at timestamp with time zone, origin text, version integer, kind_state text, kind_confidence numeric)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT p.id, p.practice_id, p.received_file_id, p.number, p.document_kind, p.restricted_kind,
+         p.is_protected, p.state, p.reason, p.page_count, p.file_name, p.received_at, p.origin,
+         p.version, c.state, c.confidence
+    FROM files.part AS p
+    LEFT JOIN files.classification_and_link AS c
+      ON c.firm_id = p.firm_id AND c.part_id = p.id AND c.subject = 'kind'
+   WHERE p.firm_id = platform.scope_firm() AND platform.scope_is_of_staff() AND p.id = part_open.part
+     AND files.part_visible(p.state, p.file_state_ok, p.restricted_kind, p.document_kind, p.practice_id)
+$$;
+
+
+ALTER FUNCTION files.part_open(part uuid) OWNER TO rcm_owner_files;
+
+--
+-- Name: restricted_permission(text); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.restricted_permission(kind text) RETURNS text
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    RETURN CASE WHEN (kind = 'coverage_answer'::text) THEN 'coverage.answer.open'::text WHEN (kind = ANY (ARRAY['insurer_contract'::text, 'fee_schedule'::text, 'schedule_confirmation'::text])) THEN 'feeschedule.view'::text ELSE NULL::text END;
+
+
+ALTER FUNCTION files.restricted_permission(kind text) OWNER TO rcm_owner_files;
+
+--
+-- Name: scope_has(text); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
+--
+
+CREATE FUNCTION platform.scope_has(code text) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER PARALLEL RESTRICTED
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN CASE WHEN (platform.scope_checked() IS NOT NULL) THEN (code = ANY (string_to_array(current_setting('rcm.scope_permissions'::text, true), ','::text))) ELSE NULL::boolean END;
+
+
+ALTER FUNCTION platform.scope_has(code text) OWNER TO rcm_owner_scope;
+
+--
+-- Name: part_visible(text, boolean, text, text, uuid); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.part_visible(state text, file_state_ok boolean, restricted_kind text, document_kind text, practice_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE PARALLEL RESTRICTED
+    RETURN CASE WHEN files.part_in_scope(state, file_state_ok, practice_id) THEN COALESCE(platform.scope_has(CASE WHEN (restricted_kind IS NOT NULL) THEN files.restricted_permission(restricted_kind) WHEN (files.restricted_permission(document_kind) IS NOT NULL) THEN files.restricted_permission(document_kind) WHEN (document_kind = 'insurer_reference_document'::text) THEN 'playbook.view'::text ELSE 'file.view'::text END), false) ELSE false END;
+
+
+ALTER FUNCTION files.part_visible(state text, file_state_ok boolean, restricted_kind text, document_kind text, practice_id uuid) OWNER TO rcm_owner_files;
+
+--
+-- Name: parts_count(uuid, text[], text[]); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.parts_count(practice uuid, states text[], kinds text[]) RETURNS bigint
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT coalesce(sum(alike.many), 0)::bigint
+    FROM (SELECT count(*) AS many
+            FROM files.part AS p
+           WHERE p.firm_id = platform.scope_firm() AND platform.scope_is_of_staff()
+             AND (parts_count.practice IS NULL OR p.practice_id = parts_count.practice)
+             AND (parts_count.states IS NULL OR p.state = ANY (parts_count.states))
+             AND (parts_count.kinds IS NULL OR p.document_kind = ANY (parts_count.kinds))
+           GROUP BY p.state, p.file_state_ok, p.restricted_kind, p.document_kind, p.practice_id
+          HAVING files.part_visible(p.state, p.file_state_ok, p.restricted_kind, p.document_kind, p.practice_id)
+         ) AS alike
+$$;
+
+
+ALTER FUNCTION files.parts_count(practice uuid, states text[], kinds text[]) OWNER TO rcm_owner_files;
+
+--
+-- Name: parts_list(uuid, text[], text[], uuid, integer); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.parts_list(practice uuid, states text[], kinds text[], after uuid, "limit" integer) RETURNS TABLE(id uuid, practice_id uuid, document_kind text, restricted_kind text, state text, reason text, page_count integer, received_at timestamp with time zone, origin text)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+#variable_conflict use_column
+BEGIN
+  IF (parts_list."limit" BETWEEN 1 AND 200) IS NOT TRUE THEN
+    RAISE EXCEPTION 'a list holds 1 to 200 documents' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN QUERY
+  SELECT p.id, p.practice_id, p.document_kind, p.restricted_kind, p.state, p.reason, p.page_count,
+         p.received_at, p.origin
+    FROM files.part AS p
+   WHERE p.firm_id = platform.scope_firm() AND platform.scope_is_of_staff()
+     AND (parts_list.practice IS NULL OR p.practice_id = parts_list.practice)
+     AND (parts_list.states IS NULL OR p.state = ANY (parts_list.states))
+     AND (parts_list.kinds IS NULL OR p.document_kind = ANY (parts_list.kinds))
+     AND (parts_list.after IS NULL OR p.id < parts_list.after)
+     AND files.part_visible(p.state, p.file_state_ok, p.restricted_kind, p.document_kind, p.practice_id)
+   ORDER BY p.id DESC
+   LIMIT parts_list."limit";
+END
+$$;
+
+
+ALTER FUNCTION files.parts_list(practice uuid, states text[], kinds text[], after uuid, "limit" integer) OWNER TO rcm_owner_files;
+
+--
 -- Name: receive_file(uuid, uuid, uuid, bytea, bytea, bigint, text); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
 --
 
@@ -1187,73 +1647,6 @@ $$;
 ALTER FUNCTION platform.platform_job_kept() OWNER TO rcm_owner_tables;
 
 --
--- Name: scope_checked(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
---
-
-CREATE FUNCTION platform.scope_checked() RETURNS bytea
-    LANGUAGE plpgsql STABLE PARALLEL RESTRICTED
-    SET search_path TO 'pg_catalog', 'pg_temp'
-    AS $_$
-DECLARE
-  carried constant text := current_setting('rcm.scope_head', true);
-  practices constant text := current_setting('rcm.scope_practices', true);
-  permissions constant text := current_setting('rcm.scope_permissions', true);
-  raw bytea;
-  head bytea;
-  size integer;
-BEGIN
-  -- A head of 134 to 197 bytes and a signature of 32, in lower-case hex. (A pattern that
-  -- counts the digits itself costs half a millisecond a call.) These tests keep what
-  -- follows from raising an error; what decides is the signature.
-  IF carried IS NULL OR practices IS NULL OR permissions IS NULL
-     OR length(carried) NOT BETWEEN 332 AND 458 OR length(carried) % 2 = 1
-     OR carried !~ '^[0-9a-f]+$' THEN
-    RETURN NULL;
-  END IF;
-  raw := decode(carried, 'hex');
-  size := octet_length(raw) - 32;
-  head := substring(raw FROM 1 FOR size);
-  -- The label and the version of the format first: a value signed for another use is no
-  -- scope. The last field says how long it is, and the head ends where it says.
-  IF substring(head FROM 1 FOR 6) <> decode('73636f706501', 'hex') OR get_byte(head, 133) <> size - 134 THEN
-    RETURN NULL;
-  END IF;
-  -- The signature: under the present key, or under the one before it while the present
-  -- one is younger than an hour. The two sides are compared through a hash, so that the
-  -- time of the comparison says nothing about how many bytes of a guess were right.
-  IF NOT EXISTS (
-    SELECT
-      FROM (SELECT k.inner_pad, k.outer_pad,
-                   row_number() OVER newest_first AS place,
-                   first_value(k.made_at) OVER newest_first AS present_since
-              FROM platform.scope_key AS k
-            WINDOW newest_first AS (ORDER BY k.made_at DESC, k.id DESC)) AS signing
-     WHERE (signing.place = 1
-            OR (signing.place = 2 AND signing.present_since > now() - interval '1 hour'))
-       AND sha256(sha256(signing.outer_pad || sha256(signing.inner_pad || head)))
-           = sha256(substring(raw FROM size + 1))
-  ) THEN
-    RETURN NULL;
-  END IF;
-  -- This backend, the start of this transaction and its identifier. A transaction that
-  -- has no identifier reads nothing: the writer gives it one.
-  IF substring(head FROM 42 FOR 20) IS DISTINCT FROM
-     int4send(pg_backend_pid()) || timestamptz_send(now()) || xid8send(pg_current_xact_id_if_assigned())
-  THEN
-    RETURN NULL;
-  END IF;
-  -- The two lists beside the head are the signed ones.
-  IF substring(head FROM 62 FOR 72) <> platform.scope_list(practices) || platform.scope_list(permissions) THEN
-    RETURN NULL;
-  END IF;
-  RETURN head;
-END
-$_$;
-
-
-ALTER FUNCTION platform.scope_checked() OWNER TO rcm_owner_scope;
-
---
 -- Name: scope_account(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
 --
 
@@ -1264,18 +1657,6 @@ CREATE FUNCTION platform.scope_account() RETURNS uuid
 
 
 ALTER FUNCTION platform.scope_account() OWNER TO rcm_owner_scope;
-
---
--- Name: scope_all(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
---
-
-CREATE FUNCTION platform.scope_all() RETURNS boolean
-    LANGUAGE sql STABLE SECURITY DEFINER PARALLEL RESTRICTED
-    SET search_path TO 'pg_catalog', 'pg_temp'
-    RETURN (get_byte(platform.scope_checked(), 40) = 1);
-
-
-ALTER FUNCTION platform.scope_all() OWNER TO rcm_owner_scope;
 
 --
 -- Name: scope_begin(text); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
@@ -1660,30 +2041,6 @@ CREATE FUNCTION platform.scope_firm() RETURNS uuid
 ALTER FUNCTION platform.scope_firm() OWNER TO rcm_owner_scope;
 
 --
--- Name: scope_has(text); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
---
-
-CREATE FUNCTION platform.scope_has(code text) RETURNS boolean
-    LANGUAGE sql STABLE SECURITY DEFINER PARALLEL RESTRICTED
-    SET search_path TO 'pg_catalog', 'pg_temp'
-    RETURN CASE WHEN (platform.scope_checked() IS NOT NULL) THEN (code = ANY (string_to_array(current_setting('rcm.scope_permissions'::text, true), ','::text))) ELSE NULL::boolean END;
-
-
-ALTER FUNCTION platform.scope_has(code text) OWNER TO rcm_owner_scope;
-
---
--- Name: scope_kind(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
---
-
-CREATE FUNCTION platform.scope_kind() RETURNS text
-    LANGUAGE sql STABLE SECURITY DEFINER PARALLEL RESTRICTED
-    SET search_path TO 'pg_catalog', 'pg_temp'
-    RETURN (ARRAY['staff'::text, 'portal'::text, 'operator'::text, 'job'::text, 'platform'::text, 'link'::text])[get_byte(platform.scope_checked(), 38)];
-
-
-ALTER FUNCTION platform.scope_kind() OWNER TO rcm_owner_scope;
-
---
 -- Name: scope_is_of_staff(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
 --
 
@@ -1747,18 +2104,6 @@ CREATE FUNCTION platform.scope_origin() RETURNS text
 
 
 ALTER FUNCTION platform.scope_origin() OWNER TO rcm_owner_scope;
-
---
--- Name: scope_practices(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
---
-
-CREATE FUNCTION platform.scope_practices() RETURNS uuid[]
-    LANGUAGE sql STABLE SECURITY DEFINER PARALLEL RESTRICTED
-    SET search_path TO 'pg_catalog', 'pg_temp'
-    RETURN CASE WHEN (platform.scope_checked() IS NOT NULL) THEN COALESCE((string_to_array(NULLIF(current_setting('rcm.scope_practices'::text, true), ''::text), ','::text))::uuid[], '{}'::uuid[]) ELSE NULL::uuid[] END;
-
-
-ALTER FUNCTION platform.scope_practices() OWNER TO rcm_owner_scope;
 
 --
 -- Name: scope_purpose(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
@@ -3370,78 +3715,55 @@ CREATE TABLE audit.record_type (
 ALTER TABLE audit.record_type OWNER TO rcm_owner_tables;
 
 --
--- Name: part; Type: TABLE; Schema: files; Owner: rcm_owner_tables
+-- Name: classification_and_link; Type: TABLE; Schema: files; Owner: rcm_owner_tables
 --
 
-CREATE TABLE files.part (
+CREATE TABLE files.classification_and_link (
     id uuid DEFAULT uuidv7() NOT NULL,
     firm_id uuid NOT NULL,
-    token uuid DEFAULT uuidv7() NOT NULL,
     practice_id uuid,
-    practice_count integer DEFAULT 0 NOT NULL,
-    practices_resolved boolean DEFAULT true NOT NULL,
-    receipt_id uuid NOT NULL,
-    received_file_id uuid,
-    number integer NOT NULL,
-    split_from_id uuid,
-    origin text NOT NULL,
-    origin_account_id uuid,
-    origin_connection_id uuid,
-    received_at timestamp with time zone NOT NULL,
-    received_file_hash bytea NOT NULL,
-    content_hash bytea NOT NULL,
-    byte_ranges jsonb,
-    page_range jsonb,
-    is_share_of_transfer boolean DEFAULT false NOT NULL,
-    transfer_trace_number text,
-    page_count integer,
-    file_name text,
+    part_id uuid NOT NULL,
+    subject text NOT NULL,
     document_kind text,
-    restricted_kind text,
-    is_protected boolean DEFAULT false NOT NULL,
-    file_state_ok boolean DEFAULT true NOT NULL,
-    retention_start date,
-    failed_attempts integer DEFAULT 0 NOT NULL,
-    reason text,
-    object uuid,
+    claim_id uuid,
+    patient_id uuid,
+    insurer_id uuid,
+    payment_id uuid,
+    none_found boolean DEFAULT false NOT NULL,
+    confidence numeric(4,3),
+    decided_by uuid,
+    decided_at timestamp with time zone,
+    change_request_id uuid,
     state text NOT NULL,
     version integer DEFAULT 1 NOT NULL,
-    CONSTRAINT part_byte_ranges CHECK (((byte_ranges IS NULL) OR (
+    CONSTRAINT classification_and_link_confidence CHECK (((confidence >= (0)::numeric) AND (confidence <= (1)::numeric))),
+    CONSTRAINT classification_and_link_decided CHECK ((num_nonnulls(decided_by, decided_at) =
+CASE state
+    WHEN 'proposed'::text THEN 0
+    ELSE 2
+END)),
+    CONSTRAINT classification_and_link_document_kind CHECK ((document_kind = ANY (ARRAY['payment_file'::text, 'claim_file'::text, 'spreadsheet'::text, 'clinical_note'::text, 'denial_letter'::text, 'insurer_decision'::text, 'authorization_letter'::text, 'signed_statement'::text, 'patient_consent'::text, 'insurer_reference_document'::text, 'practice_agreement'::text, 'records_request'::text, 'refund_demand'::text, 'platform_document'::text, 'coverage_answer'::text, 'insurer_contract'::text, 'fee_schedule'::text, 'schedule_confirmation'::text, 'payment_statement'::text, 'patient_payment'::text, 'other'::text]))),
+    CONSTRAINT classification_and_link_state CHECK ((state = ANY (ARRAY['proposed'::text, 'confirmed'::text, 'corrected'::text]))),
+    CONSTRAINT classification_and_link_subject CHECK ((subject = ANY (ARRAY['kind'::text, 'claim'::text, 'patient'::text, 'insurer'::text, 'payment'::text]))),
+    CONSTRAINT classification_and_link_value CHECK (
 CASE
-    WHEN (jsonb_typeof(byte_ranges) = 'object'::text) THEN (((byte_ranges - '{method,ranges}'::text[]) = '{}'::jsonb) AND ((byte_ranges ->> 'method'::text) = ANY (ARRAY['stored'::text, 'deflate'::text])) AND
-    CASE
-        WHEN (jsonb_typeof((byte_ranges -> 'ranges'::text)) = 'array'::text) THEN (jsonb_array_length((byte_ranges -> 'ranges'::text)) > 0)
-        ELSE NULL::boolean
+    WHEN none_found THEN (num_nonnulls(document_kind, claim_id, patient_id, insurer_id, payment_id) = 0)
+    ELSE ((num_nonnulls(document_kind, claim_id, patient_id, insurer_id, payment_id) = 1) AND
+    CASE subject
+        WHEN 'kind'::text THEN (document_kind IS NOT NULL)
+        WHEN 'claim'::text THEN (claim_id IS NOT NULL)
+        WHEN 'patient'::text THEN (patient_id IS NOT NULL)
+        WHEN 'insurer'::text THEN (insurer_id IS NOT NULL)
+        ELSE (payment_id IS NOT NULL)
     END)
-    ELSE NULL::boolean
-END IS TRUE))),
-    CONSTRAINT part_content_hash CHECK ((octet_length(content_hash) = 32)),
-    CONSTRAINT part_document_kind CHECK ((document_kind = ANY (ARRAY['payment_file'::text, 'claim_file'::text, 'spreadsheet'::text, 'clinical_note'::text, 'denial_letter'::text, 'insurer_decision'::text, 'authorization_letter'::text, 'signed_statement'::text, 'patient_consent'::text, 'insurer_reference_document'::text, 'practice_agreement'::text, 'records_request'::text, 'refund_demand'::text, 'platform_document'::text, 'coverage_answer'::text, 'insurer_contract'::text, 'fee_schedule'::text, 'schedule_confirmation'::text, 'payment_statement'::text, 'patient_payment'::text, 'other'::text]))),
-    CONSTRAINT part_failed_attempts CHECK ((failed_attempts >= 0)),
-    CONSTRAINT part_file_name CHECK (((length(file_name) >= 1) AND (length(file_name) <= 255))),
-    CONSTRAINT part_number CHECK ((number >= 1)),
-    CONSTRAINT part_origin CHECK ((origin = ANY (ARRAY['upload'::text, 'clearinghouse'::text, 'client_user'::text, 'platform'::text]))),
-    CONSTRAINT part_page_count CHECK (((page_count >= 1) AND (page_count <= 2000))),
-    CONSTRAINT part_page_range CHECK (((page_range IS NULL) OR (
-CASE
-    WHEN (jsonb_typeof(page_range) = 'array'::text) THEN (jsonb_array_length(page_range) > 0)
-    ELSE NULL::boolean
-END IS TRUE))),
-    CONSTRAINT part_place CHECK ((num_nonnulls(byte_ranges, page_range) = 1)),
-    CONSTRAINT part_practice CHECK (((practice_id IS NOT NULL) OR (state = 'held'::text) OR ((document_kind = 'insurer_reference_document'::text) IS TRUE) OR (practice_count > 0))),
-    CONSTRAINT part_practice_count CHECK ((practice_count >= 0)),
-    CONSTRAINT part_reason CHECK ((reason = ANY (ARRAY['not_a_kind'::text, 'kind_not_yet_accepted'::text, 'over_limit'::text, 'failed_scan'::text, 'scan_partial'::text, 'scanner_down'::text, 'signatures_old'::text, 'over_plan_limit'::text, 'reader_down'::text, 'worker_failed'::text, 'card_data'::text, 'failed_later_scan'::text, 'confidence_low'::text]))),
-    CONSTRAINT part_received_file_hash CHECK ((octet_length(received_file_hash) = 33)),
-    CONSTRAINT part_restricted_kind CHECK ((restricted_kind = ANY (ARRAY['coverage_answer'::text, 'insurer_contract'::text, 'fee_schedule'::text, 'schedule_confirmation'::text]))),
-    CONSTRAINT part_state CHECK ((state = ANY (ARRAY['held'::text, 'waiting'::text, 'reading'::text, 'ready'::text, 'needs_attention'::text, 'failed'::text, 'removed'::text, 'quarantined'::text, 'replaced_by_split'::text, 'being_erased'::text]))),
-    CONSTRAINT part_transfer_trace_number CHECK ((is_share_of_transfer = (transfer_trace_number IS NOT NULL))),
-    CONSTRAINT part_version CHECK ((version > 0))
+END),
+    CONSTRAINT classification_and_link_version CHECK ((version > 0))
 );
 
-ALTER TABLE ONLY files.part FORCE ROW LEVEL SECURITY;
+ALTER TABLE ONLY files.classification_and_link FORCE ROW LEVEL SECURITY;
 
 
-ALTER TABLE files.part OWNER TO rcm_owner_tables;
+ALTER TABLE files.classification_and_link OWNER TO rcm_owner_tables;
 
 --
 -- Name: received_file_live_key; Type: TABLE; Schema: files; Owner: rcm_owner_tables
@@ -4274,6 +4596,30 @@ ALTER TABLE ONLY audit.record_type
 
 
 --
+-- Name: classification_and_link classification_and_link_claim_once; Type: CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.classification_and_link
+    ADD CONSTRAINT classification_and_link_claim_once UNIQUE (firm_id, part_id, claim_id);
+
+
+--
+-- Name: classification_and_link classification_and_link_payment_once; Type: CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.classification_and_link
+    ADD CONSTRAINT classification_and_link_payment_once UNIQUE (firm_id, part_id, payment_id);
+
+
+--
+-- Name: classification_and_link classification_and_link_pkey; Type: CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.classification_and_link
+    ADD CONSTRAINT classification_and_link_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: part part_object_once; Type: CONSTRAINT; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -4786,6 +5132,13 @@ ALTER TABLE ONLY settings.setting
 
 
 --
+-- Name: classification_and_link_subject_once; Type: INDEX; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE UNIQUE INDEX classification_and_link_subject_once ON files.classification_and_link USING btree (firm_id, part_id, subject) WHERE (subject = ANY (ARRAY['kind'::text, 'patient'::text, 'insurer'::text]));
+
+
+--
 -- Name: part_number_once; Type: INDEX; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -5045,6 +5398,13 @@ CREATE TRIGGER action_only_grows BEFORE DELETE OR UPDATE ON audit.action FOR EAC
 
 
 --
+-- Name: part kind_guard; Type: TRIGGER; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE TRIGGER kind_guard BEFORE UPDATE OF document_kind, restricted_kind ON files.part FOR EACH ROW EXECUTE FUNCTION files.kind_guard();
+
+
+--
 -- Name: job job_kept; Type: TRIGGER; Schema: identity; Owner: rcm_owner_tables
 --
 
@@ -5205,6 +5565,38 @@ ALTER TABLE ONLY audit.identity_record
 
 ALTER TABLE ONLY audit.identity_record
     ADD CONSTRAINT identity_record_subject_type_fkey FOREIGN KEY (subject_type) REFERENCES audit.record_type(code);
+
+
+--
+-- Name: classification_and_link classification_and_link_account; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.classification_and_link
+    ADD CONSTRAINT classification_and_link_account FOREIGN KEY (firm_id, decided_by) REFERENCES identity.account(firm_id, id);
+
+
+--
+-- Name: classification_and_link classification_and_link_firm_id_fkey; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.classification_and_link
+    ADD CONSTRAINT classification_and_link_firm_id_fkey FOREIGN KEY (firm_id) REFERENCES identity.firm(id);
+
+
+--
+-- Name: classification_and_link classification_and_link_part; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.classification_and_link
+    ADD CONSTRAINT classification_and_link_part FOREIGN KEY (firm_id, part_id) REFERENCES files.part(firm_id, id);
+
+
+--
+-- Name: classification_and_link classification_and_link_practice; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.classification_and_link
+    ADD CONSTRAINT classification_and_link_practice FOREIGN KEY (firm_id, practice_id) REFERENCES identity.practice(firm_id, id);
 
 
 --
@@ -5739,6 +6131,12 @@ CREATE POLICY rcm_owner_audit_select ON audit.identity_record FOR SELECT TO rcm_
 
 
 --
+-- Name: classification_and_link; Type: ROW SECURITY; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE files.classification_and_link ENABLE ROW LEVEL SECURITY;
+
+--
 -- Name: part; Type: ROW SECURITY; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -5756,13 +6154,6 @@ CREATE POLICY rcm_application_insert ON files.stored_object FOR INSERT TO rcm_ap
 --
 
 CREATE POLICY rcm_application_insert ON files.upload FOR INSERT TO rcm_application WITH CHECK (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND (account_id = ( SELECT platform.scope_account() AS scope_account)) AND ( SELECT platform.scope_is_of_staff() AS scope_is_of_staff)));
-
-
---
--- Name: part rcm_application_select; Type: POLICY; Schema: files; Owner: rcm_owner_tables
---
-
-CREATE POLICY rcm_application_select ON files.part FOR SELECT TO rcm_application USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND ((practice_id IS NULL) OR ( SELECT platform.scope_all() AS scope_all) OR (practice_id = ANY (( SELECT platform.scope_practices() AS scope_practices)::uuid[]))) AND ( SELECT platform.scope_is_of_staff() AS scope_is_of_staff)));
 
 
 --
@@ -5794,6 +6185,20 @@ CREATE POLICY rcm_application_update ON files.upload FOR UPDATE TO rcm_applicati
 
 
 --
+-- Name: classification_and_link rcm_owner_files_delete; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_delete ON files.classification_and_link FOR DELETE TO rcm_owner_files USING (true);
+
+
+--
+-- Name: part rcm_owner_files_delete; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_delete ON files.part FOR DELETE TO rcm_owner_files USING (true);
+
+
+--
 -- Name: received_file rcm_owner_files_delete; Type: POLICY; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -5808,10 +6213,17 @@ CREATE POLICY rcm_owner_files_delete ON files.received_file_live_key FOR DELETE 
 
 
 --
+-- Name: classification_and_link rcm_owner_files_insert; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_insert ON files.classification_and_link FOR INSERT TO rcm_owner_files WITH CHECK (true);
+
+
+--
 -- Name: part rcm_owner_files_insert; Type: POLICY; Schema: files; Owner: rcm_owner_tables
 --
 
-CREATE POLICY rcm_owner_files_insert ON files.part FOR INSERT TO rcm_owner_files WITH CHECK ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
+CREATE POLICY rcm_owner_files_insert ON files.part FOR INSERT TO rcm_owner_files WITH CHECK (true);
 
 
 --
@@ -5833,6 +6245,13 @@ CREATE POLICY rcm_owner_files_insert ON files.received_file_live_key FOR INSERT 
 --
 
 CREATE POLICY rcm_owner_files_insert ON files.refused_file_record FOR INSERT TO rcm_owner_files WITH CHECK ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
+
+
+--
+-- Name: classification_and_link rcm_owner_files_select; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_select ON files.classification_and_link FOR SELECT TO rcm_owner_files USING (true);
 
 
 --
@@ -5875,6 +6294,20 @@ CREATE POLICY rcm_owner_files_select ON files.stored_object FOR SELECT TO rcm_ow
 --
 
 CREATE POLICY rcm_owner_files_select ON files.upload FOR SELECT TO rcm_owner_files USING (true);
+
+
+--
+-- Name: classification_and_link rcm_owner_files_update; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_update ON files.classification_and_link FOR UPDATE TO rcm_owner_files USING (true) WITH CHECK (true);
+
+
+--
+-- Name: part rcm_owner_files_update; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_update ON files.part FOR UPDATE TO rcm_owner_files USING (true) WITH CHECK (true);
 
 
 --
@@ -6526,6 +6959,161 @@ GRANT ALL ON FUNCTION files.check_wait(received_file uuid, reason text) TO rcm_j
 
 
 --
+-- Name: FUNCTION kind_decide(part uuid, kind text, decision text); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.kind_decide(part uuid, kind text, decision text) FROM PUBLIC;
+GRANT ALL ON FUNCTION files.kind_decide(part uuid, kind text, decision text) TO rcm_application;
+
+
+--
+-- Name: FUNCTION kind_guard(); Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+REVOKE ALL ON FUNCTION files.kind_guard() FROM PUBLIC;
+
+
+--
+-- Name: TABLE part; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE files.part TO rcm_owner_files;
+
+
+--
+-- Name: FUNCTION kind_held(part uuid); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.kind_held(part uuid) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION kind_move(held files.part, kind text); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.kind_move(held files.part, kind text) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION kind_propose(part uuid, kind text, confidence numeric); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.kind_propose(part uuid, kind text, confidence numeric) FROM PUBLIC;
+GRANT ALL ON FUNCTION files.kind_propose(part uuid, kind text, confidence numeric) TO rcm_job_normal;
+
+
+--
+-- Name: FUNCTION scope_checked(); Type: ACL; Schema: platform; Owner: rcm_owner_scope
+--
+
+REVOKE ALL ON FUNCTION platform.scope_checked() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION scope_all(); Type: ACL; Schema: platform; Owner: rcm_owner_scope
+--
+
+REVOKE ALL ON FUNCTION platform.scope_all() FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.scope_all() TO rcm_application;
+GRANT ALL ON FUNCTION platform.scope_all() TO rcm_emergency;
+GRANT ALL ON FUNCTION platform.scope_all() TO rcm_owner_audit;
+GRANT ALL ON FUNCTION platform.scope_all() TO rcm_owner_queue;
+GRANT ALL ON FUNCTION platform.scope_all() TO rcm_job_interactive;
+GRANT ALL ON FUNCTION platform.scope_all() TO rcm_job_normal;
+GRANT ALL ON FUNCTION platform.scope_all() TO rcm_job_bulk;
+GRANT ALL ON FUNCTION platform.scope_all() TO rcm_owner_files;
+
+
+--
+-- Name: FUNCTION scope_kind(); Type: ACL; Schema: platform; Owner: rcm_owner_scope
+--
+
+REVOKE ALL ON FUNCTION platform.scope_kind() FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_application;
+GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_emergency;
+GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_owner_queue;
+GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_owner_audit;
+GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_job_interactive;
+GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_job_normal;
+GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_job_bulk;
+GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_owner_files;
+
+
+--
+-- Name: FUNCTION scope_practices(); Type: ACL; Schema: platform; Owner: rcm_owner_scope
+--
+
+REVOKE ALL ON FUNCTION platform.scope_practices() FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.scope_practices() TO rcm_application;
+GRANT ALL ON FUNCTION platform.scope_practices() TO rcm_emergency;
+GRANT ALL ON FUNCTION platform.scope_practices() TO rcm_owner_audit;
+GRANT ALL ON FUNCTION platform.scope_practices() TO rcm_owner_queue;
+GRANT ALL ON FUNCTION platform.scope_practices() TO rcm_job_interactive;
+GRANT ALL ON FUNCTION platform.scope_practices() TO rcm_job_normal;
+GRANT ALL ON FUNCTION platform.scope_practices() TO rcm_job_bulk;
+GRANT ALL ON FUNCTION platform.scope_practices() TO rcm_owner_files;
+
+
+--
+-- Name: FUNCTION part_in_scope(state text, file_state_ok boolean, practice_id uuid); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.part_in_scope(state text, file_state_ok boolean, practice_id uuid) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION part_open(part uuid); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.part_open(part uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION files.part_open(part uuid) TO rcm_application;
+
+
+--
+-- Name: FUNCTION restricted_permission(kind text); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.restricted_permission(kind text) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION scope_has(code text); Type: ACL; Schema: platform; Owner: rcm_owner_scope
+--
+
+REVOKE ALL ON FUNCTION platform.scope_has(code text) FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.scope_has(code text) TO rcm_application;
+GRANT ALL ON FUNCTION platform.scope_has(code text) TO rcm_emergency;
+GRANT ALL ON FUNCTION platform.scope_has(code text) TO rcm_owner_queue;
+GRANT ALL ON FUNCTION platform.scope_has(code text) TO rcm_job_interactive;
+GRANT ALL ON FUNCTION platform.scope_has(code text) TO rcm_job_normal;
+GRANT ALL ON FUNCTION platform.scope_has(code text) TO rcm_job_bulk;
+GRANT ALL ON FUNCTION platform.scope_has(code text) TO rcm_owner_files;
+
+
+--
+-- Name: FUNCTION part_visible(state text, file_state_ok boolean, restricted_kind text, document_kind text, practice_id uuid); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.part_visible(state text, file_state_ok boolean, restricted_kind text, document_kind text, practice_id uuid) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION parts_count(practice uuid, states text[], kinds text[]); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.parts_count(practice uuid, states text[], kinds text[]) FROM PUBLIC;
+GRANT ALL ON FUNCTION files.parts_count(practice uuid, states text[], kinds text[]) TO rcm_application;
+
+
+--
+-- Name: FUNCTION parts_list(practice uuid, states text[], kinds text[], after uuid, "limit" integer); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.parts_list(practice uuid, states text[], kinds text[], after uuid, "limit" integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION files.parts_list(practice uuid, states text[], kinds text[], after uuid, "limit" integer) TO rcm_application;
+
+
+--
 -- Name: FUNCTION receive_file(upload uuid, received_file uuid, object uuid, keyed_hash bytea, content_hash bytea, size bigint, file_name text); Type: ACL; Schema: files; Owner: rcm_owner_files
 --
 
@@ -7015,13 +7603,6 @@ REVOKE ALL ON FUNCTION platform.platform_job_kept() FROM PUBLIC;
 
 
 --
--- Name: FUNCTION scope_checked(); Type: ACL; Schema: platform; Owner: rcm_owner_scope
---
-
-REVOKE ALL ON FUNCTION platform.scope_checked() FROM PUBLIC;
-
-
---
 -- Name: FUNCTION scope_account(); Type: ACL; Schema: platform; Owner: rcm_owner_scope
 --
 
@@ -7034,20 +7615,6 @@ GRANT ALL ON FUNCTION platform.scope_account() TO rcm_job_interactive;
 GRANT ALL ON FUNCTION platform.scope_account() TO rcm_job_normal;
 GRANT ALL ON FUNCTION platform.scope_account() TO rcm_job_bulk;
 GRANT ALL ON FUNCTION platform.scope_account() TO rcm_owner_files;
-
-
---
--- Name: FUNCTION scope_all(); Type: ACL; Schema: platform; Owner: rcm_owner_scope
---
-
-REVOKE ALL ON FUNCTION platform.scope_all() FROM PUBLIC;
-GRANT ALL ON FUNCTION platform.scope_all() TO rcm_application;
-GRANT ALL ON FUNCTION platform.scope_all() TO rcm_emergency;
-GRANT ALL ON FUNCTION platform.scope_all() TO rcm_owner_audit;
-GRANT ALL ON FUNCTION platform.scope_all() TO rcm_owner_queue;
-GRANT ALL ON FUNCTION platform.scope_all() TO rcm_job_interactive;
-GRANT ALL ON FUNCTION platform.scope_all() TO rcm_job_normal;
-GRANT ALL ON FUNCTION platform.scope_all() TO rcm_job_bulk;
 
 
 --
@@ -7091,34 +7658,6 @@ GRANT ALL ON FUNCTION platform.scope_firm() TO rcm_owner_files;
 
 
 --
--- Name: FUNCTION scope_has(code text); Type: ACL; Schema: platform; Owner: rcm_owner_scope
---
-
-REVOKE ALL ON FUNCTION platform.scope_has(code text) FROM PUBLIC;
-GRANT ALL ON FUNCTION platform.scope_has(code text) TO rcm_application;
-GRANT ALL ON FUNCTION platform.scope_has(code text) TO rcm_emergency;
-GRANT ALL ON FUNCTION platform.scope_has(code text) TO rcm_owner_queue;
-GRANT ALL ON FUNCTION platform.scope_has(code text) TO rcm_job_interactive;
-GRANT ALL ON FUNCTION platform.scope_has(code text) TO rcm_job_normal;
-GRANT ALL ON FUNCTION platform.scope_has(code text) TO rcm_job_bulk;
-
-
---
--- Name: FUNCTION scope_kind(); Type: ACL; Schema: platform; Owner: rcm_owner_scope
---
-
-REVOKE ALL ON FUNCTION platform.scope_kind() FROM PUBLIC;
-GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_application;
-GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_emergency;
-GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_owner_queue;
-GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_owner_audit;
-GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_job_interactive;
-GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_job_normal;
-GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_job_bulk;
-GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_owner_files;
-
-
---
 -- Name: FUNCTION scope_is_of_staff(); Type: ACL; Schema: platform; Owner: rcm_owner_scope
 --
 
@@ -7158,20 +7697,6 @@ GRANT ALL ON FUNCTION platform.scope_origin() TO rcm_owner_queue;
 GRANT ALL ON FUNCTION platform.scope_origin() TO rcm_job_interactive;
 GRANT ALL ON FUNCTION platform.scope_origin() TO rcm_job_normal;
 GRANT ALL ON FUNCTION platform.scope_origin() TO rcm_job_bulk;
-
-
---
--- Name: FUNCTION scope_practices(); Type: ACL; Schema: platform; Owner: rcm_owner_scope
---
-
-REVOKE ALL ON FUNCTION platform.scope_practices() FROM PUBLIC;
-GRANT ALL ON FUNCTION platform.scope_practices() TO rcm_application;
-GRANT ALL ON FUNCTION platform.scope_practices() TO rcm_emergency;
-GRANT ALL ON FUNCTION platform.scope_practices() TO rcm_owner_audit;
-GRANT ALL ON FUNCTION platform.scope_practices() TO rcm_owner_queue;
-GRANT ALL ON FUNCTION platform.scope_practices() TO rcm_job_interactive;
-GRANT ALL ON FUNCTION platform.scope_practices() TO rcm_job_normal;
-GRANT ALL ON FUNCTION platform.scope_practices() TO rcm_job_bulk;
 
 
 --
@@ -7511,11 +8036,10 @@ GRANT SELECT ON TABLE audit.record_type TO rcm_owner_audit;
 
 
 --
--- Name: TABLE part; Type: ACL; Schema: files; Owner: rcm_owner_tables
+-- Name: TABLE classification_and_link; Type: ACL; Schema: files; Owner: rcm_owner_tables
 --
 
-GRANT SELECT ON TABLE files.part TO rcm_application;
-GRANT SELECT,INSERT ON TABLE files.part TO rcm_owner_files;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE files.classification_and_link TO rcm_owner_files;
 
 
 --

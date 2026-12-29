@@ -129,14 +129,14 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
   },
   // The function of audit events reads who acts and where from these (LD 159), and the
   // functions of the queue who opens a job or queues a step, and for what (record 014). The
-  // functions of received files read whose file it is.
+  // functions of files read whose file it is, and which documents its caller may see.
   reader('scope_firm', [], [audit, queue, files]),
   reader('scope_account', [], [audit, queue, files]),
   reader('scope_kind', [], [audit, queue, files]),
   reader('scope_origin', [], [audit, queue]),
-  reader('scope_all', [], [audit, queue]),
-  reader('scope_practices', [], [audit, queue]),
-  reader('scope_has', ['text'], [queue]),
+  reader('scope_all', [], [audit, queue, files]),
+  reader('scope_practices', [], [audit, queue, files]),
+  reader('scope_has', ['text'], [queue, files]),
   reader('scope_purpose'),
   reader('scope_is_of_staff', [], [files]),
   // Local dates (record 038): the two converters, which read no table, and the two that ask for
@@ -375,6 +375,46 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     definer: false,
     execute: [],
   })),
+  // The documents (SR-P4-029, FR-P4-130): what a member of the staff may see of them and
+  // decides, what a step proposes, and what these share.
+  ...(
+    [
+      ['part_open', 'rcm_application', 'uuid'],
+      ['parts_list', 'rcm_application', 'uuid', 'text[]', 'text[]', 'uuid', 'integer'],
+      ['parts_count', 'rcm_application', 'uuid', 'text[]', 'text[]'],
+      ['kind_decide', 'rcm_application', 'uuid', 'text', 'text'],
+      ['kind_propose', 'rcm_job_normal', 'uuid', 'text', 'numeric'],
+    ] as const
+  ).map(([name, login, ...types]) => ({
+    name: `files.${name}`,
+    arguments: [...types],
+    owner: files,
+    definer: true,
+    execute: [login],
+  })),
+  ...(
+    [
+      ['restricted_permission', 'text'],
+      ['part_in_scope', 'text', 'boolean', 'uuid'],
+      ['part_visible', 'text', 'boolean', 'text', 'text', 'uuid'],
+      ['kind_held', 'uuid'],
+      ['kind_move', 'files.part', 'text'],
+    ] as const
+  ).map(([name, ...types]) => ({
+    name: `files.${name}`,
+    arguments: [...types],
+    owner: files,
+    definer: false,
+    execute: [],
+  })),
+  // The trigger that closes the way out of a restricted kind (FR-P4-133).
+  {
+    name: 'files.kind_guard',
+    arguments: [],
+    owner: 'rcm_owner_tables',
+    definer: false,
+    execute: [],
+  },
   {
     name: 'platform.scope_key_renew',
     arguments: [],

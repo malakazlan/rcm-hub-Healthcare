@@ -333,5 +333,30 @@
     "file": "20261229070800_file_check.sql",
     "rule": "definer",
     "reason": "The five functions by which a step moves a received file through its check, whose tables no login holds a right to write on (SR-P4-029). Each takes the firm from the scope of the step, is declared in functions.ts, and its definition is pinned."
+  },
+  {
+    "file": "20261229080100_classification_and_link.sql",
+    "rule": "rows",
+    "reason": "The kind of record that the events of a classification name is a new row of a list that ships with a release (audit.record_type): no old row is changed."
+  },
+  {
+    "file": "20261229080200_part_of_no_login.sql",
+    "rule": "removal",
+    "reason": "No role that logs in reads a document any more: the functions of its owner are the only door (SR-P4-029, FR-P4-130). The policy of the application goes with its right to read, and that of the owner takes the form of every table without a door for a login. No released program reads or adds a document."
+  },
+  {
+    "file": "20261229080300_document_gate_begin.sql",
+    "rule": "grant",
+    "reason": "The right to make things in the schema of files, for the owner of its functions and for the one file that makes those of the documents (20261229080400): the file after it takes the right away, and the check of the catalogue reports it where it is still held."
+  },
+  {
+    "file": "20261229080400_document_gate.sql",
+    "rule": "definer",
+    "reason": "The five functions through which documents are seen and their kind is proposed and decided, whose tables no role that logs in holds a right on (SR-P4-029). Each takes the firm from the scope and asks the gate, is declared in functions.ts, and its definition is pinned."
+  },
+  {
+    "file": "20261229080600_kind_guard.sql",
+    "rule": "not-listed",
+    "reason": "The trigger that closes the way out of a restricted kind of a document without a request that two people agreed to (FR-P4-133). It is declared in tables.ts and its function in functions.ts."
   }
 ]
