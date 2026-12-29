@@ -430,17 +430,17 @@
     "reason": "The three functions by which a person lists and ends sessions, whose table no role that logs in holds a right on (record 004, SR-P2-020). Each takes the firm and the person from the scope, asks that a person of the staff opened it, is declared in functions.ts, and its definition is pinned."
   },
   {
-    "file": "20261229130000_removal.sql",
+    "file": "20261229140000_removal.sql",
     "rule": "rows",
     "reason": "The kind of record that the events of a removal name is a new row of a list that ships with a release (audit.record_type): no old row is changed."
   },
   {
-    "file": "20261229130200_removal_functions_begin.sql",
+    "file": "20261229140200_removal_functions_begin.sql",
     "rule": "grant",
-    "reason": "The right to make things in the schema of files, for the owner of its functions and for the one file that makes those of the removals (20261229130300): the file after it takes the right away, and the check of the catalogue reports it where it is still held."
+    "reason": "The right to make things in the schema of files, for the owner of its functions and for the one file that makes those of the removals (20261229140300): the file after it takes the right away, and the check of the catalogue reports it where it is still held."
   },
   {
-    "file": "20261229130300_removal_functions.sql",
+    "file": "20261229140300_removal_functions.sql",
     "rule": "definer",
     "reason": "The four functions by which a document is removed, restored and listed as removed and a failed file is given up, whose tables no role that logs in holds a right on (SR-P4-029), and the begin of a check, which now leaves a file alone that was given up. Each takes the firm from the scope, is declared in functions.ts, and its definition is pinned."
   }
