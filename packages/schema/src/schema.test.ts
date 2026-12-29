@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { after, test } from 'node:test';
@@ -8,6 +7,7 @@ import { renderBootstrap } from './bootstrap.ts';
 import { catalogueDifferences, functionBodies } from './check-catalogue.ts';
 import { bodiesFile, readFunctions } from './functions.ts';
 import { migrate } from './migrate.ts';
+import { changedSinceMain, otherThanOnMain } from './migrations-on-main.ts';
 import { logins, owners } from './roles.ts';
 
 const packageFolder = resolve(import.meta.dirname, '..');
@@ -96,26 +96,17 @@ test('catalogue: what the migrations give is what tables.ts declares [ADR-041]',
 });
 
 test('migrations: a file that is on main is unchanged on the branch [ADR-041]', () => {
-  const git = (...args: string[]): string | null => {
-    try {
-      return execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: 'pipe' }).trim();
-    } catch {
-      return null;
-    }
-  };
-  assert.notEqual(
-    git('rev-parse', '--verify', '--quiet', 'origin/main'),
-    null,
-    'origin/main is not known here: fetch it, so that the files can be compared with it',
+  assert.deepEqual(
+    changedSinceMain(root),
+    [],
+    'on main, and may have run: restore each and write a new migration',
   );
-  // The list is main's, so a file that was removed here is found as well as a changed one.
-  const folder = 'packages/schema/migrations';
-  const onMain = git('ls-tree', '-r', '--name-only', 'origin/main', '--', folder) ?? '';
-  for (const path of onMain.split('\n').filter((file) => file.endsWith('.sql'))) {
-    assert.equal(
-      existsSync(join(root, path)) ? git('hash-object', '--', path) : 'removed',
-      git('rev-parse', `origin/main:${path}`),
-      `${path} is on main and may have run: restore it and write a new migration`,
-    );
-  }
+});
+
+test('migrations: a file has the content that main has under its name [ADR-041]', () => {
+  assert.deepEqual(
+    otherThanOnMain(root),
+    [],
+    'main has another file of this name: take it, and give the one of the branch a new name',
+  );
 });
