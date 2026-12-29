@@ -128,6 +128,13 @@ test('retention.lengthen: 7 → 9 in force at once; a part due tomorrow under 7 
   for (const years of [8, 9, 7, 1]) assert.deepEqual(await lengthened(years), no('conflict'));
   assert.deepEqual(await lengthened(10), longer(2, 9));
   assert.deepEqual(await lengthened(10), no('conflict'));
+  // The trail calls each a refusal, and no failure of ours.
+  const refused = { action: 'retention.changed', outcome: 'refused' };
+  const done = { action: 'retention.changed', outcome: 'done' };
+  assert.deepEqual(
+    desk.events().map(({ action, outcome }) => ({ action, outcome })),
+    [done, refused, refused, refused, refused, done, refused],
+  );
   const same = {
     document_kind: kind,
     changed_by: readers.keeper.account,
@@ -190,6 +197,8 @@ test('retention.lengthen: a confirmed period stays confirmed when it is made lon
       [6, request, 'in_force'],
     ],
   );
+  // The request agreed to the longer one, and to no shorter one after it.
+  for (const years of [5, 1]) assert.deepEqual(await lengthened(years), no('conflict'));
   const { output } = await desk.call('keeper', 'retention.list', { kind: 'clinical_note' });
   const [first, second, ...more] = output?.versions as Row[];
   assert.deepEqual(more, []);
