@@ -65,7 +65,11 @@ export const stepRun = defineOperation({
     running += 1;
     const beside = running;
     try {
-      await query('SELECT pg_catalog.pg_sleep(seconds) FROM sample.pace');
+      const [pace] = await query<{ seconds: number }>('SELECT seconds FROM sample.pace');
+      // In parts: a statement may not last as long as a transaction.
+      for (let left = pace?.seconds ?? 0; left > 0; left -= 20) {
+        await query('SELECT pg_catalog.pg_sleep($1)', [Math.min(left, 20)]);
+      }
       await query(
         `INSERT INTO sample.run (step_id, firm_id, practice_id, login, beside)
          VALUES ($1, $2, $3, session_user, $4)`,

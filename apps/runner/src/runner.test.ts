@@ -317,6 +317,35 @@ test('runner: its health is good while its loop turns and its database answers [
   await waitFor('its health again', () => health(runner.folder) === 0);
 });
 
+test('runner: its health stays good while long steps have every place and every connection [LD-204]', async (t) => {
+  sql('UPDATE sample.pace SET seconds = 45');
+  t.after(() => sql('UPDATE sample.pace SET seconds = 0'));
+  const runner = await started(t);
+  await waitFor('its health', () => health(runner.folder) === 0);
+  const peer = peerOf(runner.path);
+  const { job } = queued(server, name, kinds.job_normal, 4);
+  peer.socket.write(`${takenLines(job).join('\n')}\n`);
+  await waitFor('all four to run', () => connectionsOf() === '4');
+  await waitFor(
+    'their ends',
+    () => {
+      assert.equal(health(runner.folder), 0, runner.output());
+      return ends(peer).length === 4;
+    },
+    60,
+  );
+  assert.deepEqual(
+    ends(peer).map(({ outcome }) => outcome),
+    ['finished', 'finished', 'finished', 'job_done'],
+  );
+  const lines = runner
+    .output()
+    .split('\n')
+    .filter((line) => line.includes('leases.not_extended'));
+  assert.ok(lines.length > 0, 'the pool was full when the leases were to be extended');
+  for (const line of lines) assert.match(line, /"level":"warn".*"reason":"busy"/);
+});
+
 test('runner: a database that is cut off is told of once, and ends its health within 20 seconds [LD-204]', async (t) => {
   const relay = await relayTo(t, pooler.url(name, 'rcm_job_normal'));
   const runner = await started(t, { TEST_DATABASE: relay.url });

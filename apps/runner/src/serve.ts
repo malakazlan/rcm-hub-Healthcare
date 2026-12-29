@@ -100,7 +100,15 @@ export async function serve(
       onUnrecorded: unrecordedTo(log),
     });
     own.database = database;
-    const runner = runnerOf({
+    const dispatchStep = around(dispatcher({ registry, database, logger: log }).dispatchStep);
+    /** Whether the last extension of the leases found no connection. */
+    let wasBusy = false;
+    const reached = reachability(
+      log,
+      () => database.reach(answerLimit),
+      () => wasBusy || runner.leases().length === places,
+    );
+    const runner: Runner = runnerOf({
       word,
       kinds: stepKinds
         .filter(
@@ -108,7 +116,11 @@ export async function serve(
         )
         .map(({ code }) => code),
       places,
-      run: around(dispatcher({ registry, database, logger: log }).dispatchStep),
+      run: async (step) => {
+        const outcome = await dispatchStep(step);
+        if (outcome.outcome !== 'unknown') reached.answered();
+        return outcome;
+      },
       onRefused: (reason) => {
         log.warn('channel.refused', { component: word, reason });
       },
@@ -117,21 +129,23 @@ export async function serve(
     own.runner = runner;
     own.socket = socket;
 
-    setInterval(() => {
+    const extend = async (): Promise<void> => {
       const leases = runner.leases();
-      // What each came to is not looked at: the step's own transaction decides.
-      database.extendLeases(leases).catch((error: unknown) => {
-        const reason = error instanceof DatabaseError ? { reason: error.kind } : {};
-        log.error('leases.not_extended', error, {
-          component: word,
-          count: leases.length,
-          ...reason,
-        });
-      });
-    }, extendEvery);
-    const isReached = reachability(log, () => database.reach(answerLimit));
+      const fields = { component: word, count: leases.length };
+      try {
+        // What each came to is not looked at: the step's own transaction decides.
+        await database.extendLeases(leases);
+        wasBusy = false;
+      } catch (error) {
+        const reason = error instanceof DatabaseError ? error.kind : 'defect';
+        wasBusy = reason === 'busy';
+        if (wasBusy) log.warn('leases.not_extended', { ...fields, reason });
+        else log.error('leases.not_extended', error, { ...fields, reason });
+      }
+    };
+    setInterval(() => void extend(), extendEvery);
     const ask = async (): Promise<void> => {
-      const isReady = await isReached();
+      const isReady = await reached.ask();
       if (!state.isStopping) file.write(isReady);
     };
     setInterval(() => void ask(), askEvery);
