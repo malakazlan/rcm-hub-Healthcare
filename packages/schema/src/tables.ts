@@ -80,6 +80,13 @@ export interface Table {
    * whole table, no role that logs in holds a right on it, and its kind allows all three.
    */
   ownerChanges?: string[];
+  /**
+   * The owners whose functions update rows of the table and add and remove none, each with the
+   * columns it may write. Such an owner gets a policy that holds the row, before and after, to
+   * the firm of the scope: whatever the function's body says, it changes a row of no other
+   * firm. Only for a table that holds `firm_id`, of which the owner reads a column.
+   */
+  ownerUpdates?: { owner: string; columns: string[] }[];
   /** The data class of `04`: C4 is health data. */
   dataClass: 'C1' | 'C2' | 'C3' | 'C4';
   /** With what its rows are erased, or why they are kept. */
@@ -234,6 +241,9 @@ const keptBy = (
 
 /** The owner of the functions of received files (SR-P4-029). */
 const filesOwner = 'rcm_owner_files';
+
+/** The owner of the functions that list and end sessions (record 004). */
+const sessionOwner = 'rcm_owner_session';
 
 /** A table of files: the functions of one owner are the only door. */
 const ofReceivedFiles = {
@@ -432,9 +442,36 @@ export const tables: Table[] = [
           'state',
         ],
       },
+      {
+        // Not the hash of the token, nor that of the device.
+        owner: sessionOwner,
+        columns: [
+          'id',
+          'firm_id',
+          'account_id',
+          'started_at',
+          'last_activity_at',
+          'last_authenticated_at',
+          'state',
+          'sign_in_method',
+          'device_type',
+          'approximate_location',
+        ],
+      },
     ],
+    ownerUpdates: [{ owner: sessionOwner, columns: ['state', 'ended_at', 'end_cause'] }],
     export: { not: 'it is of the working of the server, and its hash is a secret' },
-    text: { identifier_hash: 'secret', state: 'code' },
+    text: {
+      identifier_hash: 'secret',
+      state: 'code',
+      sign_in_method: 'code',
+      source_address: 'person',
+      device_type: 'code',
+      device_hash: 'secret',
+      approximate_location: 'person',
+      end_cause: 'code',
+    },
+    lockPlace: { place: 7, within: 5 },
   },
   {
     ...shipped,

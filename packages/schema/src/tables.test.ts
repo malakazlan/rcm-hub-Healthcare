@@ -742,6 +742,102 @@ test('catalogue: a change to what an owner may change is reported [ADR-014]', as
   );
 });
 
+test('policies: an owner that updates gets the named columns alone and a wall at the firm of the scope [ADR-004, FR-P2-001]', () => {
+  const visit = (more: Partial<Table>): Table => ({
+    ...sample('signing_key'),
+    name: 'sample.visit',
+    ownerReads: [{ owner: 'rcm_owner_audit', columns: ['id', 'firm_id', 'state'] }],
+    ownerUpdates: [{ owner: 'rcm_owner_audit', columns: ['state', 'ended_at'] }],
+    ...more,
+  });
+  const firm = 'firm_id = (select platform.scope_firm())';
+  assert.equal(
+    render(visit({})),
+    [
+      'ALTER TABLE sample.visit ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;',
+      'CREATE POLICY rcm_owner_audit_select ON sample.visit FOR SELECT TO rcm_owner_audit USING (true);',
+      `CREATE POLICY rcm_owner_audit_update ON sample.visit FOR UPDATE TO rcm_owner_audit USING (${firm}) WITH CHECK (${firm});`,
+      'GRANT SELECT (id, firm_id, state) ON sample.visit TO rcm_owner_audit;',
+      'GRANT UPDATE (state, ended_at) ON sample.visit TO rcm_owner_audit;',
+    ].join('\n'),
+  );
+
+  const problems = (more: Partial<Table>): string[] => declarationProblems([visit(more)]);
+  const updates = (owner: string, columns = ['state']): Partial<Table> => ({
+    ownerReads: [{ owner, columns: ['id'] }],
+    ownerUpdates: [{ owner, columns }],
+  });
+  assert.deepEqual(problems({}), []);
+  assert.deepEqual(problems({ ...updates('rcm_application'), ownerReads: [] }), [
+    'sample.visit: rcm_application updates as an owner and is not an owner of roles.ts',
+    'sample.visit: rcm_application updates as an owner and reads no column to find its row by',
+  ]);
+  assert.deepEqual(problems(updates('rcm_owner_tables')), [
+    'sample.visit: rcm_owner_tables owns the table and needs no reading of its own',
+    'sample.visit: rcm_owner_tables owns the table and needs no updating of its own',
+  ]);
+  const one = { owner: 'rcm_owner_audit', columns: ['state'] };
+  assert.deepEqual(problems({ ownerUpdates: [one, one] }), [
+    'sample.visit: rcm_owner_audit updates as an owner twice',
+  ]);
+  assert.deepEqual(problems(updates('rcm_owner_audit', [])), [
+    'sample.visit: rcm_owner_audit updates as an owner and no column is named',
+  ]);
+  assert.deepEqual(problems(updates('rcm_owner_audit', ['state', 'state'])), [
+    'sample.visit: rcm_owner_audit updates a column twice',
+  ]);
+  assert.deepEqual(problems(updates('rcm_owner_audit', ['state; DROP'])), [
+    'sample.visit: "state; DROP" is not a plain name',
+  ]);
+  // The firm is the wall: a row that could be given to another firm would have none.
+  assert.deepEqual(problems(updates('rcm_owner_audit', ['firm_id'])), [
+    'sample.visit: no owner updates the firm of a row',
+  ]);
+  assert.deepEqual(
+    problems({
+      ownerReads: [{ owner: 'rcm_owner_audit', columns: 'all' }],
+      ownerChanges: ['rcm_owner_audit'],
+    }),
+    ['sample.visit: rcm_owner_audit updates as an owner and changes every row with that'],
+  );
+  for (const kind of ['fact', 'derived', 'operated', 'key'] as const) {
+    assert.deepEqual(
+      problems({ kind }),
+      [`sample.visit: no owner updates a table of the kind "${kind}"`],
+      kind,
+    );
+  }
+  for (const kind of ['editable', 'versioned', 'cache'] as const) {
+    assert.deepEqual(problems({ kind }), []);
+  }
+  assert.deepEqual(problems({ shape: { by: 'tenant' } }), [
+    'sample.visit: an owner writes only a table that holds firm_id',
+  ]);
+  assert.deepEqual(problems({ owner: 'rcm_owner_scope' }), [
+    'sample.visit: a table with an owner of its own is read by no other owner',
+  ]);
+});
+
+test('catalogue: a change to what an owner may update is reported [ADR-004]', async () => {
+  const name = database();
+  asOwner(
+    name,
+    `REVOKE UPDATE (end_cause) ON identity.session FROM rcm_owner_session;
+     GRANT UPDATE (account_id) ON identity.session TO rcm_owner_session;
+     GRANT SELECT (identifier_hash) ON identity.session TO rcm_owner_session;
+     ALTER POLICY rcm_owner_session_update ON identity.session USING (true);`,
+  );
+  assert.deepEqual(
+    await differences(name),
+    sorted([
+      'identity.session: rcm_owner_session SELECT(identifier_hash) is held and not declared',
+      'identity.session: rcm_owner_session UPDATE(account_id) is held and not declared',
+      'identity.session: rcm_owner_session UPDATE(end_cause) is declared and not held',
+      'identity.session: the policy rcm_owner_session_update differs from the generated one',
+    ]),
+  );
+});
+
 test('kinds: a drafted migration holds the generated statements and passes the rules of a migration', () => {
   const at = new Date('2027-03-04T05:06:07.890Z');
   const names = ['sample.work_item', 'sample.signing_key'];

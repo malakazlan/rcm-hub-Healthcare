@@ -90,6 +90,8 @@ export const owners: Owner[] = [
   { name: 'rcm_owner_queue' },
   // The functions that write and read received files, which no login may do itself (SR-P4-029).
   { name: 'rcm_owner_files' },
+  // The functions that list and end sessions, which no login may do itself (record 004).
+  { name: 'rcm_owner_session' },
 ];
 
 /**
