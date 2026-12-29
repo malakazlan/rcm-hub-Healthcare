@@ -42,16 +42,19 @@ export async function partSeen(
   return row;
 }
 
+/**
+ * The event of an act on a document. A record of an event is one of a practice, so a document
+ * of the firm is named beside what the event tells.
+ */
+export const eventOf = ({ practice, part }: OfPart, detail: Record<string, string | boolean | null>) =>
+  practice === null
+    ? { detail: { part, ...detail } }
+    : { practice, record: { type: 'part', id: part }, detail };
+
 export async function openPart(input: OfPart, context: HandlerContext) {
-  const { practice, part } = input;
   const row = await partSeen(input, context);
   const { document_kind: kind, restricted_kind } = row;
-  // A record of an event is one of a practice, so a document of the firm is named beside it.
-  await context.audit(
-    practice === null
-      ? { detail: { part, kind, restricted_kind } }
-      : { practice, record: { type: 'part', id: part }, detail: { kind, restricted_kind } },
-  );
+  await context.audit(eventOf(input, { kind, restricted_kind }));
   return {
     id: row.id,
     practice: row.practice_id,
@@ -73,6 +76,7 @@ export async function openPart(input: OfPart, context: HandlerContext) {
 }
 
 interface Wanted {
+  /** Null for the documents of the firm. */
   practice: string | null;
   states?: string[] | undefined;
   kinds?: string[] | undefined;

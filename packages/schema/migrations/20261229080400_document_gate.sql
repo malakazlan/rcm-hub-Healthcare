@@ -11,10 +11,15 @@ CREATE FUNCTION files.restricted_permission(kind text) RETURNS text
               WHEN kind IN ('insurer_contract', 'fee_schedule', 'schedule_confirmation') THEN 'feeschedule.view' END;
 
 -- Whether a document of the scope's firm is one that work is done on, and of a practice that
--- the scope holds. One of no practice is of the firm. The caller compares the firm.
-CREATE FUNCTION files.part_in_scope(state text, file_state_ok boolean, practice_id uuid) RETURNS boolean
+-- the scope holds. A reference document is of the firm and of no practice, and it alone
+-- (FR-P4-153): one that names a practice is hidden, and so is one of several practices
+-- (FR-P4-158). The caller compares the firm.
+CREATE FUNCTION files.part_in_scope(state text, file_state_ok boolean, document_kind text, practice_id uuid)
+  RETURNS boolean
   LANGUAGE sql STABLE PARALLEL RESTRICTED
   RETURN CASE WHEN (file_state_ok AND state IN ('waiting', 'reading', 'ready', 'needs_attention', 'failed')) IS NOT TRUE
+              THEN false
+              WHEN (practice_id IS NULL) IS DISTINCT FROM coalesce(document_kind = 'insurer_reference_document', false)
               THEN false
               WHEN practice_id IS NULL THEN coalesce(platform.scope_kind() IN ('staff', 'job'), false)
               ELSE coalesce(platform.scope_all() OR practice_id = ANY (platform.scope_practices()), false) END;
@@ -26,7 +31,7 @@ CREATE FUNCTION files.part_visible(
   state text, file_state_ok boolean, restricted_kind text, document_kind text, practice_id uuid
 ) RETURNS boolean
   LANGUAGE sql STABLE PARALLEL RESTRICTED
-  RETURN CASE WHEN files.part_in_scope(state, file_state_ok, practice_id) THEN coalesce(platform.scope_has(
+  RETURN CASE WHEN files.part_in_scope(state, file_state_ok, document_kind, practice_id) THEN coalesce(platform.scope_has(
            CASE WHEN restricted_kind IS NOT NULL THEN files.restricted_permission(restricted_kind)
                 -- A kind without its mark is restricted all the same.
                 WHEN files.restricted_permission(document_kind) IS NOT NULL
@@ -54,8 +59,9 @@ AS $$
      AND files.part_visible(p.state, p.file_state_ok, p.restricted_kind, p.document_kind, p.practice_id)
 $$;
 
--- The documents that a member of the staff may see, newest first, from the one after `after`.
--- A filter that is null asks for nothing.
+-- The documents of a practice that a member of the staff may see, newest first, from the one
+-- after `after`. Without a practice they are those of the firm. States and kinds that are null
+-- ask for nothing.
 CREATE FUNCTION files.parts_list(
   practice uuid, states text[], kinds text[], after uuid, "limit" integer
 ) RETURNS TABLE (
@@ -74,7 +80,7 @@ BEGIN
          p.received_at, p.origin
     FROM files.part AS p
    WHERE p.firm_id = platform.scope_firm() AND platform.scope_is_of_staff()
-     AND (parts_list.practice IS NULL OR p.practice_id = parts_list.practice)
+     AND p.practice_id IS NOT DISTINCT FROM parts_list.practice
      AND (parts_list.states IS NULL OR p.state = ANY (parts_list.states))
      AND (parts_list.kinds IS NULL OR p.document_kind = ANY (parts_list.kinds))
      AND (parts_list.after IS NULL OR p.id < parts_list.after)
@@ -92,7 +98,7 @@ AS $$
     FROM (SELECT count(*) AS many
             FROM files.part AS p
            WHERE p.firm_id = platform.scope_firm() AND platform.scope_is_of_staff()
-             AND (parts_count.practice IS NULL OR p.practice_id = parts_count.practice)
+             AND p.practice_id IS NOT DISTINCT FROM parts_count.practice
              AND (parts_count.states IS NULL OR p.state = ANY (parts_count.states))
              AND (parts_count.kinds IS NULL OR p.document_kind = ANY (parts_count.kinds))
            GROUP BY p.state, p.file_state_ok, p.restricted_kind, p.document_kind, p.practice_id
@@ -126,6 +132,10 @@ BEGIN
   IF was IS NOT NULL AND was IS DISTINCT FROM opens THEN
     RAISE EXCEPTION 'two_people_needed' USING ERRCODE = 'check_violation', CONSTRAINT = 'two_people_needed';
   END IF;
+  -- A document of a practice is no reference document, and one of the firm is nothing else.
+  IF (kind = 'insurer_reference_document') IS DISTINCT FROM (held.practice_id IS NULL) THEN
+    RAISE EXCEPTION 'conflict' USING ERRCODE = 'check_violation', CONSTRAINT = 'conflict';
+  END IF;
   UPDATE files.part AS p
      SET document_kind = kind_move.kind,
          restricted_kind = CASE WHEN opens IS NOT NULL THEN kind_move.kind END,
@@ -149,7 +159,7 @@ BEGIN
     RAISE EXCEPTION 'a kind is proposed under the scope of a step' USING ERRCODE = 'insufficient_privilege';
   END IF;
   held := files.kind_held(part);
-  IF files.part_in_scope(held.state, held.file_state_ok, held.practice_id) IS NOT TRUE THEN
+  IF files.part_in_scope(held.state, held.file_state_ok, held.document_kind, held.practice_id) IS NOT TRUE THEN
     RAISE EXCEPTION 'not_found' USING ERRCODE = 'check_violation', CONSTRAINT = 'not_found';
   END IF;
   IF EXISTS (SELECT FROM files.classification_and_link AS c

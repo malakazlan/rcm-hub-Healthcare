@@ -44,6 +44,6 @@ export const fileActions: readonly Action[] = [
   defineAction({
     code: 'document.kind.decided',
     class: 'change',
-    detailKeys: ['kind', 'state', 'was', 'restricted', 'replay'],
+    detailKeys: ['part', 'kind', 'state', 'was', 'restricted', 'replay'],
   }),
 ];

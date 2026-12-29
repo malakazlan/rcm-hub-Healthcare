@@ -395,7 +395,7 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
   ...(
     [
       ['restricted_permission', 'text'],
-      ['part_in_scope', 'text', 'boolean', 'uuid'],
+      ['part_in_scope', 'text', 'boolean', 'text', 'uuid'],
       ['part_visible', 'text', 'boolean', 'text', 'text', 'uuid'],
       ['kind_held', 'uuid'],
       ['kind_move', 'files.part', 'text'],

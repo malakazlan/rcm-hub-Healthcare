@@ -229,7 +229,7 @@ export function fileOperations(ports: UploadPorts): readonly unknown[] {
       target: ({ practice }) => (practice === null ? { firm: true } : { practices: [practice] }),
       idempotency: 'none',
       input: z.strictObject({
-        // Null for every practice of the caller, and for the documents of the firm with them.
+        // Null for the documents of the firm, which are of no practice.
         practice: z.uuid().nullable(),
         states: z.array(shownState).min(1).optional(),
         kinds: z.array(z.enum(documentKinds)).min(1).optional(),
@@ -249,7 +249,7 @@ export function fileOperations(ports: UploadPorts): readonly unknown[] {
       target: partTarget,
       idempotency: 'client_key',
       input: z.strictObject({
-        practice: z.uuid(),
+        practice: z.uuid().nullable(),
         part: z.uuid(),
         kind: z.enum(documentKinds),
         decision: z.enum(['confirmed', 'corrected']),

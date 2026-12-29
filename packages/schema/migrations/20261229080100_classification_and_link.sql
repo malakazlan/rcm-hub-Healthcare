@@ -49,6 +49,9 @@ CREATE TABLE files.classification_and_link (
     FOREIGN KEY (firm_id, practice_id) REFERENCES identity.practice (firm_id, id),
   CONSTRAINT classification_and_link_part
     FOREIGN KEY (firm_id, part_id) REFERENCES files.part (firm_id, id),
+  -- The practice is that of the document.
+  CONSTRAINT classification_and_link_part_practice
+    FOREIGN KEY (firm_id, part_id, practice_id) REFERENCES files.part (firm_id, id, practice_id),
   CONSTRAINT classification_and_link_account
     FOREIGN KEY (firm_id, decided_by) REFERENCES identity.account (firm_id, id)
 );

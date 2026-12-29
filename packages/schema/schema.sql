@@ -532,6 +532,10 @@ BEGIN
   IF was IS NOT NULL AND was IS DISTINCT FROM opens THEN
     RAISE EXCEPTION 'two_people_needed' USING ERRCODE = 'check_violation', CONSTRAINT = 'two_people_needed';
   END IF;
+  -- A document of a practice is no reference document, and one of the firm is nothing else.
+  IF (kind = 'insurer_reference_document') IS DISTINCT FROM (held.practice_id IS NULL) THEN
+    RAISE EXCEPTION 'conflict' USING ERRCODE = 'check_violation', CONSTRAINT = 'conflict';
+  END IF;
   UPDATE files.part AS p
      SET document_kind = kind_move.kind,
          restricted_kind = CASE WHEN opens IS NOT NULL THEN kind_move.kind END,
@@ -560,7 +564,7 @@ BEGIN
     RAISE EXCEPTION 'a kind is proposed under the scope of a step' USING ERRCODE = 'insufficient_privilege';
   END IF;
   held := files.kind_held(part);
-  IF files.part_in_scope(held.state, held.file_state_ok, held.practice_id) IS NOT TRUE THEN
+  IF files.part_in_scope(held.state, held.file_state_ok, held.document_kind, held.practice_id) IS NOT TRUE THEN
     RAISE EXCEPTION 'not_found' USING ERRCODE = 'check_violation', CONSTRAINT = 'not_found';
   END IF;
   IF EXISTS (SELECT FROM files.classification_and_link AS c
@@ -687,15 +691,15 @@ CREATE FUNCTION platform.scope_practices() RETURNS uuid[]
 ALTER FUNCTION platform.scope_practices() OWNER TO rcm_owner_scope;
 
 --
--- Name: part_in_scope(text, boolean, uuid); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+-- Name: part_in_scope(text, boolean, text, uuid); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
 --
 
-CREATE FUNCTION files.part_in_scope(state text, file_state_ok boolean, practice_id uuid) RETURNS boolean
+CREATE FUNCTION files.part_in_scope(state text, file_state_ok boolean, document_kind text, practice_id uuid) RETURNS boolean
     LANGUAGE sql STABLE PARALLEL RESTRICTED
-    RETURN CASE WHEN ((file_state_ok AND (state = ANY (ARRAY['waiting'::text, 'reading'::text, 'ready'::text, 'needs_attention'::text, 'failed'::text]))) IS NOT TRUE) THEN false WHEN (practice_id IS NULL) THEN COALESCE((platform.scope_kind() = ANY (ARRAY['staff'::text, 'job'::text])), false) ELSE COALESCE((platform.scope_all() OR (practice_id = ANY (platform.scope_practices()))), false) END;
+    RETURN CASE WHEN ((file_state_ok AND (state = ANY (ARRAY['waiting'::text, 'reading'::text, 'ready'::text, 'needs_attention'::text, 'failed'::text]))) IS NOT TRUE) THEN false WHEN ((practice_id IS NULL) IS DISTINCT FROM COALESCE((document_kind = 'insurer_reference_document'::text), false)) THEN false WHEN (practice_id IS NULL) THEN COALESCE((platform.scope_kind() = ANY (ARRAY['staff'::text, 'job'::text])), false) ELSE COALESCE((platform.scope_all() OR (practice_id = ANY (platform.scope_practices()))), false) END;
 
 
-ALTER FUNCTION files.part_in_scope(state text, file_state_ok boolean, practice_id uuid) OWNER TO rcm_owner_files;
+ALTER FUNCTION files.part_in_scope(state text, file_state_ok boolean, document_kind text, practice_id uuid) OWNER TO rcm_owner_files;
 
 --
 -- Name: part_open(uuid); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
@@ -747,7 +751,7 @@ ALTER FUNCTION platform.scope_has(code text) OWNER TO rcm_owner_scope;
 
 CREATE FUNCTION files.part_visible(state text, file_state_ok boolean, restricted_kind text, document_kind text, practice_id uuid) RETURNS boolean
     LANGUAGE sql STABLE PARALLEL RESTRICTED
-    RETURN CASE WHEN files.part_in_scope(state, file_state_ok, practice_id) THEN COALESCE(platform.scope_has(CASE WHEN (restricted_kind IS NOT NULL) THEN files.restricted_permission(restricted_kind) WHEN (files.restricted_permission(document_kind) IS NOT NULL) THEN files.restricted_permission(document_kind) WHEN (document_kind = 'insurer_reference_document'::text) THEN 'playbook.view'::text ELSE 'file.view'::text END), false) ELSE false END;
+    RETURN CASE WHEN files.part_in_scope(state, file_state_ok, document_kind, practice_id) THEN COALESCE(platform.scope_has(CASE WHEN (restricted_kind IS NOT NULL) THEN files.restricted_permission(restricted_kind) WHEN (files.restricted_permission(document_kind) IS NOT NULL) THEN files.restricted_permission(document_kind) WHEN (document_kind = 'insurer_reference_document'::text) THEN 'playbook.view'::text ELSE 'file.view'::text END), false) ELSE false END;
 
 
 ALTER FUNCTION files.part_visible(state text, file_state_ok boolean, restricted_kind text, document_kind text, practice_id uuid) OWNER TO rcm_owner_files;
@@ -764,7 +768,7 @@ CREATE FUNCTION files.parts_count(practice uuid, states text[], kinds text[]) RE
     FROM (SELECT count(*) AS many
             FROM files.part AS p
            WHERE p.firm_id = platform.scope_firm() AND platform.scope_is_of_staff()
-             AND (parts_count.practice IS NULL OR p.practice_id = parts_count.practice)
+             AND p.practice_id IS NOT DISTINCT FROM parts_count.practice
              AND (parts_count.states IS NULL OR p.state = ANY (parts_count.states))
              AND (parts_count.kinds IS NULL OR p.document_kind = ANY (parts_count.kinds))
            GROUP BY p.state, p.file_state_ok, p.restricted_kind, p.document_kind, p.practice_id
@@ -793,7 +797,7 @@ BEGIN
          p.received_at, p.origin
     FROM files.part AS p
    WHERE p.firm_id = platform.scope_firm() AND platform.scope_is_of_staff()
-     AND (parts_list.practice IS NULL OR p.practice_id = parts_list.practice)
+     AND p.practice_id IS NOT DISTINCT FROM parts_list.practice
      AND (parts_list.states IS NULL OR p.state = ANY (parts_list.states))
      AND (parts_list.kinds IS NULL OR p.document_kind = ANY (parts_list.kinds))
      AND (parts_list.after IS NULL OR p.id < parts_list.after)
@@ -5153,6 +5157,13 @@ CREATE INDEX part_of_receipt ON files.part USING btree (firm_id, receipt_id);
 
 
 --
+-- Name: part_with_practice; Type: INDEX; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE UNIQUE INDEX part_with_practice ON files.part USING btree (firm_id, id, practice_id);
+
+
+--
 -- Name: received_file_earlier; Type: INDEX; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -5589,6 +5600,14 @@ ALTER TABLE ONLY files.classification_and_link
 
 ALTER TABLE ONLY files.classification_and_link
     ADD CONSTRAINT classification_and_link_part FOREIGN KEY (firm_id, part_id) REFERENCES files.part(firm_id, id);
+
+
+--
+-- Name: classification_and_link classification_and_link_part_practice; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.classification_and_link
+    ADD CONSTRAINT classification_and_link_part_practice FOREIGN KEY (firm_id, part_id, practice_id) REFERENCES files.part(firm_id, id, practice_id);
 
 
 --
@@ -7055,10 +7074,10 @@ GRANT ALL ON FUNCTION platform.scope_practices() TO rcm_owner_files;
 
 
 --
--- Name: FUNCTION part_in_scope(state text, file_state_ok boolean, practice_id uuid); Type: ACL; Schema: files; Owner: rcm_owner_files
+-- Name: FUNCTION part_in_scope(state text, file_state_ok boolean, document_kind text, practice_id uuid); Type: ACL; Schema: files; Owner: rcm_owner_files
 --
 
-REVOKE ALL ON FUNCTION files.part_in_scope(state text, file_state_ok boolean, practice_id uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION files.part_in_scope(state text, file_state_ok boolean, document_kind text, practice_id uuid) FROM PUBLIC;
 
 
 --

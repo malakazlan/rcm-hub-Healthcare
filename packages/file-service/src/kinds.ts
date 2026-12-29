@@ -1,11 +1,9 @@
 import type { DocumentKind } from '@rcm/catalogue';
 import { DatabaseError } from '@rcm/data';
 import { RefusedWith, type HandlerContext } from '@rcm/dispatcher';
-import { partSeen } from './part.ts';
+import { eventOf, partSeen, type OfPart } from './part.ts';
 
-interface Decision {
-  practice: string;
-  part: string;
+interface Decision extends OfPart {
   kind: DocumentKind;
   decision: 'confirmed' | 'corrected';
 }
@@ -26,7 +24,7 @@ const answers: Readonly<Record<string, 'not_found' | 'conflict'>> = {
 
 /** Confirms the kind that code proposed for a document, or puts another in its place. */
 export async function decideKind(input: Decision, context: HandlerContext) {
-  const { practice, part, kind, decision } = input;
+  const { part, kind, decision } = input;
   await partSeen(input, context);
   const [decided] = await context
     .query<Decided>('SELECT outcome, restricted, was FROM files.kind_decide($1, $2, $3)', [
@@ -40,11 +38,7 @@ export async function decideKind(input: Decision, context: HandlerContext) {
     });
   if (decided === undefined) throw new Error('the kind was not decided');
   const { outcome: state, restricted, was } = decided;
-  await context.audit({
-    practice,
-    record: { type: 'part', id: part },
-    detail: { kind, state, was, restricted },
-  });
+  await context.audit(eventOf(input, { kind, state, was, restricted }));
   context.made({ part });
   return { kind, restricted };
 }

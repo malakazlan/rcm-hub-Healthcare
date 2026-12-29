@@ -19,7 +19,7 @@ import { DatabaseError, openDatabase, type Database, type StepDatabase } from '@
 import { dispatcher, unrecordedTo, type Dispatcher, type Result } from '@rcm/dispatcher';
 import { createLogger } from '@rcm/logger';
 import { directoryStore } from '@rcm/object-store';
-import { startServer } from '@rcm/test-db';
+import { startServer, until } from '@rcm/test-db';
 import { bringRows, productDatabase, productPooler, tables } from '@rcm/test-product';
 import { fileActions, fileOperations } from './index.ts';
 import {
@@ -136,8 +136,13 @@ const listed = (who: Reader, more: Row = {}): Promise<Answer> =>
   call(who, 'list', { practice: a1, limit: 100, ...more });
 const idsOf = ({ output }: Answer): unknown[] =>
   (output?.parts as Row[] | undefined)?.map(({ id }) => id) ?? assert.fail('no list');
-const decided = (who: Reader, part: string, kind: string, decision: string): Promise<Answer> =>
-  call(who, 'kind.decide', { practice: a1, part, kind, decision });
+const decided = (
+  who: Reader,
+  part: string,
+  kind: string,
+  decision: string,
+  practice: string | null = a1,
+): Promise<Answer> => call(who, 'kind.decide', { practice, part, kind, decision });
 const no = (answer: string) => ({ answer });
 
 /** The kind and the constraint of what the database refused with, or the value. */
@@ -283,7 +288,10 @@ test('gate: every state, mark, permission and practice, and what each comes to [
       assert.equal(seen.length, 600);
       for (const [state, ok, at, practice, isVisible] of seen) {
         const [kind, mark, permission] = opensWith[at] ?? assert.fail();
-        const isInScope = practice === null || practice === a1 || all;
+        // A reference document is of the firm, and nothing else is.
+        const isOfTheFirm = kind === 'insurer_reference_document';
+        const isInScope =
+          practice === null ? isOfTheFirm : !isOfTheFirm && (practice === a1 || all);
         const wanted = open.includes(state) && ok && isInScope && holds.includes(permission);
         const cell = [holds.join('+'), all, state, ok, kind, mark, practice].join(' ');
         assert.equal(isVisible, wanted, cell);
@@ -294,7 +302,8 @@ test('gate: every state, mark, permission and practice, and what each comes to [
   assert.equal(cells, 15_600);
   // A state that nobody wrote here, a kind of scope that is not the staff's, and no scope.
   const ask = (state: string, practice: string): string =>
-    `SELECT files.part_visible('${state}', true, NULL, NULL, ${practice})`;
+    `SELECT files.part_visible('${state}', true, NULL,
+              ${practice === 'NULL' ? `'insurer_reference_document'` : 'NULL'}, ${practice})`;
   const all = { permissions };
   assert.equal(under('rcm_owner_files', all, ask('ready', 'NULL')), 't');
   assert.equal(under('rcm_owner_files', all, ask('made_up', 'NULL')), 'f');
@@ -405,7 +414,7 @@ test('gate: a document under another practice, another firm or a held one is not
   }
 });
 
-test('gate: a part of kind insurer_reference_document with no practice opens for a holder of playbook.view and not for file.view alone [FR-P4-153]', async () => {
+test('gate: a part of kind insurer_reference_document with no practice opens for a holder of playbook.view with the mark firm and not for file.view alone [FR-P4-153]', async () => {
   const manual = placed({ practice: null, kind: 'insurer_reference_document' });
   const answer = await opened('playbook', manual, null);
   assert.equal(answer.answer, 'ok');
@@ -423,6 +432,45 @@ test('gate: a part of kind insurer_reference_document with no practice opens for
     record: null,
     detail: { part: manual, kind: 'insurer_reference_document', restricted_kind: null },
   });
+});
+
+test('gate: a holder of playbook.view with the mark assigned opens no reference document and lists none [FR-P4-153]', async () => {
+  const manual = placed({ practice: null, kind: 'insurer_reference_document' });
+  assert.deepEqual(await opened('assistant', manual, null), no('not_found'));
+  assert.deepEqual(await opened('assistant', manual), no('not_found'));
+  assert.deepEqual(await listed('assistant', { practice: null }), no('not_found'));
+  const { output } = await listed('assistant');
+  assert.deepEqual(output, { parts: [], count: 0 });
+});
+
+test('gate: a document of a practice is never a reference document, and one that says so is hidden from everyone [FR-P4-130, FR-P4-153]', async () => {
+  const note = placed({ kind: 'clinical_note' });
+  const reference = 'insurer_reference_document';
+  assert.equal(await proposed(note, reference), 'check conflict');
+  assert.deepEqual(await decided('ordinary', note, reference, 'corrected'), no('conflict'));
+  assert.deepEqual(partRow(note), {
+    document_kind: 'clinical_note',
+    restricted_kind: null,
+    version: 1,
+  });
+  assert.deepEqual(await opened('playbook', note), no('not_found'));
+  assert.deepEqual(idsOf(await listed('playbook')), []);
+  const wrong = placed({ kind: reference });
+  for (const who of ['playbook', 'librarian', 'ordinary', 'manager', 'sorter'] as const) {
+    assert.deepEqual(await opened(who, wrong), no('not_found'), who);
+  }
+  assert.deepEqual(idsOf(await listed('ordinary')), [note]);
+});
+
+test('gate: a document of several practices is not found, and in no list of the firm [FR-P4-131, FR-P4-158]', async () => {
+  const shared = placed({ practice: null, count: 2 });
+  const statement = placed({ practice: null, count: 2, kind: 'payment_statement' });
+  for (const part of [shared, statement]) {
+    assert.deepEqual(await opened('manager', part, null), no('not_found'));
+    assert.deepEqual(await decided('sorter', part, 'other', 'corrected', null), no('not_found'));
+    assert.equal(await proposed(part, 'other'), 'check not_found');
+  }
+  assert.deepEqual((await listed('manager', { practice: null })).output, { parts: [], count: 0 });
 });
 
 test('gate: parts_list and its count do not include the restricted part for a file.view holder; the same list for a feeschedule.view holder has it [FR-P4-131]', async () => {
@@ -491,8 +539,12 @@ test('gate: parts_list and its count do not include the restricted part for a fi
   const waiting = await listed('ordinary', { states: ['waiting', 'failed'] });
   assert.deepEqual([idsOf(waiting), waiting.output?.count], [[plain], 1]);
   // The practice of the call is a filter too, for one who works for every practice.
-  const all = await listed('manager', { practice: null });
-  assert.deepEqual([idsOf(all).length, all.output?.count], [3, 3]);
+  // Without one, the documents of the firm are listed, and those of no practice of it.
+  const manual = placed({ practice: null, kind: 'insurer_reference_document' });
+  const ofTheFirm = await listed('manager', { practice: null });
+  assert.deepEqual(ofTheFirm.output, { parts: [], count: 0 });
+  const manuals = await listed('playbook', { practice: null });
+  assert.deepEqual([idsOf(manuals), manuals.output?.count], [[manual], 1]);
   assert.deepEqual(idsOf(await listed('manager')), [plain, note]);
   assert.deepEqual(idsOf(await listed('neighbour', { practice: a2 })).length, 1);
   assert.deepEqual(await listed('neighbour'), no('not_found'));
@@ -514,7 +566,7 @@ test('gate: a list goes on from its last document, also when that one is hidden 
     assert.equal((await listed('ordinary', { limit })).answer, 'invalid_input');
   }
   const ask = (limit: string): string =>
-    `SELECT count(*) FROM files.parts_list(NULL, NULL, NULL, NULL, ${limit})`;
+    `SELECT count(*) FROM files.parts_list('${a1}', NULL, NULL, NULL, ${limit})`;
   const scope = { permissions: ['file.view'] };
   assert.equal(under('rcm_application', scope, ask('200')), '3');
   for (const limit of ['0', '201', 'NULL']) {
@@ -786,6 +838,11 @@ test('kind_guard: which changes of a kind need a request, whoever makes them [FR
     change({ ...contract, restricted: null }, `document_kind = 'other'`),
     'kind_two_people',
   );
+  // The mark says more than the kind: it goes no more than the kind would.
+  assert.equal(
+    change({ kind: 'other', restricted: 'coverage_answer' }, 'restricted_kind = NULL'),
+    'kind_two_people',
+  );
   assert.equal(change(contract, `state = 'removed'`), 'done');
 });
 
@@ -837,12 +894,72 @@ test('kind_decide: only one who may, of a document that they see, under the prac
   assert.equal(kindRow(note)?.version, 1);
 });
 
+test('kind_decide: the kind of a document of the firm is confirmed, and no other kind is put in its place [FR-P4-013, FR-P4-153, SR-P4-043]', async () => {
+  const reference = 'insurer_reference_document';
+  const manual = placed({ practice: null, kind: reference });
+  assert.deepEqual(await proposed(manual, 'other'), 'check conflict');
+  assert.deepEqual(await proposed(manual, reference), [{ outcome: 'proposed', restricted: false }]);
+  for (const kind of ['other', 'clinical_note', 'insurer_contract']) {
+    const answer = await decided('librarian', manual, kind, 'corrected', null);
+    assert.deepEqual(answer, no('conflict'), kind);
+  }
+  const ask = `SELECT outcome FROM files.kind_decide('${manual}', 'other', 'corrected')`;
+  const holds = { permissions: ['playbook.view', 'file.classify.confirm'] };
+  assert.throws(() => under('rcm_application', holds, ask), /ERROR: {2}conflict/);
+  // Under a practice it is not there, and neither is one that its caller may not see.
+  assert.deepEqual(await decided('librarian', manual, reference, 'confirmed'), no('not_found'));
+  const hidden = await decided('sorter', manual, reference, 'confirmed', null);
+  assert.deepEqual(hidden, no('not_found'));
+  assert.deepEqual(await decided('librarian', manual, reference, 'confirmed', null), {
+    answer: 'ok',
+    output: { kind: reference, restricted: false },
+  });
+  assert.equal(kindRow(manual)?.state, 'confirmed');
+  assert.deepEqual(events().at(-1), {
+    action: 'document.kind.decided',
+    outcome: 'done',
+    practice: null,
+    type: null,
+    record: null,
+    detail: {
+      part: manual,
+      kind: reference,
+      state: 'confirmed',
+      was: reference,
+      restricted: false,
+    },
+  });
+});
+
+test('kind_propose: a proposal that meets a decision waits for it and then answers conflict [FR-P4-013, FR-P4-132]', async () => {
+  const part = placed({ kind: 'clinical_note' });
+  const isWaiting = (): boolean =>
+    server.sql(
+      name,
+      `SELECT count(*) FROM pg_stat_activity WHERE datname = '${name}' AND wait_event_type = 'Lock'`,
+    ) === '1';
+  const action = 'document.kind.decided';
+  let proposal: Promise<unknown> | undefined;
+  const answer = await db.act(readerToken('ordinary'), { action }, async (tx) => {
+    await tx.query(`SELECT files.kind_decide($1, 'other', 'corrected')`, [part]);
+    proposal = proposed(part, 'insurer_contract');
+    await until('the proposal waits for the document', 20, isWaiting);
+    await tx.audit({ practice: a1, record: { type: 'part', id: part } });
+    return 'decided';
+  });
+  assert.deepEqual(answer, { opened: true, value: 'decided' });
+  assert.equal(await proposal, 'check conflict');
+  assert.deepEqual(partRow(part), { document_kind: 'other', restricted_kind: null, version: 2 });
+  assert.equal(kindRow(part)?.document_kind, 'other');
+  assert.equal(kindRow(part)?.state, 'corrected');
+});
+
 test('gate: no scope but that of the staff reads a document, so nobody else reads a file name [FR-P4-005, SR-P4-029]', () => {
   const part = placed();
   const asks = {
     open: `SELECT count(*) FROM files.part_open('${part}')`,
-    list: 'SELECT count(*) FROM files.parts_list(NULL, NULL, NULL, NULL, 10)',
-    count: 'SELECT files.parts_count(NULL, NULL, NULL)',
+    list: `SELECT count(*) FROM files.parts_list('${a1}', NULL, NULL, NULL, 10)`,
+    count: `SELECT files.parts_count('${a1}', NULL, NULL)`,
   };
   for (const [of, ask] of Object.entries(asks)) {
     assert.equal(under('rcm_application', { permissions }, ask), '1', of);
@@ -960,6 +1077,8 @@ test('classification table: a row holds the one value of its subject or nothing,
     ['version', { ...kind, version: 0 }],
     ['practice', { ...kind, practice_id: b1 }],
     ['part', { ...kind, part_id: randomUUID() }],
+    // A practice of the firm, and not the one of the document.
+    ['part_practice', { ...kind, practice_id: a2 }],
     ['account', { ...kind, state: 'corrected', ...decidedBy, decided_by: readers.foreign.account }],
     ['subject_once', kind, { document_kind: 'fee_schedule' }],
     ['claim_once', { subject: 'claim', claim_id: some }, { subject: 'claim', claim_id: some }],

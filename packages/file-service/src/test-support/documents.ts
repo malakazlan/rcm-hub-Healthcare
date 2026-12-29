@@ -52,6 +52,22 @@ export const readers = {
     mark: 'firm',
     permissions: ['playbook.view'],
   },
+  /** The same permission as the roles of the plan hold it: for the practices assigned. */
+  assistant: {
+    account: uuid('eb'),
+    firm: firmA,
+    practice: a1,
+    mark: 'assigned',
+    permissions: ['playbook.view'],
+  },
+  /** Sorts the documents of the firm. */
+  librarian: {
+    account: uuid('ec'),
+    firm: firmA,
+    practice: null,
+    mark: 'firm',
+    permissions: ['playbook.view', 'file.classify.confirm'],
+  },
   manager: {
     account: uuid('e6'),
     firm: firmA,
@@ -137,6 +153,8 @@ export interface WantedPart {
   restricted?: string | null;
   state?: string;
   fileStateOk?: boolean;
+  /** How many practices one of no practice is of. */
+  count?: number;
   firm?: string;
 }
 const restrictedOnes = [
@@ -153,6 +171,7 @@ export function newPart({
   restricted = kind !== null && restrictedOnes.includes(kind) ? kind : null,
   state = 'ready',
   fileStateOk = true,
+  count = 0,
   firm = firmA,
 }: WantedPart = {}): { sql: string; receipt: string } {
   const receipt = randomUUID();
@@ -162,9 +181,9 @@ export function newPart({
     VALUES ('${receipt}', '${firm}', '\\x01${hash}');
     INSERT INTO files.part (firm_id, practice_id, receipt_id, number, origin, received_at, received_file_hash,
                             content_hash, page_range, page_count, file_name, document_kind, restricted_kind,
-                            file_state_ok, state)
+                            file_state_ok, practice_count, state)
     VALUES ('${firm}', ${orNull(practice)}, '${receipt}', 1, 'platform', '2027-01-15T12:00:00Z', '\\x01${hash}',
             '\\x${hash}', '[1]', 3, 'an invented name.pdf', ${orNull(kind)}, ${orNull(restricted)},
-            ${String(fileStateOk)}, '${state}')`;
+            ${String(fileStateOk)}, ${String(count)}, '${state}')`;
   return { sql, receipt };
 }

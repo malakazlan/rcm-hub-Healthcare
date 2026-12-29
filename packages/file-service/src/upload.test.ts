@@ -1259,7 +1259,7 @@ test('upload: the catalogue takes the operations with their actions [SR-P4-021, 
       ['file.check_waiting', 'other', 'reason'],
       ['document.opened', 'view', 'part,kind,restricted_kind'],
       ['document.listed', 'list', 'parts,count'],
-      ['document.kind.decided', 'change', 'kind,state,was,restricted,replay'],
+      ['document.kind.decided', 'change', 'part,kind,state,was,restricted,replay'],
     ],
   );
 });
