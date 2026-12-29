@@ -57,7 +57,7 @@
   "platform.scope_time_zone()": "f66174b09f90ea45122aaf9d6e935716568c8d2acaf6893e4096d4c9a3fdb874",
   "platform.scope_write(uuid,uuid,text,text,boolean,uuid[],text[],text[],uuid,text)": "e03996cb15cda3420a683c9b6e55cfa05a88796f357e06fabb99e4560c0b1b49",
   "platform.session_end(uuid)": "00891736d9af613ee786dc3293508fc6de7ab67e56f92588d84fedb73d63ae99",
-  "platform.session_limit(timestamp with time zone,timestamp with time zone,smallint,timestamp with time zone)": "270026c0e2daa46a81f423db324a894f6d3de634dc7079da3e2d98cddeb0d301",
+  "platform.session_limit(timestamp with time zone,timestamp with time zone,smallint,timestamp with time zone)": "4227edf334f30f56764f92dd4923d25abad8897e9f8dd869796e45f4c7e956ab",
   "platform.session_scope_checked()": "2c9777707acc1fafd4fa49e9fe7f3edfc6d088656d288c40c3c56dc6f6370c79",
   "platform.sessions_end_of(uuid)": "1f2113b86845d476ddfd9e33fc8901022022b72fc4f24b9486e7ca403f36b383",
   "platform.sessions_of_self()": "1e206662b7d0fe72d4ae0e4fdb5232060c16bc6bcb3a3753cc6ace28fcd5ccee",

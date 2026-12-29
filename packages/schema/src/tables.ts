@@ -398,7 +398,7 @@ export const tables: Table[] = [
         columns: ['id', 'state', 'restricted_administration', 'time_zone', 'idle_limit_minutes'],
       },
       // How long a session of the firm may be idle.
-      { owner: sessionOwner, columns: ['id', 'idle_limit_minutes'] },
+      { owner: sessionOwner, columns: ['id', 'idle_limit_minutes'], within: 'firm' },
     ],
     erase: { kept: 'the row stays when the firm is deleted, with its state alone (LD 13/3)' },
     text: { state: 'code', time_zone: 'code' },

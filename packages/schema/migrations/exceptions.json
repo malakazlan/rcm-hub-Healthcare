@@ -430,6 +430,11 @@
     "reason": "The three functions by which a person lists and ends sessions, whose table no role that logs in holds a right on (record 004, SR-P2-020). Each takes the firm and the person from the scope, asks that a person of the staff opened it, is declared in functions.ts, and its definition is pinned."
   },
   {
+    "file": "20261229120400_session_limit_of_the_firm.sql",
+    "rule": "definer",
+    "reason": "The one function that holds the limits of a session (LD 214). The opener asks it, and so do the functions of sessions, which have another owner: it runs with the rights of its own, so neither runs what the other can change. It reads no table and compares the times it is given. No login may call it; it is declared in functions.ts and its definition is pinned."
+  },
+  {
     "file": "20261229120500_scope_session.sql",
     "rule": "definer",
     "reason": "The reader of the purpose and the three openers, replaced with the same arguments, owner, settings and rights, and one new reader, which gives the session the scope was opened with (records 002 and 004, LD 214). They read a key and rows that no role that logs in may read. Each is declared in functions.ts and its definition is pinned."

@@ -45,9 +45,6 @@ const opening = [
   ...['uuid', 'text'],
 ];
 
-/** When a session was opened, and when it was used last. */
-const stamps = ['timestamp with time zone', 'timestamp with time zone'] as const;
-
 /** How the call that queues a step ends: its subject, when it is due and its priority. */
 const ofAStep = ['text', 'uuid', 'timestamp with time zone', 'smallint'] as const;
 
@@ -179,8 +176,7 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     definer: true,
     execute: ['rcm_application'],
   },
-  // What a person does with sessions (record 004), and what the three share: who may ask, and
-  // the limits of a session, which the opener asks too.
+  // What a person does with sessions (record 004), and who may ask the three.
   ...([['sessions_of_self'], ['session_end', 'uuid'], ['sessions_end_of', 'uuid']] as const).map(
     ([name, ...types]) => ({
       name: `platform.${name}`,
@@ -190,18 +186,26 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
       execute: runtime,
     }),
   ),
-  ...(
-    [
-      ['session_scope_checked', []],
-      ['session_limit', [scope], ...stamps, 'smallint', 'timestamp with time zone'],
-    ] as const
-  ).map(([name, execute, ...types]) => ({
-    name: `platform.${name}`,
-    arguments: [...types],
+  {
+    name: 'platform.session_scope_checked',
+    arguments: [],
     owner: sessions,
     definer: false,
-    execute: [...execute],
-  })),
+    execute: [],
+  },
+  // The limits of a session, for its opener and for those that list and end it.
+  {
+    name: 'platform.session_limit',
+    arguments: [
+      'timestamp with time zone',
+      'timestamp with time zone',
+      'smallint',
+      'timestamp with time zone',
+    ],
+    owner: scope,
+    definer: true,
+    execute: [sessions],
+  },
   // The opener of a firm's step: it takes the raw token of a lease, and opens a step for the one
   // login that its kind is registered to (record 014).
   {

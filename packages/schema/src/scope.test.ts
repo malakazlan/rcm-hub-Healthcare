@@ -583,6 +583,8 @@ test('scope: every reader answers null for a head whose signature is wrong [ADR-
       'platform.scope_purpose() true',
       'platform.scope_reaches(text,uuid) true',
       'platform.scope_session() true',
+      // It reads no row and asks no scope: it compares the times that it is given.
+      'platform.session_limit(timestamp with time zone,timestamp with time zone,smallint,timestamp with time zone) false',
       // And this one answers the owner of the queue alone, by the lease of a step.
       'platform.step_cause(uuid,bytea) false',
     ].join(','),
@@ -1615,6 +1617,41 @@ test('functions: an undeclared function with its owner’s rights, a changed bod
   assert.deepEqual(await differences(), [
     'platform.scope_purpose(): declared in functions.ts and not in the database',
   ]);
+});
+
+test('functions: an owner runs no function of another owner with its own rights [ADR-002, ADR-003, ADR-004]', async () => {
+  // Such a function runs with the rights of who calls it, and its owner can change what it does:
+  // so it could reach whatever the caller may. Of all owners that of the scope reads the key.
+  const borrowed = `
+    SELECT coalesce(string_agg(o.rolname || ' ' || p.oid::regprocedure, ', '
+                               ORDER BY o.rolname COLLATE "C", p.oid::regprocedure::text), '')
+      FROM pg_proc p, pg_roles o
+     WHERE o.rolname IN (${owners.map(({ name }) => `'${name}'`).join(', ')})
+       AND p.pronamespace NOT IN ('pg_catalog'::regnamespace, 'information_schema'::regnamespace)
+       AND p.proowner <> o.oid AND NOT p.prosecdef AND has_function_privilege(o.oid, p.oid, 'EXECUTE')`;
+  const name = database();
+  assert.equal(server.sql(name, borrowed), '');
+  server.sql(
+    name,
+    `SET ROLE rcm_owner_session;
+     CREATE FUNCTION platform.lent() RETURNS integer LANGUAGE sql RETURN 1;
+     CREATE FUNCTION platform.lent_safely() RETURNS integer LANGUAGE sql SECURITY DEFINER RETURN 1;
+     GRANT EXECUTE ON FUNCTION platform.lent(), platform.lent_safely() TO rcm_owner_scope;`,
+  );
+  assert.equal(server.sql(name, borrowed), 'rcm_owner_scope platform.lent()');
+
+  // What the opener asks about a session is its own: the owner of sessions cannot change it.
+  await as('postgres', name, async (client) => {
+    await client.query('SET ROLE rcm_owner_session');
+    const { rows } = await client.query<{ made: string }>(
+      `SELECT pg_get_functiondef(oid) AS made FROM pg_proc WHERE proname = 'session_limit'`,
+    );
+    assert.equal(rows.length, 1);
+    await assert.rejects(
+      client.query(rows[0]?.made ?? ''),
+      /must be owner of function session_limit/,
+    );
+  });
 });
 
 test('scope: the cost of a reader is printed', async (t) => {

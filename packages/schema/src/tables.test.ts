@@ -865,8 +865,16 @@ test('policies: an owner that reads for the firm of the scope alone sees no row 
     'GRANT SELECT (id) ON sample.visit TO rcm_owner_scope;',
   ]);
   assert.deepEqual(declarationProblems([visit({})]), []);
-  assert.deepEqual(declarationProblems([visit({ shape: { by: 'tenant' } })]), [
-    'sample.visit: an owner reads for a firm only of a table that holds firm_id',
+  // The table of the firms holds the firm itself, and no column of it.
+  const ofFirms = visit({ shape: { by: 'tenant' } });
+  assert.deepEqual(render(ofFirms).split('\n').slice(1, 3), [
+    'CREATE POLICY rcm_owner_audit_select ON sample.visit FOR SELECT TO rcm_owner_audit USING (id = (select platform.scope_firm()));',
+    'CREATE POLICY rcm_owner_scope_select ON sample.visit FOR SELECT TO rcm_owner_scope USING (true);',
+  ]);
+  assert.deepEqual(declarationProblems([ofFirms]), []);
+  const ofNobody = visit({ dataClass: 'C1', shape: { by: 'platform', reason: 'invented' } });
+  assert.deepEqual(declarationProblems([ofNobody]), [
+    'sample.visit: an owner reads for a firm only of a table that holds a firm',
   ]);
 });
 

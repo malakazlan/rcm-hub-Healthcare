@@ -2278,11 +2278,11 @@ $$;
 ALTER FUNCTION platform.session_end(which uuid) OWNER TO rcm_owner_session;
 
 --
--- Name: session_limit(timestamp with time zone, timestamp with time zone, smallint, timestamp with time zone); Type: FUNCTION; Schema: platform; Owner: rcm_owner_session
+-- Name: session_limit(timestamp with time zone, timestamp with time zone, smallint, timestamp with time zone); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
 --
 
 CREATE FUNCTION platform.session_limit(started_at timestamp with time zone, last_activity_at timestamp with time zone, idle_minutes smallint, moment timestamp with time zone) RETURNS text
-    LANGUAGE sql STABLE
+    LANGUAGE sql STABLE SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
   SELECT CASE
@@ -2295,7 +2295,7 @@ CREATE FUNCTION platform.session_limit(started_at timestamp with time zone, last
 $$;
 
 
-ALTER FUNCTION platform.session_limit(started_at timestamp with time zone, last_activity_at timestamp with time zone, idle_minutes smallint, moment timestamp with time zone) OWNER TO rcm_owner_session;
+ALTER FUNCTION platform.session_limit(started_at timestamp with time zone, last_activity_at timestamp with time zone, idle_minutes smallint, moment timestamp with time zone) OWNER TO rcm_owner_scope;
 
 --
 -- Name: session_scope_checked(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_session
@@ -6869,7 +6869,7 @@ CREATE POLICY rcm_owner_session_select ON identity.account FOR SELECT TO rcm_own
 -- Name: firm rcm_owner_session_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
 --
 
-CREATE POLICY rcm_owner_session_select ON identity.firm FOR SELECT TO rcm_owner_session USING (true);
+CREATE POLICY rcm_owner_session_select ON identity.firm FOR SELECT TO rcm_owner_session USING ((id = ( SELECT platform.scope_firm() AS scope_firm)));
 
 
 --
@@ -8032,11 +8032,11 @@ GRANT ALL ON FUNCTION platform.session_end(which uuid) TO rcm_emergency;
 
 
 --
--- Name: FUNCTION session_limit(started_at timestamp with time zone, last_activity_at timestamp with time zone, idle_minutes smallint, moment timestamp with time zone); Type: ACL; Schema: platform; Owner: rcm_owner_session
+-- Name: FUNCTION session_limit(started_at timestamp with time zone, last_activity_at timestamp with time zone, idle_minutes smallint, moment timestamp with time zone); Type: ACL; Schema: platform; Owner: rcm_owner_scope
 --
 
 REVOKE ALL ON FUNCTION platform.session_limit(started_at timestamp with time zone, last_activity_at timestamp with time zone, idle_minutes smallint, moment timestamp with time zone) FROM PUBLIC;
-GRANT ALL ON FUNCTION platform.session_limit(started_at timestamp with time zone, last_activity_at timestamp with time zone, idle_minutes smallint, moment timestamp with time zone) TO rcm_owner_scope;
+GRANT ALL ON FUNCTION platform.session_limit(started_at timestamp with time zone, last_activity_at timestamp with time zone, idle_minutes smallint, moment timestamp with time zone) TO rcm_owner_session;
 
 
 --

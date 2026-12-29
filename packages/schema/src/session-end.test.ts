@@ -337,7 +337,6 @@ test('session rights: two logins run the three functions, no login reaches the t
   const door = `true v ${path} rcm_application,rcm_emergency`;
   assert.deepEqual(held.split('\n'), [
     `platform.session_end(uuid) rcm_owner_session ${door}`,
-    `platform.session_limit(timestamp with time zone,timestamp with time zone,smallint,timestamp with time zone) rcm_owner_session false s ${path} rcm_owner_scope`,
     `platform.session_scope_checked() rcm_owner_session false s ${path} -`,
     `platform.sessions_end_of(uuid) rcm_owner_session ${door}`,
     `platform.sessions_of_self() rcm_owner_session true s ${path} rcm_application,rcm_emergency`,
@@ -471,6 +470,39 @@ test('session rights: under the scope of a firm the owner updates no session of 
   });
 });
 
+test('session rights: of the firms the owner sees that of the scope, and its limit alone [FR-P2-001, ADR-002, LD-214]', async () => {
+  await asSuperuser(async (client) => {
+    await client.query(
+      `SET ROLE rcm_owner_session;
+       CREATE FUNCTION platform.firms_for_test() RETURNS uuid[]
+         LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+         AS $$ BEGIN RETURN (SELECT coalesce(array_agg(f.id ORDER BY f.id), '{}') FROM identity.firm f); END $$;
+       GRANT EXECUTE ON FUNCTION platform.firms_for_test() TO rcm_application;
+       RESET ROLE;`,
+    );
+    try {
+      const seen = 'SELECT platform.firms_for_test()';
+      await asPeople(async (login) => {
+        assert.deepEqual(await called(login, ofMe, seen), [firmA]);
+        assert.deepEqual(await called(login, { firm: firmB, account: elsewhere }, seen), [firmB]);
+        assert.deepEqual(await called(login, null, seen), []);
+      });
+      await inTransaction(client, async () => {
+        await client.query('SET LOCAL ROLE rcm_owner_session');
+        for (const statement of [
+          'SELECT state FROM identity.firm',
+          'UPDATE identity.firm SET idle_limit_minutes = 30',
+          'DELETE FROM identity.firm',
+        ]) {
+          assert.equal(await attempt(client, statement), notPermitted, statement);
+        }
+      });
+    } finally {
+      await client.query('DROP FUNCTION platform.firms_for_test()');
+    }
+  });
+});
+
 test('session rights: of the accounts the owner sees those of the firm of the scope, and no other column [FR-P2-001, ADR-002]', async () => {
   await asSuperuser(async (client) => {
     await client.query(
@@ -516,9 +548,10 @@ test('session rights: without the wall of the table the functions themselves kee
     const { rows: walls } = await client.query<{ wall: string; stood: string }>(
       `SELECT format('ALTER POLICY %I ON %I.%I USING ', policyname, schemaname, tablename) AS wall, qual AS stood
          FROM pg_policies WHERE (policyname, tablename) IN
-              (('rcm_owner_session_update', 'session'), ('rcm_owner_session_select', 'account'))`,
+              (('rcm_owner_session_update', 'session'), ('rcm_owner_session_select', 'account'),
+               ('rcm_owner_session_select', 'firm'))`,
     );
-    assert.equal(walls.length, 2);
+    assert.equal(walls.length, 3);
     for (const { wall } of walls) await client.query(`${wall}(true)`);
     try {
       await asPeople(async (login) => {
@@ -675,15 +708,15 @@ test('session list: of 51 it gives the 50 that were used last, and an end reache
   });
 });
 
-test('session limits: the opener, the list and the end change at the same second [FR-P1-021, ADR-004]', async () => {
-  /** An interval ago, and which limit had passed by then; a second on each side of both. */
+test('session limits: the opener, the list and the end change together at each limit [FR-P1-021, ADR-004]', async () => {
+  /** An interval ago, and which limit had passed by then. Ten seconds are for a slow machine. */
   const cases: [idle: string, old: string, passed: string | null][] = [
-    ['14 minutes 59 seconds', '1 hour', null],
-    ['15 minutes 1 second', '1 hour', 'idle_limit'],
-    ['1 minute', '11 hours 59 minutes 59 seconds', null],
-    ['1 minute', '12 hours 1 second', 'absolute_limit'],
+    ['14 minutes 50 seconds', '1 hour', null],
+    ['15 minutes 10 seconds', '1 hour', 'idle_limit'],
+    ['1 minute', '11 hours 59 minutes 50 seconds', null],
+    ['1 minute', '12 hours 10 seconds', 'absolute_limit'],
     // Both have passed: the cause is the one that came first.
-    ['15 minutes 1 second', '12 hours 10 minutes', 'absolute_limit'],
+    ['15 minutes 10 seconds', '12 hours 10 minutes', 'absolute_limit'],
     ['20 minutes', '12 hours 4 minutes', 'idle_limit'],
     ['16 minutes', '12 hours 2 minutes', 'absolute_limit'],
   ];
@@ -736,8 +769,8 @@ test('session limits: the idle limit is the firm’s own, for the opener, the li
       for (const minutes of [5, 15, 30]) {
         await limited(firmA, minutes);
         for (const [idle, passed] of [
-          [`${String(minutes - 1)} minutes 59 seconds`, false],
-          [`${String(minutes)} minutes`, true],
+          [`${String(minutes - 1)} minutes 50 seconds`, false],
+          [`${String(minutes)} minutes 10 seconds`, true],
         ] as const) {
           await forget(client);
           const token = newToken();
@@ -752,8 +785,8 @@ test('session limits: the idle limit is the firm’s own, for the opener, the li
         }
         // The absolute limit is of the platform, whatever the firm's idle limit is.
         for (const [old, opens] of [
-          ['11 hours 59 minutes 59 seconds', 1],
-          ['12 hours', 0],
+          ['11 hours 59 minutes 50 seconds', 1],
+          ['12 hours 10 seconds', 0],
         ] as const) {
           await forget(client);
           const token = newToken();
@@ -861,6 +894,23 @@ test('session limits: one function holds them, and the opener, the list and the 
     bodies(`body LIKE '%platform.session_limit(%' AND name <> '${itself}'`),
     'platform.scope_begin(text) platform.session_end(uuid) platform.sessions_of_self()',
   );
+  // And whoever asks it holds no length of time beside it but the minute for a clock that was set
+  // back: a limit kept a second time, in whatever unit, needs another.
+  const lengths = (body: string): string[] =>
+    [
+      ...body.matchAll(
+        /interval\s*'[^']*'|'[^']*'\s*::\s*interval|\bas\s+interval\b|make_interval\s*\(/gi,
+      ),
+    ].map(([found]) => found);
+  const minute = "interval '1 minute'";
+  for (const [asker, held] of [
+    ['platform.scope_begin(text)', [minute]],
+    ['platform.session_end(uuid)', []],
+    ['platform.sessions_of_self()', [minute]],
+  ] as const) {
+    const body = server.sql(database, `SELECT pg_get_functiondef('${asker}'::regprocedure)`);
+    assert.deepEqual(lengths(body), held, asker);
+  }
   // One of its values missing is no time without a limit.
   for (const given of [
     'NULL, now(), 15::smallint, now()',
@@ -897,6 +947,30 @@ test('session limits: at the very moment of a limit it has passed, and of two at
       passed,
       `${start}, ${last}, ${moment}`,
     );
+  }
+  // A second before each limit and at it, for each idle limit a firm may have.
+  const at = '2027-01-04 20:00:00Z';
+  for (const minutes of [5, 15, 30]) {
+    for (const [idle, old, passed] of [
+      [`${String(minutes)} minutes`, '1 hour', 'idle_limit'],
+      ['1 minute', '12 hours', 'absolute_limit'],
+    ] as const) {
+      for (const [before, said] of [
+        ['1 second', '-'],
+        ['0 seconds', passed],
+      ] as const) {
+        assert.equal(
+          server.sql(
+            database,
+            `SELECT coalesce(platform.session_limit(
+               '${at}'::timestamptz - interval '${old}', '${at}'::timestamptz - interval '${idle}',
+               ${String(minutes)}::smallint, '${at}'::timestamptz - interval '${before}'), '-')`,
+          ),
+          said,
+          `${String(minutes)}: ${idle}, ${old}, ${before} before`,
+        );
+      }
+    }
   }
 });
 
