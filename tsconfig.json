@@ -6,6 +6,8 @@
   "include": [
     "apps/api/**/*.ts",
     "apps/keys/**/*.ts",
+    "apps/runner/**/*.ts",
+    "apps/taker/**/*.ts",
     "apps/web/*.ts",
     "apps/web/**/*.test.ts",
     "packages/**/*.ts",

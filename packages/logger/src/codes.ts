@@ -21,6 +21,12 @@ export const codes = [
   'keys.no_root',
   'keys.no_platform',
   'keys.ready',
+  'channel.lost',
+  'channel.back',
+  'channel.refused',
+  'queue.kind_left_out',
+  'queue.call_failed',
+  'leases.not_extended',
 ] as const;
 
 export type Code = (typeof codes)[number];
