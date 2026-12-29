@@ -38,6 +38,7 @@ jobs:
           version: 0.11.32
           python-version: 3.14.6
       - run: uv sync --locked --directory workers/page-draw
+      - run: uv sync --locked --directory workers/page-read
       - run: pnpm install --frozen-lockfile
       - run: pnpm check --all --shard "$SHARD/3"
         env:
@@ -78,6 +79,7 @@ jobs:
           version: 0.11.32
           python-version: 3.14.6
       - run: uv sync --locked --directory workers/page-draw
+      - run: uv sync --locked --directory workers/page-read
       - run: pnpm install --frozen-lockfile
       - run: pnpm deploy:publish
         env:

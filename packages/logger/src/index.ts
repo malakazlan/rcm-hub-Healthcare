@@ -28,6 +28,8 @@ export interface Fields {
   /** What a call was answered, and why: each one word of our own lists. */
   answer?: string;
   reason?: string;
+  /** What a program is allowed to hold: one word of our own list. */
+  profile?: string;
   /** Why the database was not reached: the code of a system, or one word of ours. */
   why?: string;
 }
@@ -90,6 +92,7 @@ const accepts: Record<keyof Fields, (value: unknown) => boolean> = {
   status: Number.isFinite,
   answer: isWord,
   reason: isWord,
+  profile: isWord,
   why: isReasonOfReach,
 };
 

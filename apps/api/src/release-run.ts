@@ -9,7 +9,6 @@ import {
   type StepKindRow,
 } from '@rcm/catalogue';
 import { isBuild } from '@rcm/logger';
-import { actions as productActions, operations as productOperations } from '@rcm/product-lists';
 import {
   addressIn,
   applyRows,
@@ -23,6 +22,8 @@ import {
   type Output,
   type Words,
 } from '@rcm/schema';
+import { actions as productActions } from './actions.ts';
+import { operations as productOperations } from './operations.ts';
 
 /** What a release brings into the database. */
 export interface Lists {

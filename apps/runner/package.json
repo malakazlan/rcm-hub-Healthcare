@@ -10,7 +10,6 @@
     "@rcm/data": "workspace:*",
     "@rcm/dispatcher": "workspace:*",
     "@rcm/logger": "workspace:*",
-    "@rcm/product-lists": "workspace:*",
     "@rcm/schema": "workspace:*",
     "@rcm/work-channel": "workspace:*"
   },

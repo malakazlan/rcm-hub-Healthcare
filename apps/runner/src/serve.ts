@@ -3,9 +3,9 @@ import { catalogue, stepKinds as productKinds, type StepKind } from '@rcm/catalo
 import { DatabaseError, openDatabase, type DatabaseOptions, type StepDatabase } from '@rcm/data';
 import { dispatcher, unrecordedTo, type StepDispatcher } from '@rcm/dispatcher';
 import { createLogger, processOutput } from '@rcm/logger';
-import { actions as productActions, operations as productOperations } from '@rcm/product-lists';
 import { tables } from '@rcm/schema';
 import { stateFile, within, withCode, type StateFile } from '@rcm/work-channel';
+import { actions as productActions, operations as productOperations } from './lists.ts';
 import { reachability } from './reachability.ts';
 import { runnerOf, type Runner } from './runner.ts';
 import { settingsOf } from './settings.ts';

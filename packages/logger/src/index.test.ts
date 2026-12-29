@@ -183,7 +183,7 @@ test('logger: a field that is not on the list is a type error and is dropped at 
   for (const wrong of ['claim', 'Claim.list', 'claim.', 'claim list', '1.2']) {
     assert.equal(opOf(wrong), '[dropped]');
   }
-  for (const field of ['answer', 'reason'] as const) {
+  for (const field of ['answer', 'reason', 'profile'] as const) {
     const wordOf = (word: string): Line =>
       lineOf((log) => {
         log.info('service.start', { [field]: word });
@@ -280,6 +280,8 @@ test('logger: the codes are these, and no others [ADR-044]', () => {
     'upload.storage_unavailable',
     'upload.chunk_file_not_removed',
     'upload.object_not_removed',
+    'files.on',
+    'files.off',
   ]);
 });
 
@@ -287,6 +289,7 @@ test('logger: a line is JSON with its keys in a fixed order and the time in UTC'
   const line = lineOf((log) => {
     log.warn('service.stop', {
       why: 'ECONNREFUSED',
+      profile: 'start',
       reason: 'firm_state',
       answer: 'refused',
       status: 1,
@@ -308,7 +311,7 @@ test('logger: a line is JSON with its keys in a fixed order and the time in UTC'
     '{"level":"warn","service":"server","build":"dev","code":"service.stop","op":"a.b",' +
       `"firm":"${ids.firm}","request":"${ids.request}","actor":"${ids.actor}",` +
       '"count":5,"ms":4.5,"bytes":3,"length":2,"status":1,"answer":"refused","reason":"firm_state",' +
-      '"why":"ECONNREFUSED"}',
+      '"profile":"start","why":"ECONNREFUSED"}',
   );
 });
 

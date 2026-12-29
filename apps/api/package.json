@@ -10,8 +10,9 @@
     "@rcm/contract-answers": "workspace:*",
     "@rcm/data": "workspace:*",
     "@rcm/dispatcher": "workspace:*",
+    "@rcm/file-service": "workspace:*",
     "@rcm/logger": "workspace:*",
-    "@rcm/product-lists": "workspace:*",
+    "@rcm/object-store": "workspace:*",
     "@rcm/schema": "workspace:*",
     "fastify": "5.12.10"
   },

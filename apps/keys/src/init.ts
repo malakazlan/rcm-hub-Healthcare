@@ -1,3 +1,4 @@
+import { writeSync } from 'node:fs';
 import { setImmediate as turn } from 'node:timers/promises';
 
 // `node apps/keys/src/init.ts`: makes the key of the platform before the first start.
@@ -11,13 +12,14 @@ for (const [signal, code] of [
 ] as const) {
   process.on(signal, () => process.exit(code));
 }
+// Before the load as well: a failure during it is told like any other.
+process.on('uncaughtException', () => {
+  // Node would print the error with its message.
+  writeSync(1, 'init: it failed by a mistake of ours\n');
+  process.exit(1);
+});
 const { initialise } = await import('./init-run.ts');
 const { writeOutput } = await import('./sink.ts');
 // The load holds the only thread: a signal that came meanwhile is heard in the turn after it.
 await turn();
-process.on('uncaughtException', () => {
-  // Node would print the error with its message.
-  writeOutput('init: it failed by a mistake of ours\n');
-  process.exit(1);
-});
 process.exitCode = await initialise(process.env, writeOutput);
