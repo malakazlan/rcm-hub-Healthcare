@@ -174,7 +174,7 @@ const isFree = (database: string, table: string, id: string): Promise<boolean> =
 /** A scope that no opener derived, as a superuser alone can write it. */
 const writeScope = (client: Client, kind: string, of = 1) =>
   client.query(
-    `SELECT platform.scope_write('${firm(of)}', '${firm(of)}', '${kind}', 'person', false, '{}', '{}', 'sample.run')`,
+    `SELECT platform.scope_write('${firm(of)}', '${firm(of)}', '${kind}', 'person', false, '{}', '{}', '{}', 'sample.run')`,
   );
 const enqueue = async (client: Client, job: string, subject: number): Promise<string> =>
   (
@@ -805,7 +805,10 @@ test('step end: without the scope of a job nothing ends, and nothing is told of 
 });
 
 /** The head of a scope and its lists, as whoever runs in the transaction can read and set them. */
-const carrier = ['rcm.scope_head', 'rcm.scope_practices', 'rcm.scope_permissions'];
+const carrier = [
+  ...['rcm.scope_head', 'rcm.scope_practices', 'rcm.scope_permissions'],
+  ...['rcm.scope_permissions_firm', 'rcm.scope_permissions_assigned'],
+];
 async function carriedNow(client: Client): Promise<string[]> {
   const { rows: found } = await client.query<{ value: string }>(
     `SELECT current_setting(name) AS value FROM unnest($1::text[]) WITH ORDINALITY AS c (name, at) ORDER BY at`,

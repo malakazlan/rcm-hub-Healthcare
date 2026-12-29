@@ -333,7 +333,7 @@ test('policies: each shape gives its generated text; a reader stands only inside
     },
   ]);
   const [, , update] = generate(sample('firm_setting')).policies;
-  const byPermission = `${firm} and (select platform.scope_has('settings.manage')) and ${ofStaff}`;
+  const byPermission = `${firm} and (select platform.scope_reaches('settings.manage', null)) and ${ofStaff}`;
   assert.deepEqual([update?.using, update?.check], [byPermission, byPermission]);
   assert.deepEqual(generate(sample('signing_key')), { isForced: true, grants: [], policies: [] });
 
@@ -431,11 +431,26 @@ test('policies: the firm’s own row, a named column and an owner’s reading gi
     ownerReads: [{ owner: 'rcm_owner_scope', columns: 'all' }],
   });
   assert.deepEqual(render(both).split('\n').slice(1), [
-    `CREATE POLICY rcm_application_select ON sample.grant FOR SELECT TO rcm_application USING (${firm} and (select platform.scope_has('user.role.assign')) and ${ofStaff});`,
+    `CREATE POLICY rcm_application_select ON sample.grant FOR SELECT TO rcm_application USING (${firm} and (select platform.scope_reaches('user.role.assign', null)) and ${ofStaff});`,
     'CREATE POLICY rcm_owner_scope_select ON sample.grant FOR SELECT TO rcm_owner_scope USING (true);',
     'GRANT SELECT ON sample.grant TO rcm_application;',
     'GRANT SELECT ON sample.grant TO rcm_owner_scope;',
   ]);
+  // Rows that may be of a practice: the permission is asked for the firm once, and for the
+  // practice of the row where that is not enough.
+  const byPractice = `${firm} and ((select platform.scope_reaches('practice.assign', null)) or platform.scope_reaches('practice.assign', of_practice)) and ${ofStaff}`;
+  const ofPractice = core('assignment', {
+    shape: { by: 'firm', permission: 'practice.assign', practice: 'of_practice' },
+    rights: { rcm_application: ['SELECT', 'UPDATE'] },
+    writableColumns: ['note'],
+  });
+  assert.deepEqual(
+    generate(ofPractice).policies.map(({ using, check }) => [using, check]),
+    [
+      [byPractice, null],
+      [byPractice, byPractice],
+    ],
+  );
   assert.equal(
     render({
       ...migrationRecord,
@@ -464,6 +479,10 @@ test('policies: the firm’s own row, a named column and an owner’s reading gi
     }),
     ['sample.one: rcm_owner_scope reads as an owner twice'],
   );
+  const permission = 'practice.assign';
+  assert.deepEqual(problems({ shape: { by: 'firm', permission, practice: 'x) or (true' } }), [
+    'sample.one: "x) or (true" is not a plain name',
+  ]);
   assert.deepEqual(problems({ shape: { by: 'practice', column: 'the id' } }), [
     'sample.one: "the id" is not a plain name',
   ]);
@@ -562,7 +581,7 @@ test('policies: an owner that writes gets the right to insert and a wall at the 
       .split('\n')
       .slice(1),
     [
-      `CREATE POLICY rcm_application_select ON sample.trail FOR SELECT TO rcm_application USING (${firm} and (select platform.scope_has('audit.view')) and ${ofStaff});`,
+      `CREATE POLICY rcm_application_select ON sample.trail FOR SELECT TO rcm_application USING (${firm} and (select platform.scope_reaches('audit.view', null)) and ${ofStaff});`,
       'CREATE POLICY rcm_owner_audit_select ON sample.trail FOR SELECT TO rcm_owner_audit USING (true);',
       `CREATE POLICY rcm_owner_audit_insert ON sample.trail FOR INSERT TO rcm_owner_audit WITH CHECK (${firm});`,
       'GRANT SELECT ON sample.trail TO rcm_application;',
@@ -643,6 +662,16 @@ test('catalogue: a change to what an owner writes is reported [ADR-005]', async 
   assert.deepEqual(await differences(other, [...all, loose]), [
     'sample.loose: its shape needs the column firm_id, which is not there',
   ]);
+  const setting = sample('firm_setting');
+  const ofPractice: Table = {
+    ...setting,
+    shape: { by: 'firm', permission: 'settings.manage', practice: 'of_practice' },
+  };
+  assert.ok(
+    (
+      await differences(other, [...all.filter(({ name }) => name !== setting.name), ofPractice])
+    ).includes('sample.firm_setting: its shape needs the column of_practice, which is not there'),
+  );
 });
 
 test('policies: an owner that changes rows gets the three rights and sees every row [ADR-014]', () => {

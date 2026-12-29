@@ -50,8 +50,8 @@ function condition(shape: Table['shape']): string | null {
 }
 
 /**
- * The rows of a shape. Every scope reader stands in a sub-select: it then runs once a
- * statement and its result can be an index condition. The list of practices is cast to an
+ * The rows of a shape. Every scope reader stands in a sub-select, but one that is asked about
+ * the row: it then runs once a statement and its result can be an index condition. The list of practices is cast to an
  * array, because PostgreSQL reads `any((select ...))` as a query of rows and would compare
  * a practice with a whole list.
  */
@@ -63,7 +63,14 @@ function rowsOf(shape: Table['shape']): string | null {
     const ofFirm = shape.firmRows === true ? `${column} is null or ` : '';
     return `${firm} and (${ofFirm}(select ${scope}.scope_all()) or ${column} = any((select ${scope}.scope_practices())::uuid[]))`;
   }
-  if (shape.by === 'firm') return `${firm} and (select ${scope}.scope_has('${shape.permission}'))`;
+  if (shape.by === 'firm') {
+    const reaches = `${scope}.scope_reaches('${shape.permission}', `;
+    const wholeFirm = `(select ${reaches}null))`;
+    // Row by row only for whoever does not hold it for the firm: that is asked first, and once.
+    return shape.practice === undefined
+      ? `${firm} and ${wholeFirm}`
+      : `${firm} and (${wholeFirm} or ${reaches}${shape.practice}))`;
+  }
   if (shape.by === 'account')
     return `${firm} and ${shape.column} = (select ${scope}.scope_account())`;
   return null;
@@ -211,6 +218,7 @@ export function declarationProblems(
       ...ownerReads.flatMap((one) => (Array.isArray(one.columns) ? one.columns : [])),
       ...(shape.by === 'account' ? [shape.column] : []),
       ...(shape.by === 'practice' && shape.column !== undefined ? [shape.column] : []),
+      ...(shape.by === 'firm' && shape.practice !== undefined ? [shape.practice] : []),
       ...(monthly ? [monthly.key] : []),
     ];
     const rights = Object.entries(table.rights);

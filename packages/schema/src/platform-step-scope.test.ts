@@ -24,7 +24,7 @@ import {
   type LeasedRun,
   type RunAnswer,
 } from './test-support/queue.ts';
-import { openerSql, opens, type Stated } from './test-support/scope.ts';
+import { openerSql, opens, permissionsOf, type Stated } from './test-support/scope.ts';
 
 const server = startServer();
 after(() => {
@@ -178,6 +178,7 @@ test('platform step scope: a live lease of a run that names a firm opens the sco
       reads: false,
       nothing: false,
     });
+    assert.deepEqual(await permissionsOf(on), { held: '', ofFirm: '', ofAssigned: '' });
     assert.equal(await wanted(shared, of.id), notInTime);
   });
   assert.equal(rowOf(shared, of.id), before, 'nothing in the envelope changed');
@@ -772,6 +773,12 @@ const judged: Record<
     none: null,
     run: 'false',
   },
+  'platform.scope_reaches(text,uuid)': {
+    verdict: 'passes',
+    call: `platform.scope_reaches('claim.read', '${uuid(501)}')`,
+    none: null,
+    run: 'false',
+  },
   // For the migration run: a new key, whatever the scope.
   'platform.scope_key_renew()': {
     verdict: 'asks no scope',
@@ -956,7 +963,7 @@ test('platform step scope: every function with the rights of its owner that a lo
 test('platform step scope: no login has one without becoming an owner [ADR-002, ADR-014, LD-197, SR-P2-014]', async () => {
   const of = leasedRun(server, shared);
   const names = ['rcm.scope_head', 'rcm.scope_practices', 'rcm.scope_permissions'];
-  const writes = `SELECT platform.scope_write('${firm(1)}', NULL, 'platform', 'platform', true, '{}', '{}', 'metering')`;
+  const writes = `SELECT platform.scope_write('${firm(1)}', NULL, 'platform', 'platform', true, '{}', '{}', '{}', 'metering')`;
   await inOne(shared, async (holder) => {
     assert.equal((await openRun(holder, of)).answer, 'opened');
     const { rows } = await holder.query<{ value: string }>(
