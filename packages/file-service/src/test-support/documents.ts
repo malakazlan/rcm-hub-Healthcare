@@ -102,6 +102,15 @@ export const readers = {
     permissions: ['file.view'],
     also: { 'feeschedule.view': 'assigned', 'playbook.view': 'assigned' },
   },
+  /** Works for every practice, and may open the playbook of practices and not that of the firm. */
+  steward: {
+    account: uuid('f3'),
+    firm: firmA,
+    practice: null,
+    mark: 'firm',
+    permissions: ['file.view'],
+    also: { 'playbook.view': 'assigned' },
+  },
   /** Views the files of one practice, and what is restricted for its team or itself alone. */
   apprentice: {
     account: uuid('f2'),

@@ -510,16 +510,18 @@ test('isolation: a permission makes a row the caller’s as far as its mark reac
         WHERE role_id = (SELECT id FROM identity.role WHERE code = 'cast_administrator')`,
     );
   const table = 'identity.practice_assignment';
-  const select = (reaches: string): string =>
-    server.sql(
-      database,
-      `ALTER POLICY ${policy('select')} ON ${table}
-         USING (${firmOnly} and ${reaches} and (select platform.scope_is_of_staff()))`,
-    );
+  const reads = (using: string): string =>
+    server.sql(database, `ALTER POLICY ${policy('select')} ON ${table} USING (${using})`);
+  const asMade = server.sql(
+    database,
+    `SELECT qual FROM pg_policies WHERE policyname = '${policy('select')}' AND schemaname || '.' || tablename = '${table}'`,
+  );
   markAll('assigned');
   try {
     assert.deepEqual(await isolation(setting({ only: [table, 'identity.location_setting'] })), []);
-    select("(select platform.scope_has('practice.assign'))");
+    reads(
+      `${firmOnly} and (select platform.scope_has('practice.assign')) and (select platform.scope_is_of_staff())`,
+    );
     const findings = await isolation(setting({ only: [table] }));
     for (const caller of ['adminA', 'adminB']) {
       for (const probe of ['P1: reads', 'P8: copies']) {
@@ -530,10 +532,7 @@ test('isolation: a permission makes a row the caller’s as far as its mark reac
       }
     }
   } finally {
-    select(
-      `((select platform.scope_reaches('practice.assign', null))
-        or platform.scope_reaches('practice.assign', practice_id))`,
-    );
+    reads(asMade);
     markAll('firm');
   }
   assert.deepEqual(await isolation(setting({ only: [table] })), []);

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { promisify } from 'node:util';
@@ -15,6 +16,8 @@ import { tables } from './tables.ts';
 import { firmsSql, samples, sampleSql } from './test-support/samples.ts';
 import {
   carried,
+  carrierNames,
+  carrierSettings,
   headOf,
   keyOf,
   kinds,
@@ -23,6 +26,7 @@ import {
   openerSql,
   opens,
   origins,
+  type Carrier,
   type HeadParts,
 } from './test-support/scope.ts';
 
@@ -149,37 +153,22 @@ const seen = async (client: Client): Promise<string[]> =>
     )
   ).rows.map(({ practice }) => practice);
 
-interface Carrier {
-  head: string;
-  practices: string;
-  permissions: string;
-  ofFirm: string;
-  ofAssigned: string;
-}
 /** A carrier without a scope. */
 const cleared: Carrier = { head: '', practices: '', permissions: '', ofFirm: '', ofAssigned: '' };
 
+const fields = Object.entries(carrierSettings) as [keyof Carrier, string][];
 const carrier = async (client: Client): Promise<Carrier> => {
   const { rows } = await client.query<Carrier>(
-    `SELECT current_setting('rcm.scope_head', true) AS head,
-            current_setting('rcm.scope_practices', true) AS practices,
-            current_setting('rcm.scope_permissions', true) AS permissions,
-            current_setting('rcm.scope_permissions_firm', true) AS "ofFirm",
-            current_setting('rcm.scope_permissions_assigned', true) AS "ofAssigned"`,
+    `SELECT ${fields.map(([field, name]) => `current_setting('${name}', true) AS "${field}"`).join(', ')}`,
   );
   assert.ok(rows[0]);
   return rows[0];
 };
 
-const put = async (
-  client: Client,
-  { head, practices, permissions, ofFirm, ofAssigned }: Carrier,
-): Promise<void> => {
+const put = async (client: Client, held: Carrier): Promise<void> => {
   await client.query(
-    `SELECT set_config('rcm.scope_head', $1, true), set_config('rcm.scope_practices', $2, true),
-            set_config('rcm.scope_permissions', $3, true), set_config('rcm.scope_permissions_firm', $4, true),
-            set_config('rcm.scope_permissions_assigned', $5, true)`,
-    [head, practices, permissions, ofFirm, ofAssigned],
+    `SELECT ${fields.map(([, name], at) => `set_config('${name}', $${String(at + 1)}, true)`).join(', ')}`,
+    fields.map(([field]) => held[field]),
   );
 };
 
@@ -462,8 +451,8 @@ test('scope: a carrier swapped inside one statement reads no row of either scope
     await client.query('COMMIT');
 
     const swaps: [string, string, string[]][] = [
-      ['a longer list', 'rcm.scope_practices', [`${first},${second}`]],
-      ['the head of the other firm', 'rcm.scope_head', [old.head]],
+      ['a longer list', carrierSettings.practices, [`${first},${second}`]],
+      ['the head of the other firm', carrierSettings.head, [old.head]],
     ];
     for (const [what, setting, values] of swaps) {
       const swap = `set_config('${setting}', $1, true)`;
@@ -496,7 +485,7 @@ test('scope: a carrier swapped inside one statement reads no row of either scope
       await client.query(opens({ firm: firmA, practices: [first] }));
       const { rows } = await client.query<{ before: number; after: number }>(
         `SELECT (SELECT count(*)::integer FROM sample.claim_event) AS before,
-                set_config('rcm.scope_practices', $1, true) AS put,
+                set_config('${carrierSettings.practices}', $1, true) AS put,
                 (SELECT count(*)::integer FROM sample.claim_event v) AS after`,
         [`${first},${second}`],
       );
@@ -582,11 +571,12 @@ test('scope: a setting of the caller does not change how a head is written or re
       // The first reading of this connection, with no scope, under the caller's setting.
       const { rows } = await client.query<{ firm: string | null }>(
         `SELECT set_config('standard_conforming_strings', 'off', true) AS setting,
-                set_config('rcm.scope_head', repeat('0', 476), true) AS head,
-                set_config('rcm.scope_practices', '', true) AS practices,
-                set_config('rcm.scope_permissions', '', true) AS permissions,
-                set_config('rcm.scope_permissions_firm', '', true) AS of_firm,
-                set_config('rcm.scope_permissions_assigned', '', true) AS of_assigned,
+                ${carrierNames
+                  .map((name) => {
+                    const isHead = name === carrierSettings.head;
+                    return `set_config('${name}', ${isHead ? "repeat('0', 476)" : "''"}, true)`;
+                  })
+                  .join(', ')},
                 platform.scope_firm()::text AS firm`,
       );
       assert.equal(rows[0]?.firm, null);
@@ -846,18 +836,10 @@ test('scope_reaches: whoever may ask scope_has may ask it, and nobody else [ADR-
 });
 
 test('scope: with one setting of the carrier changed, or never set, every reader is silent [ADR-002]', async () => {
-  const settings = {
-    head: 'rcm.scope_head',
-    practices: 'rcm.scope_practices',
-    permissions: 'rcm.scope_permissions',
-    ofFirm: 'rcm.scope_permissions_firm',
-    ofAssigned: 'rcm.scope_permissions_assigned',
-  } as const;
-  const names = Object.keys(settings) as (keyof typeof settings)[];
-  const set = (client: Client, name: keyof typeof settings, value: string): Promise<unknown> =>
-    client.query('SELECT set_config($1, $2, true)', [settings[name], value]);
+  const set = (client: Client, name: keyof Carrier, value: string): Promise<unknown> =>
+    client.query('SELECT set_config($1, $2, true)', [carrierSettings[name], value]);
   await as('rcm_application', shared, async (client) => {
-    for (const name of names) {
+    for (const [name] of fields) {
       for (const value of ['', 'settings.manage,x.y']) {
         await inTransaction(client, async () => {
           await client.query(
@@ -877,11 +859,11 @@ test('scope: with one setting of the carrier changed, or never set, every reader
     }
   });
   // On a connection that never held a carrier a setting is not there at all.
-  for (const missing of names) {
+  for (const [missing] of fields) {
     await as('rcm_application', shared, async (client) => {
       await inTransaction(client, async () => {
         const right = signed(rightParts(await here(client)), presentKey(shared));
-        for (const name of names) if (name !== missing) await set(client, name, right[name]);
+        for (const [name] of fields) if (name !== missing) await set(client, name, right[name]);
         assert.deepEqual(await read(client), nothing, `without ${missing}`);
         await set(client, missing, right[missing]);
         assert.equal((await read(client)).firm, firmA, `the control of ${missing}`);
@@ -890,49 +872,75 @@ test('scope: with one setting of the carrier changed, or never set, every reader
   }
 });
 
-test('scope_has: no function and no policy asks it, and each place that writes it is a decision [ADR-002, FR-P2-022]', async () => {
+/** Whatever in a database asks `scope_has`: what holds code and is not one of PostgreSQL's own. */
+const asksScopeHas = String.raw`
+  SELECT coalesce(string_agg(what, ', ' ORDER BY what COLLATE "C"), '') FROM (
+    SELECT p.oid::regprocedure::text AS what, pg_get_functiondef(p.oid) AS code
+      FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+     WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND p.prokind <> 'a'
+       AND p.oid <> 'platform.scope_has(text)'::regprocedure
+    UNION ALL
+    SELECT 'policy ' || policyname || ' of ' || schemaname || '.' || tablename, concat(qual, ' ', with_check)
+      FROM pg_policies
+    UNION ALL
+    SELECT 'view ' || c.oid::regclass, pg_get_viewdef(c.oid) FROM pg_class c
+     WHERE c.relkind IN ('v', 'm') AND c.relnamespace <> 'pg_catalog'::regnamespace
+    UNION ALL
+    SELECT 'check ' || conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE contype = 'c'
+    UNION ALL
+    SELECT 'default of ' || d.adrelid::regclass || '.' || a.attname, pg_get_expr(d.adbin, d.adrelid)
+      FROM pg_attrdef d JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum
+  ) AS written
+   WHERE code ~* 'scope_has"?\s*\('`;
+
+test('scope_has: nothing in the database asks it, and each place that writes it is a decision [ADR-002, FR-P2-022]', async () => {
   // It says yes also where the mark does not reach. What a person may do is asked of
   // scope_reaches, with the practice or for the firm.
-  assert.equal(
-    server.sql(
-      shared,
-      `SELECT string_agg(what, ', ' ORDER BY what COLLATE "C") FROM (
-         SELECT p.oid::regprocedure::text AS what FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-          WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND p.prokind <> 'a' AND p.proname <> 'scope_has'
-            AND pg_get_functiondef(p.oid) LIKE '%scope_has(%'
-         UNION ALL
-         SELECT 'the policy ' || policyname || ' of ' || schemaname || '.' || tablename FROM pg_policies
-          WHERE concat(qual, with_check) LIKE '%scope_has(%') AS uses`,
-    ),
-    '',
+  assert.equal(server.sql(shared, asksScopeHas), '');
+  const seeded = database();
+  server.sql(
+    seeded,
+    `CREATE FUNCTION sample.asks() RETURNS boolean LANGUAGE plpgsql AS 'BEGIN RETURN platform.SCOPE_HAS (''a.b''); END';
+     CREATE POLICY asks ON sample.claim_event FOR SELECT TO rcm_emergency USING (platform.scope_has('a.b'));
+     CREATE VIEW sample.asks AS SELECT platform.scope_has('a.b') AS asks;
+     ALTER TABLE sample.claim_event ADD CONSTRAINT asks CHECK (platform.scope_has('a.b')) NOT VALID;
+     ALTER TABLE sample.claim_event ADD COLUMN asks boolean DEFAULT platform.scope_has('a.b');`,
   );
+  assert.equal(
+    server.sql(seeded, asksScopeHas),
+    'check asks, default of sample.claim_event.asks, policy asks of sample.claim_event, sample.asks(), view sample.asks',
+  );
+
+  const root = resolve(import.meta.dirname, '../../..');
   const { stdout } = await run(
     'git',
-    ['grep', '-l', '--untracked', 'scope_has(', '--', ...whereCodeStands],
-    {
-      cwd: resolve(import.meta.dirname, '../../..'),
-    },
+    ['ls-files', '--cached', '--others', '--exclude-standard', '--', ...whereCodeStands],
+    { cwd: root, maxBuffer: 1 << 24 },
   );
-  const made = 'packages/schema/migrations';
-  assert.deepEqual(stdout.trim().split('\n').sort(), [
-    // The reader itself.
-    `${made}/20261225030000_scope_carrier.sql`,
-    // The rights to call it (the owners of the queue and of files, the logins of the jobs), and
-    // policies and functions that later files replaced: none of them asks it now.
-    ...[
-      '20261225040000_identity_tables.sql',
-      '20261228031000_queue_owner_reads_the_scope.sql',
-      '20261228031300_job_open_and_enqueue.sql',
-      '20261229020500_role_grant_for_staff.sql',
-      '20261229020600_practice_assignment_for_staff.sql',
-      '20261229020700_location_setting_for_staff.sql',
-      '20261229040100_scope_for_job_logins.sql',
-      '20261229080000_files_owner_reads_what_a_scope_holds.sql',
-      '20261229080400_document_gate.sql',
-    ].map((file) => `${made}/${file}`),
+  const uses = [...new Set(stdout.trim().split('\n'))]
+    .filter((file) => existsSync(resolve(root, file)))
+    .map((file): [string, number] => [
+      file.replace('packages/schema/', ''),
+      [...readFileSync(resolve(root, file), 'latin1').matchAll(/scope_has"?\s*\(/gi)].length,
+    ])
+    .filter(([, count]) => count > 0);
+  assert.deepEqual(Object.fromEntries(uses), {
+    // The reader itself, and the right to call it.
+    'migrations/20261225030000_scope_carrier.sql': 2,
+    // The rights of the owner of the queue, of the logins of the jobs and of the owner of files.
+    'migrations/20261228031000_queue_owner_reads_the_scope.sql': 1,
+    'migrations/20261229040100_scope_for_job_logins.sql': 1,
+    'migrations/20261229080000_files_owner_reads_what_a_scope_holds.sql': 1,
+    // Policies and functions that later files replaced: none of them asks it now.
+    'migrations/20261225040000_identity_tables.sql': 3,
+    'migrations/20261228031300_job_open_and_enqueue.sql': 1,
+    'migrations/20261229020500_role_grant_for_staff.sql': 1,
+    'migrations/20261229020600_practice_assignment_for_staff.sql': 1,
+    'migrations/20261229020700_location_setting_for_staff.sql': 1,
+    'migrations/20261229080400_document_gate.sql': 2,
     // How a function is named, in a comment.
-    'packages/schema/src/functions.ts',
-  ]);
+    'src/functions.ts': 1,
+  });
 });
 
 test('scope: a scope is written once in a transaction [ADR-002]', async () => {
@@ -1092,7 +1100,8 @@ test('scope: a head reads nothing under another transaction identifier [ADR-002]
     // Two transactions in one message start at the same instant on the same backend. The
     // pooler refuses such a message; here it is sent, and only the identifier differs.
     const keep = (to: string, from: string, local: boolean): string =>
-      ['head', 'practices', 'permissions', 'permissions_firm', 'permissions_assigned']
+      carrierNames
+        .map((name) => name.replace('rcm.scope_', ''))
         .map(
           (name) =>
             `set_config('${to}_${name}', current_setting('${from}_${name}'), ${String(local)})`,

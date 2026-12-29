@@ -468,6 +468,16 @@ test('gate: a permission held for assigned practices opens nothing of the firm o
   assert.deepEqual(await opened('bounded', manual, null), no('not_found'));
 });
 
+test('gate: with every practice assigned, playbook.view for assigned practices still opens nothing of the firm [FR-P4-153, FR-P2-022, SR-P2-057]', async () => {
+  const note = placed({ kind: 'clinical_note' });
+  const manual = placed({ practice: null, kind: 'insurer_reference_document' });
+  // The door is open to both: file.view is held for the whole firm.
+  assert.equal((await opened('steward', note)).answer, 'ok');
+  assert.deepEqual(await opened('steward', manual, null), no('not_found'));
+  assert.deepEqual((await listed('steward', { practice: null })).output, { parts: [], count: 0 });
+  assert.deepEqual(idsOf(await listed('playbook', { practice: null })), [manual]);
+});
+
 test('gate: a permission held for a team or for oneself opens no document [FR-P4-130, FR-P2-022, SR-P2-057]', async () => {
   const note = placed({ kind: 'clinical_note' });
   const contract = placed({ kind: 'insurer_contract' });

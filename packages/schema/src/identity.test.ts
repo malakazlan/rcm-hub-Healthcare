@@ -8,7 +8,7 @@ import { functions } from './functions.ts';
 import { logins, owners } from './roles.ts';
 import { tables } from './tables.ts';
 import { attempt, connected, inTransaction } from './test-support/client.ts';
-import { migrationsSql, permissionsOf } from './test-support/scope.ts';
+import { migrationsSql, openerSql, opens, permissionsOf } from './test-support/scope.ts';
 
 const server = startServer();
 after(() => {
@@ -926,6 +926,85 @@ test('isolation: a permission of administration reads no further than its mark r
       `${newcomer.account} all`,
     ].sort(),
     settings: [a1, a2, 'firm'],
+  });
+});
+
+test('isolation: each mark over each set of practices reads the rows written here, and the scope is asked once a statement [FR-P2-022, SR-P2-014, SR-P2-057, NF-P2-06]', async () => {
+  const name = database();
+  const a3 = uuid('a3');
+  const { admin, biller, adminB } = people;
+  // In both tables a row of the firm and one of each practice, in both firms.
+  server.sql(
+    name,
+    `${openerSql}
+     INSERT INTO identity.practice (id, firm_id, state) VALUES ('${a3}', '${firmA}', 'active');
+     INSERT INTO identity.practice_assignment (firm_id, account_id, all_practices, practice_id, state)
+     VALUES ('${firmA}', '${biller.account}', false, '${a2}', 'in_force'),
+            ('${firmA}', '${biller.account}', false, '${a3}', 'in_force'),
+            ('${firmB}', '${adminB.account}', false, '${b1}', 'in_force');
+     INSERT INTO identity.location_setting (firm_id, level, practice_id, matter, allowed, state, version)
+     VALUES ('${firmA}', 'practice', '${a3}', 'viewing', true, 'in_force', 1),
+            ('${firmB}', 'firm', NULL, 'viewing', true, 'in_force', 1),
+            ('${firmB}', 'practice', '${b1}', 'viewing', true, 'in_force', 1)`,
+  );
+  const every = { all: true, practices: [] };
+  const sets = {
+    none: { practices: [] },
+    two: { practices: [a1, a2] },
+    every,
+    foreign: { practices: [b1] },
+  };
+  const wholeFirm = ['firm', a1, a2, a3].sort();
+  const nothing = { none: [], two: [], every: [], foreign: [] };
+  const expected: Record<string, Record<keyof typeof sets, string[]>> = {
+    firm: { none: wholeFirm, two: wholeFirm, every: wholeFirm, foreign: wholeFirm },
+    assigned: { none: [], two: [a1, a2], every: [a1, a2, a3], foreign: [] },
+    team: nothing,
+    own: nothing,
+    // The permission is not held at all.
+    none: nothing,
+  };
+  const asked = {
+    practice_assignment: 'practice.assign',
+    location_setting: 'firm.location.manage',
+  };
+  await application(name, async (client) => {
+    for (const [table, permission] of Object.entries(asked)) {
+      for (const [mark, bySet] of Object.entries(expected)) {
+        for (const set of Object.keys(sets) as (keyof typeof sets)[]) {
+          await inTransaction(client, async () => {
+            const held = mark === 'none' ? {} : { permissions: [permission], marks: [mark] };
+            await client.query(
+              opens({ firm: firmA, account: admin.account, ...sets[set], ...held }),
+            );
+            const { rows } = await client.query<{ of: string }>(
+              `SELECT coalesce(practice_id::text, 'firm') AS of FROM identity.${table} ORDER BY 1`,
+            );
+            assert.deepEqual(
+              rows.map(({ of }) => of),
+              bySet[set],
+              `${table}: ${mark}, ${set}`,
+            );
+            // The scan compares with what was asked before it, and asks nothing for a row.
+            const { rows: told } = await client.query<{ 'QUERY PLAN': string }>(
+              `EXPLAIN (ANALYZE, VERBOSE, COSTS OFF, TIMING OFF, SUMMARY OFF, BUFFERS OFF) SELECT FROM identity.${table}`,
+            );
+            const plan = told.map((line) => line['QUERY PLAN']);
+            const conditions = plan.filter((line) =>
+              /^\s*(?:Filter|Index Cond|Recheck Cond):/.test(line),
+            );
+            assert.ok(conditions.length > 0, plan.join('\n'));
+            for (const line of conditions) assert.doesNotMatch(line, /scope_/, plan.join('\n'));
+            assert.ok(plan.some((line) => line.includes('InitPlan')));
+            for (const line of plan.filter(
+              (one) => one.includes('Result') && one.includes('loops='),
+            )) {
+              assert.match(line, /loops=1\)/, plan.join('\n'));
+            }
+          });
+        }
+      }
+    }
   });
 });
 

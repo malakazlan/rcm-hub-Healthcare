@@ -6477,7 +6477,7 @@ CREATE POLICY rcm_application_select ON identity.firm FOR SELECT TO rcm_applicat
 -- Name: location_setting rcm_application_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
 --
 
-CREATE POLICY rcm_application_select ON identity.location_setting FOR SELECT TO rcm_application USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND (( SELECT platform.scope_reaches('firm.location.manage'::text, NULL::uuid) AS scope_reaches) OR platform.scope_reaches('firm.location.manage'::text, practice_id)) AND ( SELECT platform.scope_is_of_staff() AS scope_is_of_staff)));
+CREATE POLICY rcm_application_select ON identity.location_setting FOR SELECT TO rcm_application USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND (( SELECT platform.scope_reaches('firm.location.manage'::text, NULL::uuid) AS scope_reaches) OR ((practice_id IS NOT NULL) AND ( SELECT platform.scope_reaches('firm.location.manage'::text, COALESCE((platform.scope_practices())[1], '00000000-0000-0000-0000-000000000000'::uuid)) AS scope_reaches) AND (( SELECT platform.scope_all() AS scope_all) OR (practice_id = ANY (( SELECT platform.scope_practices() AS scope_practices)::uuid[]))))) AND ( SELECT platform.scope_is_of_staff() AS scope_is_of_staff)));
 
 
 --
@@ -6491,7 +6491,7 @@ CREATE POLICY rcm_application_select ON identity.practice FOR SELECT TO rcm_appl
 -- Name: practice_assignment rcm_application_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
 --
 
-CREATE POLICY rcm_application_select ON identity.practice_assignment FOR SELECT TO rcm_application USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND (( SELECT platform.scope_reaches('practice.assign'::text, NULL::uuid) AS scope_reaches) OR platform.scope_reaches('practice.assign'::text, practice_id)) AND ( SELECT platform.scope_is_of_staff() AS scope_is_of_staff)));
+CREATE POLICY rcm_application_select ON identity.practice_assignment FOR SELECT TO rcm_application USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND (( SELECT platform.scope_reaches('practice.assign'::text, NULL::uuid) AS scope_reaches) OR ((practice_id IS NOT NULL) AND ( SELECT platform.scope_reaches('practice.assign'::text, COALESCE((platform.scope_practices())[1], '00000000-0000-0000-0000-000000000000'::uuid)) AS scope_reaches) AND (( SELECT platform.scope_all() AS scope_all) OR (practice_id = ANY (( SELECT platform.scope_practices() AS scope_practices)::uuid[]))))) AND ( SELECT platform.scope_is_of_staff() AS scope_is_of_staff)));
 
 
 --

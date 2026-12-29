@@ -141,14 +141,30 @@ export const headOf = (parts: HeadParts): Buffer =>
     Buffer.from(parts.purpose),
   ]);
 
+/**
+ * Every setting that carries a scope, by the name of its value here. A test that copies, changes
+ * or clears a carrier takes the names from this list: a copy that lacks one is no scope, and
+ * then the test proves nothing of what it is about.
+ */
+export const carrierSettings = {
+  head: 'rcm.scope_head',
+  practices: 'rcm.scope_practices',
+  permissions: 'rcm.scope_permissions',
+  ofFirm: 'rcm.scope_permissions_firm',
+  ofAssigned: 'rcm.scope_permissions_assigned',
+} as const;
+export const carrierNames = Object.values(carrierSettings);
+/** What each of them holds, for a carrier as a test takes it and puts it back. */
+export type Carrier = Record<keyof typeof carrierSettings, string>;
+
 /** The three lists of permissions that the scope of this transaction carries. */
 export async function permissionsOf(
   client: Client,
 ): Promise<{ held: string; ofFirm: string; ofAssigned: string } | undefined> {
   const { rows } = await client.query<{ held: string; ofFirm: string; ofAssigned: string }>(
-    `SELECT current_setting('rcm.scope_permissions') AS held,
-            current_setting('rcm.scope_permissions_firm') AS "ofFirm",
-            current_setting('rcm.scope_permissions_assigned') AS "ofAssigned"
+    `SELECT current_setting('${carrierSettings.permissions}') AS held,
+            current_setting('${carrierSettings.ofFirm}') AS "ofFirm",
+            current_setting('${carrierSettings.ofAssigned}') AS "ofAssigned"
       WHERE platform.scope_firm() IS NOT NULL`,
   );
   return rows[0];

@@ -436,9 +436,10 @@ test('policies: the firm’s own row, a named column and an owner’s reading gi
     'GRANT SELECT ON sample.grant TO rcm_application;',
     'GRANT SELECT ON sample.grant TO rcm_owner_scope;',
   ]);
-  // Rows that may be of a practice: the permission is asked for the firm once, and for the
-  // practice of the row where that is not enough.
-  const byPractice = `${firm} and ((select platform.scope_reaches('practice.assign', null)) or platform.scope_reaches('practice.assign', of_practice)) and ${ofStaff}`;
+  // Rows that may be of a practice: whoever holds the permission for the firm reads them all;
+  // who holds it for assigned practices, which is asked of one that the scope holds, reads
+  // the rows of those. Every question stands in a sub-select, so none is asked for a row.
+  const byPractice = `${firm} and ((select platform.scope_reaches('practice.assign', null)) or (of_practice is not null and (select platform.scope_reaches('practice.assign', coalesce((platform.scope_practices())[1], '00000000-0000-0000-0000-000000000000'))) and ((select platform.scope_all()) or of_practice = any((select platform.scope_practices())::uuid[])))) and ${ofStaff}`;
   const ofPractice = core('assignment', {
     shape: { by: 'firm', permission: 'practice.assign', practice: 'of_practice' },
     rights: { rcm_application: ['SELECT', 'UPDATE'] },

@@ -20,6 +20,8 @@ import { logins, owners } from './roles.ts';
 import { attempt, connected, inTransaction } from './test-support/client.ts';
 import {
   kinds as scopeKinds,
+  carrierNames,
+  carrierSettings,
   openerSql,
   opens,
   origins,
@@ -984,39 +986,38 @@ test('queue functions: what they write is of the transaction of their caller [AD
 
 test('job_open: a head that is forged, changed or of another transaction opens nothing [SR-P2-014, ADR-002]', async () => {
   const carried = await under(shared, personA, async (client) => {
-    const { rows } = await client.query<Record<string, string>>(
-      `SELECT current_setting('rcm.scope_head') AS head, current_setting('rcm.scope_practices') AS practices,
-              current_setting('rcm.scope_permissions') AS permissions,
-              current_setting('rcm.scope_permissions_firm') AS permissions_firm,
-              current_setting('rcm.scope_permissions_assigned') AS permissions_assigned`,
+    const { rows } = await client.query<{ name: string; value: string }>(
+      'SELECT name, current_setting(name) AS value FROM unnest($1::text[]) AS s (name)',
+      [carrierNames],
     );
-    return rows[0] ?? {};
+    return rows;
   });
   const job = await opened(shared, personA);
   await writesNothing(shared, async () => {
     const set = (client: Client, name: string, value: string) =>
-      client.query('SELECT set_config($1, $2, true)', [`rcm.scope_${name}`, value]);
+      client.query('SELECT set_config($1, $2, true)', [name, value]);
     const refuses = async (client: Client): Promise<void> => {
       assert.deepEqual(await jobOpen(client), { answer: 'not_allowed', job: null });
       assert.equal(await enqueue(client, job, { due_at: later }), 'not_allowed');
     };
     // The right scope of a transaction that is over.
     await under(shared, null, async (client) => {
-      for (const [name, value] of Object.entries(carried)) await set(client, name, value);
+      assert.equal(carried.length, 5);
+      for (const { name, value } of carried) await set(client, name, value);
       await refuses(client);
     });
     // This transaction's own, with one byte of the head changed: the account.
     await under(shared, personA, async (client) => {
       const { rows } = await client.query<{ head: string }>(
-        "SELECT current_setting('rcm.scope_head') AS head",
+        `SELECT current_setting('${carrierSettings.head}') AS head`,
       );
       const head = rows[0]?.head ?? '';
-      await set(client, 'head', `${head.slice(0, 74)}2${head.slice(75)}`);
+      await set(client, carrierSettings.head, `${head.slice(0, 74)}2${head.slice(75)}`);
       await refuses(client);
       // As it was, it opens again; with a practice more in the list beside it, it does not.
-      await set(client, 'head', head);
+      await set(client, carrierSettings.head, head);
       assert.equal(await enqueue(client, job), 'there');
-      await set(client, 'practices', `${a1},${a2},${b1}`);
+      await set(client, carrierSettings.practices, `${a1},${a2},${b1}`);
       await refuses(client);
     });
   });
