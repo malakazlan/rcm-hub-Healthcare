@@ -329,6 +329,8 @@ importers:
 
   packages/logger: {}
 
+  packages/mail: {}
+
   packages/object-store: {}
 
   packages/page-child-contract:
