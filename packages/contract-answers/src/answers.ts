@@ -23,6 +23,8 @@ const listed = {
     retry: false,
     words: 'This needs the approval of a second person.',
   },
+  /** The proof beside the cookie of a session is not that of its token: a new one is asked for. */
+  proof_stale: { status: 403, retry: false, words: 'Please try that again.' },
   /** The same for what does not exist and for what is outside the scope of the caller. */
   not_found: { status: 404, retry: false, words: 'This was not found.' },
   in_progress: { status: 409, retry: true, words: 'This is still being worked on.' },

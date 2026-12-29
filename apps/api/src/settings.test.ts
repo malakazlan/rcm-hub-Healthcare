@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { after, test } from 'node:test';
+import { inspect } from 'node:util';
 import { createLogger } from '@rcm/logger';
 import { createApp } from './app.ts';
 import { settingsOf } from './settings.ts';
@@ -35,6 +37,8 @@ test('settings: without any, the server is for this computer only and has no dat
     profile: 'dev',
     acceptedHashes: null,
     keys: null,
+    sessions: null,
+    proxyHops: 0,
   });
 });
 
@@ -51,6 +55,7 @@ test('settings: what is set is taken as it is [NFR-OPS]', () => {
     {
       ...{ port: 65_535, host: '::', build: '0123abc', database: url, connections: 7 },
       ...{ files: null, profile: 'dev', acceptedHashes: null, keys: null },
+      ...{ sessions: null, proxyHops: 0 },
     },
   );
   for (const host of ['0.0.0.0', '10.1.2.3', '::1', 'fd00::1']) {
@@ -106,6 +111,7 @@ test('settings: each that is wrong is refused by its code and its name, never it
       'setting.database_connections',
       ['', '0', '61', '-1', '1.5', '10 ', 'ten', '1e1', '0x1'],
     ],
+    RCM_PROXY_HOPS: ['setting.rcm_proxy_hops', ['', '4', '-1', 'x', '1.0', ' 1', '01', '10']],
   };
   for (const [name, [code, values]] of Object.entries(wrong)) {
     for (const value of values) {
@@ -410,5 +416,106 @@ test('settings: a variable that could undo the authority of the key service refu
       // Without the key service nobody minds it, as before.
       assert.equal(settingsOf({ [name]: value }).keys, null);
     }
+  }
+});
+
+const ours = 'https://hub.invented.example';
+/** The bytes of a secret, plainly invented. */
+const bytes = 'k'.repeat(32);
+let made = 0;
+/** A file of a secret, with a name of its own, as the certificates' step leaves it. */
+const secretFile = (text = bytes, mode = 0o400): string => {
+  const path = file(`proof-${String((made += 1))}`, text);
+  chmodSync(path, mode);
+  return path;
+};
+
+test('settings: our origin and the file of the secret turn the sessions on, and one alone refuses the start [SR-P1-002, LD-215]', () => {
+  for (const [secret, mode] of [
+    [bytes, 0o400],
+    [bytes, 0o600],
+    [`${bytes}more`, 0o400],
+  ] as const) {
+    const env = { RCM_ORIGIN: ours, RCM_PROOF_SECRET_FILE: secretFile(secret, mode) };
+    const { sessions } = settingsOf(env);
+    assert.equal(sessions?.origin, ours);
+    assert.equal(sessions.secret.export().toString(), secret);
+    // Whoever writes the settings somewhere writes nothing of it.
+    assert.equal(inspect(sessions, { depth: 9, showHidden: true }).includes('kkk'), false);
+    assert.equal(JSON.stringify(sessions).includes('kkk'), false);
+  }
+  for (const none of [undefined, '']) {
+    const missing = none === undefined ? {} : { RCM_ORIGIN: '', RCM_PROOF_SECRET_FILE: '' };
+    assert.equal(settingsOf(missing).sessions, null);
+    assert.deepEqual(toldOf({ ...missing, RCM_ORIGIN: ours }), [
+      'setting.rcm_proof_secret_file',
+      'set RCM_PROOF_SECRET_FILE too: sessions need our origin and the secret',
+    ]);
+    assert.deepEqual(toldOf({ ...missing, RCM_PROOF_SECRET_FILE: secretFile() }), [
+      'setting.rcm_origin',
+      'set RCM_ORIGIN too: sessions need our origin and the secret',
+    ]);
+  }
+});
+
+test('settings: our origin is https, a host and a port, and plain http on this computer alone [SR-P1-002]', () => {
+  const RCM_PROOF_SECRET_FILE = secretFile();
+  for (const [given, origin] of [
+    ['https://hub.invented.example:8443', 'https://hub.invented.example:8443'],
+    ['https://HUB.invented.example:443', ours],
+    ['http://localhost:4100', 'http://localhost:4100'],
+    ['http://127.0.0.1:4100', 'http://127.0.0.1:4100'],
+  ] as const) {
+    assert.equal(settingsOf({ RCM_ORIGIN: given, RCM_PROOF_SECRET_FILE }).sessions?.origin, origin);
+  }
+  for (const wrong of [
+    ...[`${ours}/`, `${ours}/app`, `${ours}?a`, `${ours}#a`, 'https://a@hub.invented.example'],
+    ...['http://hub.invented.example', 'http://localhost.invented.example', 'http://10.0.0.1'],
+    ...['hub.invented.example', 'null', '*', 'https://*', ` ${ours}`, 'ftp://localhost'],
+  ]) {
+    assert.deepEqual(
+      toldOf({ RCM_ORIGIN: wrong, RCM_PROOF_SECRET_FILE }),
+      [
+        'setting.rcm_origin',
+        'set RCM_ORIGIN to https://, a host and at most a port; http:// is for this computer alone',
+      ],
+      wrong,
+    );
+  }
+});
+
+test('settings: a file of the secret that is not there, no file, too short or open to others refuses the start, each by its own code [SR-P1-002]', () => {
+  const by = (path: string): [code: unknown, message: string] =>
+    toldOf({ RCM_ORIGIN: ours, RCM_PROOF_SECRET_FILE: path });
+  const code = (word: string): string => `setting.rcm_proof_secret_file.${word}`;
+  const missing = [
+    code('missing'),
+    'set RCM_PROOF_SECRET_FILE to the whole path of a file that is there and can be read',
+  ];
+  assert.deepEqual(by(join(top, 'no-secret')), missing);
+  assert.deepEqual(by(relative(process.cwd(), secretFile())), missing);
+  assert.deepEqual(by(`${top}/a\0`), missing);
+  const pipe = join(top, 'pipe');
+  assert.equal(spawnSync('mkfifo', ['-m', '600', pipe]).status, 0);
+  for (const path of [folder('secret'), pipe, '/dev/zero']) {
+    assert.deepEqual(by(path), [code('no_file'), 'RCM_PROOF_SECRET_FILE does not name a file']);
+  }
+  for (const text of ['', 'k', 'k'.repeat(31)]) {
+    assert.deepEqual(by(secretFile(text)), [
+      code('short'),
+      'the file of RCM_PROOF_SECRET_FILE holds fewer than 32 bytes',
+    ]);
+  }
+  for (const mode of [0o440, 0o404, 0o444, 0o604, 0o640, 0o620, 0o602]) {
+    assert.deepEqual(by(secretFile(bytes, mode)), [
+      code('open'),
+      'the file of RCM_PROOF_SECRET_FILE can be read by others than its owner',
+    ]);
+  }
+});
+
+test('settings: from none to three proxies of ours stand before the server [LD-215]', () => {
+  for (const hops of [0, 1, 2, 3]) {
+    assert.equal(settingsOf({ RCM_PROXY_HOPS: String(hops) }).proxyHops, hops);
   }
 });

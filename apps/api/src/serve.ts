@@ -38,7 +38,7 @@ export interface ServeOptions {
   operations?: readonly unknown[];
   /** In place of the actions of the product. */
   actions?: readonly unknown[];
-  /** Without it, whoever calls an operation is signed out. */
+  /** In place of the cookie of a session and all that is asked beside it. */
   tokenOf?: Operations['tokenOf'];
   /** In place of the keys of the key service. */
   filePorts?: KeyPorts;
@@ -119,6 +119,9 @@ export async function serve(
           isReady: readiness(log, () => database.reach(readyLimit)),
           operations: { ...dispatcher({ registry, database, logger: log }), tokenOf },
           uploads: files !== null,
+          // Whoever gives a `tokenOf` says itself who calls.
+          sessions: tokenOf === undefined ? settings.sessions : null,
+          proxyHops: settings.proxyHops,
         },
   );
 
