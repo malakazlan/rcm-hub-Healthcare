@@ -85,7 +85,7 @@ test('rows: every table gets a row the database accepts, for every place [SR-P2-
   // A list that came with its rows keeps them, and a table that refers to it takes the
   // first: nothing is added to it.
   assert.equal(rowsOf('audit.record_type'), 0);
-  assert.equal(count(firstDatabase, 'audit.record_type'), 5);
+  assert.equal(count(firstDatabase, 'audit.record_type'), 6);
   assert.equal(rowsOf('audit.action'), 0);
   assert.equal(count(firstDatabase, "audit.event_record WHERE record_type = 'account'"), 3);
   // What it says it made is what the database holds.

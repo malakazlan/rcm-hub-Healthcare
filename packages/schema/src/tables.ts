@@ -682,6 +682,13 @@ export const tables: Table[] = [
       'key_reference',
     ],
     updatableColumns: ['last_checked_at', 'state'],
+    // Whose an object is, for the seal of a file: not its token, its hash or its key.
+    ownerReads: [
+      {
+        owner: 'rcm_owner_files',
+        columns: ['id', 'firm_id', 'practice_id', 'owner_type', 'owner_id'],
+      },
+    ],
     dataClass: 'C4',
     export: { not: 'the bytes leave with the record that owns them' },
     text: {
@@ -723,8 +730,55 @@ export const tables: Table[] = [
     ...ofReceivedFiles,
     name: 'files.received_file',
     export: { not: 'the sealed file is not exported; its parts are' },
-    text: { content_hash: 'code', file_name: 'patient', origin: 'code', state: 'code' },
+    text: {
+      content_hash: 'code',
+      file_name: 'patient',
+      origin: 'code',
+      state: 'code',
+      file_kind: 'code',
+      reason: 'code',
+    },
     lockPlace: { place: 5, within: 2 },
+  },
+  // A document of a practice, taken from a received file. The owner of received files adds
+  // it. Its policy shows a member of the staff every state of it.
+  {
+    ...ofAFirm,
+    name: 'files.part',
+    kind: 'editable',
+    shape: { by: 'practice', firmRows: true },
+    rights: { rcm_application: ['SELECT'] },
+    ownerReads: [{ owner: filesOwner, columns: 'all' }],
+    ownerWrites: [filesOwner],
+    dataClass: 'C4',
+    text: {
+      file_name: 'patient',
+      transfer_trace_number: 'patient',
+      origin: 'code',
+      state: 'code',
+      document_kind: 'code',
+      restricted_kind: 'code',
+      reason: 'code',
+      received_file_hash: 'secret',
+      content_hash: 'code',
+      byte_ranges: 'code',
+      page_range: 'code',
+    },
+    lockPlace: { place: 5, within: 3 },
+  },
+  // What is left of a file that was refused: who sent it, how long it was and a keyed hash.
+  {
+    name: 'files.refused_file_record',
+    kind: 'fact',
+    shape: { by: 'none' },
+    rights: {},
+    ownerReads: [{ owner: filesOwner, columns: 'all' }],
+    ownerWrites: [filesOwner],
+    dataClass: 'C4',
+    erase: { with: 'firm' },
+    export: { not: 'a record of the working of the server, of a file that was not kept' },
+    text: { content_hash: 'secret', reason: 'code' },
+    lockPlace: { place: 5, within: 5 },
   },
   // Data file 02, the audit trail (record 005). The operator's twins come with its roles.
   {

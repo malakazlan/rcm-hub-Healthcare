@@ -132,7 +132,7 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
   // functions of received files read whose file it is.
   reader('scope_firm', [], [audit, queue, files]),
   reader('scope_account', [], [audit, queue, files]),
-  reader('scope_kind', [], [audit, queue]),
+  reader('scope_kind', [], [audit, queue, files]),
   reader('scope_origin', [], [audit, queue]),
   reader('scope_all', [], [audit, queue]),
   reader('scope_practices', [], [audit, queue]),
@@ -346,6 +346,35 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     definer: true,
     execute: ['rcm_application'],
   },
+  // The check of a received file (ST-P4-024): the login of its step moves it from one state to
+  // the next, and what the five share.
+  ...(
+    [
+      ['check_begin', 'uuid'],
+      ['check_wait', 'uuid', 'text'],
+      ['check_fail', 'uuid', 'text'],
+      ['check_refuse', 'uuid', 'text'],
+      ['check_seal', 'uuid', 'text', 'jsonb'],
+    ] as const
+  ).map(([name, ...types]) => ({
+    name: `files.${name}`,
+    arguments: [...types],
+    owner: files,
+    definer: true,
+    execute: ['rcm_job_normal'],
+  })),
+  ...(
+    [
+      ['check_held', 'uuid', 'boolean'],
+      ['check_practice', 'files.received_file'],
+    ] as const
+  ).map(([name, ...types]) => ({
+    name: `files.${name}`,
+    arguments: [...types],
+    owner: files,
+    definer: false,
+    execute: [],
+  })),
   {
     name: 'platform.scope_key_renew',
     arguments: [],
