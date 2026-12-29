@@ -42,9 +42,10 @@ interface Pair {
   key: string;
 }
 
-/** The numbers that the programs of the pooled roles run as, that of the keys among them. */
+/** The numbers that the programs of the pooled roles run as: the server holds the first two. */
 const numbers = {
   rcm_application: 2001,
+  rcm_resolve: 2001,
   rcm_emergency: 2002,
   rcm_queue: 2004,
   rcm_job_interactive: 2005,
@@ -58,6 +59,8 @@ const makes = [
   '--pooler-names',
   'rcm-pooler,localhost',
   ...Object.entries(numbers).flatMap(([role, number]) => ['--owner', `${role}=${String(number)}`]),
+  '--together',
+  'rcm_application,rcm_resolve',
 ];
 
 let context: string;
@@ -231,7 +234,7 @@ before(async () => {
   assert.deepEqual(inKeeper(makes), {
     status: 0,
     stdout:
-      'made in /certificates, for 90 days: authority.crt pooler rcm_application rcm_emergency rcm_queue rcm_job_interactive rcm_job_normal rcm_job_bulk rcm_key_service\n',
+      'made in /certificates, for 90 days: authority.crt pooler rcm_application rcm_resolve rcm_emergency rcm_queue rcm_job_interactive rcm_job_normal rcm_job_bulk rcm_key_service\n',
     stderr: '',
   });
   const invented = inKeeper(['sh'], inventedAuthority);
@@ -455,10 +458,9 @@ test('deployed: a certificate opens the role it names and no other [ADR-031]', a
     rcm_application: application,
     rcm_emergency: emergency,
     ...Object.fromEntries(
-      ['rcm_queue', 'rcm_job_interactive', 'rcm_job_normal', 'rcm_job_bulk'].map((name) => [
-        name,
-        pairIn(`/certificates/${name}`),
-      ]),
+      ['rcm_resolve', 'rcm_queue', 'rcm_job_interactive', 'rcm_job_normal', 'rcm_job_bulk'].map(
+        (name) => [name, pairIn(`/certificates/${name}`)],
+      ),
     ),
   };
   for (const [holder, pair] of Object.entries(held)) {
@@ -826,7 +828,7 @@ test('deployed: each stops when told, and what was there is there again [ADR-001
   };
   const setup = at(pooler, 'rcm_application', application);
   const server = sql('SELECT system_identifier FROM pg_control_system()');
-  assert.equal(sql('SHOW max_connections'), '109');
+  assert.equal(sql('SHOW max_connections'), '114');
   assert.equal(sql('SHOW data_checksums'), 'on');
 
   // A second server on the same data would destroy it: it does not start.
@@ -1036,6 +1038,7 @@ test("deployed: the certificates are made once, last 90 days, and the authority'
     ...ofOne('rcm_job_normal', '2006', 'client'),
     ...ofOne('rcm_key_service', '2003', 'client'),
     ...ofOne('rcm_queue', '2004', 'client'),
+    ...ofOne('rcm_resolve', '2001', 'client'),
   ]);
 
   /** Every private key of the container and its volumes, by the public half it belongs to. */
@@ -1066,7 +1069,7 @@ test("deployed: the certificates are made once, last 90 days, and the authority'
   const setsLeft = (): string =>
     inKeeper(['sh', '-c', 'ls -A /certificates | grep -Ec "^(set|[.])"']).stdout;
   const was = sums();
-  assert.equal(was.length, 25);
+  assert.equal(was.length, 28);
   assert.deepEqual(inKeeper(makes), {
     status: 1,
     stdout: '',
@@ -1287,6 +1290,45 @@ test("deployed: the certificates are made once, last 90 days, and the authority'
     assert.deepEqual([status, stdout], [2, ''], JSON.stringify(words));
     assert.match(stderr, /^rcm-certificates: [^\n]+\n$/, JSON.stringify(words));
   }
+  // Two roles have one number when they are named together, and no other two then or ever.
+  const pair = 'rcm_application,rcm_resolve';
+  const ofAnother = (role: string): string =>
+    `the number of ${role} is that of the pooler or of another role`;
+  for (const [given, together, reason] of [
+    [{}, [], ofAnother('rcm_resolve')],
+    [{ rcm_resolve: 2009, rcm_emergency: 2009 }, [], ofAnother('rcm_emergency')],
+    [{ rcm_emergency: 2001 }, [pair], ofAnother('rcm_emergency')],
+    [{ rcm_job_bulk: 2006 }, [pair], ofAnother('rcm_job_bulk')],
+    [{ rcm_application: 1101, rcm_resolve: 1101 }, [pair], ofAnother('rcm_application')],
+    [
+      { rcm_resolve: 2009 },
+      [pair],
+      'the roles of --together have one number, and rcm_resolve another',
+    ],
+    [{}, ['rcm_application,rcm_emergency'], ofAnother('rcm_resolve')],
+    [{}, [`${pair},rcm_other`], 'rcm_other of --together is not a role of the pooler'],
+    [{}, [pair, pair], '--together is given twice'],
+    [{}, ['rcm_application'], '--together takes two roles or more, with commas between'],
+    [
+      {},
+      ['rcm_application, rcm_resolve'],
+      '--together takes two roles or more, with commas between',
+    ],
+  ] as [Record<string, number>, string[], string][]) {
+    const words = ['rcm-certificates', '/certificates', ...named]
+      .concat(
+        Object.entries({ ...numbers, ...given }).flatMap(([role, number]) => [
+          '--owner',
+          `${role}=${String(number)}`,
+        ]),
+      )
+      .concat(together.flatMap((roles) => ['--together', roles]));
+    assert.deepEqual(
+      inKeeper([...words, '--replace']),
+      { status: 2, stdout: '', stderr: `rcm-certificates: ${reason}\n` },
+      JSON.stringify([given, together]),
+    );
+  }
   assert.deepEqual(sums(), kept);
   // The pooler does not tell capitals apart, so a role that has any gets no certificate.
   const capitals = once(['--user=root', '--network=none'], image, [
@@ -1324,7 +1366,7 @@ test('deployed: the door of the keys and an identity get certificates of the sam
     status: 0,
     stdout:
       `made in ${folder}, for 90 days: authority.crt pooler` +
-      ` rcm_application rcm_emergency rcm_queue rcm_job_interactive rcm_job_normal rcm_job_bulk rcm_key_service keys id_api id_${longest}\n`,
+      ` rcm_application rcm_resolve rcm_emergency rcm_queue rcm_job_interactive rcm_job_normal rcm_job_bulk rcm_key_service keys id_api id_${longest}\n`,
     stderr: '',
   });
   const whole = ends(...more, '--identity', `${longest}=1007`);

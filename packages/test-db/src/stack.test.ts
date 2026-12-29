@@ -57,10 +57,12 @@ const certificates = ['run', '--rm', 'rcm-certificates'];
 const renewal = [
   ...certificates,
   ...['rcm-certificates', inside.certificates, '--pooler-names', 'rcm-pooler'],
-  ...['--owner', 'rcm_application=1000', '--owner', 'rcm_emergency=1103'],
+  ...['--owner', 'rcm_application=1000', '--owner', 'rcm_resolve=1000'],
+  ...['--owner', 'rcm_emergency=1103'],
   ...['--owner', 'rcm_queue=1106', '--owner', 'rcm_job_interactive=1107'],
   ...['--owner', 'rcm_job_normal=1108', '--owner', 'rcm_job_bulk=1109'],
   ...['--owner', 'rcm_key_service=1105'],
+  ...['--together', 'rcm_application,rcm_resolve'],
   ...['--key-door-names', 'rcm-keys', '--identity', 'api=1000', '--replace'],
 ];
 
@@ -99,7 +101,7 @@ test(
 
     assert.equal(
       works(compose(...certificates)),
-      `made in ${inside.certificates}, for 90 days: authority.crt pooler rcm_application rcm_emergency rcm_queue rcm_job_interactive rcm_job_normal rcm_job_bulk rcm_key_service keys id_api\n`,
+      `made in ${inside.certificates}, for 90 days: authority.crt pooler rcm_application rcm_resolve rcm_emergency rcm_queue rcm_job_interactive rcm_job_normal rcm_job_bulk rcm_key_service keys id_api\n`,
     );
     // A second run changes nothing: only a renewal, by its own word, does.
     const again = compose(...certificates);
@@ -615,10 +617,12 @@ test(
         ['--user=root', '--network=none', `--volume=${foreign}:/foreign`],
         images.database,
         ['rcm-certificates', '/foreign', '--pooler-names', 'rcm-pooler,pooler'].concat([
-          ...['--owner', 'rcm_application=1000', '--owner', 'rcm_emergency=1103'],
+          ...['--owner', 'rcm_application=1000', '--owner', 'rcm_resolve=1000'],
+          ...['--owner', 'rcm_emergency=1103'],
           ...['--owner', 'rcm_queue=1106', '--owner', 'rcm_job_interactive=1107'],
           ...['--owner', 'rcm_job_normal=1108', '--owner', 'rcm_job_bulk=1109'],
           ...['--owner', 'rcm_key_service=1105'],
+          ...['--together', 'rcm_application,rcm_resolve'],
         ]),
       ),
     );

@@ -3,12 +3,16 @@
 #
 #   rcm-certificates <folder> --pooler-names <name,...> --owner <role>=<number> ...
 #                    [--key-door-names <name,...>] [--identity <name>=<number>] ...
-#                    [--proof-secret <name of an identity>] [--days <1 to 90>] [--replace]
+#                    [--together <role,role...>] [--proof-secret <name of an identity>]
+#                    [--days <1 to 90>] [--replace]
 #   rcm-certificates --ends <folder> [--key-door-names <name,...>] [--identity <name>=<number>] ...
 #
 # With `--key-door-names` the door of the key service gets one too, in the folder `keys`, which
 # is that service's. With `--identity` a process gets one that names it to that door, as
 # `id.<name>`, in the folder `id_<name>`: no role has such a name, so neither is the other.
+#
+# A number is one process, and so one role. `--together` names the roles that one process holds,
+# and they alone share a number: each has still its own folder, key and certificate.
 #
 # With `--proof-secret` the folder of that identity holds `proof.secret` too: 32 bytes, made when
 # there are none and from then on kept, by every new set as well.
@@ -126,6 +130,7 @@ owners=
 days=90
 replace=
 proof=
+together=
 while [ $# -gt 0 ]; do
   case $1 in
     --replace)
@@ -133,7 +138,7 @@ while [ $# -gt 0 ]; do
       shift
       continue
       ;;
-    --pooler-names | --owner | --days | --proof-secret | --key-door-names | --identity)
+    --pooler-names | --owner | --together | --days | --proof-secret | --key-door-names | --identity)
       [ $# -ge 2 ] || misused "$1 needs a value"
       ;;
     *) misused "$1 is not known" ;;
@@ -141,6 +146,12 @@ while [ $# -gt 0 ]; do
   case $1 in
     --pooler-names) names=$2 ;;
     --owner) owners="$owners $2" ;;
+    --together)
+      [ -z "$together" ] || misused '--together is given twice'
+      matches "$2" '[a-z0-9_]+(,[a-z0-9_]+)+' ||
+        misused '--together takes two roles or more, with commas between'
+      together=$2
+      ;;
     --days) days=$2 ;;
     --proof-secret)
       matches "$2" '[a-z_]+' || misused '--proof-secret takes the name of an --identity'
@@ -165,11 +176,25 @@ for owner in $owners; do
   matches "$owner" '[a-z0-9_]+=[1-9][0-9]{0,8}' || misused '--owner takes <role>=<number>'
   echo "$roles" | grep -Fqx "${owner%%=*}" || misused "${owner%%=*} is not a role of the pooler"
 done
-# A number is one process: with a second folder it could be a second role, or the pooler.
+for role in $(echo "$together" | tr , ' '); do
+  echo "$roles" | grep -Fqx "$role" || misused "$role of --together is not a role of the pooler"
+done
+# A number is one process: with a second folder it could be a second role, or the pooler. Those
+# that are named together are one process, whose number is taken once.
 taken=" $(id -u pgbouncer) "
+shared=
 for role in $roles; do
   owner=$(owner_of "$role")
   matches "$owner" '[0-9]+' || misused "give one --owner for $role"
+  case ",$together," in
+    *",$role,"*)
+      if [ -n "$shared" ]; then
+        [ "$owner" = "$shared" ] || misused "the roles of --together have one number, and $role another"
+        continue
+      fi
+      shared=$owner
+      ;;
+  esac
   case $taken in
     *" $owner "*) misused "the number of $role is that of the pooler or of another role" ;;
   esac

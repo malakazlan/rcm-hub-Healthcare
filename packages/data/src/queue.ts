@@ -3,9 +3,7 @@
  * statement and a transaction of its own, as the functions demand: they are the first in it
  * that writes, and no scope is open. No handle reaches further, and nothing is tried again.
  */
-import { Pool, type PoolClient } from 'pg';
-import { sendOn } from './database.ts';
-import { DatabaseError, mapped } from './errors.ts';
+import { singleCalls } from './single-calls.ts';
 
 /** What is asked for: at most `n` steps of these kinds, and of one firm so many running. */
 export interface Wanted {
@@ -46,54 +44,12 @@ export interface QueueOptions {
   callLimit?: number;
 }
 
-/** As long as a call waits for a connection before it is told "busy". */
-const waitForConnection = 2000;
-
 /** Opens the queue for the login that the address names: that of the taker. */
 export function openQueue(
   connectionString: string,
   { connections, callLimit = 35_000 }: QueueOptions,
 ): QueueDatabase {
-  const pool = new Pool({
-    connectionString,
-    max: connections,
-    connectionTimeoutMillis: waitForConnection,
-  });
-  // The pool removes an idle connection that ended. Without a listener the process would end.
-  pool.on('error', () => undefined);
-  let closed: Promise<void> | undefined;
-
-  async function connected(): Promise<PoolClient> {
-    if (closed !== undefined) throw new Error('this queue was closed');
-    try {
-      return await pool.connect();
-    } catch (error) {
-      throw mapped(error, true);
-    }
-  }
-
-  /** One statement, with no BEGIN around it. A connection on which it failed is not kept. */
-  async function call<Row>(text: string, values: readonly unknown[]): Promise<Row[]> {
-    const client = await connected();
-    const onError = (): void => undefined;
-    client.on('error', onError);
-    const limit = Promise.withResolvers<never>();
-    const timer = setTimeout(() => {
-      limit.reject(new DatabaseError('timeout'));
-    }, callLimit);
-    let hasAnswered = false;
-    try {
-      const { rows } = await Promise.race([sendOn(client, text, values), limit.promise]);
-      hasAnswered = true;
-      return rows as Row[];
-    } catch (error) {
-      throw mapped(error);
-    } finally {
-      clearTimeout(timer);
-      client.removeListener('error', onError);
-      client.release(hasAnswered ? undefined : true);
-    }
-  }
+  const { call, close } = singleCalls(connectionString, { name: 'queue', connections, callLimit });
 
   const counted =
     (text: string) =>
@@ -111,6 +67,6 @@ export function openQueue(
     sweep: counted('SELECT queue.sweep($1) AS count'),
     settle: counted('SELECT queue.job_settle($1) AS count'),
     settlePlatform: counted('SELECT queue.platform_job_settle($1) AS count'),
-    close: () => (closed ??= pool.end()),
+    close,
   };
 }

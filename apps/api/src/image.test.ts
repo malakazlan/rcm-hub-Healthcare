@@ -44,9 +44,10 @@ const readText = (path: string): string => readFileSync(join(root, path), 'utf8'
 const build = 'a1b2c3d4e5f6';
 const databaseName = 'rcm-database';
 const poolerName = 'rcm-pooler';
-/** The image's own user, and numbers that hold the certificates of the other roles. */
+/** The image's own user, which holds two, and numbers that hold those of the other roles. */
 const numbers = {
   rcm_application: 1000,
+  rcm_resolve: 1000,
   rcm_emergency: 2002,
   rcm_queue: 2006,
   rcm_job_interactive: 2007,
@@ -165,6 +166,7 @@ before(async () => {
     databaseImage,
     ['rcm-certificates', '/certificates', '--pooler-names', poolerName].concat(
       Object.entries(numbers).flatMap(([role, number]) => ['--owner', `${role}=${String(number)}`]),
+      ['--together', 'rcm_application,rcm_resolve'],
     ),
   );
   assert.equal(certificates.status, 0, certificates.stderr);
@@ -581,6 +583,7 @@ test('image: with our origin and the secret of the certificates it lets a page o
     databaseImage,
     ['rcm-certificates', '/certificates', '--pooler-names', poolerName].concat(
       Object.entries(numbers).flatMap(([role, number]) => ['--owner', `${role}=${String(number)}`]),
+      ['--together', 'rcm_application,rcm_resolve'],
       ['--identity', 'api=1000', '--proof-secret', 'api'],
     ),
   );

@@ -513,5 +513,20 @@
     "file": "20261230000700_session_functions_by_scope.sql",
     "rule": "removal",
     "reason": "The two functions as they were with a cause from the caller and a list without the mark, and the limits without the firm's minutes. The server of the same release is their only caller, and traffic is paused while the scope's new format lands."
+  },
+  {
+    "file": "20261230020000_resolver_and_last_activity.sql",
+    "rule": "rows",
+    "reason": "The action of the event of a session that ends at a limit is a row of a list that is there already: no old row is changed. It comes with the function that writes the event, because one that is not on the list makes that function fail, in whatever order a release runs (LD 216)."
+  },
+  {
+    "file": "20261230020200_session_end_not_before_activity.sql",
+    "rule": "definer",
+    "reason": "The two functions by which a person ends sessions, replaced with the same arguments, owner, settings and rights: an end is written no earlier than the last activity. And one new function, which ends a session past its limit and which only the owner of the resolver may call (record 004, LD 216). Each is declared in functions.ts and its definition is pinned."
+  },
+  {
+    "file": "20261230020300_session_resolve.sql",
+    "rule": "definer",
+    "reason": "The function that finds a session by the hash of its token, which no role that logs in may read, and keeps its activity or ends it (record 004, LD 216). It is declared in functions.ts and its definition is pinned."
   }
 ]

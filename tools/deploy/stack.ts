@@ -91,12 +91,13 @@ const poolerName = 'rcm-pooler';
 const keyDoorName = 'rcm-keys';
 const doorAddress = `https://${keyDoorName}:4200`;
 /**
- * The number of the process that holds the certificate of each role. The first is `node` of
- * the application image. Nothing runs as the second yet. The four after it hand out and run
- * the steps of the queue. The last is the key service.
+ * The number of the process that holds the certificate of each role. The first two are the
+ * server's, which is `node` of the application image. Nothing runs as the third yet. The four
+ * after it hand out and run the steps of the queue. The last is the key service.
  */
 const owners = {
   rcm_application: 1000,
+  rcm_resolve: 1000,
   rcm_emergency: 1103,
   rcm_queue: 1106,
   rcm_job_interactive: 1107,
@@ -104,6 +105,8 @@ const owners = {
   rcm_job_bulk: 1109,
   rcm_key_service: 1105,
 };
+/** The roles that one process holds: they alone may have one number. */
+const together = ['rcm_application', 'rcm_resolve'] as const;
 /** Who may ask the key service, by the name in its certificate, and the number that holds it. */
 const identities = { api: owners.rcm_application };
 
@@ -111,6 +114,7 @@ const place = {
   data: '/var/lib/postgresql',
   socket: '/run/rcm/socket',
   certificates: '/run/rcm/certificates',
+  resolver: '/run/rcm/resolver',
   identity: '/run/rcm/identity',
   keys: '/run/rcm/keys',
   root: '/run/rcm/root',
@@ -131,12 +135,12 @@ const certificatesOf = (subpath: string, target: string = place.certificates): M
   read_only: true,
   volume: { subpath },
 });
-/** The way through the pooler, as the role whose folder of certificates is mounted. */
-const throughPooler = (role: string, database: string): string =>
+/** The way through the pooler, as the role whose folder of certificates is mounted there. */
+const throughPooler = (role: string, database: string, at: string = place.certificates): string =>
   `postgres://${role}@${poolerName}:6432/${database}?sslmode=verify-full` +
-  `&sslrootcert=${place.certificates}/authority.crt` +
-  `&sslcert=${place.certificates}/client.crt` +
-  `&sslkey=${place.certificates}/client.key`;
+  `&sslrootcert=${at}/authority.crt` +
+  `&sslcert=${at}/client.crt` +
+  `&sslkey=${at}/client.key`;
 
 /** What holds every container. */
 const held = {
@@ -333,6 +337,7 @@ export const stack: Stack = {
         BUILD: build,
         RCM_DATABASE_CONNECTIONS: '10',
         RCM_DATABASE_URL: throughPooler('rcm_application', 'rcm'),
+        RCM_RESOLVE_DATABASE_URL: throughPooler('rcm_resolve', 'rcm', place.resolver),
         RCM_KEYS_URL: doorAddress,
         RCM_KEYS_CERTIFICATE: `${place.identity}/client.crt`,
         RCM_KEYS_KEY: `${place.identity}/client.key`,
@@ -342,7 +347,11 @@ export const stack: Stack = {
         RCM_PROOF_SECRET_FILE: `\${RCM_ORIGIN:+${place.identity}/proof.secret}`,
         RCM_PROXY_HOPS: '${RCM_PROXY_HOPS:-0}',
       },
-      volumes: [certificatesOf('rcm_application'), certificatesOf('id_api', place.identity)],
+      volumes: [
+        certificatesOf('rcm_application'),
+        certificatesOf('rcm_resolve', place.resolver),
+        certificatesOf('id_api', place.identity),
+      ],
       tmpfs: ['/tmp:size=16m'],
       shm_size: smallShared,
       read_only: true,
@@ -413,6 +422,7 @@ export const stack: Stack = {
           '--owner',
           `${role}=${String(number)}`,
         ]),
+        ...['--together', together.join(',')],
         ...['--proof-secret', 'api'],
         ...['--key-door-names', keyDoorName],
         ...Object.entries(identities).flatMap(([name, number]) => [

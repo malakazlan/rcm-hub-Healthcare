@@ -193,6 +193,22 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     definer: false,
     execute: [],
   },
+  // Whose session a token names, for the one login that asks it before a request is read; and the
+  // end of one that is past its limit, for that function alone.
+  {
+    name: 'platform.session_resolve',
+    arguments: ['text', 'text', 'boolean'],
+    owner: scope,
+    definer: true,
+    execute: ['rcm_resolve'],
+  },
+  {
+    name: 'platform.session_end_at_limit',
+    arguments: ['uuid'],
+    owner: sessions,
+    definer: true,
+    execute: [scope],
+  },
   // The limits of a session, for its opener and for those that list and end it.
   {
     name: 'platform.session_limit',
@@ -265,7 +281,7 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     ],
     owner: audit,
     definer: true,
-    execute: ['rcm_application', ...jobs],
+    execute: ['rcm_application', ...jobs, scope],
   },
   // The only ways by which a job or a step comes to be, and what they share. The platform's
   // is for the process that finds what is due, which is not there yet.

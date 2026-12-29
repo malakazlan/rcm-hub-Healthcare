@@ -547,6 +547,7 @@ test('platform step scope: for each login, the policies that would let it throug
   assert.deepEqual(through, {
     rcm_migration: [],
     rcm_application: [],
+    rcm_resolve: [],
     rcm_emergency: [],
     rcm_queue: [],
     rcm_job_interactive: [],
@@ -919,6 +920,14 @@ const judged: Record<
     call: `platform.session_end('${uuid(1)}')`,
     none: notPermitted,
     run: notPermitted,
+  },
+  // It goes by the token of a session alone, and here no session is named.
+  'platform.session_resolve(text,text,boolean)': {
+    verdict: 'asks no scope',
+    as: 'rcm_resolve',
+    call: `(SELECT count(*) FROM platform.session_resolve('${'A'.repeat(43)}', 'staff', true))`,
+    none: '0',
+    run: '0',
   },
   'platform.sessions_end_of(uuid)': {
     verdict: 'refuses',
