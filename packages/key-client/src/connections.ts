@@ -20,17 +20,19 @@ export interface ConnectionOptions {
   authority: string;
 }
 
+/** One request with a name of its own, and what reads the body of the answer to it. */
+export interface Try<Answer> {
+  request: string;
+  read: (body: Buffer) => Answer;
+}
+
 export interface Connections {
   /**
    * Sends one request over a connection of its own, and gives what `read` makes of the body of
-   * its answer or throws a `NoAnswer`. One that may be repeated is sent a second time, over
-   * another connection, when its own was gone.
+   * its answer or throws a `NoAnswer`. One that may be repeated is made and sent a second time,
+   * over another connection, when its own was gone.
    */
-  call: <Answer>(
-    request: string,
-    read: (body: Buffer) => Answer,
-    mayRepeat: boolean,
-  ) => Promise<Answer>;
+  call: <Answer>(next: () => Try<Answer>, mayRepeat: boolean) => Promise<Answer>;
   /** Ends every connection and every call. */
   close: () => void;
 }
@@ -140,8 +142,7 @@ export function connectionsTo(options: ConnectionOptions): Connections {
   }
 
   async function attempt<Answer>(
-    request: string,
-    read: (body: Buffer) => Answer,
+    { request, read }: Try<Answer>,
     signal: AbortSignal,
   ): Promise<Answer> {
     await place(signal);
@@ -156,17 +157,17 @@ export function connectionsTo(options: ConnectionOptions): Connections {
   }
 
   return {
-    async call(request, read, mayRepeat) {
+    async call(next, mayRepeat) {
       const over = new AbortController();
       const timer = setTimeout(() => {
         over.abort();
       }, callLimit);
       running.add(over);
       try {
-        return await attempt(request, read, over.signal).catch((error: unknown) => {
+        return await attempt(next(), over.signal).catch((error: unknown) => {
           const isGone = error instanceof NoAnswer && error.isUnanswered;
           if (!mayRepeat || !isGone || over.signal.aborted) throw error;
-          return attempt(request, read, over.signal);
+          return attempt(next(), over.signal);
         });
       } finally {
         clearTimeout(timer);

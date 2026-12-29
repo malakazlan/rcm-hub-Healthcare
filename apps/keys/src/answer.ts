@@ -24,10 +24,11 @@ function encode(key: Uint8Array, bytes: Buffer, start: number): void {
 }
 
 /**
- * The JSON text of an answer, as bytes of their own that whoever sends them overwrites. The
- * keys of the answer are overwritten here, whether this succeeds or not.
+ * The JSON text of an answer, as bytes of their own that whoever sends them overwrites, with
+ * the name of the request that it answers when that has one. The keys of the answer are
+ * overwritten here, whether this succeeds or not.
  */
-export function bytesOf(answer: Response): Buffer {
+export function bytesOf(answer: Response, id?: string): Buffer {
   /** In the order in which the text holds them. */
   const keys: Uint8Array[] = [];
   const blanked = (key: Uint8Array): string => {
@@ -40,9 +41,8 @@ export function bytesOf(answer: Response): Buffer {
     const versions = part.keys.map(({ version, key }) => ({ version, key: blanked(key) }));
     return { newest: part.newest, keys: versions };
   };
-  const text = JSON.stringify(
-    Object.fromEntries(Object.entries<Part>(answer).map(([name, part]) => [name, drawn(part)])),
-  );
+  const parts = Object.entries<Part>(answer).map(([name, part]) => [name, drawn(part)] as const);
+  const text = JSON.stringify({ ...Object.fromEntries(parts), id });
   const bytes = Buffer.alloc(Buffer.byteLength(text), text);
   try {
     let from = 0;

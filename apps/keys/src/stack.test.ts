@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { connect } from 'node:net';
 import { resolve } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -87,20 +88,25 @@ const fetching = { operation: 'leaf.fetch', firm };
 const asks = (folder: string, pair: string, requests: object[]): string => `
   const { existsSync, readFileSync } = require('node:fs');
   const { request } = require('node:https');
+  const { randomBytes } = require('node:crypto');
   const read = (name) =>
     existsSync('${folder}/' + name) ? readFileSync('${folder}/' + name) : undefined;
   const own = { cert: read('${pair}.crt'), key: read('${pair}.key'), ca: read('authority.crt') };
   const ask = (body) => new Promise((resolve) => {
+    const id = randomBytes(16).toString('base64url');
+    // Only a caller that the door does not know is answered without the name of its request.
+    const readOf = ({ id: said, ...answer }) =>
+      said === id || (said === undefined && answer.reason === 'not_allowed') ? answer : 'no id';
     const asked = request('https://rcm-keys:4200/v1', {
       ...own, method: 'POST', agent: false, timeout: 15_000,
       headers: { 'Content-Type': 'application/json' },
     }, (response) => {
       let text = '';
-      response.on('data', (chunk) => (text += chunk)).on('end', () => resolve(JSON.parse(text)));
+      response.on('data', (chunk) => (text += chunk)).on('end', () => resolve(readOf(JSON.parse(text))));
       response.on('error', ({ code }) => resolve(code));
     });
     asked.on('timeout', () => asked.destroy(new Error('silent')));
-    asked.on('error', ({ code, message }) => resolve(code ?? message)).end(JSON.stringify(body));
+    asked.on('error', ({ code, message }) => resolve(code ?? message)).end(JSON.stringify({ ...body, id }));
   });
   (async () => {
     const answers = [];
@@ -344,6 +350,174 @@ test(
   },
 );
 
+/** What no log may hold beside the keys: the files that were sent, and the key of a certificate. */
+const hidden: Buffer[] = [];
+const practice = '0193a000-0000-7000-8000-0000000000a1';
+const account = '0193a000-0000-7000-8000-0000000000d1';
+const token = randomBytes(32).toString('base64url');
+/** An invented firm, with one person who may upload for its practice. */
+const uploader = `
+  INSERT INTO identity.firm (id, state, restricted_administration, time_zone)
+  VALUES ('${String(firm)}', 'active', false, 'America/New_York');
+  INSERT INTO identity.practice (id, firm_id, state)
+  VALUES ('${practice}', '${String(firm)}', 'active');
+  INSERT INTO identity.account (id, firm_id, kind, state)
+  VALUES ('${account}', '${String(firm)}', 'firm_user', 'active');
+  INSERT INTO identity.permission_key (name, permission_group) VALUES ('file.upload', 'work');
+  INSERT INTO identity.permission
+    (name, allows, permission_group, data_class, grantable, widest_scope, agent, release, state)
+  VALUES ('file.upload', 'invented', 'work', 'C4', 'yes', 'firm', false, 'r1', 'in_force');
+  INSERT INTO identity.role_key (code, side) VALUES ('uploader', 'firm');
+  INSERT INTO identity.role (code, name, version, release, state)
+  VALUES ('uploader', 'uploader', 1, 'r1', 'in_force');
+  INSERT INTO identity.role_permission (role_id, permission_id, scope_mark, second_person)
+  SELECT r.id, p.id, 'assigned', false FROM identity.role r, identity.permission p;
+  INSERT INTO identity.role_grant (firm_id, account_id, account_kind, role_code, role_side, state)
+  VALUES ('${String(firm)}', '${account}', 'firm_user', 'uploader', 'firm', 'in_force');
+  INSERT INTO identity.practice_assignment (firm_id, account_id, all_practices, practice_id, state)
+  VALUES ('${String(firm)}', '${account}', false, '${practice}', 'in_force');
+  INSERT INTO identity.session (firm_id, account_id, identifier_hash, started_at,
+                                last_activity_at, last_authenticated_at, state)
+  VALUES ('${String(firm)}', '${account}',
+          decode('${createHash('sha256').update(token).digest('hex')}', 'hex'),
+          clock_timestamp(), clock_timestamp(), clock_timestamp(), 'active')`;
+/**
+ * The stack has no directories for files yet, and the product signs nobody in. So the server of
+ * the image runs a second time beside the one of the stack: in the same container, with its
+ * settings and certificates, and with what is missing laid over it. The container keeps this in
+ * memory, and loses it with its end.
+ */
+const secondServer = `
+  import { createHash } from 'node:crypto';
+  import { mkdirSync, writeFileSync } from 'node:fs';
+  import { keyPorts } from '/app/apps/api/src/key-ports.ts';
+  import { serve } from '/app/apps/api/src/serve.ts';
+  import { settingsOf } from '/app/apps/api/src/settings.ts';
+  import { fileService } from '/app/packages/file-service/src/index.ts';
+  import { directoryStore } from '/app/packages/object-store/src/index.ts';
+  const [store, quarantine] = ['/tmp/store', '/tmp/quarantine'];
+  for (const path of [store, quarantine]) mkdirSync(path);
+  writeFileSync('/tmp/second.pid', String(process.pid));
+  const env = {
+    ...process.env, PORT: '4101', LISTEN_HOST: '127.0.0.1', RCM_DATABASE_CONNECTIONS: '2',
+    RCM_FILE_STORE_DIR: store, RCM_UPLOAD_DIR: quarantine,
+  };
+  const { keys } = keyPorts(settingsOf(env).keys, () => undefined);
+  await serve(env, {
+    tokenOf: ({ headers }) => headers['x-test-token'],
+    addRoutes: (app, database) => {
+      app.get('/opened/:object', async ({ headers, params }) => {
+        const opened = await database.inScope(headers['x-test-token'], async (tx) => {
+          const files = fileService({ store: directoryStore(store), keys });
+          const actor = { user: tx.principal.accountId };
+          const hash = createHash('sha256');
+          for await (const part of await files.openObject(tx, params.object, actor)) hash.update(part);
+          return hash.digest('hex');
+        });
+        return { opened };
+      });
+    },
+  });`;
+/** One request to that server, and the status and the body of its answer. */
+const secondAnswers = (method: string, path: string, body?: object | Buffer): [number, unknown] => {
+  const isBytes = Buffer.isBuffer(body);
+  const headers = {
+    'x-test-token': token,
+    ...(body === undefined ? {} : { 'idempotency-key': randomUUID() }),
+    ...(body === undefined
+      ? {}
+      : { 'content-type': isBytes ? 'application/octet-stream' : 'application/json' }),
+  };
+  const text = isBytes ? body.toString('base64') : JSON.stringify(body ?? {});
+  const script = `
+    const bytes = Buffer.from('${text}', '${isBytes ? 'base64' : 'utf8'}');
+    fetch('http://127.0.0.1:4101${path}', {
+      method: '${method}', headers: ${JSON.stringify(headers)},
+      ...(${String(body !== undefined)} ? { body: bytes } : {}),
+    }).then(async (answer) => console.log(JSON.stringify([answer.status, await answer.json()])),
+      () => console.log('[0, null]'));`;
+  const said = run(['exec', project.of('rcm-api'), 'node', '--eval', script]);
+  return JSON.parse(said) as [number, unknown];
+};
+interface Said {
+  output: { outcome: string; upload: string; received_file: string; state: string };
+}
+const operation = (called: string, input: object): [number, Said] =>
+  secondAnswers('POST', `/api/op/file.upload.${called}`, { practice, ...input }) as [number, Said];
+
+test(
+  'key stack: a file is stored and opened with keys of the service, and an outage of it is waited out [LD-208, FR-P4-001, ST-P4-023]',
+  limit,
+  async () => {
+    const container = project.of('rcm-api');
+    const inIt = (...words: string[]): string => run(['exec', container, ...words]);
+    // What the server of the stack was started with, which refuses four that are not right.
+    const names = inIt('env').split('\n');
+    assert.deepEqual(names.filter((one) => one.startsWith('RCM_KEYS_')).sort(), [
+      'RCM_KEYS_AUTHORITY=/run/rcm/identity/authority.crt',
+      'RCM_KEYS_CERTIFICATE=/run/rcm/identity/client.crt',
+      'RCM_KEYS_KEY=/run/rcm/identity/client.key',
+      ['RCM_KEYS_URL', 'https://rcm-keys:4200'].join('='),
+    ]);
+    const ofImage = run(['image', 'inspect', '--format={{json .Config.Env}}', images.application]);
+    for (const name of ['NODE_EXTRA_CA_CERTS', 'NODE_TLS_REJECT_UNAUTHORIZED', 'NODE_OPTIONS']) {
+      assert.ok(!names.some((one) => one.startsWith(name)) && !ofImage.includes(name), name);
+    }
+
+    run(sql('rcm', uploader));
+    works(release('operations'));
+    run(['exec', '--interactive', container, 'sh', '-c', 'cat > /tmp/second.mjs'], secondServer);
+    run([
+      ...['exec', '--detach', container],
+      ...['sh', '-c', 'exec node /tmp/second.mjs > /tmp/second.log 2>&1'],
+    ]);
+    await until('the second server is ready', 30, () => secondAnswers('GET', '/readyz')[0] === 200);
+
+    const sent = (): { upload: string; bytes: Buffer } => {
+      const bytes = randomBytes(2000);
+      hidden.push(bytes);
+      const [status, { output }] = operation('begin', { declared_size: bytes.length });
+      assert.deepEqual([status, output.outcome], [200, 'begun']);
+      const [stored] = secondAnswers('PUT', `/api/upload/${practice}/${output.upload}/0`, bytes);
+      assert.equal(stored, 200);
+      return { upload: output.upload, bytes };
+    };
+    const complete = (upload: string): [number, Said] =>
+      operation('complete', { upload, file_name: 'invented.pdf' });
+    const isStored = ({ upload, bytes }: { upload: string; bytes: Buffer }): void => {
+      const [status, { output }] = complete(upload);
+      assert.deepEqual([status, output.outcome], [200, 'received']);
+      const file = `SELECT object FROM files.received_file WHERE id = '${output.received_file}'`;
+      const [, opened] = secondAnswers('GET', `/opened/${run(sql('rcm', file)).trim()}`);
+      const value = createHash('sha256').update(bytes).digest('hex');
+      assert.deepEqual(opened, { opened: { opened: true, value } });
+    };
+    isStored(sent());
+
+    works(compose('stop', 'rcm-keys'));
+    const waiting = sent();
+    const [status, answer] = complete(waiting.upload);
+    assert.deepEqual([status, (answer as unknown as { answer: string }).answer], [503, 'busy']);
+    assert.equal(operation('view', { upload: waiting.upload })[1].output.state, 'open');
+    assert.ok(isHealthy(container) && isReady('rcm-api'));
+    assert.equal(secondAnswers('GET', '/readyz')[0], 200);
+    works(compose('start', 'rcm-keys'));
+    await keysAreReady();
+    isStored(waiting);
+
+    inIt('sh', '-c', 'kill "$(cat /tmp/second.pid)"');
+    await until('its end', 30, () => inIt('cat', '/tmp/second.log').includes('service.stop'));
+    const log = inIt('cat', '/tmp/second.log');
+    assert.match(log, /"code":"key_client\.silent"/);
+    logs.push(Buffer.from(log));
+    // The lines of its key in PEM, each of which would tell a part of it.
+    const pem = inIt('cat', `${identity}/client.key`).trim().split('\n').slice(1, -1);
+    assert.ok(pem.length > 0);
+    hidden.push(...pem.map((line) => Buffer.from(line, 'base64')));
+    assert.equal(restartsOf('rcm-api'), 0);
+  },
+);
+
 /** Whether a port of an address takes a connection of this computer. */
 const isOpen = (host: string, port: number): Promise<boolean> =>
   new Promise((resolved) => {
@@ -572,7 +746,8 @@ test(
       secrets.map(({ length }) => length),
       [32, 32, 32],
     );
-    for (const secret of secrets) {
+    assert.ok(hidden.length > 2);
+    for (const secret of [...secrets, ...hidden]) {
       const hex = secret.toString('hex');
       for (const form of [
         ...[secret, hex, hex.toUpperCase()],

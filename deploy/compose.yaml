@@ -84,6 +84,10 @@ services:
       BUILD: '${RCM_BUILD:?the commit that the images are built from}'
       RCM_DATABASE_CONNECTIONS: '10'
       RCM_DATABASE_URL: 'postgres://rcm_application@rcm-pooler:6432/rcm?sslmode=verify-full&sslrootcert=/run/rcm/certificates/authority.crt&sslcert=/run/rcm/certificates/client.crt&sslkey=/run/rcm/certificates/client.key'
+      RCM_KEYS_URL: 'https://rcm-keys:4200'
+      RCM_KEYS_CERTIFICATE: /run/rcm/identity/client.crt
+      RCM_KEYS_KEY: /run/rcm/identity/client.key
+      RCM_KEYS_AUTHORITY: /run/rcm/identity/authority.crt
     volumes:
       - type: volume
         source: certificates

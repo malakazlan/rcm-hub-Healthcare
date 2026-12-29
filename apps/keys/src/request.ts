@@ -47,6 +47,16 @@ export type Request = {
   };
 }[Operation];
 
+/**
+ * The name that the caller gave its request, 22 letters of its own choice, and the request
+ * without it. The answer repeats the name, so that the caller knows which request it answers;
+ * nothing else is done with it.
+ */
+export function namedRequest(asked: object): { id: string; request: object } | undefined {
+  const { id, ...request } = asked as { id?: unknown };
+  return typeof id === 'string' && /^[A-Za-z0-9_-]{22}$/.test(id) ? { id, request } : undefined;
+}
+
 const isOperation = (value: unknown): value is Operation =>
   typeof value === 'string' && Object.hasOwn(forms, value);
 
