@@ -55,6 +55,10 @@ INSERT INTO files.stored_object (firm_id, practice_id, owner_type, owner_id, obj
 VALUES ('${id}', '${practice}', 'sample', '${uuid(1)}', '${uuid(10 + of)}', 1, ${key(0)}, '${uuid(20 + of)}');
 INSERT INTO files.upload (firm_id, account_id, practice_id, declared_size)
 VALUES ('${id}', '${id}', '${practice}', 1);
+INSERT INTO files.received_file_live_key (id, firm_id, content_hash)
+VALUES ('${uuid(40 + of)}', '${id}', '\\x01'::bytea || ${key(0)});
+INSERT INTO files.part (firm_id, practice_id, receipt_id, number, origin, received_at, received_file_hash, content_hash, page_range, state)
+VALUES ('${id}', '${practice}', '${uuid(40 + of)}', 1, 'platform', '2027-01-15T12:00:00Z', '\\x01'::bytea || ${key(0)}, ${key(0)}, '[1]', 'ready');
 ${samples
   .map(
     ({ name }) => `INSERT INTO ${name} (firm_id, practice_id, account_id, note)

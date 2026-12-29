@@ -1,4 +1,5 @@
 export { fileActions } from './actions.ts';
+export { discardObject, type DiscardPorts, type ObjectToDiscard } from './discard-object.ts';
 export { FileServiceError, type FileServiceReason } from './error.ts';
 export {
   fileService,

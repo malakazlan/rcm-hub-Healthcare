@@ -1,6 +1,15 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { catalogue, rows, type Rows } from '@rcm/catalogue';
+import {
+  catalogue,
+  rows,
+  stepKindList,
+  stepKindRows,
+  stepKinds,
+  type Rows,
+  type StepKindRow,
+} from '@rcm/catalogue';
 import { fileActions, fileOperations, type UploadPorts } from '@rcm/file-service';
+import { tables } from '@rcm/schema';
 import { fixture, firmA, a1, tokenOf } from './samples.ts';
 
 /** Keys of nobody: a new one for each object, and one hash key of invented bytes. */
@@ -65,8 +74,9 @@ export const roleOfMoverEnds = `UPDATE identity.role_grant
   SET state = 'ended', ended_at = clock_timestamp() WHERE account_id = '${more.mover}'`;
 
 /** What a release of the file operations brings into the database. */
-export function uploadRows(ports: UploadPorts): Rows {
+export function uploadRows(ports: UploadPorts): Rows & { stepKinds: StepKindRow[] } {
   const registry = catalogue(fileOperations(ports), fileActions);
   if (!registry.ok) throw new Error(registry.problems.join('\n'));
-  return rows(registry);
+  const names = tables.map(({ name }) => name);
+  return { ...rows(registry), stepKinds: stepKindRows(stepKindList(stepKinds, names)) };
 }

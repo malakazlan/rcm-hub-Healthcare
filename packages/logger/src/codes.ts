@@ -35,6 +35,7 @@ export const codes = [
   'upload.storage_unavailable',
   'upload.chunk_file_not_removed',
   'upload.object_not_removed',
+  'file.check.wrong_runner',
   'files.on',
   'files.off',
 ] as const;
