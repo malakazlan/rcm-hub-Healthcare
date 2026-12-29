@@ -99,16 +99,15 @@ test('read: its jail has the walls of the first child, and a list of calls of it
     const last = text.findIndex((line) => line.trim() === `seccomp_string: "  ${call}"`);
     assert.match(text[Math.max(at, last) - 1] ?? '', /^# \S.{9,}$/, call);
   }
-  for (const call of [
-    ...['socket', 'socketpair', 'connect', 'bind', 'accept', 'accept4', 'listen', 'sendto'],
-    ...['sendmsg', 'recvmsg', 'unshare', 'setns', 'mount', 'umount2', 'pivot_root', 'chroot'],
-    ...['ptrace', 'process_vm_readv', 'bpf', 'keyctl', 'add_key', 'io_uring_enter', 'fork'],
-    ...['io_uring_setup', 'vfork', 'clone', 'clone3', 'memfd_create', 'execveat', 'kill'],
-    // It makes no directory and no link, and takes nothing away.
-    ...['tkill', 'symlink', 'link', 'mknod', 'chmod', 'unlink', 'mkdir'],
-  ]) {
-    assert.ok(!calls.includes(call), call);
-  }
+  // By hand: there is no socket, no name space, no other process, and nothing that makes a
+  // directory or a link or takes a file away.
+  assert.deepEqual(calls.sort(), [
+    ...['access', 'arch_prctl', 'brk', 'clock_gettime', 'close', 'dup2', 'execve', 'exit_group'],
+    ...['fcntl', 'futex', 'getdents64', 'getrandom', 'gettid', 'ioctl', 'lseek', 'mmap'],
+    ...['mprotect', 'mremap', 'munmap', 'newfstat', 'newfstatat', 'newlstat', 'newstat', 'open'],
+    ...['openat', 'pread64', 'prlimit64', 'read', 'readlink', 'readlinkat', 'rename', 'rseq'],
+    ...['rt_sigaction', 'sched_getaffinity', 'set_robust_list', 'set_tid_address', 'write'],
+  ]);
 });
 
 test('read: the sandbox of the runtime of the reading is its jail [SR-P4-007]', () =>
@@ -170,10 +169,16 @@ function pictures(): [Page, Mode][] {
   glyphRow(cheque);
   const marked = clean().page;
   ink(marked, { left: 900, top: 1_500, width: 60, height: 30 });
+  // By hand: 1,619 x 2,239 x 3 bytes are 4,039 more than whole blocks of 4,096. Of such a
+  // length the memory of the picture is made shorter by a block once it is read.
+  const uneven = blank(1_619, 2_239);
+  writeLine(uneven, 'PAYMENT FOR CLAIM', 200, 400);
   return [
     [page, 'read'],
     [turned(page), 'orient'],
     [marked, 'read'],
+    [uneven, 'read'],
+    [uneven, 'orient'],
     [card, 'read'],
     [card, 'undetected'],
     [cheque, 'read'],
