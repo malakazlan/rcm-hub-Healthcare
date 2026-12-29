@@ -29,6 +29,7 @@ export const heavy: readonly (readonly [path: string, seconds: number])[] = [
   ['apps/runner/src/runner.test.ts', 67],
   ['packages/test-product/src/rows.test.ts', 66],
   ['packages/data/src/audit.test.ts', 66],
+  ['packages/scanner/src/container.test.ts', 38],
   ['packages/read-child-test/src/limits.test.ts', 35],
   ['packages/page-child-test/src/limits.test.ts', 29],
   ['packages/read-child-test/src/read.test.ts', 21],
@@ -36,7 +37,6 @@ export const heavy: readonly (readonly [path: string, seconds: number])[] = [
   ['packages/page-child-test/src/draw.test.ts', 11],
   ['packages/page-child-test/src/refusals.test.ts', 11],
   ['packages/read-child-test/src/refusals.test.ts', 10],
-  ['packages/scanner/src/container.test.ts', 10],
 ];
 
 /** The seconds of the steps that shard 1 runs beside its tests. */
