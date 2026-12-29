@@ -9,7 +9,8 @@
     "apps/web/*.ts",
     "apps/web/**/*.test.ts",
     "packages/**/*.ts",
-    "tools/**/*.ts"
+    "tools/**/*.ts",
+    "workers/**/*.ts"
   ],
   "exclude": ["packages/ui"]
 }
