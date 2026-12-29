@@ -3,6 +3,7 @@ import type { Socket } from 'node:net';
 import type { Logger } from '@rcm/logger';
 import fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import { operationRoute, type Operations } from './operation-route.ts';
+import { uploadRoute } from './upload-route.ts';
 
 declare module 'fastify' {
   interface FastifyContextConfig {
@@ -16,6 +17,8 @@ export interface AppOptions {
   isReady?: () => Promise<boolean>;
   /** What runs an operation. Without it there is no route to one. */
   operations?: Operations;
+  /** Whether the bytes of an upload have their route beside that of the operations. */
+  uploads?: boolean;
   /** How long a request has to arrive, in milliseconds; its headers have half of it. */
   timeLimit?: number | undefined;
 }
@@ -27,7 +30,12 @@ export interface AppOptions {
 export function createApp(
   log: Logger,
   build: string,
-  { isReady = () => Promise.resolve(false), operations, timeLimit = 10_000 }: AppOptions = {},
+  {
+    isReady = () => Promise.resolve(false),
+    operations,
+    uploads = true,
+    timeLimit = 10_000,
+  }: AppOptions = {},
 ): FastifyInstance {
   const app = fastify({
     logger: false,
@@ -91,7 +99,10 @@ export function createApp(
     reply.code(ready ? 200 : 503).header('cache-control', 'no-store');
     return { status: ready ? 'ready' : 'unavailable' };
   });
-  if (operations !== undefined) void app.register(operationRoute(operations));
+  if (operations !== undefined) {
+    void app.register(operationRoute(operations));
+    if (uploads) void app.register(uploadRoute(operations));
+  }
   return app;
 
   function logRequest(request: FastifyRequest, reply: FastifyReply): void {
