@@ -92,6 +92,65 @@ importers:
         specifier: workspace:*
         version: link:../../packages/test-db
 
+  apps/runner:
+    dependencies:
+      '@rcm/catalogue':
+        specifier: workspace:*
+        version: link:../../packages/catalogue
+      '@rcm/data':
+        specifier: workspace:*
+        version: link:../../packages/data
+      '@rcm/dispatcher':
+        specifier: workspace:*
+        version: link:../../packages/dispatcher
+      '@rcm/logger':
+        specifier: workspace:*
+        version: link:../../packages/logger
+      '@rcm/product-lists':
+        specifier: workspace:*
+        version: link:../../packages/product-lists
+      '@rcm/schema':
+        specifier: workspace:*
+        version: link:../../packages/schema
+      '@rcm/work-channel':
+        specifier: workspace:*
+        version: link:../../packages/work-channel
+    devDependencies:
+      '@rcm/test-db':
+        specifier: workspace:*
+        version: link:../../packages/test-db
+      '@rcm/test-product':
+        specifier: workspace:*
+        version: link:../../packages/test-product
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+
+  apps/taker:
+    dependencies:
+      '@rcm/catalogue':
+        specifier: workspace:*
+        version: link:../../packages/catalogue
+      '@rcm/data':
+        specifier: workspace:*
+        version: link:../../packages/data
+      '@rcm/logger':
+        specifier: workspace:*
+        version: link:../../packages/logger
+      '@rcm/work-channel':
+        specifier: workspace:*
+        version: link:../../packages/work-channel
+    devDependencies:
+      '@rcm/schema':
+        specifier: workspace:*
+        version: link:../../packages/schema
+      '@rcm/test-db':
+        specifier: workspace:*
+        version: link:../../packages/test-db
+      '@rcm/test-product':
+        specifier: workspace:*
+        version: link:../../packages/test-product
+
   apps/web:
     dependencies:
       '@rcm/ui':
