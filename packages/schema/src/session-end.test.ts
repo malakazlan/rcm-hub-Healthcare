@@ -539,7 +539,12 @@ test('session limits: the opener, the list and the end change at the same second
         const opened = await inTransaction(
           login,
           async () =>
-            (await login.query('SELECT session_id FROM platform.scope_begin($1)', [token])).rows,
+            (
+              await login.query<{ session_id: string }>(
+                'SELECT session_id FROM platform.scope_begin($1)',
+                [token],
+              )
+            ).rows,
         );
         const inList = (await listed(login)).map((row) => row.id);
         const answer = await end(login, id);
