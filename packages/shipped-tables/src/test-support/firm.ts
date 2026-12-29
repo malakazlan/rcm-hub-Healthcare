@@ -9,7 +9,7 @@ const hash = createHash('sha256').update(token).digest('hex');
 
 /** A firm with one person and an open session, for an empty database of the product. */
 export const firmSql = `
-  INSERT INTO identity.firm (id, state, restricted_administration) VALUES ('${firm}', 'active', false);
+  INSERT INTO identity.firm (id, state, restricted_administration, time_zone) VALUES ('${firm}', 'active', false, 'America/New_York');
   INSERT INTO identity.account (id, firm_id, kind, state)
   VALUES ('${account}', '${firm}', 'firm_user', 'active');
   INSERT INTO identity.practice_assignment (firm_id, account_id, all_practices, state)

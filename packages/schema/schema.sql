@@ -467,6 +467,117 @@ $$;
 ALTER FUNCTION platform.audit_identifier(firm uuid, practice uuid, kind text, subject uuid) OWNER TO rcm_owner_audit;
 
 --
+-- Name: local_instant(text, date, time without time zone); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
+--
+
+CREATE FUNCTION platform.local_instant(zone text, day date, at time without time zone) RETURNS timestamp with time zone
+    LANGUAGE plpgsql STABLE PARALLEL SAFE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  instant timestamp with time zone;
+  earlier timestamp with time zone;
+BEGIN
+  IF (zone IN ('America/New_York', 'America/Chicago', 'America/Denver', 'America/Phoenix',
+               'America/Los_Angeles', 'America/Anchorage', 'Pacific/Honolulu')) IS NOT TRUE THEN
+    RAISE EXCEPTION 'the time zone is not one of the list' USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  -- 24:00 is a value of the type, and the beginning of another day.
+  IF (day BETWEEN '2000-01-01' AND '2100-12-31' AND at < '24:00') IS NOT TRUE THEN
+    RAISE EXCEPTION 'not a time of a date from 2000 to 2100' USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  -- PostgreSQL gives a time that does not exist as the one a gap later, and the later instant
+  -- of a time that comes twice. The clocks of the seven go back by one hour: when the instant
+  -- an hour earlier reads the same, it is the first of the two.
+  instant := (day + at) AT TIME ZONE zone;
+  earlier := instant - interval '1 hour';
+  RETURN CASE WHEN earlier AT TIME ZONE zone = day + at THEN earlier ELSE instant END;
+END
+$$;
+
+
+ALTER FUNCTION platform.local_instant(zone text, day date, at time without time zone) OWNER TO rcm_owner_scope;
+
+--
+-- Name: scope_time_zone(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
+--
+
+CREATE FUNCTION platform.scope_time_zone() RETURNS text
+    LANGUAGE plpgsql STABLE PARALLEL RESTRICTED
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  zone text;
+BEGIN
+  IF platform.scope_kind() IN ('staff', 'job') THEN
+    SELECT f.time_zone INTO zone FROM identity.firm AS f WHERE f.id = platform.scope_firm();
+  END IF;
+  IF zone IS NULL THEN
+    RAISE EXCEPTION 'a local date is asked under the scope of a firm that has a time zone'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN zone;
+END
+$$;
+
+
+ALTER FUNCTION platform.scope_time_zone() OWNER TO rcm_owner_scope;
+
+--
+-- Name: firm_midnight(date); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
+--
+
+CREATE FUNCTION platform.firm_midnight(day date) RETURNS timestamp with time zone
+    LANGUAGE sql STABLE SECURITY DEFINER PARALLEL RESTRICTED
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN platform.local_instant(platform.scope_time_zone(), day, '00:00:00'::time without time zone);
+
+
+ALTER FUNCTION platform.firm_midnight(day date) OWNER TO rcm_owner_scope;
+
+--
+-- Name: local_date(text, timestamp with time zone); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
+--
+
+CREATE FUNCTION platform.local_date(zone text, at timestamp with time zone) RETURNS date
+    LANGUAGE plpgsql STABLE PARALLEL SAFE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  day date;
+BEGIN
+  IF (zone IN ('America/New_York', 'America/Chicago', 'America/Denver', 'America/Phoenix',
+               'America/Los_Angeles', 'America/Anchorage', 'Pacific/Honolulu')) IS NOT TRUE THEN
+    RAISE EXCEPTION 'the time zone is not one of the list' USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  -- What is before 2000 in UTC is before it in each of the seven too, and a time at the very
+  -- beginning of what can be stored has no local date.
+  IF at >= '2000-01-01 00:00:00+00' THEN
+    day := (at AT TIME ZONE zone)::date;
+  END IF;
+  IF (day BETWEEN '2000-01-01' AND '2100-12-31') IS NOT TRUE THEN
+    RAISE EXCEPTION 'the instant is not of a date from 2000 to 2100' USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  RETURN day;
+END
+$$;
+
+
+ALTER FUNCTION platform.local_date(zone text, at timestamp with time zone) OWNER TO rcm_owner_scope;
+
+--
+-- Name: firm_today(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
+--
+
+CREATE FUNCTION platform.firm_today() RETURNS date
+    LANGUAGE sql STABLE SECURITY DEFINER PARALLEL RESTRICTED
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN platform.local_date(platform.scope_time_zone(), transaction_timestamp());
+
+
+ALTER FUNCTION platform.firm_today() OWNER TO rcm_owner_scope;
+
+--
 -- Name: holiday_day(text, date[], date); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
 --
 
@@ -3137,8 +3248,11 @@ CREATE TABLE identity.firm (
     restricted_administration boolean,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     version integer DEFAULT 1 NOT NULL,
+    time_zone text,
     CONSTRAINT firm_check CHECK (((state = 'closed'::text) = (restricted_administration IS NULL))),
     CONSTRAINT firm_state_check CHECK ((state = ANY (ARRAY['setup'::text, 'active'::text, 'suspended_contract'::text, 'suspended_security'::text, 'leaving'::text, 'closed'::text]))),
+    CONSTRAINT firm_time_zone CHECK ((time_zone = ANY (ARRAY['America/New_York'::text, 'America/Chicago'::text, 'America/Denver'::text, 'America/Phoenix'::text, 'America/Los_Angeles'::text, 'America/Anchorage'::text, 'Pacific/Honolulu'::text]))),
+    CONSTRAINT firm_time_zone_while_open CHECK (((time_zone IS NOT NULL) OR (state = 'closed'::text))),
     CONSTRAINT firm_version_check CHECK ((version > 0))
 );
 
@@ -6177,6 +6291,61 @@ REVOKE ALL ON FUNCTION platform.audit_identifier(firm uuid, practice uuid, kind 
 
 
 --
+-- Name: FUNCTION local_instant(zone text, day date, at time without time zone); Type: ACL; Schema: platform; Owner: rcm_owner_scope
+--
+
+REVOKE ALL ON FUNCTION platform.local_instant(zone text, day date, at time without time zone) FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.local_instant(zone text, day date, at time without time zone) TO rcm_application;
+GRANT ALL ON FUNCTION platform.local_instant(zone text, day date, at time without time zone) TO rcm_emergency;
+GRANT ALL ON FUNCTION platform.local_instant(zone text, day date, at time without time zone) TO rcm_job_interactive;
+GRANT ALL ON FUNCTION platform.local_instant(zone text, day date, at time without time zone) TO rcm_job_normal;
+GRANT ALL ON FUNCTION platform.local_instant(zone text, day date, at time without time zone) TO rcm_job_bulk;
+
+
+--
+-- Name: FUNCTION scope_time_zone(); Type: ACL; Schema: platform; Owner: rcm_owner_scope
+--
+
+REVOKE ALL ON FUNCTION platform.scope_time_zone() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION firm_midnight(day date); Type: ACL; Schema: platform; Owner: rcm_owner_scope
+--
+
+REVOKE ALL ON FUNCTION platform.firm_midnight(day date) FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.firm_midnight(day date) TO rcm_application;
+GRANT ALL ON FUNCTION platform.firm_midnight(day date) TO rcm_emergency;
+GRANT ALL ON FUNCTION platform.firm_midnight(day date) TO rcm_job_interactive;
+GRANT ALL ON FUNCTION platform.firm_midnight(day date) TO rcm_job_normal;
+GRANT ALL ON FUNCTION platform.firm_midnight(day date) TO rcm_job_bulk;
+
+
+--
+-- Name: FUNCTION local_date(zone text, at timestamp with time zone); Type: ACL; Schema: platform; Owner: rcm_owner_scope
+--
+
+REVOKE ALL ON FUNCTION platform.local_date(zone text, at timestamp with time zone) FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.local_date(zone text, at timestamp with time zone) TO rcm_application;
+GRANT ALL ON FUNCTION platform.local_date(zone text, at timestamp with time zone) TO rcm_emergency;
+GRANT ALL ON FUNCTION platform.local_date(zone text, at timestamp with time zone) TO rcm_job_interactive;
+GRANT ALL ON FUNCTION platform.local_date(zone text, at timestamp with time zone) TO rcm_job_normal;
+GRANT ALL ON FUNCTION platform.local_date(zone text, at timestamp with time zone) TO rcm_job_bulk;
+
+
+--
+-- Name: FUNCTION firm_today(); Type: ACL; Schema: platform; Owner: rcm_owner_scope
+--
+
+REVOKE ALL ON FUNCTION platform.firm_today() FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.firm_today() TO rcm_application;
+GRANT ALL ON FUNCTION platform.firm_today() TO rcm_emergency;
+GRANT ALL ON FUNCTION platform.firm_today() TO rcm_job_interactive;
+GRANT ALL ON FUNCTION platform.firm_today() TO rcm_job_normal;
+GRANT ALL ON FUNCTION platform.firm_today() TO rcm_job_bulk;
+
+
+--
 -- Name: FUNCTION holiday_day(list_key text, days date[], as_of_day date); Type: ACL; Schema: platform; Owner: rcm_owner_scope
 --
 
@@ -6973,6 +7142,13 @@ GRANT SELECT(state) ON TABLE identity.firm TO rcm_owner_scope;
 --
 
 GRANT SELECT(restricted_administration) ON TABLE identity.firm TO rcm_owner_scope;
+
+
+--
+-- Name: COLUMN firm.time_zone; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(time_zone) ON TABLE identity.firm TO rcm_owner_scope;
 
 
 --

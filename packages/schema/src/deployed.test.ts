@@ -274,8 +274,8 @@ before(async () => {
   // And the user of one is not the other.
   assert.equal(command('rcm_release', 'check', ...superuser).status, 3);
   assert.equal(command('postgres', 'migrate', ...migration).status, 3);
-  sql(`INSERT INTO identity.firm (id, state, restricted_administration)
-         VALUES ('${firm}', 'active', false);
+  sql(`INSERT INTO identity.firm (id, state, restricted_administration, time_zone)
+         VALUES ('${firm}', 'active', false, 'America/New_York');
        INSERT INTO identity.account (id, firm_id, kind, state)
          VALUES ('${account}', '${firm}', 'firm_user', 'active');
        INSERT INTO identity.session

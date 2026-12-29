@@ -31,8 +31,8 @@ const list = (row: (who: Person, person: (typeof people)[Person]) => string): st
     .join(', ');
 
 /** Two firms, their practices, people and sessions, for an empty database of the product. */
-export const firmsSql = `INSERT INTO identity.firm (id, state, restricted_administration)
-     VALUES ('${firmA}', 'active', false), ('${firmB}', 'active', false);
+export const firmsSql = `INSERT INTO identity.firm (id, state, restricted_administration, time_zone)
+     VALUES ('${firmA}', 'active', false, 'America/New_York'), ('${firmB}', 'active', false, 'America/New_York');
      INSERT INTO identity.practice (id, firm_id, state)
      VALUES ('${a1}', '${firmA}', 'active'), ('${a2}', '${firmA}', 'active'), ('${b1}', '${firmB}', 'active');
      INSERT INTO identity.account (id, firm_id, kind, state)

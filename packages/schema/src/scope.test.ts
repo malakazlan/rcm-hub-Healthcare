@@ -491,8 +491,11 @@ test('scope: every reader answers null for a head whose signature is wrong [ADR-
   assert.equal(
     definitions,
     [
-      // These two read shipped tables, which are the same for every firm, and ask no scope.
+      // This and holiday_day read shipped tables, which are the same for every firm, and ask no scope.
       'platform.answering_version(text,date,date) false',
+      // Both ask scope_time_zone(), which goes by scope_kind() and scope_firm().
+      'platform.firm_midnight(date) false',
+      'platform.firm_today() false',
       'platform.holiday_day(text,date[],date) false',
       'platform.scope_account() true',
       'platform.scope_all() true',
@@ -640,7 +643,8 @@ test('scope: no login role can sign, read the key, or call the writer [ADR-002]'
     '0',
   );
   // What a runtime role may execute of ours: the readers, the staff opener, the opener of
-  // this test, the writer of audit events, and the two readers of shipped tables.
+  // this test, the writer of audit events, the two readers of shipped tables, and the
+  // four functions of local dates.
   assert.equal(
     server.sql(
       shared,
@@ -652,7 +656,11 @@ test('scope: no login role can sign, read the key, or call the writer [ADR-002]'
     [
       'platform.answering_version(text,date,date)',
       'platform.audit_append(text,text,uuid,text,uuid,uuid,integer,jsonb,integer,integer,bytea,uuid,text,integer,jsonb,uuid,uuid,inet,text)',
+      'platform.firm_midnight(date)',
+      'platform.firm_today()',
       'platform.holiday_day(text,date[],date)',
+      'platform.local_date(text,timestamp with time zone)',
+      'platform.local_instant(text,date,time without time zone)',
       'platform.scope_account()',
       'platform.scope_all()',
       'platform.scope_begin(text)',

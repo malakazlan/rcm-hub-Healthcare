@@ -41,8 +41,8 @@ const [subject, nowhere] = [uuid('51'), uuid('ff')];
 const [noon, later] = ['2026-01-05T12:00:00.123456Z', '2026-01-05T12:00:00.123457Z'];
 
 const people = `
-INSERT INTO identity.firm (id, state, restricted_administration)
-VALUES ('${firmA}', 'active', false), ('${firmB}', 'active', false);
+INSERT INTO identity.firm (id, state, restricted_administration, time_zone)
+VALUES ('${firmA}', 'active', false, 'America/New_York'), ('${firmB}', 'active', false, 'America/New_York');
 INSERT INTO identity.practice (id, firm_id, state)
 VALUES ('${a1}', '${firmA}', 'active'), ('${a2}', '${firmA}', 'active'),
        ('${a3}', '${firmA}', 'active'), ('${b1}', '${firmB}', 'active');

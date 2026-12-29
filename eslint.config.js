@@ -5,7 +5,14 @@ import { plugin as rcm } from './tools/lint/plugin.ts';
 
 export default defineConfig(
   js.configs.recommended,
-  { plugins: { rcm }, rules: { 'rcm/import-boundaries': 'error', 'rcm/log-calls': 'error' } },
+  {
+    plugins: { rcm },
+    rules: {
+      'rcm/import-boundaries': 'error',
+      'rcm/local-time': 'error',
+      'rcm/log-calls': 'error',
+    },
+  },
   {
     files: ['**/*.{ts,tsx}'],
     extends: [tseslint.configs.strictTypeChecked, tseslint.configs.stylisticTypeChecked],

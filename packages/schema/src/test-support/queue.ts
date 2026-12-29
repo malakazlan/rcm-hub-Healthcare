@@ -80,8 +80,8 @@ export async function madeQueue(server: Server, firms = 2): Promise<string> {
         FROM generate_series(${String(start)}, ${String(firms)}) n) AS f`;
   server.sql(
     database,
-    `INSERT INTO identity.firm (id, state, restricted_administration)
-     SELECT id, 'active', false FROM ${each(1)};
+    `INSERT INTO identity.firm (id, state, restricted_administration, time_zone)
+     SELECT id, 'active', false, 'America/New_York' FROM ${each(1)};
      INSERT INTO identity.account (id, firm_id, kind, state) SELECT id, id, 'firm_user', 'active' FROM ${each(1)};
      INSERT INTO identity.job (id, firm_id, started_by, purpose, all_practices, practice_count, practices_resolved, state)
      SELECT id, id, id, 'sample.run', false, 0, false, 'queued' FROM ${each(1)};
