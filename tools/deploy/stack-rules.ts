@@ -35,7 +35,8 @@ const lines = new Set(
       'cpus',
       'pids_limit',
     ])
-    .concat(['cap_drop', 'cap_add', 'security_opt', 'ipc', 'stop_grace_period', 'logging']),
+    .concat(['cap_drop', 'cap_add', 'security_opt', 'ipc', 'stop_grace_period', 'logging'])
+    .concat(['healthcheck']),
 );
 /** What is the same in every service. */
 const held: Partial<Record<keyof Service, unknown>> = {
@@ -50,12 +51,18 @@ const setsOwners: Record<string, string[]> = {
   'rcm-keyroot': ['CHOWN'],
 };
 const writes = 'rcm-database';
+/** The taker and the runners. A service is one by its name on this list, and by nothing else. */
+const workers = ['rcm-taker', 'rcm-jobsfast', 'rcm-jobs', 'rcm-jobsbulk'];
 /** The one user of each: a command runs with the right of its number, and with no other. */
 const userOf: Record<string, string> = {
   'rcm-database': 'postgres',
   'rcm-pooler': 'pgbouncer',
   'rcm-api': 'node',
   'rcm-keys': '1105:1105',
+  'rcm-taker': '1106:1106',
+  'rcm-jobsfast': '1107:1107',
+  'rcm-jobs': '1108:1108',
+  'rcm-jobsbulk': '1109:1109',
   'rcm-certificates': 'root',
   'rcm-keyroot': 'root',
   'rcm-roles': '999:1100',
@@ -79,6 +86,9 @@ const targetsOf: Record<Mount['source'], string[]> = {
     '/run/rcm/keys',
   ],
   root: ['/run/rcm/root'],
+  workfast: ['/run/rcm/work-fast', '/run/rcm/work/fast'],
+  work: ['/run/rcm/work-normal', '/run/rcm/work/normal'],
+  workbulk: ['/run/rcm/work-bulk', '/run/rcm/work/bulk'],
 };
 const wordsOfMount = ['type', 'source', 'target', 'read_only', 'volume'];
 const waitsFor = ['service_healthy', 'service_completed_successfully'];
@@ -88,6 +98,7 @@ const networksOf: Record<string, string[]> = {
   'rcm-api': ['door', 'proxy'],
   'rcm-keys': ['door'],
   'rcm-keyinit': ['door'],
+  ...Object.fromEntries(workers.map((name) => [name, ['door']])),
 };
 /** The folders of certificates that a service sees, each at its one place. */
 const certificatesOf: Record<string, Record<string, string>> = {
@@ -95,6 +106,20 @@ const certificatesOf: Record<string, Record<string, string>> = {
   'rcm-api': { '/run/rcm/certificates': 'rcm_application', '/run/rcm/identity': 'id_api' },
   'rcm-keys': { '/run/rcm/certificates': 'rcm_key_service', '/run/rcm/keys': 'keys' },
   'rcm-keyinit': { '/run/rcm/certificates': 'rcm_key_service' },
+  'rcm-taker': { '/run/rcm/certificates': 'rcm_queue' },
+  'rcm-jobsfast': { '/run/rcm/certificates': 'rcm_job_interactive' },
+  'rcm-jobs': { '/run/rcm/certificates': 'rcm_job_normal' },
+  'rcm-jobsbulk': { '/run/rcm/certificates': 'rcm_job_bulk' },
+};
+/** The folder of each runner's socket: the runner writes there, and the taker connects. */
+const writesWork: Record<string, string> = {
+  'rcm-jobsfast': '/run/rcm/work-fast',
+  'rcm-jobs': '/run/rcm/work-normal',
+  'rcm-jobsbulk': '/run/rcm/work-bulk',
+};
+const readsWork = {
+  name: 'rcm-taker',
+  targets: ['/run/rcm/work/fast', '/run/rcm/work/normal', '/run/rcm/work/bulk'],
 };
 /** Who makes the root, and who reads it: nobody else sees it. */
 const makesRoot = 'rcm-keyroot';
@@ -133,12 +158,23 @@ const addressOf: Record<string, [variable: string, address: string]> = {
   'rcm-keymigrate': ['RCM_KEYS_DATABASE_MIGRATION_URL', onSocket('rcm_keys_migration', 'rcm_keys')],
   'rcm-keycheck': ['RCM_KEYS_DATABASE_SUPERUSER_URL', onSocket('postgres', 'rcm_keys')],
   'rcm-keyinit': ['RCM_KEYS_DATABASE_URL', throughPooler('rcm_key_service', 'rcm_keys')],
+  'rcm-taker': ['RCM_TAKER_DATABASE_URL', throughPooler('rcm_queue', 'rcm')],
+  'rcm-jobsfast': ['RCM_RUNNER_DATABASE_URL', throughPooler('rcm_job_interactive', 'rcm')],
+  'rcm-jobs': ['RCM_RUNNER_DATABASE_URL', throughPooler('rcm_job_normal', 'rcm')],
+  'rcm-jobsbulk': ['RCM_RUNNER_DATABASE_URL', throughPooler('rcm_job_bulk', 'rcm')],
 };
 /** Every setting of the programs of the keys. */
 const settingsOfKeys = {
   RCM_KEYS_DATABASE_URL: throughPooler('rcm_key_service', 'rcm_keys'),
   RCM_KEYS_ROOT_FILE: '/run/rcm/root/root.key',
 };
+/** Every setting of a runner. */
+const settingsOfRunner = (word: string, folder: string): Record<string, string> => ({
+  RCM_RUNNER_WORD: word,
+  RCM_RUNNER_DATABASE_URL: throughPooler(`rcm_${word}`, 'rcm'),
+  RCM_RUNNER_SOCKET: `${folder}/s`,
+  RCM_RUNNER_STATE_FILE: '/tmp/state',
+});
 const environmentOf: Record<string, Record<string, string>> = {
   'rcm-keys': {
     ...settingsOfKeys,
@@ -150,6 +186,16 @@ const environmentOf: Record<string, Record<string, string>> = {
     RCM_KEYS_AUTHORITY: '/run/rcm/keys/authority.crt',
   },
   'rcm-keyinit': settingsOfKeys,
+  'rcm-taker': {
+    RCM_TAKER_DATABASE_URL: throughPooler('rcm_queue', 'rcm'),
+    RCM_TAKER_RUNNERS:
+      'job_interactive=/run/rcm/work/fast/s,job_normal=/run/rcm/work/normal/s,' +
+      'job_bulk=/run/rcm/work/bulk/s',
+    RCM_TAKER_STATE_FILE: '/tmp/state',
+  },
+  'rcm-jobsfast': settingsOfRunner('job_interactive', '/run/rcm/work-fast'),
+  'rcm-jobs': settingsOfRunner('job_normal', '/run/rcm/work-normal'),
+  'rcm-jobsbulk': settingsOfRunner('job_bulk', '/run/rcm/work-bulk'),
 };
 const commandOf = (name: string, word: string): string[] => [
   'node',
@@ -161,6 +207,10 @@ const programOf: Record<string, string[]> = {
   'rcm-database': ['rcm-database'],
   'rcm-pooler': ['rcm-pooler'],
   'rcm-keys': ['node', 'apps/keys/src/main.ts'],
+  'rcm-taker': ['node', 'apps/taker/src/main.ts'],
+  'rcm-jobsfast': ['node', 'apps/runner/src/main.ts'],
+  'rcm-jobs': ['node', 'apps/runner/src/main.ts'],
+  'rcm-jobsbulk': ['node', 'apps/runner/src/main.ts'],
   'rcm-certificates': [
     ...['rcm-certificates', '/run/rcm/certificates', '--pooler-names', 'rcm-pooler'],
     ...['--owner', 'rcm_application=1000', '--owner', 'rcm_emergency=1103'],
@@ -193,21 +243,42 @@ const memoryOf: Record<string, string[]> = {
   'rcm-pooler': [noData],
   'rcm-api': ['/tmp:size=16m'],
   'rcm-certificates': [noData],
+  ...Object.fromEntries(workers.map((name) => [name, ['/tmp:size=1m']])),
 };
 /** What a service has at /dev/shm; any other has what Docker gives. */
 const sharedOf: Record<string, string> = {
   'rcm-pooler': '1m',
   'rcm-api': '1m',
   'rcm-keys': '1m',
+  ...Object.fromEntries(workers.map((name) => [name, '1m'])),
 };
 /**
- * The services whose memory holds the root: they have no swap, because the second limit counts
- * both and is no larger than the first, and leave no file of their memory.
+ * The services whose memory holds the root, or what a step works on: they have no swap, because
+ * the second limit counts both and is no larger than the first, and leave no file of their memory.
  */
 const keepsInMemory: Record<string, Partial<Service>> = {
   'rcm-keys': { mem_limit: '192m', memswap_limit: '192m', ulimits: { core: 0 } },
   'rcm-keyroot': { mem_limit: '128m', memswap_limit: '128m', ulimits: { core: 0 } },
   'rcm-keyinit': { mem_limit: '256m', memswap_limit: '256m', ulimits: { core: 0 } },
+  'rcm-taker': { mem_limit: '96m', memswap_limit: '96m', ulimits: { core: 0 } },
+  'rcm-jobsfast': { mem_limit: '128m', memswap_limit: '128m', ulimits: { core: 0 } },
+  'rcm-jobs': { mem_limit: '160m', memswap_limit: '160m', ulimits: { core: 0 } },
+  'rcm-jobsbulk': { mem_limit: '128m', memswap_limit: '128m', ulimits: { core: 0 } },
+};
+/**
+ * How the health of a worker is asked: by the word in its file, and how old that is. Any other
+ * service has the question that its image asks.
+ */
+const healthOfWorker = {
+  test: [
+    'CMD-SHELL',
+    'find /tmp/state -newermt "15 seconds ago" ! -newermt "1 second"' +
+      ' -exec grep -qxE "ready [0-9]{1,20}" {} ";" -print | grep -q .',
+  ],
+  interval: '10s',
+  timeout: '5s',
+  retries: 3,
+  start_period: '30s',
 };
 /** The one setting whose name ends as that of a key does, and which holds a path. */
 const pathOfKey = {
@@ -221,11 +292,19 @@ const stopsIn: Record<string, number> = {
   'rcm-pooler': 10,
   'rcm-api': 23,
   'rcm-keys': 6,
+  'rcm-taker': 7,
+  'rcm-jobsfast': 27,
+  'rcm-jobs': 27,
+  'rcm-jobsbulk': 27,
 };
 /** In megabytes, for the containers that stay: the server has a neighbour. */
-const memoryInAll = 1800;
-/** Of the two processors of the server. */
+const memoryInAll = 2300;
+/**
+ * Of the two processors of the server, for all but the workers. A worker has a limit of its own,
+ * which is a cap and sets nothing aside.
+ */
 const processorsInAll = 2;
+const processorsOfWorker = 0.5;
 
 const number = (form: RegExp, value: unknown): number | null => {
   const found = typeof value === 'string' ? form.exec(value)?.[1] : undefined;
@@ -244,24 +323,23 @@ export function faultsOf(stack: Stack): string[] {
       faults.push(`"${part}" is not a part of the file`);
     }
   }
-  if (!isDeepStrictEqual(stack.volumes, { data: {}, socket: {}, certificates: {}, root: {} })) {
-    faults.push('the volumes are not the four that are named, each without a word more');
+  const volumes = Object.fromEntries(Object.keys(targetsOf).map((name) => [name, {}]));
+  if (!isDeepStrictEqual(stack.volumes, volumes)) {
+    faults.push('the volumes are not the seven that are named, each without a word more');
   }
   const networks = { door: { internal: true }, proxy: { external: true, name: proxyNetwork } };
   if (!isDeepStrictEqual(stack.networks, networks)) {
     faults.push('the networks are not the closed door and the one of the proxy');
   }
-  const stays = services
-    .map(([, service]) => service)
-    .filter(({ profiles }) => profiles === undefined);
-  const inAll = (used: (service: Service) => number): number =>
-    stays.reduce((sum, service) => sum + used(service), 0);
+  const stays = services.filter(([, { profiles }]) => profiles === undefined);
+  const inAll = (used: (service: Service, name: string) => number): number =>
+    stays.reduce((sum, [name, service]) => sum + used(service, name), 0);
   if (inAll((service) => megabytes(service) ?? 0) > memoryInAll) {
     faults.push(`the containers that stay may use more than ${String(memoryInAll)} MB together`);
   }
-  if (inAll(({ cpus }) => cpus) > processorsInAll) {
+  if (inAll(({ cpus }, name) => (workers.includes(name) ? 0 : cpus)) > processorsInAll) {
     faults.push(
-      `the containers that stay may use more than ${String(processorsInAll)} processors together`,
+      `the containers that stay may use more than ${String(processorsInAll)} processors together, without the workers`,
     );
   }
   return faults;
@@ -310,6 +388,9 @@ function* faultsOfService(name: string, service: Service): Generator<string> {
   if (!Number.isFinite(service.cpus) || service.cpus <= 0) {
     yield 'it has no share of the processors';
   }
+  if (workers.includes(name) && service.cpus > processorsOfWorker) {
+    yield `it may use more than ${String(processorsOfWorker)} processors, the most of a worker`;
+  }
   if (!Number.isInteger(processes) || processes < 1 || processes > 200) {
     yield 'its processes have no limit from 1 to 200';
   }
@@ -319,6 +400,10 @@ function* faultsOfService(name: string, service: Service): Generator<string> {
     yield 'its places in memory are not the ones that are written down';
   }
   if (shared !== sharedOf[name]) yield 'its shared memory is not the size that is written down';
+  const health = workers.includes(name) ? healthOfWorker : undefined;
+  if (!isDeepStrictEqual(service.healthcheck, health)) {
+    yield 'its health is not asked as it is written down';
+  }
   yield* faultsOfMounts(name, service);
   yield* faultsOfNetworks(name, service);
   yield* faultsOfLife(name, service);
@@ -336,7 +421,14 @@ function* faultsOfService(name: string, service: Service): Generator<string> {
 
 function* faultsOfMounts(name: string, service: Service): Generator<string> {
   const { image, volumes = [], tmpfs = [] } = service;
+  const isOfWork = ({ target, read_only: isClosed }: Mount): boolean =>
+    name === readsWork.name
+      ? isClosed === true && readsWork.targets.includes(target)
+      : isClosed === undefined && writesWork[name] === target;
   const allowed: Record<string, (mount: Mount) => boolean> = {
+    workfast: isOfWork,
+    work: isOfWork,
+    workbulk: isOfWork,
     data: () => name === 'rcm-database',
     socket: ({ read_only: isClosed }) =>
       name === 'rcm-database' || (knocks.includes(name) && isClosed === true),

@@ -9,6 +9,9 @@ const databaseImage =
 const applicationImage =
   '${RCM_APPLICATION_IMAGE:?the application image, as <registry>/<name>@sha256:<digest>}';
 
+/** The taker and the runners, in the order of the file. */
+const workers = ['rcm-taker', 'rcm-jobsfast', 'rcm-jobs', 'rcm-jobsbulk'];
+
 /** What the rules say of a copy of the stack in which one thing is another. */
 function changed(change: (services: Record<string, Service>, copy: Stack) => void): string[] {
   const copy = structuredClone(stack);
@@ -47,6 +50,10 @@ test('stack: it breaks none of its rules, and a service that is right may be add
     'rcm-pooler',
     'rcm-api',
     'rcm-keys',
+    'rcm-taker',
+    'rcm-jobsfast',
+    'rcm-jobs',
+    'rcm-jobsbulk',
     'rcm-certificates',
     'rcm-keyroot',
     'rcm-roles',
@@ -86,6 +93,10 @@ test('stack: every image is named by a digest that is given, and by nothing else
     'rcm-pooler': databaseImage,
     'rcm-api': applicationImage,
     'rcm-keys': applicationImage,
+    'rcm-taker': applicationImage,
+    'rcm-jobsfast': applicationImage,
+    'rcm-jobs': applicationImage,
+    'rcm-jobsbulk': applicationImage,
     'rcm-certificates': databaseImage,
     'rcm-keyroot': applicationImage,
     'rcm-roles': applicationImage,
@@ -147,6 +158,10 @@ test('stack: each container is held as the rules ask [NFR-SEC]', () => {
     'rcm-pooler': 'pgbouncer',
     'rcm-api': 'node',
     'rcm-keys': '1105:1105',
+    'rcm-taker': '1106:1106',
+    'rcm-jobsfast': '1107:1107',
+    'rcm-jobs': '1108:1108',
+    'rcm-jobsbulk': '1109:1109',
     'rcm-certificates': 'root',
     'rcm-keyroot': 'root',
     'rcm-roles': '999:1100',
@@ -160,7 +175,14 @@ test('stack: each container is held as the rules ask [NFR-SEC]', () => {
     'rcm-keyinit': '1105:1105',
   };
   for (const [name, user] of Object.entries(own)) {
-    for (const other of ['999:1100', '1102:1100', '1104:1100', '1105:1105', '1000:1000', 'node']) {
+    for (const other of ['999:1100', '1102:1100', '1104:1100', '1105:1105', '1106:1106'].concat([
+      '1107:1107',
+      '1108:1108',
+      '1109:1109',
+      '1107:1106',
+      '1000:1000',
+      'node',
+    ])) {
       assert.deepEqual(
         changed((services) => (at(services, name).user = other)),
         other === user ? [] : [`${name}: it runs as another user than its own`],
@@ -231,6 +253,11 @@ test('stack: each container is held as the rules ask [NFR-SEC]', () => {
     'rcm-api': [['/tmp:size=16m'], '1m'],
     // It writes no file.
     'rcm-keys': [[], '1m'],
+    // The file that says how each does.
+    'rcm-taker': [['/tmp:size=1m'], '1m'],
+    'rcm-jobsfast': [['/tmp:size=1m'], '1m'],
+    'rcm-jobs': [['/tmp:size=1m'], '1m'],
+    'rcm-jobsbulk': [['/tmp:size=1m'], '1m'],
     // The key of the authority is there while the certificates are made.
     'rcm-certificates': [[noData], 'as Docker has it'],
     'rcm-keyroot': [[], 'as Docker has it'],
@@ -273,7 +300,7 @@ test('stack: each container is held as the rules ask [NFR-SEC]', () => {
   assert.deepEqual(added({ image: databaseImage }), [`rcm-extra: ${declared}`]);
   const shared = 'its shared memory is not the size that is written down';
   for (const size of ['2m', '64m', '1g', 1]) everyService('shm_size', size, shared);
-  for (const name of ['rcm-pooler', 'rcm-api', 'rcm-keys']) {
+  for (const name of ['rcm-pooler', 'rcm-api', 'rcm-keys', ...workers]) {
     assert.deepEqual(
       changed((services) => (at(services, name).shm_size = undefined)),
       [`${name}: ${shared}`],
@@ -302,11 +329,11 @@ test('stack: each container is held as the rules ask [NFR-SEC]', () => {
     changed((_, copy) => {
       copy.volumes.data = { driver_opts: { type: 'none', o: 'bind', device: '/' } } as never;
     }),
-    ['the volumes are not the four that are named, each without a word more'],
+    ['the volumes are not the seven that are named, each without a word more'],
   );
   assert.deepEqual(
     changed((_, copy) => (copy.volumes.more = {})),
-    ['the volumes are not the four that are named, each without a word more'],
+    ['the volumes are not the seven that are named, each without a word more'],
   );
   assert.deepEqual(
     changed((_, copy) => Object.assign(copy, { include: ['other.yaml'] })),
@@ -314,15 +341,15 @@ test('stack: each container is held as the rules ask [NFR-SEC]', () => {
   );
 });
 
-test("stack: only the server and the key service are on the door's network beside the pooler [ADR-031, LD-190]", () => {
+test("stack: only the server, the key service and the workers are on the door's network beside the pooler [ADR-031, LD-190]", () => {
   const { 'rcm-database': database, 'rcm-pooler': pooler, 'rcm-api': api } = stack.services;
   const members = Object.entries(stack.services).filter(([, { networks = {} }]) => networks.door);
   // The last is there while it runs.
   assert.deepEqual(
     members.map(([name]) => name),
-    ['rcm-pooler', 'rcm-api', 'rcm-keys', 'rcm-keyinit'],
+    ['rcm-pooler', 'rcm-api', 'rcm-keys', ...workers, 'rcm-keyinit'],
   );
-  for (const name of ['rcm-keys', 'rcm-keyinit']) {
+  for (const name of ['rcm-keys', 'rcm-keyinit', ...workers]) {
     assert.deepEqual(stack.services[name]?.networks, { door: {} });
     for (const networks of [
       { proxy: {} },
@@ -437,6 +464,24 @@ test("stack: a process sees its own keys and no other's [LD-171]", () => {
       'certificates/keys /run/rcm/keys closed',
       'root /run/rcm/root closed',
     ],
+    'rcm-taker': [
+      'certificates/rcm_queue /run/rcm/certificates closed',
+      'workfast /run/rcm/work/fast closed',
+      'work /run/rcm/work/normal closed',
+      'workbulk /run/rcm/work/bulk closed',
+    ],
+    'rcm-jobsfast': [
+      'certificates/rcm_job_interactive /run/rcm/certificates closed',
+      'workfast /run/rcm/work-fast',
+    ],
+    'rcm-jobs': [
+      'certificates/rcm_job_normal /run/rcm/certificates closed',
+      'work /run/rcm/work-normal',
+    ],
+    'rcm-jobsbulk': [
+      'certificates/rcm_job_bulk /run/rcm/certificates closed',
+      'workbulk /run/rcm/work-bulk',
+    ],
     'rcm-certificates': ['certificates /run/rcm/certificates'],
     'rcm-keyroot': ['root /run/rcm/root'],
     'rcm-roles': [socket],
@@ -508,6 +553,10 @@ test("stack: a process sees its own keys and no other's [LD-171]", () => {
     rcm_key_service: ['/run/rcm/certificates', 'rcm-keys', 'rcm-keyinit'],
     keys: ['/run/rcm/keys', 'rcm-keys'],
     id_api: ['/run/rcm/identity', 'rcm-api'],
+    rcm_queue: ['/run/rcm/certificates', 'rcm-taker'],
+    rcm_job_interactive: ['/run/rcm/certificates', 'rcm-jobsfast'],
+    rcm_job_normal: ['/run/rcm/certificates', 'rcm-jobs'],
+    rcm_job_bulk: ['/run/rcm/certificates', 'rcm-jobsbulk'],
   };
   for (const [subpath, [place, ...allowed]] of Object.entries(holders)) {
     for (const name of Object.keys(stack.services)) {
@@ -617,6 +666,10 @@ test('stack: the limits add up to what the plan allows [08-5]', () => {
     'rcm-pooler': ['128m', 100, 'always'],
     'rcm-api': ['256m', 100, 'always'],
     'rcm-keys': ['192m', 100, 'always'],
+    'rcm-taker': ['96m', 100, 'always'],
+    'rcm-jobsfast': ['128m', 100, 'always'],
+    'rcm-jobs': ['160m', 100, 'always'],
+    'rcm-jobsbulk': ['128m', 100, 'always'],
     'rcm-certificates': ['128m', 100, 'release'],
     'rcm-keyroot': ['128m', 100, 'release'],
     'rcm-roles': ['256m', 100, 'release'],
@@ -629,26 +682,30 @@ test('stack: the limits add up to what the plan allows [08-5]', () => {
     'rcm-keycheck': ['256m', 100, 'release'],
     'rcm-keyinit': ['256m', 100, 'release'],
   });
-  const reason = 'the containers that stay may use more than 1800 MB together';
+  const reason = 'the containers that stay may use more than 2300 MB together';
   const with_ = (limit: string): string[] =>
     changed((services) => (at(services, 'rcm-database').mem_limit = limit));
-  assert.deepEqual(with_('1224m'), []);
-  assert.deepEqual(with_('1225m'), [reason]);
+  assert.deepEqual(with_('1212m'), []);
+  assert.deepEqual(with_('1213m'), [reason]);
   // A service that is started by a plain `up` counts, whatever it is called.
   assert.ok(added({ profiles: undefined, restart: 'unless-stopped' }).includes(reason));
 });
 
-test('stack: what the programs of the keys hold in memory reaches no disk [LD-190, NFR-SEC]', () => {
+test('stack: what the programs of the keys and the workers hold in memory reaches no disk [LD-190, NFR-SEC]', () => {
   const lines = Object.fromEntries(
     Object.entries(stack.services).flatMap(([name, { memswap_limit: swap, ulimits }]) =>
       swap === undefined && ulimits === undefined ? [] : [[name, [swap, ulimits]]],
     ),
   );
   // Memory and swap together are as large as the memory alone, so there is no swap. The root is
-  // in the memory of all three.
+  // in the memory of three, and what the steps work on in that of the workers.
   const core = { core: 0 };
   assert.deepEqual(lines, {
     'rcm-keys': ['192m', core],
+    'rcm-taker': ['96m', core],
+    'rcm-jobsfast': ['128m', core],
+    'rcm-jobs': ['160m', core],
+    'rcm-jobsbulk': ['128m', core],
     'rcm-keyroot': ['128m', core],
     'rcm-keyinit': ['256m', core],
   });
@@ -682,7 +739,7 @@ test('stack: what the programs of the keys hold in memory reaches no disk [LD-19
       }
     }
     // With less memory the same line would give it swap.
-    const less = changed((services) => (at(services, name).mem_limit = '100m'));
+    const less = changed((services) => (at(services, name).mem_limit = '90m'));
     assert.deepEqual(less, isOwn ? [`${name}: ${reason}`] : [], name);
   }
 });
@@ -766,7 +823,7 @@ test('stack: nothing waits for the key service, without which the product serves
   );
 });
 
-test('stack: each has a share of the processors, and they add up to what the server has [08-5, LD-190]', () => {
+test('stack: each has a share of the processors, and those of the older services add up to what the server has [08-5, LD-190, LD-205]', () => {
   const shares = Object.fromEntries(
     Object.entries(stack.services).map(([name, { cpus }]) => [name, cpus]),
   );
@@ -775,6 +832,10 @@ test('stack: each has a share of the processors, and they add up to what the ser
     'rcm-pooler': 0.25,
     'rcm-api': 0.5,
     'rcm-keys': 0.25,
+    'rcm-taker': 0.25,
+    'rcm-jobsfast': 0.5,
+    'rcm-jobs': 0.5,
+    'rcm-jobsbulk': 0.5,
     'rcm-certificates': 0.5,
     'rcm-keyroot': 0.5,
     'rcm-roles': 0.5,
@@ -791,7 +852,8 @@ test('stack: each has a share of the processors, and they add up to what the ser
   for (const cpus of [undefined, 0, -1, '0.5', Number.NaN, Number.POSITIVE_INFINITY]) {
     everyService('cpus', cpus, 'it has no share of the processors');
   }
-  const reason = 'the containers that stay may use more than 2 processors together';
+  const reason =
+    'the containers that stay may use more than 2 processors together, without the workers';
   const with_ = (cpus: number): string[] =>
     changed((services) => (at(services, 'rcm-api').cpus = cpus));
   assert.deepEqual(with_(0.4), []);
@@ -800,15 +862,19 @@ test('stack: each has a share of the processors, and they add up to what the ser
 });
 
 test('stack: each is given longer to stop than it takes [NFR-AVL]', () => {
-  const given = ['rcm-database', 'rcm-pooler', 'rcm-api', 'rcm-keys'].map(
+  const given = ['rcm-database', 'rcm-pooler', 'rcm-api', 'rcm-keys', ...workers].map(
     (name) => stack.services[name]?.stop_grace_period,
   );
-  assert.deepEqual(given, ['60s', '15s', '30s', '10s']);
+  assert.deepEqual(given, ['60s', '15s', '30s', '10s', '10s', '30s', '30s', '30s']);
   for (const [name, own] of [
     ['rcm-database', 30],
     ['rcm-pooler', 10],
     ['rcm-api', 23],
     ['rcm-keys', 6],
+    ['rcm-taker', 7],
+    ['rcm-jobsfast', 27],
+    ['rcm-jobs', 27],
+    ['rcm-jobsbulk', 27],
   ] as const) {
     const reason = `${name}: it is ended by force before its own ${String(own)} s are over`;
     for (const period of [`${String(own)}s`, '1s', undefined, '1m', 60, '']) {
@@ -844,6 +910,13 @@ test('stack: a plain `up` starts none of the commands, and nothing before what i
     // It does not wait for the key service, without which the product serves.
     'rcm-api': [[], 'unless-stopped', { 'rcm-pooler': { condition: 'service_healthy' } }],
     'rcm-keys': [[], 'unless-stopped', { 'rcm-pooler': { condition: 'service_healthy' } }],
+    // The taker does not wait for the runners, nor they for it.
+    ...Object.fromEntries(
+      workers.map((name) => [
+        name,
+        [[], 'unless-stopped', { 'rcm-pooler': { condition: 'service_healthy' } }],
+      ]),
+    ),
     'rcm-certificates': command,
     'rcm-keyroot': command,
     'rcm-roles': command,
@@ -876,7 +949,7 @@ test('stack: a plain `up` starts none of the commands, and nothing before what i
     }
   }
   for (const restart of [undefined, 'no', 'always', 'on-failure']) {
-    for (const name of ['rcm-database', 'rcm-pooler', 'rcm-api', 'rcm-keys']) {
+    for (const name of ['rcm-database', 'rcm-pooler', 'rcm-api', 'rcm-keys', ...workers]) {
       assert.deepEqual(
         changed((services) => (at(services, name).restart = restart)),
         [`${name}: ${reason}`],
@@ -981,6 +1054,10 @@ test('stack: each runs the program that it is named for, as the user that the pi
     'rcm-pooler': ['pgbouncer', 'rcm-pooler'],
     'rcm-api': ['node', undefined],
     'rcm-keys': ['1105:1105', program('main.ts')],
+    'rcm-taker': ['1106:1106', 'node apps/taker/src/main.ts'],
+    'rcm-jobsfast': ['1107:1107', 'node apps/runner/src/main.ts'],
+    'rcm-jobs': ['1108:1108', 'node apps/runner/src/main.ts'],
+    'rcm-jobsbulk': ['1109:1109', 'node apps/runner/src/main.ts'],
     'rcm-certificates': [
       'root',
       'rcm-certificates /run/rcm/certificates --pooler-names rcm-pooler' +
@@ -1001,8 +1078,8 @@ test('stack: each runs the program that it is named for, as the user that the pi
     'rcm-keycheck': [socketOf('postgres'), ofKeys('check')],
     'rcm-keyinit': ['1105:1105', program('init.ts')],
   });
-  // Every role of the pooler has an owner. The second and the four after it run nothing yet, and
-  // none but the first is somebody of the images: the last is the key service.
+  // Every role of the pooler has an owner. The second runs nothing yet, and none but the first is
+  // somebody of the images: the four after it are the workers, and the last is the key service.
   const roles = [...readText('deploy/database/pgbouncer_users.txt').matchAll(/^"(\w+)"/gm)];
   assert.deepEqual(
     roles.map(([, name]) => name),
@@ -1132,7 +1209,7 @@ test("stack: a command of one database is given that one's address, and no other
   const addressed = Object.entries(stack.services).filter(([, { environment = {} }]) =>
     Object.keys(environment).some((name) => name.endsWith('_URL')),
   );
-  assert.equal(addressed.length, 11);
+  assert.equal(addressed.length, 15);
   const addressesOf = (name: string): Record<string, string> =>
     Object.fromEntries(
       Object.entries(stack.services[name]?.environment ?? {}).filter(([key]) =>
@@ -1227,10 +1304,12 @@ test('stack: a command of one database runs its own program, and no word of it n
 
   // Each with the first words of every other, and with none. What is said to the last word too.
   const commands = Object.entries(stack.services).filter(([, { command }]) => command);
-  assert.equal(commands.length, 13);
+  assert.equal(commands.length, 17);
   for (const [name, { command: own = [] }] of commands) {
     for (const [other, { command }] of commands) {
-      const expected = other === name ? [] : [`${name}: ${program}`];
+      // The three runners are one program.
+      const isSame = command?.join() === own.join();
+      const expected = isSame ? [] : [`${name}: ${program}`];
       assert.deepEqual(given(name, { command }), expected, `${name} as ${other}`);
     }
     for (const command of [undefined, [], ['sh', '-c', ...own], ['node', '--import=/tmp/x.mjs']]) {
@@ -1245,5 +1324,238 @@ test('stack: a command of one database runs its own program, and no word of it n
     assert.deepEqual(given('rcm-check', { command: [...own, word] }), [`rcm-check: ${words}`]);
     const entrypoint = [...(stack.services['rcm-tables']?.entrypoint ?? []), word];
     assert.ok(given('rcm-tables', { entrypoint }).includes(`rcm-tables: ${words}`), word);
+  }
+});
+
+/** The way of a login through the pooler, written out. */
+const throughPooler = (login: string): string =>
+  `postgres://${login}@rcm-pooler:6432/rcm?sslmode=verify-full` +
+  '&sslrootcert=/run/rcm/certificates/authority.crt' +
+  '&sslcert=/run/rcm/certificates/client.crt' +
+  '&sslkey=/run/rcm/certificates/client.key';
+
+test('stack: the taker and the three runners are the services that the plan names [ADR-014, LD-205]', () => {
+  const worker = {
+    image: applicationImage,
+    restart: 'unless-stopped',
+    depends_on: { 'rcm-pooler': { condition: 'service_healthy' } },
+    networks: { door: {} },
+    tmpfs: ['/tmp:size=1m'],
+    shm_size: '1m',
+    read_only: true,
+    ulimits: { core: 0 },
+    pids_limit: 100,
+    cap_drop: ['ALL'],
+    security_opt: ['no-new-privileges:true'],
+    ipc: 'private',
+    logging: { options: { 'max-size': '10m', 'max-file': '3' } },
+    // By the shell of the image: a second Node would take as much memory as the program has left.
+    healthcheck: {
+      test: [
+        'CMD-SHELL',
+        'find /tmp/state -newermt "15 seconds ago" ! -newermt "1 second"' +
+          ' -exec grep -qxE "ready [0-9]{1,20}" {} ";" -print | grep -q .',
+      ],
+      interval: '10s',
+      timeout: '5s',
+      retries: 3,
+      start_period: '30s',
+    },
+  };
+  const certificates = (subpath: string): object => ({
+    type: 'volume',
+    source: 'certificates',
+    target: '/run/rcm/certificates',
+    read_only: true,
+    volume: { subpath },
+  });
+  const runner = (
+    [login, number, memory]: [string, number, string],
+    [source, target]: [string, string],
+  ): object => ({
+    ...worker,
+    command: ['node', 'apps/runner/src/main.ts'],
+    user: `${String(number)}:${String(number)}`,
+    environment: {
+      RCM_RUNNER_WORD: login.replace('rcm_', ''),
+      RCM_RUNNER_DATABASE_URL: throughPooler(login),
+      RCM_RUNNER_SOCKET: `${target}/s`,
+      RCM_RUNNER_STATE_FILE: '/tmp/state',
+    },
+    volumes: [certificates(login), { type: 'volume', source, target }],
+    mem_limit: memory,
+    memswap_limit: memory,
+    cpus: 0.5,
+    stop_grace_period: '30s',
+  });
+  const closed = (source: string, target: string): object => ({
+    type: 'volume',
+    source,
+    target,
+    read_only: true,
+  });
+  assert.deepEqual(Object.fromEntries(workers.map((name) => [name, stack.services[name]])), {
+    'rcm-taker': {
+      ...worker,
+      command: ['node', 'apps/taker/src/main.ts'],
+      user: '1106:1106',
+      environment: {
+        RCM_TAKER_DATABASE_URL: throughPooler('rcm_queue'),
+        RCM_TAKER_RUNNERS:
+          'job_interactive=/run/rcm/work/fast/s,job_normal=/run/rcm/work/normal/s,job_bulk=/run/rcm/work/bulk/s',
+        RCM_TAKER_STATE_FILE: '/tmp/state',
+      },
+      volumes: [
+        certificates('rcm_queue'),
+        closed('workfast', '/run/rcm/work/fast'),
+        closed('work', '/run/rcm/work/normal'),
+        closed('workbulk', '/run/rcm/work/bulk'),
+      ],
+      mem_limit: '96m',
+      memswap_limit: '96m',
+      cpus: 0.25,
+      stop_grace_period: '10s',
+    },
+    'rcm-jobsfast': runner(
+      ['rcm_job_interactive', 1107, '128m'],
+      ['workfast', '/run/rcm/work-fast'],
+    ),
+    'rcm-jobs': runner(['rcm_job_normal', 1108, '160m'], ['work', '/run/rcm/work-normal']),
+    'rcm-jobsbulk': runner(['rcm_job_bulk', 1109, '128m'], ['workbulk', '/run/rcm/work-bulk']),
+  });
+  assert.deepEqual(stack.volumes, {
+    data: {},
+    socket: {},
+    certificates: {},
+    root: {},
+    workfast: {},
+    work: {},
+    workbulk: {},
+  });
+});
+
+test('stack: each folder of work is of its runner, which writes it, and of the taker, which reads it [LD-205]', () => {
+  const places: Record<string, [runner: string, written: string, read: string]> = {
+    workfast: ['rcm-jobsfast', '/run/rcm/work-fast', '/run/rcm/work/fast'],
+    work: ['rcm-jobs', '/run/rcm/work-normal', '/run/rcm/work/normal'],
+    workbulk: ['rcm-jobsbulk', '/run/rcm/work-bulk', '/run/rcm/work/bulk'],
+  };
+  const elsewhere = 'it mounts a volume at another place, or with a word that is not known';
+  for (const [source, [runner, written, read]] of Object.entries(places)) {
+    const foreign = `it mounts "${source}", which is not for it, or can write it`;
+    // Those of a release and every other service too: nobody else has any of the three.
+    for (const name of Object.keys(stack.services)) {
+      const with_ = (mount: Record<string, unknown>): string[] =>
+        changed(
+          (services) => (at(services, name).volumes = [{ type: 'volume', source, ...mount }]),
+        ).filter((fault) => fault.includes('it mounts'));
+      for (const target of [written, read]) {
+        for (const isClosed of [true, false, undefined, 'true']) {
+          const isRight =
+            name === runner
+              ? target === written && isClosed === undefined
+              : name === 'rcm-taker' && target === read && isClosed === true;
+          assert.deepEqual(
+            with_({ target, ...(isClosed !== undefined && { read_only: isClosed }) }),
+            isRight ? [] : [`${name}: ${foreign}`],
+            `${name} ${target} ${String(isClosed)}`,
+          );
+        }
+      }
+      // The place of another volume, or a word that keeps the owner of the folder out.
+      for (const more of [
+        { target: '/run/rcm/work' },
+        { target: '/run/rcm/socket' },
+        { target: written, volume: { nocopy: true } },
+      ]) {
+        assert.deepEqual(with_(more), [`${name}: ${elsewhere}`]);
+      }
+    }
+  }
+});
+
+test('stack: a worker has at most half a processor, beside what the older services share [08-5, LD-205]', () => {
+  const most = 'it may use more than 0.5 processors, the most of a worker';
+  const together =
+    'the containers that stay may use more than 2 processors together, without the workers';
+  for (const name of workers) {
+    const with_ = (cpus: number): string[] =>
+      changed((services) => (at(services, name).cpus = cpus));
+    assert.deepEqual(with_(0.5), []);
+    for (const cpus of [0.51, 1, 2]) assert.deepEqual(with_(cpus), [`${name}: ${most}`]);
+  }
+  // The older ones are counted as before, whatever the workers have.
+  for (const [name, cpus] of [
+    ['rcm-database', 1.01],
+    ['rcm-pooler', 0.26],
+    ['rcm-api', 0.51],
+    ['rcm-keys', 0.26],
+  ] as const) {
+    const found = changed((services) => {
+      at(services, name).cpus = cpus;
+      for (const worker of workers) at(services, worker).cpus = 0.1;
+    });
+    assert.deepEqual(found, [together], name);
+  }
+  // One that stays and is not on the list of the workers is counted, also under a like name.
+  for (const name of ['rcm-other', 'rcm-jobsmore']) {
+    const found = changed((services) => {
+      services[name] = structuredClone(at(services, 'rcm-jobs')) as unknown as Service;
+    });
+    assert.ok(found.includes(together), name);
+    assert.ok(found.includes('the containers that stay may use more than 2300 MB together'));
+  }
+});
+
+test('stack: a worker has its own settings, its own health and no port [LD-205]', () => {
+  const settings = 'its settings are not exactly those that are written down';
+  const foreign = 'it has another address of a database than its own';
+  const logins = ['rcm_queue', 'rcm_job_interactive', 'rcm_job_normal', 'rcm_job_bulk'];
+  for (const [index, name] of workers.entries()) {
+    const own = stack.services[name]?.environment ?? {};
+    const given = (environment: Record<string, string>): string[] =>
+      changed((services) => (at(services, name).environment = environment));
+    for (const variable of Object.keys(own)) {
+      const without = Object.fromEntries(Object.entries(own).filter(([one]) => one !== variable));
+      assert.ok(given(without).includes(`${name}: ${settings}`), `${name} without ${variable}`);
+      const other = given({ ...own, [variable]: `${own[variable] ?? ''}x` });
+      assert.ok(other.includes(`${name}: ${settings}`), `${name} with another ${variable}`);
+    }
+    for (const more of [{ BUILD: 'dev' }, { PORT: '4100' }, { RCM_RUNNER_PLACES: '1' }]) {
+      assert.deepEqual(given({ ...own, ...more }), [`${name}: ${settings}`]);
+    }
+    // The login of another in its own variable.
+    const address = name === 'rcm-taker' ? 'RCM_TAKER_DATABASE_URL' : 'RCM_RUNNER_DATABASE_URL';
+    for (const login of [...logins, 'rcm_application', 'rcm_emergency']) {
+      assert.deepEqual(
+        given({ ...own, [address]: throughPooler(login) }),
+        login === logins[index] ? [] : [`${name}: ${foreign}`, `${name}: ${settings}`],
+        `${name} as ${login}`,
+      );
+    }
+    assert.deepEqual(
+      changed((services) => (at(services, name).ports = ['4100:4100'])),
+      [`${name}: "ports" is not a line that a service may have`],
+    );
+  }
+  const health = 'its health is not asked as it is written down';
+  const { healthcheck: own } = at(stack.services, 'rcm-taker') as { healthcheck?: object };
+  for (const other of [
+    { disable: true },
+    { ...own, test: ['NONE'] },
+    { ...own, test: ['CMD', 'true'] },
+    { ...own, interval: '1m' },
+    { ...own, retries: 30 },
+    null,
+  ]) {
+    everyService('healthcheck', other, health);
+  }
+  // Any other service has that of its image.
+  for (const name of Object.keys(stack.services)) {
+    const isWorker = workers.includes(name);
+    const with_ = (healthcheck: unknown): string[] =>
+      changed((services) => (at(services, name).healthcheck = healthcheck));
+    assert.deepEqual(with_(undefined), isWorker ? [`${name}: ${health}`] : [], name);
+    assert.deepEqual(with_(own), isWorker ? [] : [`${name}: ${health}`], name);
   }
 });
