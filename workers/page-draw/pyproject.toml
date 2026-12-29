@@ -3,9 +3,9 @@ name = "page-draw"
 version = "0.0.0"
 description = "The child that draws the pages of a received file"
 requires-python = "==3.14.*"
-dependencies = ["pillow==13.0.0", "pypdfium2==5.16.1"]
+dependencies = ["pillow==13.0.0", "pypdfium2==5.16.0"]
 
 [tool.uv]
-exclude-newer = "2026-12-29T00:00:00Z"
+exclude-newer = "2026-12-22T00:00:00Z"
 no-build = true
 required-environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]

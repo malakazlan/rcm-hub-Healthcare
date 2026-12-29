@@ -73,8 +73,8 @@ test('python toolchain: the lock is current, every package has hashes, no source
   const settings = text('pyproject.toml').split('\n');
   for (const line of [
     'requires-python = "==3.14.*"',
-    'dependencies = ["pillow==13.0.0", "pypdfium2==5.16.1"]',
-    'exclude-newer = "2026-12-29T00:00:00Z"',
+    'dependencies = ["pillow==13.0.0", "pypdfium2==5.16.0"]',
+    'exclude-newer = "2026-12-22T00:00:00Z"',
     // The lock names the source of a package too: nothing is ever built of it.
     'no-build = true',
   ]) {
@@ -102,7 +102,7 @@ test('python toolchain: each package has the licence that was read [ADR-001]', (
   // By hand: read in the packages themselves on 2026-12-29.
   const read = [
     ['pillow', '13.0.0', 'License-Expression: MIT-CMU'],
-    ['pypdfium2', '5.16.1', 'License: BSD-3-Clause, Apache-2.0, dependency licenses'],
+    ['pypdfium2', '5.16.0', 'License: BSD-3-Clause, Apache-2.0, dependency licenses'],
   ];
   const installed = '.venv/lib/python3.14/site-packages';
   for (const [name = '', version = '', licence = ''] of read) {
