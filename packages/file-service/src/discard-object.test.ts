@@ -68,6 +68,17 @@ test('discard: a store that fails is told, and the key is released all the same 
   assert.deepEqual(none.asked, both);
 });
 
+test('discard: an object that is discarded already is discarded again without an error [FR-P4-035]', async () => {
+  const all = ports();
+  assert.equal(await reasonOf(discardObject(all, gone)), 'discarded');
+  const after = ports({ store: new ObjectStoreError('not_found'), keys: 'destroyed' });
+  assert.equal(await reasonOf(discardObject(after, gone)), 'discarded');
+  assert.deepEqual(after.asked, both);
+  // That the bytes are gone says nothing of the key.
+  const held = ports({ store: new ObjectStoreError('not_found'), keys: 'unavailable' });
+  assert.equal(await reasonOf(discardObject(held, gone)), 'keys_unavailable');
+});
+
 test('discard: a key that is gone is released, and one that cannot be is told [FR-P4-035]', async () => {
   for (const [refusal, said] of [
     ['not_found', 'discarded'],

@@ -980,6 +980,28 @@ test('receipt: a file that is received has the job of its check, and a duplicate
   assert.deepEqual(queued(), [one]);
 });
 
+test('receipt: the job of a check is for the practice of the upload, whichever else its user works for [FR-P4-010, LD-F-19]', async () => {
+  const { account } = people.colleague;
+  server.sql(
+    name,
+    `INSERT INTO identity.practice_assignment (firm_id, account_id, all_practices, practice_id, state)
+     VALUES ('${firmA}', '${account}', false, '${a2}', 'in_force')`,
+  );
+  try {
+    await received('colleague', randomBytes(60), a2);
+    await received('colleague', randomBytes(60), a1);
+  } finally {
+    server.sql(
+      name,
+      `DELETE FROM identity.practice_assignment WHERE account_id = '${account}' AND practice_id = '${a2}'`,
+    );
+  }
+  assert.deepEqual(
+    queued().map(({ practices }) => practices),
+    [a2, a1],
+  );
+});
+
 test('receipt: a file whose check cannot be queued is not received, and its upload can be completed again [FR-P4-010, LD-F-19]', async () => {
   const upload = await brought('biller', randomBytes(60));
   for (const [taken, table] of [
@@ -1018,7 +1040,7 @@ test('receipt: the bytes of a refused file are received again [FR-P4-035, FR-P4-
      DO $$ BEGIN PERFORM platform.scope_write('${firmA}', '${people.biller.account}', 'job', 'person', false, '{${a1}}', '{}', 'file.check'); END $$;
      SET LOCAL ROLE rcm_job_normal;
      SELECT * FROM files.check_begin('${file}');
-     SELECT * FROM files.check_refuse('${file}', 'failed_scan', '\\x01${'cd'.repeat(32)}');
+     SELECT * FROM files.check_refuse('${file}', 'failed_scan');
      COMMIT;`,
   );
   assert.deepEqual(rowsOf('received_file'), []);
