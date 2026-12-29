@@ -1,11 +1,18 @@
 import { limits } from '@rcm/file-child-contract';
+import { inflateSync } from 'node:zlib';
 import { intact, Refusal } from './refusal.ts';
 
 const tailBytes = 2_048;
 const maxDepth = 100;
 /** No word that matters here is longer. */
 const maxWord = 64;
-const keysRead = new Set(['/Type', '/Parent', '/Count', '/Encrypt', '/Length']);
+const keysRead = new Set([
+  ...['/Type', '/Parent', '/Count', '/Encrypt'],
+  ...['/Length', '/Filter', '/DecodeParms'],
+]);
+/** The bytes of one object stream when it is unpacked, and of all of them together. */
+const maxObjects = 16 * 1024 ** 2;
+const maxAllObjects = 128 * 1024 ** 2;
 
 /** A dictionary or an array that is open where the walk stands. */
 interface Frame {
@@ -17,17 +24,27 @@ interface Frame {
   hasValue: boolean;
 }
 
+/** A stream that holds objects of the file. */
+interface ObjectStream {
+  at: number;
+  filter: string;
+  hasParameters: boolean;
+  data: Buffer;
+}
+
 interface Outline {
   hasTrailer: boolean;
   isEncrypted: boolean;
-  /** What the root of the page tree says; the last one, in a file that was changed. */
-  count: number | null;
+  /** Where a root of the page tree stands and what it says; the last one that was found. */
+  root: { at: number; count: number | null } | null;
+  objectStreams: ObjectStream[];
 }
 
 /**
- * Tests the outline of a PDF and takes the number of its pages from its page tree. No stream
- * is decoded and nothing in it runs. The full parse, and the count of the pages that can be
- * drawn, belong to the child that draws them.
+ * Tests the outline of a PDF and takes the number of its pages from its page tree. The streams
+ * that hold objects are unpacked, within a bound, because the page tree may be in one; no other
+ * is, and nothing in it runs. The full parse, and the count of the pages that can be drawn,
+ * belong to the child that draws them.
  */
 export function checkPdf(bytes: Buffer): { pages: number } {
   const tail = bytes.toString('latin1', Math.max(0, bytes.length - tailBytes));
@@ -35,18 +52,47 @@ export function checkPdf(bytes: Buffer): { pages: number } {
   const start = /^startxref\s+(\d{1,15})\s/.exec(tail.slice(tail.lastIndexOf('startxref')))?.[1];
   intact(start !== undefined && Number(start) < bytes.length);
 
-  const { hasTrailer, isEncrypted, count } = outline(bytes);
+  const { hasTrailer, isEncrypted, root, objectStreams } = outline(bytes);
+  // Said first: of a protected file the object streams cannot be read.
   if (isEncrypted) throw new Refusal('password_protected');
-  intact(hasTrailer && count !== null && count >= 1);
+  let last = root;
+  let room = maxAllObjects;
+  for (const stream of objectStreams) {
+    const objects = unpacked(stream, room);
+    room -= objects.length;
+    const packed = outline(objects).root;
+    // A file that was changed has several roots, and the one written last counts.
+    if (packed !== null && stream.at > (last?.at ?? -1)) {
+      last = { at: stream.at, count: packed.count };
+    }
+  }
+  const count = last?.count ?? 0;
+  intact(hasTrailer && count >= 1);
   if (count > limits.pages) throw new Refusal('over_pages');
   return { pages: count };
 }
 
+/** The text of the objects, when they are packed in the one way that is read. */
+function unpacked({ filter, hasParameters, data }: ObjectStream, room: number): Buffer {
+  intact(!hasParameters && room > 0);
+  if (filter === '') {
+    intact(data.length <= Math.min(maxObjects, room));
+    return data;
+  }
+  intact(filter === '/FlateDecode');
+  try {
+    return inflateSync(data, { maxOutputLength: Math.min(maxObjects, room) });
+  } catch {
+    // Damaged, or longer than the bound.
+    throw new Refusal('broken');
+  }
+}
+
 /** One pass over the words of the file, which reads no byte twice and steps over streams. */
 function outline(bytes: Buffer): Outline {
-  const found: Outline = { hasTrailer: false, isEncrypted: false, count: null };
+  const found: Outline = { hasTrailer: false, isEncrypted: false, root: null, objectStreams: [] };
   const open: Frame[] = [];
-  let lengthBefore = '';
+  let before: Frame['entries'] = new Map();
   let trailerIsNext = false;
   let at = 0;
 
@@ -78,7 +124,7 @@ function outline(bytes: Buffer): Outline {
     else {
       const end = endOfWord(bytes, at);
       const text = bytes.toString('latin1', at, Math.min(end, at + maxWord));
-      at = text === 'stream' && open.length === 0 ? endOfStream(bytes, end, lengthBefore) : end;
+      at = text === 'stream' && open.length === 0 ? stream(end) : end;
       word(text);
     }
   }
@@ -92,26 +138,49 @@ function outline(bytes: Buffer): Outline {
     trailerIsNext = false;
   }
 
+  /** Steps over the stream whose dictionary was the last one, and keeps it when it holds objects. */
+  function stream(start: number): number {
+    const said = (key: string): string => before.get(key)?.join(' ').trim() ?? '';
+    const end = endOfStream(bytes, start, said('/Length'));
+    if (said('/Type') === '/ObjStm') {
+      const line = bytes[start] === 0x0d && bytes[start + 1] === 0x0a ? 2 : 1;
+      found.objectStreams.push({
+        at: start,
+        filter: said('/Filter'),
+        hasParameters: before.has('/DecodeParms') && said('/DecodeParms') !== 'null',
+        data: bytes.subarray(start + line, end - endOfData.length),
+      });
+    }
+    return end;
+  }
+
   function close(isArray: boolean): void {
     const frame = open.pop();
     intact(frame?.isArray === isArray);
     if (isArray) return;
     const said = (key: string): string => frame.entries.get(key)?.join(' ') ?? '';
-    lengthBefore = said('/Length');
+    before = frame.entries;
     if (frame.isTrailer || said('/Type') === '/XRef') {
       found.hasTrailer = true;
       found.isEncrypted ||= frame.entries.has('/Encrypt');
     }
     if (said('/Type') === '/Pages' && !frame.entries.has('/Parent')) {
       const count = said('/Count');
-      found.count = /^\d{1,9}$/.test(count) ? Number(count) : null;
+      found.root = { at, count: /^\d{1,9}$/.test(count) ? Number(count) : null };
     }
   }
 
   function word(text: string): void {
     if (open.length === 0) trailerIsNext = text === 'trailer';
     const frame = open.at(-1);
-    if (frame === undefined || frame.isArray) return;
+    if (frame === undefined) return;
+    if (frame.isArray) {
+      // A list of filters is its words, as one filter is.
+      const list = open.at(-2);
+      const filters = list?.key === '/Filter' ? list.entries.get('/Filter') : undefined;
+      if (filters !== undefined && filters.length < 4) filters.push(text);
+      return;
+    }
     if (!text.startsWith('/')) {
       value(text);
       return;
@@ -170,18 +239,19 @@ function endOfString(bytes: Buffer, start: number): number {
   throw new Refusal('broken');
 }
 
+const endOfData = 'endstream';
+
 /** By the length the dictionary states when the word stands there, else by the next word. */
 function endOfStream(bytes: Buffer, start: number, length: string): number {
-  const word = 'endstream';
   if (/^\d{1,9}$/.test(length)) {
     const stated = start + Number(length);
     const near = bytes.toString('latin1', stated, stated + 16);
-    const found = near.indexOf(word);
+    const found = near.indexOf(endOfData);
     if (found !== -1 && /^\s*$/.test(near.slice(0, found).slice(2))) {
-      return stated + found + word.length;
+      return stated + found + endOfData.length;
     }
   }
-  const end = bytes.indexOf(word, start, 'latin1');
+  const end = bytes.indexOf(endOfData, start, 'latin1');
   intact(end !== -1);
-  return end + word.length;
+  return end + endOfData.length;
 }
