@@ -14,6 +14,7 @@ TypeScript on Node.js, Fastify, and React with Vite; ESLint, Prettier and Node's
 
 - Node.js 22.18 or later in the 22 line
 - pnpm 10.34.5 or later in the 10 line
+- [uv](https://docs.astral.sh/uv/) 0.11.32 or later: run `uv sync --locked` once in `workers/page-draw`, which fetches the pinned Python and its packages
 - git
 - Docker, or a container runtime with the same command line (name it in `CONTAINER_CLI`): the database tests start a PostgreSQL 18 in a container and remove it
 
