@@ -10,8 +10,9 @@ if (process.argv[2] === 'forgotten') {
   console.log('at work');
 } else {
   void test('it is never done', async () => {
-    containers('rcm-stk-stays').makeVolume('left');
-    console.log('at work');
+    const { makeFolder, makeVolume } = containers('rcm-stk-stays');
+    makeVolume('left');
+    console.log(`at work beside ${makeFolder()}.`);
     await new Promise((resolve) => setTimeout(resolve, 600_000));
   });
 }

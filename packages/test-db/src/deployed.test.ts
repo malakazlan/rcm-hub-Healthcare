@@ -39,6 +39,33 @@ test(
   },
 );
 
+test('db: an image goes with its suite wherever its name holds that of the suite', limit, () => {
+  const suite = containers('rcm-app');
+  const folder = suite.makeFolder();
+  writeFileSync(join(folder, 'Dockerfile'), 'FROM scratch\nLABEL built=here\n');
+  const built = suite.buildImage('sample', folder);
+  const names = [
+    suite.madeName('plain'),
+    `${suite.madeName('tagged')}:one`,
+    `own/${suite.madeName('second')}:one`,
+    `127.0.0.1:5000/own/${suite.madeName('third')}:one`,
+    `127.0.0.1:5000/own/deeper/${suite.madeName('fourth')}:one`,
+    `${suite.madeName('above')}/application:one`,
+    `127.0.0.1:5000/own/deeper/${suite.madeName('above')}/of/application:one`,
+  ];
+  const other = `own/${one.madeName('stays')}:one`;
+  const there = (): string[] =>
+    [...names, other].filter((name) => one.attempted(['image', 'inspect', name]).status === 0);
+  try {
+    for (const name of [...names, other]) one.run(['tag', built, name]);
+    assert.deepEqual(there(), [...names, other]);
+    suite.removeAll();
+    assert.deepEqual(there(), [other]);
+  } finally {
+    one.attempted(['image', 'rm', '--force', ...names, other]);
+  }
+});
+
 test(
   'db: an image that is built again and again leaves no context in the build cache each time',
   limit,
