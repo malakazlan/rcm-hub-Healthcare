@@ -66,7 +66,7 @@ export function newFirm(
   const { firm, practice, other, person } = made;
   server.sql(
     database,
-    `INSERT INTO identity.firm (id, state, restricted_administration) VALUES ('${firm}', '${state}', false);
+    `INSERT INTO identity.firm (id, state, restricted_administration, time_zone) VALUES ('${firm}', '${state}', false, 'America/New_York');
      INSERT INTO identity.practice (id, firm_id, state)
      VALUES ('${practice}', '${firm}', 'active'), ('${other}', '${firm}', 'active');
      INSERT INTO identity.account (id, firm_id, kind, state) VALUES ('${person}', '${firm}', 'firm_user', 'active');

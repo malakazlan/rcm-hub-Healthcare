@@ -377,9 +377,11 @@ export const tables: Table[] = [
     kind: 'editable',
     shape: { by: 'tenant' },
     rights: { rcm_application: ['SELECT'] },
-    ownerReads: [{ owner: scopeOwner, columns: ['id', 'state', 'restricted_administration'] }],
+    ownerReads: [
+      { owner: scopeOwner, columns: ['id', 'state', 'restricted_administration', 'time_zone'] },
+    ],
     erase: { kept: 'the row stays when the firm is deleted, with its state alone (LD 13/3)' },
-    text: { state: 'code' },
+    text: { state: 'code', time_zone: 'code' },
     lockPlace: { place: 1, within: 0 },
   },
   {

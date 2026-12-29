@@ -139,6 +139,23 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
   reader('scope_has', ['text'], [queue]),
   reader('scope_purpose'),
   reader('scope_is_of_staff', [], [files]),
+  // Local dates (record 038): the two converters, which read no table, and the two that ask for
+  // the firm of the scope.
+  ...(
+    [
+      ['local_date', false, 'text', 'timestamp with time zone'],
+      ['local_instant', false, 'text', 'date', 'time without time zone'],
+      ['firm_today', true],
+      ['firm_midnight', true, 'date'],
+    ] as const
+  ).map(([name, definer, ...types]) => ({
+    name: `platform.${name}`,
+    arguments: [...types],
+    owner: scope,
+    definer,
+    execute: [...runtime, ...jobs],
+  })),
+  inner('scope_time_zone'),
   inner('scope_checked'),
   inner('scope_list', 'text'),
   inner('scope_write', ...opening),
