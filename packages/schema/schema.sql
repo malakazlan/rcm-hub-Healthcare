@@ -2288,11 +2288,15 @@ BEGIN
        AND s.state = 'active'
      ORDER BY s.id
        FOR NO KEY UPDATE
+  ), done AS (
+    UPDATE identity.session AS s
+       SET state = 'ended', ended_at = transaction_timestamp(), end_cause = 'ended_by_administrator'
+      FROM held WHERE s.id = held.id
+    RETURNING s.id
   )
-  UPDATE identity.session AS s
-     SET state = 'ended', ended_at = transaction_timestamp(), end_cause = 'ended_by_administrator'
-    FROM held WHERE s.id = held.id;
-  GET DIAGNOSTICS ended = ROW_COUNT;
+  SELECT (SELECT count(*) FROM done) INTO ended
+    FROM identity.account AS a
+   WHERE a.firm_id = platform.scope_firm() AND a.id = sessions_end_of.account;
   RETURN ended;
 END
 $$;
@@ -6797,6 +6801,13 @@ CREATE POLICY rcm_owner_scope_select ON identity.session FOR SELECT TO rcm_owner
 
 
 --
+-- Name: account rcm_owner_session_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_session_select ON identity.account FOR SELECT TO rcm_owner_session USING ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
+
+
+--
 -- Name: session rcm_owner_session_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
 --
 
@@ -8459,6 +8470,7 @@ GRANT SELECT ON TABLE identity.account TO rcm_application;
 --
 
 GRANT SELECT(id) ON TABLE identity.account TO rcm_owner_scope;
+GRANT SELECT(id) ON TABLE identity.account TO rcm_owner_session;
 
 
 --
@@ -8466,6 +8478,7 @@ GRANT SELECT(id) ON TABLE identity.account TO rcm_owner_scope;
 --
 
 GRANT SELECT(firm_id) ON TABLE identity.account TO rcm_owner_scope;
+GRANT SELECT(firm_id) ON TABLE identity.account TO rcm_owner_session;
 
 
 --

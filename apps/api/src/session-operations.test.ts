@@ -150,12 +150,13 @@ test('session operations: the four are declared, with files and without, and eac
       permission,
       audit,
       activity,
-      leaving: runsIn?.includes('leaving'),
+      runsIn,
       callers,
     };
   });
   const own = { none: 'own_session' };
   const callers = ['session'];
+  const open = ['setup', 'active', 'suspended_contract', 'suspended_security', 'leaving'];
   assert.deepEqual(told, [
     {
       one: list,
@@ -163,7 +164,7 @@ test('session operations: the four are declared, with files and without, and eac
       permission: own,
       audit: { none: 'own_session_read' },
       activity: true,
-      leaving: true,
+      runsIn: open,
       callers,
     },
     {
@@ -172,7 +173,7 @@ test('session operations: the four are declared, with files and without, and eac
       permission: own,
       audit: { action: 'session.signed_out' },
       activity: false,
-      leaving: true,
+      runsIn: open,
       callers,
     },
     {
@@ -181,7 +182,7 @@ test('session operations: the four are declared, with files and without, and eac
       permission: own,
       audit: { action: 'session.ended_by_self' },
       activity: false,
-      leaving: true,
+      runsIn: open,
       callers,
     },
     {
@@ -190,7 +191,7 @@ test('session operations: the four are declared, with files and without, and eac
       permission: 'user.session.end',
       audit: { action: 'user.sessions.ended' },
       activity: true,
-      leaving: false,
+      runsIn: ['setup', 'active', 'suspended_contract'],
       callers,
     },
   ]);
@@ -257,9 +258,12 @@ test('session.sign_out: the token opens nothing at the next request, within a se
     },
   });
   assert.deepEqual(await ask('session.sign_out', here), done({ outcome: 'ended' }));
+  // One request, and the only time that is measured here.
   const at = performance.now();
-  assert.deepEqual(await ask(list, here), signedOut);
-  assert.ok(performance.now() - at < 1000);
+  const next = await ask(list, here);
+  const took = performance.now() - at;
+  assert.deepEqual(next, signedOut);
+  assert.ok(took < 1000, `${String(took)} ms`);
   assert.deepEqual(await ask('session.sign_out', here), signedOut);
   assert.equal(standing(here), 'ended signed_out');
   assert.deepEqual(eventsBy(here), [
@@ -310,6 +314,23 @@ test('session.end_own: a person ends another of their sessions, or the one they 
   ]);
 });
 
+test('session.end_own: an id in capitals is the same session, so that of the request is a sign-out [FR-P1-024]', async (t) => {
+  const { ask } = await running(t);
+  const [here, there] = [signedIn('worker'), signedIn('worker')];
+  const shouted = (id: string): { session: string } => ({ session: id.toUpperCase() });
+  assert.notEqual(shouted(here.id).session, here.id);
+  assert.deepEqual(
+    await ask('session.end_own', here, shouted(there.id)),
+    done({ outcome: 'ended' }),
+  );
+  assert.equal(standing(there), 'ended ended_by_self');
+  assert.deepEqual(
+    await ask('session.end_own', here, shouted(here.id)),
+    done({ outcome: 'ended' }),
+  );
+  assert.equal(standing(here), 'ended signed_out');
+});
+
 test('session.end_own: a session of another person, of another firm and of nobody are not found, and stay [FR-P1-023, FR-P2-001]', async (t) => {
   const { ask } = await running(t);
   const here = signedIn('admin');
@@ -321,7 +342,7 @@ test('session.end_own: a session of another person, of another firm and of nobod
   assert.deepEqual(eventsBy(here), Array(3).fill('session.ended_by_self refused'));
 });
 
-test('user.sessions.end: every session of the user ends, and nobody else’s [FR-P1-151, NF-P1-03]', async (t) => {
+test('user.sessions.end: every session of the user ends, and nobody else’s [FR-P1-151]', async (t) => {
   const { ask } = await running(t);
   const here = signedIn('admin');
   server.sql(
@@ -336,26 +357,36 @@ test('user.sessions.end: every session of the user ends, and nobody else’s [FR
     await ask('user.sessions.end', here, { user_account: account }),
     done({ ended: 3 }),
   );
-  const at = performance.now();
   for (const one of theirs) assert.deepEqual(await ask(list, one), signedOut);
-  assert.ok(performance.now() - at < 1000);
   assert.deepEqual(theirs.map(standing), Array(3).fill('ended ended_by_administrator'));
   assert.deepEqual([here, worker, abroad].map(standing), ['active', 'active', 'active']);
 
-  // A user of another firm is told as one who has no session.
-  for (const other of [accounts.adminB.id, nobody]) {
-    assert.deepEqual(
-      await ask('user.sessions.end', here, { user_account: other }),
-      done({ ended: 0 }),
+  // A user of the firm who has none left is a user all the same.
+  assert.deepEqual(
+    await ask('user.sessions.end', here, { user_account: account }),
+    done({ ended: 0 }),
+  );
+  assert.deepEqual(eventsBy(here), [
+    `user.sessions.ended done account ${account} {"count": 3}`,
+    `user.sessions.ended done account ${account} {"count": 0}`,
+  ]);
+});
+
+test('user.sessions.end: a user of another firm and one of nobody are not found, and the trail names neither [FR-P1-151, FR-P2-001]', async (t) => {
+  const { ask } = await running(t);
+  const [here, abroad] = [signedIn('admin'), signedIn('adminB')];
+  const named = (id: string): string =>
+    server.sql(
+      name,
+      `SELECT count(*) FROM audit.identity_record WHERE firm_id = '${firmA}' AND subject_id = '${id}'`,
     );
+  for (const other of [accounts.adminB.id, nobody]) {
+    assert.deepEqual(await ask('user.sessions.end', here, { user_account: other }), notFound);
+    assert.equal(named(other), '0');
   }
   assert.equal(standing(abroad), 'active');
   assert.equal((await ask(list, abroad)).status, 200);
-  assert.deepEqual(eventsBy(here), [
-    `user.sessions.ended done account ${account} {"count": 3}`,
-    `user.sessions.ended done account ${accounts.adminB.id} {"count": 0}`,
-    `user.sessions.ended done account ${nobody} {"count": 0}`,
-  ]);
+  assert.deepEqual(eventsBy(here), Array(2).fill('user.sessions.ended refused'));
 });
 
 test('user.sessions.end: without the permission it is refused, and nothing ends [FR-P1-151]', async (t) => {

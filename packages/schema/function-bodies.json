@@ -57,7 +57,7 @@
   "platform.session_end(uuid,text)": "1bb9efd07671e838e41b0142ed9f02a62a22e10394430aaa3442942447f0fc3d",
   "platform.session_limit(timestamp with time zone,timestamp with time zone,timestamp with time zone)": "13ffe675677f7bdcdc609e214e0adb460996afc18a25b0379cfc694d7c6080a9",
   "platform.session_scope_checked()": "2c9777707acc1fafd4fa49e9fe7f3edfc6d088656d288c40c3c56dc6f6370c79",
-  "platform.sessions_end_of(uuid)": "4480480e932536cef97b6b1ae4080fec29b8a100b9336ec10fcc01d7ed3f53d8",
+  "platform.sessions_end_of(uuid)": "36fad99f1bd05c041def93d0c1a3e7dfdc5fd6bc8dd1da48e0689c67f7a1669b",
   "platform.sessions_of_self()": "6c2b7e3c44e3ffb4e46dbe4c67625561daf1512154099c77fd27ee5569675ba4",
   "platform.step_cause(uuid,bytea)": "a8e8be774718dcd9c39b40cac53178b1ddc04449ffa862f99733524adfd1500b",
   "platform.step_kept()": "1a415bfa7f4b7dda063d3f6a9774b39690481a4cc217e4c81f6b1a298f74c903",

@@ -344,14 +344,23 @@ test('session rights: two logins run the three functions, no login reaches the t
       'UPDATE end_cause,ended_at,state',
     ].join('\n'),
   );
-  // Of any other table it has nothing.
+  // Of an account it reads whose it is, and that is all: it has nothing of any other table.
+  assert.equal(
+    server.sql(
+      database,
+      `SELECT string_agg(privilege_type || ' ' || column_name, ',' ORDER BY privilege_type, column_name)
+         FROM information_schema.column_privileges
+        WHERE table_schema = 'identity' AND table_name = 'account' AND grantee = 'rcm_owner_session'`,
+    ),
+    'SELECT firm_id,SELECT id',
+  );
   assert.equal(
     server.sql(
       database,
       `SELECT string_agg(DISTINCT table_schema || '.' || table_name, ',')
          FROM information_schema.column_privileges WHERE grantee = 'rcm_owner_session'`,
     ),
-    'identity.session',
+    'identity.account,identity.session',
   );
 
   for (const { name } of logins) {
@@ -440,23 +449,68 @@ test('session rights: under the scope of a firm the owner updates no session of 
   });
 });
 
+test('session rights: of the accounts the owner sees those of the firm of the scope, and no other column [FR-P2-001, ADR-002]', async () => {
+  await asSuperuser(async (client) => {
+    await client.query(
+      `SET ROLE rcm_owner_session;
+       CREATE FUNCTION platform.accounts_for_test() RETURNS uuid[]
+         LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+         AS $$ BEGIN RETURN (SELECT coalesce(array_agg(a.id ORDER BY a.id), '{}') FROM identity.account a); END $$;
+       GRANT EXECUTE ON FUNCTION platform.accounts_for_test() TO rcm_application;
+       RESET ROLE;`,
+    );
+    try {
+      const seen = 'SELECT platform.accounts_for_test()';
+      await asPeople(async (login) => {
+        assert.deepEqual(await called(login, ofMe, seen), [me, colleague]);
+        assert.deepEqual(await called(login, { firm: firmB, account: elsewhere }, seen), [
+          elsewhere,
+        ]);
+        assert.deepEqual(await called(login, null, seen), []);
+      });
+      await inTransaction(client, async () => {
+        await client.query('SET LOCAL ROLE rcm_owner_session');
+        for (const statement of [
+          'SELECT kind FROM identity.account',
+          'SELECT state FROM identity.account',
+          `UPDATE identity.account SET state = 'active'`,
+          'DELETE FROM identity.account',
+        ]) {
+          assert.equal(await attempt(client, statement), notPermitted, statement);
+        }
+      });
+    } finally {
+      await client.query('DROP FUNCTION platform.accounts_for_test()');
+    }
+  });
+});
+
 test('session rights: without the wall of the table the functions themselves keep to the firm of the scope [FR-P2-001, ADR-002]', async () => {
   await asSuperuser(async (client) => {
     await forget(client);
     const mine = await session(client);
     await session(client, { account: elsewhere });
     const before = await everything(client);
-    const wall = 'ALTER POLICY rcm_owner_session_update ON identity.session USING';
-    await client.query(`${wall} (true)`);
+    const walls = async (condition: string): Promise<void> => {
+      for (const [name, table] of [
+        ['update', 'session'],
+        ['select', 'account'],
+      ] as const) {
+        await client.query(
+          `ALTER POLICY rcm_owner_session_${name} ON identity.${table} USING (${condition})`,
+        );
+      }
+    };
+    await walls('true');
     try {
       await asPeople(async (login) => {
         const abroad: Stated = { firm: firmB, account: me };
         assert.equal(await end(login, mine, 'signed_out', abroad), 'not_found');
-        assert.equal(await endOf(login, me, abroad), 0);
-        assert.equal(await endOf(login, elsewhere), 0);
+        assert.equal(await endOf(login, me, abroad), null);
+        assert.equal(await endOf(login, elsewhere), null);
       });
     } finally {
-      await client.query(`${wall} (firm_id = (select platform.scope_firm()))`);
+      await walls('firm_id = (select platform.scope_firm())');
     }
     assert.equal(await everything(client), before);
   });
@@ -578,6 +632,39 @@ test('session limits: the opener, the list and the end change at the same second
       }
     });
   });
+});
+
+test('session limits: at the very moment of a limit it has passed, and of two at one moment the idle one is told [FR-P1-021]', () => {
+  const day = (time: string): string => `'2027-01-04 ${time}Z'::timestamptz`;
+  const cases: [start: string, last: string, moment: string, passed: string][] = [
+    ['10:00:00', '10:30:00', '10:44:59.999999', '-'],
+    ['10:00:00', '10:30:00', '10:45:00', 'idle_limit'],
+    ['01:00:00', '12:50:00', '12:59:59.999999', '-'],
+    ['01:00:00', '12:50:00', '13:00:00', 'absolute_limit'],
+    // Both come at 13:00.
+    ['01:00:00', '12:45:00', '12:59:59.999999', '-'],
+    ['01:00:00', '12:45:00', '13:00:00', 'idle_limit'],
+    ['01:00:00', '12:45:00', '14:00:00', 'idle_limit'],
+  ];
+  for (const [start, last, moment, passed] of cases) {
+    assert.equal(
+      server.sql(
+        database,
+        `SELECT coalesce(platform.session_limit(${day(start)}, ${day(last)}, ${day(moment)}), '-')`,
+      ),
+      passed,
+      `${start}, ${last}, ${moment}`,
+    );
+  }
+});
+
+test('sessions end: the rows are locked in the order of their id [ADR-055]', () => {
+  const body = server.sql(
+    database,
+    "SELECT prosrc FROM pg_proc WHERE oid = 'platform.sessions_end_of(uuid)'::regprocedure",
+  );
+  assert.match(body, /ORDER BY s\.id\s+FOR NO KEY UPDATE/);
+  assert.equal(body.match(/FOR NO KEY UPDATE/g)?.length, 1);
 });
 
 test('session end: a session of one’s own ends once, with its cause and the time of the transaction [FR-P1-023, FR-P1-024]', async () => {
@@ -715,9 +802,10 @@ test('sessions end: all the active sessions of a user of the firm end, and nobod
     const abroad = await session(client, { account: elsewhere });
     await asPeople(async (login) => {
       const before = await everything(client);
-      assert.equal(await endOf(login, elsewhere), 0, 'a user of another firm');
-      assert.equal(await endOf(login, nobody), 0, 'a user of none');
-      assert.equal(await endOf(login, colleague, { firm: firmB, account: elsewhere }), 0);
+      // No user of the firm is none, and not a user without a session.
+      assert.equal(await endOf(login, elsewhere), null, 'a user of another firm');
+      assert.equal(await endOf(login, nobody), null, 'a user of none');
+      assert.equal(await endOf(login, colleague, { firm: firmB, account: elsewhere }), null);
       assert.equal(await everything(client), before);
 
       assert.equal(await endOf(login, colleague), 2);

@@ -65,9 +65,10 @@ export interface Table {
   /**
    * The owners whose functions read the table, each with its columns or 'all'. On a table
    * with row security the owner gets a policy that shows every row: the condition of the
-   * function is then the wall, so each entry is one line of record 002 point 9.
+   * function is then the wall, so each entry is one line of record 002 point 9. With `within`
+   * the policy shows the rows of the firm of the scope alone.
    */
-  ownerReads?: { owner: string; columns: string[] | 'all' }[];
+  ownerReads?: { owner: string; columns: string[] | 'all'; within?: 'firm' }[];
   /**
    * The owners whose functions add rows to the table. Each gets the right to insert and a
    * policy that holds the new row to the firm of the scope: whatever the function's body
@@ -417,7 +418,11 @@ export const tables: Table[] = [
     kind: 'editable',
     shape: { by: 'account', column: 'id' },
     rights: { rcm_application: ['SELECT'] },
-    ownerReads: [{ owner: scopeOwner, columns: ['id', 'firm_id', 'kind', 'state'] }],
+    ownerReads: [
+      { owner: scopeOwner, columns: ['id', 'firm_id', 'kind', 'state'] },
+      // Whether an account is a user of the firm.
+      { owner: sessionOwner, columns: ['id', 'firm_id'], within: 'firm' },
+    ],
     text: { kind: 'code', state: 'code' },
     lockPlace: { place: 1, within: 3 },
   },

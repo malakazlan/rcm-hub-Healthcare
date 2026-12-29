@@ -121,13 +121,14 @@ export function generate(table: Table): Generated {
               check: isWrite(right) ? rows : null,
             })),
           )),
-      // Every row: what the owner's function asks for is the wall (record 002 point 9).
+      // Every row, unless it says less: what the owner's function asks for is the wall (record
+      // 002 point 9).
       ...(isForced
-        ? readers.map(({ owner }) => ({
+        ? readers.map(({ owner, within }) => ({
             name: `${owner}_select`,
             command: 'SELECT' as const,
             role: owner,
-            using: 'true',
+            using: within === 'firm' ? ofTheFirm : 'true',
             check: null,
           }))
         : []),
@@ -321,6 +322,10 @@ export function declarationProblems(
       // Its policies show every row, which no login may lean on.
       ...(ownerChanges.length > 0 && shape.by !== 'none'
         ? [said('an owner changes rows only of a table that no role reads')]
+        : []),
+      ...(ownerReads.some(({ within }) => within === 'firm') &&
+      (shape.by === 'platform' || shape.by === 'tenant')
+        ? [said('an owner reads for a firm only of a table that holds firm_id')]
         : []),
       // Its policy holds a row to the firm of the scope: the table has to hold the firm.
       ...(ownerWrites.length + ownerUpdates.length > 0 &&

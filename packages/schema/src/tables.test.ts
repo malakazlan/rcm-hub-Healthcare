@@ -818,6 +818,28 @@ test('policies: an owner that updates gets the named columns alone and a wall at
   ]);
 });
 
+test('policies: an owner that reads for the firm of the scope alone sees no row of another [ADR-004, FR-P2-001]', () => {
+  const visit = (more: Partial<Table>): Table => ({
+    ...sample('signing_key'),
+    name: 'sample.visit',
+    ownerReads: [
+      { owner: 'rcm_owner_audit', columns: ['id', 'firm_id'], within: 'firm' },
+      { owner: 'rcm_owner_scope', columns: ['id'] },
+    ],
+    ...more,
+  });
+  assert.deepEqual(render(visit({})).split('\n').slice(1), [
+    'CREATE POLICY rcm_owner_audit_select ON sample.visit FOR SELECT TO rcm_owner_audit USING (firm_id = (select platform.scope_firm()));',
+    'CREATE POLICY rcm_owner_scope_select ON sample.visit FOR SELECT TO rcm_owner_scope USING (true);',
+    'GRANT SELECT (id, firm_id) ON sample.visit TO rcm_owner_audit;',
+    'GRANT SELECT (id) ON sample.visit TO rcm_owner_scope;',
+  ]);
+  assert.deepEqual(declarationProblems([visit({})]), []);
+  assert.deepEqual(declarationProblems([visit({ shape: { by: 'tenant' } })]), [
+    'sample.visit: an owner reads for a firm only of a table that holds firm_id',
+  ]);
+});
+
 test('catalogue: a change to what an owner may update is reported [ADR-004]', async () => {
   const name = database();
   asOwner(

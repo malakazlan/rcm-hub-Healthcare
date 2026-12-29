@@ -136,7 +136,8 @@ export const sessionOperations = (): readonly unknown[] => [
     kind: 'change',
     activity: false,
     idempotency: 'client_key',
-    input: z.strictObject({ session: z.uuid() }),
+    // In small letters, as the database gives it: it is compared with that of the request.
+    input: z.strictObject({ session: z.uuid().toLowerCase() }),
     output: z.object({ outcome }),
     audit: { action: 'session.ended_by_self' },
     // To end the session of the request is to sign out.
@@ -148,22 +149,24 @@ export const sessionOperations = (): readonly unknown[] => [
     name: 'user.sessions.end',
     kind: 'change',
     permission: 'user.session.end',
-    runsIn: ['setup', 'active', 'suspended_contract', 'suspended_security'],
+    runsIn: ['setup', 'active', 'suspended_contract'],
     activity: true,
     idempotency: 'client_key',
     // Not `account`: no input names its caller, and this is another one's.
-    input: z.strictObject({ user_account: z.uuid() }),
+    input: z.strictObject({ user_account: z.uuid().toLowerCase() }),
     output: z.object({ ended: z.int() }),
     audit: { action: 'user.sessions.ended' },
-    // A user of another firm is told as one who has no session: that there is one is not said.
     handler: async ({ user_account: account }, { audit, made, query }: HandlerContext) => {
-      const [row] = await query<{ ended: number }>('SELECT platform.sessions_end_of($1) AS ended', [
-        account,
-      ]);
+      const [row] = await query<{ ended: number | null }>(
+        'SELECT platform.sessions_end_of($1) AS ended',
+        [account],
+      );
       if (row === undefined) throw new Error('the number is not told');
+      // No user of the firm: one of another firm and none are one answer, and no event names it.
+      if (row.ended === null) throw new RefusedWith('not_found');
       await audit({ record: { type: 'account', id: account }, detail: { count: row.ended } });
       made({ account });
-      return row;
+      return { ended: row.ended };
     },
   }),
 ];

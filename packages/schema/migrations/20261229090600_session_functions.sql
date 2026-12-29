@@ -99,9 +99,9 @@ BEGIN
 END
 $$;
 
--- Every active session of a user of the firm, and how many there were. Whether the caller may
--- is asked before, by the check of the operation (user.session.end). A user of another firm
--- has none here.
+-- Every active session of a user of the firm, and how many there were; null for an account
+-- that is no user of it, one of another firm and none alike. One statement asks and ends.
+-- Whether the caller may is asked before, by the check of the operation (user.session.end).
 CREATE FUNCTION platform.sessions_end_of(account uuid) RETURNS integer
   LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS $$
@@ -118,11 +118,15 @@ BEGIN
        AND s.state = 'active'
      ORDER BY s.id
        FOR NO KEY UPDATE
+  ), done AS (
+    UPDATE identity.session AS s
+       SET state = 'ended', ended_at = transaction_timestamp(), end_cause = 'ended_by_administrator'
+      FROM held WHERE s.id = held.id
+    RETURNING s.id
   )
-  UPDATE identity.session AS s
-     SET state = 'ended', ended_at = transaction_timestamp(), end_cause = 'ended_by_administrator'
-    FROM held WHERE s.id = held.id;
-  GET DIAGNOSTICS ended = ROW_COUNT;
+  SELECT (SELECT count(*) FROM done) INTO ended
+    FROM identity.account AS a
+   WHERE a.firm_id = platform.scope_firm() AND a.id = sessions_end_of.account;
   RETURN ended;
 END
 $$;
