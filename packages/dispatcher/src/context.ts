@@ -21,6 +21,9 @@ interface Whom {
   step?: Omit<StepPrincipal, Shared>;
 }
 
+/** Work that waits for the commit of the transaction in which it was left. */
+export type AfterCommit = () => Promise<void>;
+
 /** All that a handler is given beside its input. It ends with the transaction. */
 export interface HandlerContext extends Whom {
   query: Transaction['query'];
@@ -37,6 +40,13 @@ export interface HandlerContext extends Whom {
    * again, and that its work was done is said by the row that its handler locks and tests.
    */
   made: (values: Made) => void;
+  /**
+   * Leaves work that cannot be taken back, such as the removal of a file, for after the
+   * commit: it runs in the order in which it was left, before the answer is given, and never
+   * when the transaction, or the attempt in which it was left, is undone. An error of it is
+   * logged and changes no answer. A process that ends in between never runs it.
+   */
+  afterCommit: (work: AfterCommit) => void;
 }
 
 const noAudit = (): never => {
@@ -110,22 +120,30 @@ interface Given {
   mayAudit: boolean;
   /** Takes what the handler declares as made, a wrong form as `null`. Null: it declares none. */
   declared: (Made | null)[] | null;
+  /** Takes the work for after the commit. Frozen when the transaction has ended. */
+  after: AfterCommit[];
 }
 
 /** What a handler sees of its transaction, and what it sees of an attempt inside it. */
 function contextWith(tx: Handle, given: Given): HandlerContext {
-  const { whom, mayAudit, declared } = given;
+  const { whom, mayAudit, declared, after } = given;
   return Object.freeze({
     ...whom,
     query: tx.query,
     takeLocks: tx.takeLocks,
     attempt: async (work) => {
       const inside: (Made | null)[] = [];
-      const value = await tx.attempt((inner) =>
-        work(contextWith(inner, { ...given, declared: declared && inside })),
-      );
-      declared?.push(...inside);
-      return value;
+      const later: AfterCommit[] = [];
+      try {
+        const value = await tx.attempt((inner) =>
+          work(contextWith(inner, { ...given, declared: declared && inside, after: later })),
+        );
+        declared?.push(...inside);
+        after.push(...later);
+        return value;
+      } finally {
+        Object.freeze(later);
+      }
     },
     audit: mayAudit ? (tx.audit ?? noAudit) : noAudit,
     made:
@@ -134,6 +152,9 @@ function contextWith(tx: Handle, given: Given): HandlerContext {
         : (values) => {
             declare(declared, values);
           },
+    afterCommit: (work) => {
+      after.push(work);
+    },
   } satisfies HandlerContext);
 }
 
@@ -144,10 +165,28 @@ function contextWith(tx: Handle, given: Given): HandlerContext {
 export const contextOf = (
   tx: Transaction | ActTransaction,
   declared: (Made | null)[] | null,
-): HandlerContext => contextWith(tx, { whom: ofSession(tx.principal), mayAudit: true, declared });
+  after: AfterCommit[],
+): HandlerContext =>
+  contextWith(tx, { whom: ofSession(tx.principal), mayAudit: true, declared, after });
 
 /** The context of a step. The transaction of a step can always write an event: the entry says. */
 export const stepContextOf = (
   tx: Handle & { principal: StepPrincipal },
   mayAudit: boolean,
-): HandlerContext => contextWith(tx, { whom: ofStep(tx.principal), mayAudit, declared: null });
+  after: AfterCommit[],
+): HandlerContext =>
+  contextWith(tx, { whom: ofStep(tx.principal), mayAudit, declared: null, after });
+
+/** Runs what was left for after a commit that was kept. It never rejects. */
+export async function runAfter(
+  after: readonly AfterCommit[],
+  failed: (error: unknown) => void,
+): Promise<void> {
+  for (const work of after) {
+    try {
+      await work();
+    } catch (error) {
+      failed(error);
+    }
+  }
+}

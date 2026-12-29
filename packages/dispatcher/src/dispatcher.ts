@@ -19,7 +19,7 @@ import type {
 import type { Code, Fields, Logger } from '@rcm/logger';
 import { claim, settle, unsettled, type Asked, type Made } from '@rcm/request-keys';
 import { parse } from 'zod/v4/core';
-import { contextOf } from './context.ts';
+import { contextOf, runAfter, type AfterCommit } from './context.ts';
 import { copied, isKey, parsedBy, subjectOf, targetFrom } from './given.ts';
 import { endingOf, NotAuthorized, RefusedWith, type RefusalAnswer } from './refusal.ts';
 import { stepsOf, type StepCall, type StepOutcome } from './step.ts';
@@ -122,6 +122,8 @@ export function dispatcher(
   async function dispatch(call: Call): Promise<Result> {
     let entry: Operation | undefined;
     let run: () => Promise<Opened<Result>>;
+    /** What the handler left for after the commit, each time it runs. */
+    let after: AfterCommit[] = [];
     try {
       // Read once, before anything else: nothing that is changed later is used.
       const { name, caller, token, key, origin } = call;
@@ -164,7 +166,8 @@ export function dispatcher(
 
       const work = async (tx: Transaction | ActTransaction): Promise<Result> => {
         const declared: (Made | null)[] = [];
-        const context = contextOf(tx, asked && declared);
+        after = [];
+        const context = contextOf(tx, asked && declared, after);
         const subject = context.principal;
         const verdict = authorize({ registry, operation: found, caller, subject, target });
         if (!verdict.allowed) throw new NotAuthorized(verdict);
@@ -210,8 +213,21 @@ export function dispatcher(
       return { answer: 'failed' };
     }
 
+    const { name: op } = entry;
+    const once = async (): Promise<Result> => {
+      let result: Result;
+      try {
+        result = resultOf(await run());
+      } finally {
+        Object.freeze(after);
+      }
+      await runAfter(after, (error) => {
+        told('operation.after_commit', { op }, { error });
+      });
+      return result;
+    };
     try {
-      return resultOf(await run());
+      return await once();
     } catch (error) {
       // Only what changes nothing is run a second time, and there is no third.
       const isAgain = entry.kind === 'read' && endingOf(error).code === 'operation.deadlock';
@@ -219,7 +235,7 @@ export function dispatcher(
       told('operation.deadlock', { op: entry.name }, { error });
     }
     try {
-      return resultOf(await run());
+      return await once();
     } catch (error) {
       return ended(error, entry.name);
     }

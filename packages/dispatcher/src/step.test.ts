@@ -219,6 +219,32 @@ const failedOnce = { outcome: 'waits', because: 'failed' };
 const waitsCounted = 'ready 1 free of running';
 const hasFailed = 'failed 3 free of failed';
 
+test('dispatchStep: what is left for after the commit runs when the step ends as done, and else not [ADR-006, ADR-014]', async () => {
+  const firm = newFirm(server, name);
+  const of = leased(server, name, firm);
+  const ran: string[] = [];
+  const later = async (context: HandlerContext): Promise<{ id: string }> => {
+    context.afterCommit(() => {
+      ran.push(stands(of));
+      return Promise.resolve();
+    });
+    await context.audit();
+    return { id: of.step };
+  };
+  assert.deepEqual(await sample(afterwards(later)).run(of), { outcome: 'job_done' });
+  assert.deepEqual(ran, [stands(of)]);
+  for (const error of [new RefusedWith('conflict'), new Error('invented')]) {
+    const undone = sample(
+      afterwards(async (context) => {
+        await later(context);
+        throw error;
+      }),
+    );
+    await undone.run(leased(server, name, firm));
+  }
+  assert.equal(ran.length, 1);
+});
+
 test('dispatchStep: a step runs the operation that its job names, and its effect, its event and its end are kept together [ADR-006, ADR-014, FR-P3-004, LD-201]', async () => {
   const firm = newFirm(server, name);
   const of = leased(server, name, firm, { count: 2 });
@@ -247,7 +273,7 @@ test('dispatchStep: a step runs the operation that its job names, and its effect
   // The step in the place of a session, and of the person what both callers have.
   assert.ok(context);
   assert.deepEqual(Object.keys(context).sort(), [
-    ...['attempt', 'audit', 'made', 'principal', 'query', 'step', 'takeLocks'],
+    ...['afterCommit', 'attempt', 'audit', 'made', 'principal', 'query', 'step', 'takeLocks'],
   ]);
   assert.deepEqual(context.step, {
     stepId: of.step,
