@@ -127,6 +127,38 @@ export const readers = {
     mark: 'assigned',
     permissions: ['file.view', 'feeschedule.view'],
   },
+  /** Takes documents of one practice away, contracts among them. */
+  lead: {
+    account: uuid('f5'),
+    firm: firmA,
+    practice: a1,
+    mark: 'assigned',
+    permissions: ['file.view', 'file.download', 'feeschedule.view'],
+  },
+  /** As the lead, for the documents of the firm. */
+  keeper: {
+    account: uuid('f6'),
+    firm: firmA,
+    practice: null,
+    mark: 'firm',
+    permissions: ['playbook.view', 'file.view', 'file.download'],
+  },
+  /** Takes documents away, until a test takes the role or the practice from them. */
+  leaver: {
+    account: uuid('f7'),
+    firm: firmA,
+    practice: a1,
+    mark: 'assigned',
+    permissions: ['file.view', 'file.download'],
+  },
+  /** Takes the documents of another firm away. */
+  outsider: {
+    account: uuid('f4'),
+    firm: firmB,
+    practice: null,
+    mark: 'firm',
+    permissions: ['file.view', 'file.download'],
+  },
   foreign: {
     account: uuid('e9'),
     firm: firmB,

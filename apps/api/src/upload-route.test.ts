@@ -11,7 +11,7 @@ import { gzipSync } from 'node:zlib';
 import { catalogue } from '@rcm/catalogue';
 import { openDatabase, type Database } from '@rcm/data';
 import { dispatcher, unrecordedTo, type Call, type Result } from '@rcm/dispatcher';
-import { fileActions, fileOperations, type UploadPorts } from '@rcm/file-service';
+import { fileActions, fileOperations, placeNotKnown, type UploadPorts } from '@rcm/file-service';
 import { createLogger } from '@rcm/logger';
 import { directoryStore } from '@rcm/object-store';
 import { people } from '@rcm/synthetic';
@@ -45,6 +45,7 @@ const ports: UploadPorts = {
     space: () => Promise.resolve({ free: 1e12, size: 1e12 }),
   },
   acceptedHashes: null,
+  whereFrom: placeNotKnown,
   logger: log,
 };
 
