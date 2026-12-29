@@ -12,10 +12,15 @@ import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { layers, supportIsForTests } from '../lint/layers.ts';
 import { packageFolders, readManifest, statedKind } from '../lint/packages.ts';
 
-/** What the image runs: the two servers, the commands of the two databases and of the shipped tables. */
+/**
+ * What the image runs: the two servers, the taker and the runner, the commands of the two
+ * databases and of the shipped tables.
+ */
 const programs = [
   'apps/api',
   'apps/keys',
+  'apps/taker',
+  'apps/runner',
   'packages/schema',
   'packages/shipped-tables',
   'packages/key-store',
