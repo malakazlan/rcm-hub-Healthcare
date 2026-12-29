@@ -242,7 +242,19 @@ test('dispatchStep: what is left for after the commit runs when the step ends as
     );
     await undone.run(leased(server, name, firm));
   }
-  assert.equal(ran.length, 1);
+  // The work was done, and then its end does not stand: its transaction is undone.
+  const lost: StepDatabase['actStep'] = async (step, token, act, work) => {
+    await assert.rejects(
+      db.actStep(step, token, act, async (tx) => {
+        await work(tx);
+        throw new Error('invented');
+      }),
+    );
+    return { answer: 'gone' };
+  };
+  const late = sample(afterwards(later), {}, { instead: { actStep: [lost] } });
+  assert.deepEqual(await late.run(leased(server, name, firm)), { outcome: 'gone' });
+  assert.deepEqual([late.ran(), ran.length], [1, 1]);
 });
 
 test('dispatchStep: a step runs the operation that its job names, and its effect, its event and its end are kept together [ADR-006, ADR-014, FR-P3-004, LD-201]', async () => {
