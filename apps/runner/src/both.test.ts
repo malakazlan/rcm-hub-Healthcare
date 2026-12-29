@@ -175,14 +175,22 @@ test('programs: thirty steps run on four places, never more at once [ADR-014, LD
 });
 
 test('programs: a taker that is killed costs no step that runs, and the next hands out the rest [ADR-014, LD-204]', async (t) => {
-  stepsLast(2);
+  stepsLast(4);
   t.after(() => stepsLast(0));
   const runner = runnerOf(t, 'job_normal');
   const first = takerOf(t, [runner]);
   const { job, steps } = queued(server, name, kinds.job_normal, 6);
   const crashes = (): string =>
     sql(`SELECT coalesce(sum(crashes), 0) FROM queue.step WHERE job_id = '${job}'`);
-  await waitFor('four that run', () => crashes() === '4');
+  // Seen in the runner's own sessions: a step that was taken may not have been sent yet, and
+  // then nothing but the end of its lease gives it back.
+  await waitFor(
+    'four that run',
+    () =>
+      sql(`SELECT count(*) FROM pg_stat_activity
+            WHERE usename = 'rcm_job_normal' AND state = 'active' AND query LIKE '%pg_sleep%'`) ===
+      '4',
+  );
   first.signal('SIGKILL');
   await first.ended;
   await waitFor(
