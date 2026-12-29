@@ -1073,7 +1073,11 @@ BEGIN
   FOR reading IN 1..2 LOOP
     -- One statement, so that every row is of one moment. The rights are read as the staff
     -- opener reads them; its conditions stand here a second time.
-    SELECT j.state IN ('queued', 'running') AS is_open,
+    SELECT (SELECT CASE k.role WHEN 'job_interactive' THEN 'rcm_job_interactive'
+                               WHEN 'job_normal' THEN 'rcm_job_normal'
+                               WHEN 'job_bulk' THEN 'rcm_job_bulk' END
+              FROM queue.step_kind AS k WHERE k.code = opener.envelope.step_kind) = session_user AS is_its_login,
+           j.state IN ('queued', 'running') AS is_open,
            f.id AS firm_id, f.state AS firm_state, f.restricted_administration,
            a.id AS account_id, a.kind = 'firm_user' AND a.state = 'active' AS works,
            j.all_practices,
@@ -1133,6 +1137,9 @@ BEGIN
     -- A step without its job, or a job without its person, is one the references refuse.
     answer := CASE
       WHEN NOT FOUND THEN 'gone'
+      -- Before anything that says how the job stands. The same as for a step that is not the
+      -- caller's: the caller lets go of it, and ends, counts and stops nothing.
+      WHEN found_now.is_its_login IS NOT TRUE THEN 'gone'
       WHEN found_now.is_open IS NOT TRUE THEN 'ended'
       WHEN found_now.firm_state = 'closed' THEN 'firm_closed'
       WHEN found_now.works IS NOT TRUE THEN 'person_stopped'

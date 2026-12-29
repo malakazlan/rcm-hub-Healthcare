@@ -77,9 +77,9 @@ const mayExecute: Record<string, string[]> = {
 
 const uuid = (tail: string): string => `0193a000-0000-7000-8000-0000000000${tail}`;
 const [firm, practice, person, subject] = [uuid('0a'), uuid('a1'), uuid('c1'), uuid('51')];
-/** A kind for each word of a firm's step, and for the one of the platform. */
+/** A kind for each word that a step of a firm can have. The one of the import has no login yet. */
 const kindOf = (word: string): string => `sample.${word}`;
-const words = ['job_interactive', 'job_normal', 'job_bulk', 'import', 'job_platform'];
+const words = ['job_interactive', 'job_normal', 'job_bulk', 'import'];
 
 let database: string;
 /** The same, where the logins that may not open a step hold the right to call the opener. */
@@ -89,11 +89,8 @@ before(async () => {
   server.sql(database, renderBootstrap(owners, logins));
   await migrate({ url: server.url(database, 'rcm_migration'), folder: migrationsFolder });
   const kinds = words.map((word) => {
-    const [of, itsClass] =
-      word === 'job_platform'
-        ? ['platform', 'normal']
-        : ['firm', word === 'import' ? word : 'normal'];
-    return `('${kindOf(word)}', '${of}', '${itsClass}', 'none', '${word}', 5, 3, 'job', 'sample.page', 'page_key', 'a1b2c3d')`;
+    const itsClass = word === 'import' ? word : 'normal';
+    return `('${kindOf(word)}', 'firm', '${itsClass}', 'none', '${word}', 5, 3, 'job', 'sample.page', 'page_key', 'a1b2c3d')`;
   });
   server.sql(
     database,
@@ -527,20 +524,16 @@ test('job logins: the word that counts is the one the registry holds when the st
       await holder.query('COMMIT');
       assert.equal(await opened, '40001');
     });
-    // A kind that the registry does not know any more is of nobody.
-    server.sql(
-      granted,
-      `UPDATE queue.step_kind SET code = 'sample.renamed' WHERE code = '${kind}'`,
-    );
-    for (const login of ['rcm_application', ...newLogins]) {
-      assert.equal(await answerTo(login, granted, of), 'gone', login);
-    }
   } finally {
-    server.sql(
-      granted,
-      `UPDATE queue.step_kind SET code = '${kind}' WHERE code = 'sample.renamed'`,
-    );
     server.sql(granted, word('job_interactive'));
+  }
+  // The registry keeps a kind while a step of it waits. Were it gone all the same, the step
+  // would be nobody's.
+  const removed = `DELETE FROM queue.step_kind WHERE code = '${kind}'`;
+  assert.throws(() => server.sql(granted, removed), /step_waits_for_kind/);
+  server.sql(granted, `ALTER TABLE queue.step DROP CONSTRAINT step_waits_for_kind; ${removed}`);
+  for (const login of ['rcm_application', ...newLogins]) {
+    assert.equal(await answerTo(login, granted, of), 'gone', login);
   }
   assert.deepEqual(standing(granted, of), stood);
 });
