@@ -158,11 +158,9 @@ export async function serve(
   state.listening = listen(app, settings.port, settings.host);
   await state.listening;
   log.info('service.start');
-  // Without a database there is no operation at all, and nothing to say of these.
-  if (database !== null) {
-    if (files === null) log.info('files.off');
-    else log.info('files.on', { profile });
-  }
+  // Without a database no operation runs, those of the files neither.
+  if (files === null || database === null) log.info('files.off');
+  else log.info('files.on', { profile });
 }
 
 /** On this computer only, unless another address is given. */

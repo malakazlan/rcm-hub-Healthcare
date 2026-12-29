@@ -73,7 +73,13 @@ test('api: its start and stop are logged, and a stop signal closes it first', as
     .split('\n')
     .map((line) => (JSON.parse(line) as { code: string }).code);
   // The request that was open when the signal came is answered before the end.
-  assert.deepEqual(codes, ['service.start', 'request.done', 'request.done', 'service.stop']);
+  assert.deepEqual(codes, [
+    'service.start',
+    'files.off',
+    'request.done',
+    'request.done',
+    'service.stop',
+  ]);
 });
 
 test('api: a port that cannot be used ends it with a code that says so', async (t) => {
@@ -122,7 +128,7 @@ test('api: a stop signal is heard all the time, and by one listener [NFR-AVL]', 
   // What listens now was there before the other went.
   assert.deepEqual([first, second], ['removed SIGTERM, left 1', 'removed SIGINT, left 1']);
   const codes = lines.map((line) => (JSON.parse(line) as { code: string }).code);
-  assert.deepEqual(codes, ['service.start', 'service.stop']);
+  assert.deepEqual(codes, ['service.start', 'files.off', 'service.stop']);
 });
 
 const server = startServer();
@@ -252,6 +258,11 @@ test('serve: without RCM_FILE_STORE_DIR the file operations are not registered a
   const sent = await ask(one, 'PUT', path, 'application/octet-stream', 'a');
   assert.deepEqual([sent.status, sent.body], [404, { error: 'not_found' }]);
   assert.equal((await fetch(`${one.address}/readyz`)).status, 200);
+  assert.deepEqual(await filesLines(one), [{ level: 'info', code: 'files.off' }]);
+});
+
+test('serve: a server with the two directories and without a database says that its files are off [LD-F-15]', async (t) => {
+  const one = await runServer(t, newDirectories());
   assert.deepEqual(await filesLines(one), [{ level: 'info', code: 'files.off' }]);
 });
 
