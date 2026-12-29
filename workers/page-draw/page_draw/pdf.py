@@ -2,6 +2,7 @@
 
 import io
 import math
+from contextlib import contextmanager
 
 import pypdfium2
 import pypdfium2.raw as pdfium
@@ -14,6 +15,15 @@ from image import tilted
 NO_FONTS = pdfium.FPDF_SYSFONTINFO(version=1)
 
 
+@contextmanager
+def reading(page=None):
+    """Whatever the library says of a damaged file is one word."""
+    try:
+        yield
+    except pypdfium2.PdfiumError:
+        raise Refusal("broken", page) from None
+
+
 class PdfFile:
     def __init__(self, path):
         pdfium.FPDF_SetSystemFontInfo(NO_FONTS)
@@ -23,7 +33,8 @@ class PdfFile:
             is_locked = error.err_code == pdfium.FPDF_ERR_PASSWORD
             raise Refusal("password_protected" if is_locked else "broken") from None
         # Without this, what is filled into the fields of a form is not drawn.
-        self.document.init_forms()
+        with reading():
+            self.document.init_forms()
 
     def count(self):
         """The pages that can be drawn. The library takes it from what the file says of itself."""
@@ -41,25 +52,26 @@ class PdfFile:
         tree says it. The copy is counted and not drawn.
         """
         copy = io.BytesIO()
-        self.document.save(copy)
-        silent = copy.getvalue().replace(b"/Count", b"/Kount")
-        with pypdfium2.PdfDocument(silent) as counted:
-            return len(counted)
+        # A tree without a page is no document when it does not say how many it has.
+        with reading():
+            self.document.save(copy)
+            silent = copy.getvalue().replace(b"/Count", b"/Kount")
+            with pypdfium2.PdfDocument(silent) as counted:
+                return len(counted)
 
     def size(self, number):
         page = self.page(number)
-        width, height = page.get_size()
-        # In the place of a page without an area the library draws an empty one of its own.
-        left, bottom, right, top = page.get_mediabox(fallback_ok=False) or (0, 0, 1, 1)
+        with reading(number):
+            width, height = page.get_size()
+            # In the place of a page without an area the library draws an empty one of its own.
+            left, bottom, right, top = page.get_mediabox(fallback_ok=False) or (0, 0, 1, 1)
         if left == right or bottom == top or not math.isfinite(width * height):
             raise Refusal("broken", number)
         return checked_size(round(width / 72 * DPI), round(height / 72 * DPI), number)
 
     def page(self, number):
-        try:
+        with reading(number):
             return self.document[number - 1]
-        except pypdfium2.PdfiumError:
-            raise Refusal("broken", number) from None
 
     def points(self, number, turn, tilt):
         width, height = self.size(number)

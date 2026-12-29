@@ -67,6 +67,9 @@ class ImageFile:
         with reading(number):
             if self.is_tiff:
                 self.image.seek(number - 1)
+            if self.image.mode in ("I", "F"):
+                # Numbers without a brightness that is white.
+                raise Refusal("broken", number)
             return checked_size(*self.image.size, number)
 
     def points(self, number, turn, tilt):
@@ -83,9 +86,6 @@ def on_paper(image):
     if image.mode.startswith("I;16"):
         # The library takes the lowest eight bits of sixteen; the highest are the brightness.
         image = image.convert("I").point(lambda value: value / 257).convert("L")
-    if image.mode in ("I", "F"):
-        # Numbers without a brightness that is white.
-        raise Refusal("broken")
     if image.has_transparency_data:
         image = image.convert("RGBA")
         paper = Image.new("RGB", image.size, WHITE)

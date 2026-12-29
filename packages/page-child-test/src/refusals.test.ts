@@ -52,6 +52,7 @@ test('page child: a damaged PDF, a password, a kind that is not what the request
     const whole = pdf({ pages: [page, page, page] });
     const locked = pdf({ pages: [page], trailer: lockedBy(MARKER) });
     const photo = jpeg({ blocks: [[[1, 128, 128]], [[2, 128, 128]]] });
+    const four = { width: 1, height: 1, data: Buffer.alloc(4), bits: 32 as const };
     const cases: [string, PageKind, Buffer][] = [
       ['broken', 'pdf', whole.subarray(0, whole.length / 2)],
       ['broken', 'pdf', Buffer.from('%PDF-1.4\n')],
@@ -70,12 +71,24 @@ test('page child: a damaged PDF, a password, a kind that is not what the request
       ['broken 1', 'jpeg', photo.subarray(0, 60)],
       // A frame that would stand past the end of the file.
       ['broken 2', 'tiff', tiff([frame], 5_000)],
+      // Points of numbers without a brightness that is white.
+      ['broken 1', 'tiff', tiff([{ ...four, sampleFormat: 2 }])],
+      ['broken 1', 'tiff', tiff([{ ...four, sampleFormat: 3 }])],
     ];
     for (const [expected, kind, bytes] of cases) {
       for (const request of [survey(kind), draw(kind, 1)]) {
         const text = `${expected} (${kind}, ${request.mode})`;
         assert.equal(verdict(await ask(bytes, request)), expected, text);
       }
+    }
+    // A page tree that names no page, objects that are not there, or itself by one wrong digit.
+    for (const tree of [
+      pdf({ pages: [page], kids: '' }),
+      pdf({ pages: [page], kids: '9 0 R 8 0 R' }),
+      changed(pdf({ pages: [page] }), '/Kids[', 6),
+    ]) {
+      assert.equal(verdict(await ask(tree, survey('pdf'))), 'broken');
+      assert.equal(verdict(await ask(tree, draw('pdf', 1))), 'broken 1');
     }
     // What only the drawing sees: points that are missing.
     assert.equal(

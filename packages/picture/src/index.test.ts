@@ -83,7 +83,7 @@ test('picture: an answer whose file is one byte too long, one byte too short, or
   );
 });
 
-test('picture: a blanked rectangle is bare paper, a rectangle outside the picture is refused, and the hash changes with the blanking [ADR-009] [FR-P4-144]', () => {
+test('picture: a blanked rectangle is bare paper, a rectangle outside the picture is refused, and the hash changes with the blanking [ADR-009, FR-P4-144]', () => {
   const picture = greys(4, [10, 11, 12, 13, 20, 21, 22, 23, 30, 31, 32, 33]);
   const before = hex(picture.points);
   const masked = blanked(picture, [{ left: 1, top: 1, width: 2, height: 2 }]);

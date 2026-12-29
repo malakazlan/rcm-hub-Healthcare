@@ -62,7 +62,7 @@ test('python child: an image in a page that is far larger than the page takes no
     assert.ok(outcome.ok && outcome.answer.pictures[0]?.points.every((value) => value === 0));
   }));
 
-test('python child: a page that loops is killed at the time limit, one that allocates is ended at the memory limit, and the partial output is no answer [SR-P4-005] [ST-P4-010]', () =>
+test('python child: a page that loops is killed at the time limit, one that allocates is ended at the memory limit, and the partial output is no answer [SR-P4-005, ST-P4-010]', () =>
   withPageChild(async ({ ask, root }) => {
     const slow = pdf({ pages: [{ box: '0 0 72 72' }, slowPage] });
     const both: Request = {

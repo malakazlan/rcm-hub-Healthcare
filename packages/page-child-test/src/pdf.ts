@@ -13,6 +13,8 @@ export interface PdfParts {
   pages: PdfPage[];
   /** What the page tree says of itself, when that is not the number of its pages. */
   count?: number;
+  /** What the page tree names, when that is not its pages. */
+  kids?: string;
   /** What else the catalogue and the trailer hold. */
   catalogue?: string;
   trailer?: string;
@@ -31,11 +33,11 @@ export const slowPage: PdfPage = {
 export function pdf({
   pages,
   count,
+  kids = pages.map((_, at) => `${String(3 + at * 2)} 0 R`).join(' '),
   catalogue = '',
   trailer = '',
   objects = [],
 }: PdfParts): Buffer {
-  const kids = pages.map((_, at) => `${String(3 + at * 2)} 0 R`).join(' ');
   return pdfOf(
     [
       `<</Type/Catalog/Pages 2 0 R${catalogue}>>`,

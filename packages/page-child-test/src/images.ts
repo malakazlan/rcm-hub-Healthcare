@@ -41,7 +41,9 @@ export interface TiffFrame {
   height: number;
   /** The bytes of its points: one bit each, white set, or a byte a grey. */
   data: Buffer;
-  bits?: 1 | 8 | 16;
+  bits?: 1 | 8 | 16 | 32;
+  /** What a sample is, when it is not a plain number: 2 one with a sign, 3 one with a fraction. */
+  sampleFormat?: number;
   /** The tag by which a camera says how it was held. */
   orientation?: number;
   /** How the data is written: as it is when this is left out. */
@@ -67,7 +69,8 @@ export function tiff(frames: TiffFrame[], after = 0): Buffer {
   const parts: Buffer[] = [Buffer.from('MM\0*', 'latin1'), Buffer.alloc(4)];
   let length = 8;
   let next = parts[1];
-  for (const { width, height, data, bits = 1, compression = 1, orientation, offset } of frames) {
+  for (const frame of frames) {
+    const { width, height, data, bits = 1, compression = 1, orientation, offset } = frame;
     const pad = Buffer.alloc(data.length % 2);
     const tags: [tag: number, long: boolean, value: number][] = [
       [256, true, width],
@@ -81,6 +84,9 @@ export function tiff(frames: TiffFrame[], after = 0): Buffer {
       [277, false, 1],
       [278, true, height],
       [279, true, data.length],
+      ...(frame.sampleFormat === undefined
+        ? []
+        : [[339, false, frame.sampleFormat] as [number, false, number]]),
     ];
     next?.writeUInt32BE(length + data.length + pad.length);
     next = Buffer.alloc(4);
