@@ -120,6 +120,48 @@ test('read: a word is kept as the engine tells it: one without a score has none,
     );
   }));
 
+test('read: the engine is told how many points of the picture are an inch [FR-P4-012]', () =>
+  withReadChild(async ({ folder }) => {
+    // In the place of the library, one that tells what it was given with the picture.
+    const child = childWith(
+      folder,
+      `import true_engine
+class Told:
+    def __init__(self, **settings):
+        pass
+    def __enter__(self):
+        return self
+    def __exit__(self, *failed):
+        pass
+    def SetImageBytes(self, *picture):
+        self.dpi = 0
+    def SetSourceResolution(self, dpi):
+        self.dpi = dpi
+    def Recognize(self):
+        return True
+    def GetTSVText(self, page):
+        return '\\t'.join(['5', '1', '1', '1', '1', '1', '0', '0', '1', '1', '90', str(self.dpi)])
+    def DetectOrientationScript(self):
+        return {'orient_deg': 0, 'orient_conf': self.dpi}
+true_engine.PyTessBaseAPI = Told
+`,
+    );
+    await withReadChild(
+      async ({ ask }) => {
+        for (const dpi of [200, 300]) {
+          const { words } = answered(await ask(blank(100, 100), 'read', {}, dpi));
+          assert.deepEqual(
+            words?.words.map(({ text }) => text),
+            [String(dpi)],
+          );
+          const { answer } = answered(await ask(blank(100, 100), 'orient', {}, dpi));
+          assert.equal(answer.outcome === 'oriented' && answer.confidence, dpi);
+        }
+      },
+      { child },
+    );
+  }));
+
 test('read: a child that dies leaves no answer and the runner says so; an answer with a word outside the picture is answer_malformed [SR-P4-007]', () =>
   withReadChild(async ({ folder, root }) => {
     const ends = async (child: Child, page = blank(100, 100)): Promise<string> =>
@@ -203,6 +245,9 @@ test('read: standard error is a file of zero length after every run; an exit cod
     { ...read, version: 2 },
     { ...read, mode: 'tilt' },
     { ...read, detect: undefined },
+    { ...read, detect: null },
+    { ...read, detect: 0 },
+    { ...read, detect: '' },
     { ...read, picture: { ...picture, channels: 1 } },
     { ...read, picture: { ...picture, width: '1700' } },
     { ...read, picture: { ...picture, height: 0 } },

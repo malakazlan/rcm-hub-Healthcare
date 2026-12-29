@@ -39,7 +39,10 @@ def read_request(request):
         raise ValueError
     if not all(type(value) is int and value >= 1 for value in size):
         raise ValueError
-    return mode, mode == "read" and request["detect"], size
+    detect = mode == "read" and request["detect"]
+    if type(detect) is not bool:
+        raise ValueError
+    return mode, detect, size
 
 
 def answer_to(mode, detect, size, path, output):
