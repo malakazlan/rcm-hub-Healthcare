@@ -1153,7 +1153,7 @@ test('stack: each runs the program that it is named for, as the user that the pi
       'rcm-certificates /run/rcm/certificates --pooler-names rcm-pooler' +
         ' --owner rcm_application=1000 --owner rcm_emergency=1103 --owner rcm_queue=1106' +
         ' --owner rcm_job_interactive=1107 --owner rcm_job_normal=1108 --owner rcm_job_bulk=1109' +
-        ' --owner rcm_key_service=1105' +
+        ' --owner rcm_key_service=1105 --proof-secret api' +
         ' --key-door-names rcm-keys --identity api=1000',
     ],
     'rcm-keyroot': ['root', program('root.ts make')],
