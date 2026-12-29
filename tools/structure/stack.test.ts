@@ -978,7 +978,9 @@ test('stack: each runs the program that it is named for, as the user that the pi
     'rcm-certificates': [
       'root',
       'rcm-certificates /run/rcm/certificates --pooler-names rcm-pooler' +
-        ' --owner rcm_application=1000 --owner rcm_emergency=1103 --owner rcm_key_service=1105' +
+        ' --owner rcm_application=1000 --owner rcm_emergency=1103 --owner rcm_queue=1106' +
+        ' --owner rcm_job_interactive=1107 --owner rcm_job_normal=1108 --owner rcm_job_bulk=1109' +
+        ' --owner rcm_key_service=1105' +
         ' --key-door-names rcm-keys --identity api=1000',
     ],
     'rcm-keyroot': ['root', program('root.ts make')],
@@ -993,14 +995,22 @@ test('stack: each runs the program that it is named for, as the user that the pi
     'rcm-keycheck': [socketOf('postgres'), ofKeys('check')],
     'rcm-keyinit': ['1105:1105', program('init.ts')],
   });
-  // Every role of the pooler has an owner. The second runs nothing yet, and neither it nor the
-  // third is somebody of the images: the third is the key service.
+  // Every role of the pooler has an owner. The second and the four after it run nothing yet, and
+  // none but the first is somebody of the images: the last is the key service.
   const roles = [...readText('deploy/database/pgbouncer_users.txt').matchAll(/^"(\w+)"/gm)];
   assert.deepEqual(
     roles.map(([, name]) => name),
-    ['rcm_application', 'rcm_emergency', 'rcm_key_service'],
+    [
+      'rcm_application',
+      'rcm_emergency',
+      'rcm_queue',
+      'rcm_job_interactive',
+      'rcm_job_normal',
+      'rcm_job_bulk',
+      'rcm_key_service',
+    ],
   );
-  for (const number of [1103, 1105]) {
+  for (const number of [1103, 1105, 1106, 1107, 1108, 1109]) {
     assert.ok(![...Object.values(users), ...Object.values(groups), 1000].includes(number));
   }
 

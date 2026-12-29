@@ -43,7 +43,7 @@ import {
 
 const server = startServer();
 let name: string;
-/** A database where the role waits for a lock as long as the product lets it. */
+/** A database where the role waits for a lock for a moment only. */
 let impatient: string;
 /** A database whose functions a test replaces. */
 let replaced: string;
@@ -77,9 +77,6 @@ function database(connections: number, more: { url?: string; workLimit?: number 
   return made;
 }
 
-/** A long wait, so that no test depends on how fast a busy machine comes to its end. */
-const patient = (of: string): string =>
-  `ALTER ROLE ${role} IN DATABASE ${of} SET lock_timeout = '10s'`;
 before(async () => {
   name = await productDatabase(server);
   server.sql(name, fixture);
@@ -87,7 +84,8 @@ before(async () => {
   for (const copy of [impatient, replaced]) {
     server.sql('postgres', `CREATE DATABASE ${copy} TEMPLATE ${name}`);
   }
-  for (const slow of [name, replaced]) server.sql(slow, patient(slow));
+  // Elsewhere as long as the product lets it, which no busy machine comes near.
+  server.sql(impatient, `ALTER ROLE ${role} IN DATABASE ${impatient} SET lock_timeout = '50ms'`);
   pooler = await productPooler(server, (login) =>
     login.name === role ? { ...login, connections: 2 } : login,
   );
@@ -1140,6 +1138,42 @@ test('steps: an identifier that is not written as the database writes it is a de
     }
   }
   assert.equal(seen(await refused(nowhere.stopJob(id, token))), 'gone null');
+});
+
+test('inStep: the limit of a work is by default a second above that of the database for the login of a job [LD-199, LD-203, NFR-RES-19]', async (t) => {
+  const set = t.mock.method(globalThis, 'setTimeout');
+  const timers = (milliseconds: number): number =>
+    set.mock.calls.filter((call) => call.arguments[1] === milliseconds).length;
+  const of = leased(server, name);
+  let limit;
+  const ended = await db.inStep(of.id, of.token, async (tx) => {
+    [limit] = await tx.query(`SELECT current_setting('transaction_timeout') AS limit`);
+    return finish();
+  });
+  assert.equal(ended.answer, 'job_done');
+  assert.deepEqual(limit, { limit: '1min' });
+  assert.deepEqual([timers(61_000), timers(16_000)], [1, 0]);
+  // Of each of them, and however the address names it.
+  try {
+    for (const [word, url] of [
+      ['job_interactive', pooler.url(name, 'rcm_job_interactive')],
+      ['job_bulk', pooler.url(name, 'rcm_job_bulk')],
+      ['job_bulk', `${pooler.url(name, 'rcm_application')}?user=rcm_job_bulk`],
+    ] as const) {
+      sql(`UPDATE queue.step_kind SET role = '${word}' WHERE code = 'sample.kind'`);
+      const before = timers(61_000);
+      const other = leased(server, name);
+      const { answer } = await database(1, { url }).inStep(other.id, other.token, finish);
+      assert.deepEqual([answer, timers(61_000) - before], ['job_done', 1], url);
+    }
+  } finally {
+    sql(`UPDATE queue.step_kind SET role = 'job_normal' WHERE code = 'sample.kind'`);
+  }
+  // What the caller states stands.
+  const stated = database(1, { workLimit: 5000 });
+  const last = leased(server, name);
+  await stated.inStep(last.id, last.token, finish);
+  assert.equal(timers(5000), 1);
 });
 
 test('inStep: a lock that comes too late and a deadlock are thrown, and nothing is left open [ADR-055, NFR-RES-08]', async () => {

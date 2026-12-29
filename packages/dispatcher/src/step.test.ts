@@ -26,6 +26,7 @@ import { a1, fixture, noNote, people, tokenOf } from './test-support/product.ts'
 import { registryWith } from './test-support/samples.ts';
 import {
   formsOf,
+  jobLogin,
   leased,
   newFirm,
   noteCount,
@@ -63,7 +64,7 @@ before(async () => {
     name,
     // Long, so that no test depends on how fast a busy machine comes to its end.
     `${fixture}${stepFixture}
-     ALTER ROLE rcm_application IN DATABASE ${name} SET lock_timeout = '20s';`,
+     ALTER ROLE ${jobLogin} IN DATABASE ${name} SET lock_timeout = '20s';`,
   );
   await bringRows(server, name, rows(registryWith([ran], noteRun)));
   await bringRows(server, name, {
@@ -76,7 +77,7 @@ before(async () => {
 });
 function database(more: Partial<DatabaseOptions> = {}): StepDatabase {
   const made = openDatabase({
-    connectionString: pooler.url(name, 'rcm_application'),
+    connectionString: pooler.url(name, jobLogin),
     tables: [...tables, { name: 'sample.note', lockPlace: { place: 3, within: 0 } }],
     connections: 2,
     onUnrecorded: unrecordedTo(logger),
@@ -85,6 +86,9 @@ function database(more: Partial<DatabaseOptions> = {}): StepDatabase {
   opened.push(made);
   return made;
 }
+/** A database for the staff, who start the jobs. */
+const ofStaff = (): StepDatabase =>
+  database({ connectionString: pooler.url(name, 'rcm_application') });
 
 const sql = (text: string): string => server.sql(name, text);
 
@@ -218,6 +222,96 @@ const never = throwing(new Error('the handler ran'));
 const failedOnce = { outcome: 'waits', because: 'failed' };
 const waitsCounted = 'ready 1 free of running';
 const hasFailed = 'failed 3 free of failed';
+
+/** One statement of a login through the pooler, in a transaction of its own, and what it gives. */
+const asLogin = (login: string, text: string): string =>
+  server.script(name, login, `${text} \\bind \\g`, true);
+
+test('dispatchStep: a job goes from the person who opens it to its end through the logins of its parts [ADR-003, ADR-014, FR-P3-004, LD-203]', async () => {
+  // Through the pooler each session is of the login whose pool it is of, and of no other: the
+  // opener of a step goes by that.
+  for (const login of ['rcm_application', 'rcm_queue', jobLogin]) {
+    assert.equal(asLogin(login, 'SELECT session_user, current_user'), `${login}|${login}`);
+  }
+  // The person opens a job with its first step and queues one more: the application.
+  const step = { kind: 'sample.kind', subject: ['practice', a1], priority: 5 };
+  const opening = await ofStaff().inScope(tokenOf('worker'), async ({ query }) => {
+    const [made] = await query<{ answer: string; job: string }>(
+      `SELECT * FROM queue.job_open('sample.note_run', false, $1, $2, $3, $4, pg_catalog.now(), $5)`,
+      [[a1], step.kind, ...step.subject, step.priority],
+    );
+    assert.ok(made);
+    const queued = await query<{ answer: string }>(
+      `SELECT * FROM queue.enqueue($1, $2, $3, $4, pg_catalog.now() - interval '1 second', $5) AS answer`,
+      [made.job, step.kind, ...step.subject, step.priority],
+    );
+    return { ...made, queued };
+  });
+  assert.ok(opening.opened);
+  const { answer, job, queued } = opening.value;
+  assert.deepEqual([answer, queued], ['opened', [{ answer: 'queued' }]]);
+  // The taker hands both out, in a transaction of its own.
+  const handed = asLogin(
+    'rcm_queue',
+    `SELECT t.id || ' ' || t.kind || ' ' || encode(t.token, 'hex')
+       FROM queue.take('normal', 'none', '{sample.kind}', 100, 1000) AS t WHERE t.job = '${job}'`,
+  );
+  const [first, second, ...more] = handed.split('\n').map((line) => {
+    const [id = '', kind, token = ''] = line.split(' ');
+    assert.equal(kind, step.kind);
+    return { id, token: Buffer.from(token, 'hex') };
+  });
+  assert.ok(first && second);
+  assert.deepEqual(more, []);
+  tokens.push(Buffer.from(first.token));
+  const ofJob = { step: first.id, job, token: first.token };
+  const notesBefore = notesOf(a1);
+
+  // The login of the application holds a token here, and nothing to open the step with.
+  const stands = `SELECT to_jsonb(s) FROM queue.step AS s WHERE id = '${first.id}'`;
+  const stood = sql(stands);
+  await assert.rejects(ofStaff().inStep(first.id, first.token, never), { code: '42501' });
+  assert.equal(sql(stands), stood);
+
+  // One step by the data package alone, and the other by the dispatcher.
+  const ran = await db.actStep(
+    first.id,
+    first.token,
+    { action: 'note.ran' },
+    async ({ query, audit, principal }) => {
+      assert.deepEqual([principal.jobId, principal.subject], [job, { kind: 'practice', id: a1 }]);
+      await query(
+        `INSERT INTO sample.note (id, firm_id, practice_id, body)
+         VALUES (pg_catalog.uuidv7(), $1, $2, 'a note of the first step')`,
+        [principal.firmId, a1],
+      );
+      await audit({ practice: a1 });
+      return { value: 'ran', end: 'finish' };
+    },
+  );
+  assert.deepEqual(ran, { answer: 'finished', value: 'ran' });
+  const runs = sample(async (input, context) => {
+    const row = await runNote(input, context, 'a note of the second step');
+    await context.audit({ practice: a1 });
+    return row;
+  });
+  assert.deepEqual(await runs.run({ step: second.id, token: second.token }), {
+    outcome: 'job_done',
+  });
+  assert.equal(notesOf(a1), notesBefore + 2);
+  assert.deepEqual(eventsOf(ofJob), [
+    { outcome: 'done', practice: a1 },
+    { outcome: 'done', practice: a1 },
+  ]);
+
+  // The taker settles, and finds nothing of this job to end: it is done.
+  const state = (): string => sql(`SELECT state FROM identity.job WHERE id = '${job}'`);
+  assert.equal(state(), 'done');
+  assert.match(asLogin('rcm_queue', 'SELECT queue.sweep(100)'), /^\d+$/);
+  assert.match(asLogin('rcm_queue', 'SELECT queue.job_settle(100)'), /^\d+$/);
+  assert.equal(state(), 'done');
+  assert.equal(sql(`SELECT count(*) FROM queue.step WHERE job_id = '${job}'`), '0');
+});
 
 test('dispatchStep: a step runs the operation that its job names, and its effect, its event and its end are kept together [ADR-006, ADR-014, FR-P3-004, LD-201]', async () => {
   const firm = newFirm(server, name);
@@ -602,7 +696,7 @@ async function rival(
   const held = Promise.withResolvers<undefined>();
   const next = Promise.withResolvers<string | null>();
   const lock = 'SELECT sample.lock_for_ever($1)';
-  const over = database().inScope(tokenOf('manager'), async ({ query }) => {
+  const over = ofStaff().inScope(tokenOf('manager'), async ({ query }) => {
     await query(lock, [first]);
     held.resolve(undefined);
     const second = await next.promise;
@@ -773,7 +867,7 @@ test('dispatchStep: a refusal that comes after the limit of the work is not told
 
 test('dispatchStep: after a commit that was not answered nothing more is sent [ADR-014, NFR-RES-06, LD-201]', async () => {
   const firm = newFirm(server, name);
-  const between = await lossy(pooler.url(name, 'rcm_application'));
+  const between = await lossy(pooler.url(name, jobLogin));
   const on = database({ connections: 1, connectionString: between.url });
   const losing = (how: () => void) => async (input: StepInput, context: HandlerContext) => {
     const row = await noteRun.handler(input, context);
