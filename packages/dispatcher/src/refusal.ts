@@ -1,6 +1,6 @@
 import type { Reason, Verdict } from '@rcm/authorize';
 import { answers, answerOf, type Answer } from '@rcm/contract-answers';
-import { DatabaseError, Refused } from '@rcm/data';
+import { DatabaseError, Refused, type ErrorKind } from '@rcm/data';
 import type { Code } from '@rcm/logger';
 
 /** Every answer but the good one. */
@@ -75,4 +75,40 @@ export function endingOf(error: unknown): Ending {
     // A value whose reading fails.
     return failed;
   }
+}
+
+/** How a step goes on whose transaction was thrown away. */
+export interface Retry {
+  because: 'busy' | 'failed';
+  counted: boolean;
+}
+
+/**
+ * The errors that are no mistake of the work, and whether each is counted as a failure of the
+ * step. A lock that somebody else held is not (record 055).
+ */
+const retries: ReadonlyMap<unknown, boolean> = new Map<ErrorKind, boolean>([
+  ['lock_timeout', false],
+  ['deadlock', false],
+  ['serialization', true],
+  ['busy', true],
+  ['timeout', true],
+  ['gone', true],
+]);
+
+/** The kind of an error of the database, or null for any other value. It throws for none. */
+export function kindOf(error: unknown): ErrorKind | null {
+  try {
+    return error instanceof DatabaseError ? error.kind : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whatever is not on the list is a failure, and counted. */
+export function retryOf(error: unknown): Retry {
+  const counted = retries.get(kindOf(error));
+  return counted === undefined
+    ? { because: 'failed', counted: true }
+    : { because: 'busy', counted };
 }

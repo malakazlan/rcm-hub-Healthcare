@@ -254,7 +254,8 @@ test('scope: the signature of a head equals HMAC-SHA-256 computed outside the da
         origin: 'agent',
         purpose: 'eligibility_check',
       });
-      assert.deepEqual(await seen(client), [first, second]);
+      // The policies of this role are for a scope of the staff.
+      assert.deepEqual(await seen(client), []);
     });
 
     // Lists long enough that no plan gives them in order by chance.
@@ -288,7 +289,7 @@ test('scope: the signature of a head equals HMAC-SHA-256 computed outside the da
           origin,
           purpose: '',
         });
-        assert.deepEqual(await seen(client), [third]);
+        assert.deepEqual(await seen(client), kind === 'staff' ? [third] : []);
       });
     }
   });
@@ -497,6 +498,8 @@ test('scope: every reader answers null for a head whose signature is wrong [ADR-
       'platform.scope_all() true',
       'platform.scope_firm() true',
       'platform.scope_has(text) true',
+      // It asks scope_kind(), and that one verifies.
+      'platform.scope_is_of_staff() false',
       'platform.scope_kind() true',
       'platform.scope_origin() true',
       'platform.scope_practices() true',
@@ -655,6 +658,7 @@ test('scope: no login role can sign, read the key, or call the writer [ADR-002]'
       'platform.scope_begin(text)',
       'platform.scope_firm()',
       'platform.scope_has(text)',
+      'platform.scope_is_of_staff()',
       'platform.scope_kind()',
       'platform.scope_open_for_test(uuid,uuid,text,text,boolean,uuid[],text[],text)',
       'platform.scope_origin()',
@@ -1002,6 +1006,7 @@ test('functions: the scope readers take no firm, account or practice [ADR-002]',
     'platform.scope_all()',
     'platform.scope_firm()',
     'platform.scope_has(text)',
+    'platform.scope_is_of_staff()',
     'platform.scope_kind()',
     'platform.scope_origin()',
     'platform.scope_practices()',

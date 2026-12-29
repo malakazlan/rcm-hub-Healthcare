@@ -1202,6 +1202,30 @@ CREATE FUNCTION platform.scope_has(code text) RETURNS boolean
 ALTER FUNCTION platform.scope_has(code text) OWNER TO rcm_owner_scope;
 
 --
+-- Name: scope_kind(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
+--
+
+CREATE FUNCTION platform.scope_kind() RETURNS text
+    LANGUAGE sql STABLE SECURITY DEFINER PARALLEL RESTRICTED
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (ARRAY['staff'::text, 'portal'::text, 'operator'::text, 'job'::text, 'platform'::text, 'link'::text])[get_byte(platform.scope_checked(), 38)];
+
+
+ALTER FUNCTION platform.scope_kind() OWNER TO rcm_owner_scope;
+
+--
+-- Name: scope_is_of_staff(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
+--
+
+CREATE FUNCTION platform.scope_is_of_staff() RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER PARALLEL RESTRICTED
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (platform.scope_kind() = 'staff'::text);
+
+
+ALTER FUNCTION platform.scope_is_of_staff() OWNER TO rcm_owner_scope;
+
+--
 -- Name: scope_key_renew(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
 --
 
@@ -1230,18 +1254,6 @@ $$;
 
 
 ALTER FUNCTION platform.scope_key_renew() OWNER TO rcm_owner_scope;
-
---
--- Name: scope_kind(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
---
-
-CREATE FUNCTION platform.scope_kind() RETURNS text
-    LANGUAGE sql STABLE SECURITY DEFINER PARALLEL RESTRICTED
-    SET search_path TO 'pg_catalog', 'pg_temp'
-    RETURN (ARRAY['staff'::text, 'portal'::text, 'operator'::text, 'job'::text, 'platform'::text, 'link'::text])[get_byte(platform.scope_checked(), 38)];
-
-
-ALTER FUNCTION platform.scope_kind() OWNER TO rcm_owner_scope;
 
 --
 -- Name: scope_list(text); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
@@ -1718,6 +1730,12 @@ BEGIN
   IF (n BETWEEN 1 AND 1000) IS NOT TRUE THEN
     RAISE EXCEPTION 'a settling is of 1 to 1000 jobs' USING ERRCODE = 'invalid_parameter_value';
   END IF;
+  IF platform.scope_kind() IS NOT NULL THEN
+    RAISE EXCEPTION 'jobs are settled where no scope is open' USING ERRCODE = 'active_sql_transaction';
+  END IF;
+  IF pg_current_xact_id_if_assigned() IS NOT NULL THEN
+    RAISE EXCEPTION 'a settling is the first of its transaction that writes' USING ERRCODE = 'active_sql_transaction';
+  END IF;
   IF current_setting('transaction_isolation') <> 'read committed' THEN
     RAISE EXCEPTION 'jobs are settled in a transaction that reads what is committed'
       USING ERRCODE = 'active_sql_transaction';
@@ -1908,6 +1926,12 @@ DECLARE
 BEGIN
   IF (n BETWEEN 1 AND 1000) IS NOT TRUE THEN
     RAISE EXCEPTION 'a settling is of 1 to 1000 jobs' USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  IF platform.scope_kind() IS NOT NULL THEN
+    RAISE EXCEPTION 'jobs are settled where no scope is open' USING ERRCODE = 'active_sql_transaction';
+  END IF;
+  IF pg_current_xact_id_if_assigned() IS NOT NULL THEN
+    RAISE EXCEPTION 'a settling is the first of its transaction that writes' USING ERRCODE = 'active_sql_transaction';
   END IF;
   IF current_setting('transaction_isolation') <> 'read committed' THEN
     RAISE EXCEPTION 'jobs are settled in a transaction that reads what is committed'
@@ -2442,6 +2466,12 @@ BEGIN
   IF (n BETWEEN 1 AND 1000) IS NOT TRUE THEN
     RAISE EXCEPTION 'a sweep is of 1 to 1000 steps' USING ERRCODE = 'invalid_parameter_value';
   END IF;
+  IF platform.scope_kind() IS NOT NULL THEN
+    RAISE EXCEPTION 'a sweep runs where no scope is open' USING ERRCODE = 'active_sql_transaction';
+  END IF;
+  IF pg_current_xact_id_if_assigned() IS NOT NULL THEN
+    RAISE EXCEPTION 'a sweep is the first of its transaction that writes' USING ERRCODE = 'active_sql_transaction';
+  END IF;
   SELECT coalesce(array_agg(u.id), '{}') INTO firm_steps
     FROM (SELECT s.id FROM queue.step AS s
            WHERE s.state = 'ready' AND s.crashes = s.max_crashes
@@ -2500,6 +2530,12 @@ BEGIN
      OR (firm_cap BETWEEN 1 AND 1000) IS NOT TRUE THEN
     RAISE EXCEPTION 'a take names a class, a child program, 1 to 200 kinds, 1 to 100 steps and a cap of 1 to 1000'
       USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  IF platform.scope_kind() IS NOT NULL THEN
+    RAISE EXCEPTION 'a take runs where no scope is open' USING ERRCODE = 'active_sql_transaction';
+  END IF;
+  IF pg_current_xact_id_if_assigned() IS NOT NULL THEN
+    RAISE EXCEPTION 'a take is the first of its transaction that writes' USING ERRCODE = 'active_sql_transaction';
   END IF;
 
   -- One take of a class after the other, to the end of the transaction: two at once would
@@ -4790,21 +4826,21 @@ CREATE POLICY rcm_owner_audit_select ON audit.identity_record FOR SELECT TO rcm_
 -- Name: stored_object rcm_application_insert; Type: POLICY; Schema: files; Owner: rcm_owner_tables
 --
 
-CREATE POLICY rcm_application_insert ON files.stored_object FOR INSERT TO rcm_application WITH CHECK (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND ((practice_id IS NULL) OR ( SELECT platform.scope_all() AS scope_all) OR (practice_id = ANY (( SELECT platform.scope_practices() AS scope_practices)::uuid[])))));
+CREATE POLICY rcm_application_insert ON files.stored_object FOR INSERT TO rcm_application WITH CHECK (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND ((practice_id IS NULL) OR ( SELECT platform.scope_all() AS scope_all) OR (practice_id = ANY (( SELECT platform.scope_practices() AS scope_practices)::uuid[]))) AND ( SELECT platform.scope_is_of_staff() AS scope_is_of_staff)));
 
 
 --
 -- Name: stored_object rcm_application_select; Type: POLICY; Schema: files; Owner: rcm_owner_tables
 --
 
-CREATE POLICY rcm_application_select ON files.stored_object FOR SELECT TO rcm_application USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND ((practice_id IS NULL) OR ( SELECT platform.scope_all() AS scope_all) OR (practice_id = ANY (( SELECT platform.scope_practices() AS scope_practices)::uuid[])))));
+CREATE POLICY rcm_application_select ON files.stored_object FOR SELECT TO rcm_application USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND ((practice_id IS NULL) OR ( SELECT platform.scope_all() AS scope_all) OR (practice_id = ANY (( SELECT platform.scope_practices() AS scope_practices)::uuid[]))) AND ( SELECT platform.scope_is_of_staff() AS scope_is_of_staff)));
 
 
 --
 -- Name: stored_object rcm_application_update; Type: POLICY; Schema: files; Owner: rcm_owner_tables
 --
 
-CREATE POLICY rcm_application_update ON files.stored_object FOR UPDATE TO rcm_application USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND ((practice_id IS NULL) OR ( SELECT platform.scope_all() AS scope_all) OR (practice_id = ANY (( SELECT platform.scope_practices() AS scope_practices)::uuid[]))))) WITH CHECK (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND ((practice_id IS NULL) OR ( SELECT platform.scope_all() AS scope_all) OR (practice_id = ANY (( SELECT platform.scope_practices() AS scope_practices)::uuid[])))));
+CREATE POLICY rcm_application_update ON files.stored_object FOR UPDATE TO rcm_application USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND ((practice_id IS NULL) OR ( SELECT platform.scope_all() AS scope_all) OR (practice_id = ANY (( SELECT platform.scope_practices() AS scope_practices)::uuid[]))) AND ( SELECT platform.scope_is_of_staff() AS scope_is_of_staff))) WITH CHECK (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND ((practice_id IS NULL) OR ( SELECT platform.scope_all() AS scope_all) OR (practice_id = ANY (( SELECT platform.scope_practices() AS scope_practices)::uuid[]))) AND ( SELECT platform.scope_is_of_staff() AS scope_is_of_staff)));
 
 
 --
@@ -4865,42 +4901,42 @@ ALTER TABLE identity.practice_assignment ENABLE ROW LEVEL SECURITY;
 -- Name: account rcm_application_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
 --
 
-CREATE POLICY rcm_application_select ON identity.account FOR SELECT TO rcm_application USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND (id = ( SELECT platform.scope_account() AS scope_account))));
+CREATE POLICY rcm_application_select ON identity.account FOR SELECT TO rcm_application USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND (id = ( SELECT platform.scope_account() AS scope_account)) AND ( SELECT platform.scope_is_of_staff() AS scope_is_of_staff)));
 
 
 --
 -- Name: firm rcm_application_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
 --
 
-CREATE POLICY rcm_application_select ON identity.firm FOR SELECT TO rcm_application USING ((id = ( SELECT platform.scope_firm() AS scope_firm)));
+CREATE POLICY rcm_application_select ON identity.firm FOR SELECT TO rcm_application USING (((id = ( SELECT platform.scope_firm() AS scope_firm)) AND ( SELECT platform.scope_is_of_staff() AS scope_is_of_staff)));
 
 
 --
 -- Name: location_setting rcm_application_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
 --
 
-CREATE POLICY rcm_application_select ON identity.location_setting FOR SELECT TO rcm_application USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND ( SELECT platform.scope_has('firm.location.manage'::text) AS scope_has)));
+CREATE POLICY rcm_application_select ON identity.location_setting FOR SELECT TO rcm_application USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND ( SELECT platform.scope_has('firm.location.manage'::text) AS scope_has) AND ( SELECT platform.scope_is_of_staff() AS scope_is_of_staff)));
 
 
 --
 -- Name: practice rcm_application_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
 --
 
-CREATE POLICY rcm_application_select ON identity.practice FOR SELECT TO rcm_application USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND (( SELECT platform.scope_all() AS scope_all) OR (id = ANY (( SELECT platform.scope_practices() AS scope_practices)::uuid[])))));
+CREATE POLICY rcm_application_select ON identity.practice FOR SELECT TO rcm_application USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND (( SELECT platform.scope_all() AS scope_all) OR (id = ANY (( SELECT platform.scope_practices() AS scope_practices)::uuid[]))) AND ( SELECT platform.scope_is_of_staff() AS scope_is_of_staff)));
 
 
 --
 -- Name: practice_assignment rcm_application_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
 --
 
-CREATE POLICY rcm_application_select ON identity.practice_assignment FOR SELECT TO rcm_application USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND ( SELECT platform.scope_has('practice.assign'::text) AS scope_has)));
+CREATE POLICY rcm_application_select ON identity.practice_assignment FOR SELECT TO rcm_application USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND ( SELECT platform.scope_has('practice.assign'::text) AS scope_has) AND ( SELECT platform.scope_is_of_staff() AS scope_is_of_staff)));
 
 
 --
 -- Name: role_grant rcm_application_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
 --
 
-CREATE POLICY rcm_application_select ON identity.role_grant FOR SELECT TO rcm_application USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND ( SELECT platform.scope_has('user.role.assign'::text) AS scope_has)));
+CREATE POLICY rcm_application_select ON identity.role_grant FOR SELECT TO rcm_application USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND ( SELECT platform.scope_has('user.role.assign'::text) AS scope_has) AND ( SELECT platform.scope_is_of_staff() AS scope_is_of_staff)));
 
 
 --
@@ -5094,28 +5130,28 @@ ALTER TABLE identity.session ENABLE ROW LEVEL SECURITY;
 -- Name: request_key rcm_application_insert; Type: POLICY; Schema: platform; Owner: rcm_owner_tables
 --
 
-CREATE POLICY rcm_application_insert ON platform.request_key FOR INSERT TO rcm_application WITH CHECK (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND (account_id = ( SELECT platform.scope_account() AS scope_account))));
+CREATE POLICY rcm_application_insert ON platform.request_key FOR INSERT TO rcm_application WITH CHECK (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND (account_id = ( SELECT platform.scope_account() AS scope_account)) AND ( SELECT platform.scope_is_of_staff() AS scope_is_of_staff)));
 
 
 --
 -- Name: request_key_outcome rcm_application_insert; Type: POLICY; Schema: platform; Owner: rcm_owner_tables
 --
 
-CREATE POLICY rcm_application_insert ON platform.request_key_outcome FOR INSERT TO rcm_application WITH CHECK (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND (account_id = ( SELECT platform.scope_account() AS scope_account))));
+CREATE POLICY rcm_application_insert ON platform.request_key_outcome FOR INSERT TO rcm_application WITH CHECK (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND (account_id = ( SELECT platform.scope_account() AS scope_account)) AND ( SELECT platform.scope_is_of_staff() AS scope_is_of_staff)));
 
 
 --
 -- Name: request_key rcm_application_select; Type: POLICY; Schema: platform; Owner: rcm_owner_tables
 --
 
-CREATE POLICY rcm_application_select ON platform.request_key FOR SELECT TO rcm_application USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND (account_id = ( SELECT platform.scope_account() AS scope_account))));
+CREATE POLICY rcm_application_select ON platform.request_key FOR SELECT TO rcm_application USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND (account_id = ( SELECT platform.scope_account() AS scope_account)) AND ( SELECT platform.scope_is_of_staff() AS scope_is_of_staff)));
 
 
 --
 -- Name: request_key_outcome rcm_application_select; Type: POLICY; Schema: platform; Owner: rcm_owner_tables
 --
 
-CREATE POLICY rcm_application_select ON platform.request_key_outcome FOR SELECT TO rcm_application USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND (account_id = ( SELECT platform.scope_account() AS scope_account))));
+CREATE POLICY rcm_application_select ON platform.request_key_outcome FOR SELECT TO rcm_application USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND (account_id = ( SELECT platform.scope_account() AS scope_account)) AND ( SELECT platform.scope_is_of_staff() AS scope_is_of_staff)));
 
 
 --
@@ -5250,21 +5286,21 @@ ALTER TABLE queue.turn ENABLE ROW LEVEL SECURITY;
 -- Name: setting rcm_application_insert; Type: POLICY; Schema: settings; Owner: rcm_owner_tables
 --
 
-CREATE POLICY rcm_application_insert ON settings.setting FOR INSERT TO rcm_application WITH CHECK (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND ((practice_id IS NULL) OR ( SELECT platform.scope_all() AS scope_all) OR (practice_id = ANY (( SELECT platform.scope_practices() AS scope_practices)::uuid[])))));
+CREATE POLICY rcm_application_insert ON settings.setting FOR INSERT TO rcm_application WITH CHECK (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND ((practice_id IS NULL) OR ( SELECT platform.scope_all() AS scope_all) OR (practice_id = ANY (( SELECT platform.scope_practices() AS scope_practices)::uuid[]))) AND ( SELECT platform.scope_is_of_staff() AS scope_is_of_staff)));
 
 
 --
 -- Name: setting rcm_application_select; Type: POLICY; Schema: settings; Owner: rcm_owner_tables
 --
 
-CREATE POLICY rcm_application_select ON settings.setting FOR SELECT TO rcm_application USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND ((practice_id IS NULL) OR ( SELECT platform.scope_all() AS scope_all) OR (practice_id = ANY (( SELECT platform.scope_practices() AS scope_practices)::uuid[])))));
+CREATE POLICY rcm_application_select ON settings.setting FOR SELECT TO rcm_application USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND ((practice_id IS NULL) OR ( SELECT platform.scope_all() AS scope_all) OR (practice_id = ANY (( SELECT platform.scope_practices() AS scope_practices)::uuid[]))) AND ( SELECT platform.scope_is_of_staff() AS scope_is_of_staff)));
 
 
 --
 -- Name: setting rcm_emergency_select; Type: POLICY; Schema: settings; Owner: rcm_owner_tables
 --
 
-CREATE POLICY rcm_emergency_select ON settings.setting FOR SELECT TO rcm_emergency USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND ((practice_id IS NULL) OR ( SELECT platform.scope_all() AS scope_all) OR (practice_id = ANY (( SELECT platform.scope_practices() AS scope_practices)::uuid[])))));
+CREATE POLICY rcm_emergency_select ON settings.setting FOR SELECT TO rcm_emergency USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND ((practice_id IS NULL) OR ( SELECT platform.scope_all() AS scope_all) OR (practice_id = ANY (( SELECT platform.scope_practices() AS scope_practices)::uuid[]))) AND ( SELECT platform.scope_is_of_staff() AS scope_is_of_staff)));
 
 
 --
@@ -5832,14 +5868,6 @@ GRANT ALL ON FUNCTION platform.scope_has(code text) TO rcm_owner_queue;
 
 
 --
--- Name: FUNCTION scope_key_renew(); Type: ACL; Schema: platform; Owner: rcm_owner_scope
---
-
-REVOKE ALL ON FUNCTION platform.scope_key_renew() FROM PUBLIC;
-GRANT ALL ON FUNCTION platform.scope_key_renew() TO rcm_migration;
-
-
---
 -- Name: FUNCTION scope_kind(); Type: ACL; Schema: platform; Owner: rcm_owner_scope
 --
 
@@ -5848,6 +5876,23 @@ GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_application;
 GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_emergency;
 GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_owner_queue;
 GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_owner_audit;
+
+
+--
+-- Name: FUNCTION scope_is_of_staff(); Type: ACL; Schema: platform; Owner: rcm_owner_scope
+--
+
+REVOKE ALL ON FUNCTION platform.scope_is_of_staff() FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.scope_is_of_staff() TO rcm_application;
+GRANT ALL ON FUNCTION platform.scope_is_of_staff() TO rcm_emergency;
+
+
+--
+-- Name: FUNCTION scope_key_renew(); Type: ACL; Schema: platform; Owner: rcm_owner_scope
+--
+
+REVOKE ALL ON FUNCTION platform.scope_key_renew() FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.scope_key_renew() TO rcm_migration;
 
 
 --
