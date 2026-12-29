@@ -96,6 +96,25 @@ export const samples: Samples = {
     decided_by: () => null,
     decided_at: () => null,
   },
+  'files.retention_rule': {
+    // The first period that two people did not have to agree to is no shorter than the shipped one.
+    years: () => '7',
+    previous_years: () => null,
+    // It waits, for one kind has one period in force, and so nobody cancelled it.
+    in_force_from: () => null,
+    state: () => 'waiting',
+    cancelled_by: () => null,
+    cancelled_at: () => null,
+  },
+  'files.legal_hold': {
+    // On a practice, and on no document beside it.
+    scope_kind: () => 'practice',
+    part_id: () => null,
+    copied_from_id: () => null,
+    // It holds: nobody cleared it.
+    cleared_at: () => null,
+    state: () => 'active',
+  },
   'files.ticket': {
     ticket_hash: (n) => `\\x${n.toString(16).padStart(64, '0')}`,
     file_hash: (n) => `\\x01${n.toString(16).padStart(64, '0')}`,

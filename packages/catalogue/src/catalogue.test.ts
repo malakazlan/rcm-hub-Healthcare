@@ -109,6 +109,7 @@ test('catalogue: a change names its audit action [FR-P3-001]', () => {
   assert.deepEqual(alone(noteRead, { audit: { action: 'sample.note_viewed' } }), []);
   assert.deepEqual(alone(noteRead, { audit: { none: 'own_session_read' } }), []);
   assert.deepEqual(alone(noteRead, { audit: { none: 'public_status' } }), []);
+  assert.deepEqual(alone(noteRead, { audit: { none: 'firm_settings_read' } }), []);
 
   // The one reason of a change is for a change alone, and for the one that it names.
   const chunk = { name: 'file.upload.chunk', audit: { none: 'upload_chunk' } };
@@ -122,7 +123,7 @@ test('catalogue: a change names its audit action [FR-P3-001]', () => {
     ]);
   }
   for (const entry of [noteAdd, noteSweep]) {
-    for (const none of ['own_session_read', 'public_status', 'because']) {
+    for (const none of ['own_session_read', 'public_status', 'firm_settings_read', 'because']) {
       assert.deepEqual(alone(entry, { audit: { none } }), [
         'only a read leaves no audit event; write audit: { action: ... }',
       ]);
@@ -130,7 +131,7 @@ test('catalogue: a change names its audit action [FR-P3-001]', () => {
   }
   for (const none of ['own_session', 'upload_chunk', 'because', 'toString', undefined]) {
     assert.deepEqual(alone(noteRead, { audit: { none } }), [
-      'its reason for no audit event is not on the list; write one of own_session_read, public_status, or name its action',
+      'its reason for no audit event is not on the list; write one of own_session_read, public_status, firm_settings_read, or name its action',
     ]);
   }
   for (const action of ['', 'Sample.added', '1a', '.a', 'a-b', 'a b', `a${'b'.repeat(63)}`, 1]) {
@@ -673,7 +674,11 @@ test('structure: the package exports the catalogue, the names and the closed lis
     'toolName',
   ]);
   assert.deepEqual(Object.keys(noPermissionReasons), ['own_session', 'public_status']);
-  assert.deepEqual(Object.keys(noAuditReasons), ['own_session_read', 'public_status']);
+  assert.deepEqual(Object.keys(noAuditReasons), [
+    'own_session_read',
+    'public_status',
+    'firm_settings_read',
+  ]);
   const { upload_chunk, ...more } = exported.noChangeAuditReasons;
   assert.deepEqual([upload_chunk.operation, more], ['file.upload.chunk', {}]);
   const every = { ...noPermissionReasons, ...noAuditReasons, upload_chunk: upload_chunk.sentence };

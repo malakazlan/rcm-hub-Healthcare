@@ -9,10 +9,12 @@ import {
 import { RefusedWith, type HandlerContext } from '@rcm/dispatcher';
 import * as z from 'zod';
 import { downloadCauses, downloads, ticketText } from './download.ts';
+import { listHolds, namesItsScope, setHold } from './holds.ts';
 import { decideKind } from './kinds.ts';
 import { listParts, openPart, type OfPart } from './part.ts';
 import type { UploadPorts } from './ports.ts';
 import { giveUpFile, listRemovals, removePart, restorePart, type OfRemoval } from './removal.ts';
+import { lengthen, listDue, listPeriods } from './retention.ts';
 import { chunkText, uploads } from './uploads.ts';
 
 /** 200 MB: the most that a file may hold. */
@@ -81,6 +83,12 @@ const partTarget = ({ practice, part }: OfPart) =>
     ? { firm: true as const }
     : { practices: [practice], records: [{ type: 'part', id: part }] };
 
+/** A firm that is suspended still sees how long it keeps what, and holds it back. */
+const alsoSuspended = ['active', 'suspended_contract', 'suspended_security'] as const;
+
+/** For how many years a kind of document may be kept (FR-P4-024). */
+const years = z.int().min(1).max(10);
+
 const ofPart = { practice: z.uuid().nullable(), part: z.uuid() };
 const placeTarget = ({ practice }: { practice: string | null }) =>
   practice === null ? { firm: true as const } : { practices: [practice] };
@@ -94,8 +102,8 @@ const removalTarget = ({ practice, removal }: OfRemoval) =>
 const removalReason = z.enum(['wrong_practice', 'wrong_patient', 'uploaded_by_mistake']);
 
 /**
- * The operations by which files come in and are checked, and documents are read, sorted, taken
- * out of use, brought back and taken away.
+ * The operations by which files come in and are checked, documents are read, sorted, taken out of
+ * use, brought back and taken away, and it is said how long they are kept.
  */
 export function fileOperations(ports: UploadPorts): readonly unknown[] {
   const handle = uploads(ports);
@@ -275,6 +283,136 @@ export function fileOperations(ports: UploadPorts): readonly unknown[] {
       output: z.object({ kind: z.enum(documentKinds), restricted: z.boolean() }),
       audit: { action: 'document.kind.decided' },
       handler: (input, context: HandlerContext) => decideKind(input, context),
+    }),
+    defineOperation({
+      ...shared(),
+      name: 'retention.lengthen',
+      kind: 'change',
+      permission: 'file.retention.manage',
+      target: () => ({ firm: true }),
+      idempotency: 'client_key',
+      input: z.strictObject({ kind: z.enum(documentKinds), years }),
+      output: z.object({ version: z.int(), was: years }),
+      audit: { action: 'retention.changed' },
+      handler: (input, context: HandlerContext) => lengthen(input, context),
+    }),
+    defineOperation({
+      ...shared(),
+      name: 'retention.list',
+      runsIn: [...alsoSuspended],
+      kind: 'read',
+      permission: 'file.retention.manage',
+      target: () => ({ firm: true }),
+      idempotency: 'none',
+      input: z.strictObject({ kind: z.enum(documentKinds).optional() }),
+      output: z.object({
+        /** What is in force for each kind, and whether two people agreed to it. */
+        periods: z.array(z.object({ kind: z.enum(documentKinds), years, confirmed: z.boolean() })),
+        versions: z.array(
+          z.object({
+            kind: z.enum(documentKinds),
+            version: z.int(),
+            years,
+            previous_years: years.nullable(),
+            changed_by: z.uuid().nullable(),
+            in_force_from: z.iso.datetime().nullable(),
+            state: z.enum(['waiting', 'in_force', 'cancelled', 'replaced']),
+            confirmed: z.boolean(),
+          }),
+        ),
+      }),
+      audit: { none: 'firm_settings_read' },
+      handler: (input, context: HandlerContext) => listPeriods(input, context),
+    }),
+    defineOperation({
+      ...shared(),
+      name: 'retention.due',
+      runsIn: [...alsoSuspended],
+      kind: 'read',
+      permission: { anyOf: ['file.retention.manage', 'file.hold.manage'] },
+      target: () => ({ firm: true }),
+      idempotency: 'none',
+      input: z.strictObject({}),
+      output: z.object({
+        erasure_runs: z.literal(false),
+        kinds: z.array(
+          z.object({
+            kind: z.enum(documentKinds),
+            due: z.int(),
+            /** What would be due too and is kept by a hold. */
+            held: z.int(),
+            /** The first day on which one of those that are due was. */
+            oldest_due: z.iso.date().nullable(),
+            confirmed: z.boolean(),
+          }),
+        ),
+      }),
+      audit: { none: 'firm_settings_read' },
+      handler: (input, context: HandlerContext) => listDue(input, context),
+    }),
+    defineOperation({
+      ...shared(),
+      name: 'hold.set',
+      runsIn: [...alsoSuspended],
+      kind: 'change',
+      permission: 'file.hold.manage',
+      target: ({ practice, part }) =>
+        practice === undefined
+          ? { firm: true }
+          : {
+              practices: [practice],
+              ...(part !== undefined && { records: [{ type: 'part', id: part }] }),
+            },
+      idempotency: 'client_key',
+      input: z
+        .strictObject({
+          scope: z.enum(['firm', 'practice', 'document']),
+          practice: z.uuid().optional(),
+          part: z.uuid().optional(),
+          reason: z
+            .string()
+            .min(1)
+            .max(500)
+            // Words, and what the database can hold of them.
+            .refine((text) => /\S/.test(text) && text.isWellFormed() && !text.includes('\0')),
+        })
+        .refine(namesItsScope),
+      output: z.object({ hold: z.uuid() }),
+      audit: { action: 'hold.set' },
+      handler: (input, context: HandlerContext) => setHold(input, context),
+    }),
+    defineOperation({
+      ...shared(),
+      name: 'hold.list',
+      runsIn: [...alsoSuspended],
+      kind: 'read',
+      permission: 'file.hold.manage',
+      target: ({ practice }) =>
+        practice === undefined ? { firm: true } : { practices: [practice] },
+      idempotency: 'none',
+      input: z.strictObject({
+        practice: z.uuid().optional(),
+        /** The last hold of the page before. */
+        after: z.uuid().optional(),
+        limit: z.int().min(1).max(100),
+      }),
+      output: z.object({
+        holds: z.array(
+          z.object({
+            hold: z.uuid(),
+            scope: z.enum(['firm', 'practice', 'document']),
+            /** That of the document, for a hold on one. */
+            practice: z.uuid().nullable(),
+            part: z.uuid().nullable(),
+            copied_from: z.uuid().nullable(),
+            reason: z.string().nullable(),
+            set_by: z.uuid(),
+            set_at: z.iso.datetime(),
+          }),
+        ),
+      }),
+      audit: { action: 'hold.listed' },
+      handler: (input, context: HandlerContext) => listHolds(input, context),
     }),
     // A replay of either tells that it was done and gives neither the ticket nor the file: the
     // rows of a key hold nothing of them. Whoever lost the answer asks for a new ticket.
