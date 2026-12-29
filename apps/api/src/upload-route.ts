@@ -38,6 +38,9 @@ export const uploadRoute =
             reply.send(told(reply, { answer: 'signed_out' }));
           } else if (request.headers['content-type'] !== bytesType) {
             reply.code(415).send({ error: 'bad_request' });
+          } else if (request.headers['content-encoding'] !== undefined) {
+            // Nothing here decodes: the encoded bytes would be taken for those of the file.
+            reply.code(415).send({ error: 'bad_request' });
           } else next();
         },
       },

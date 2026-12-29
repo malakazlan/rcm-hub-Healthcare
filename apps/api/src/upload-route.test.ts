@@ -7,6 +7,7 @@ import { connect, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
+import { gzipSync } from 'node:zlib';
 import { catalogue } from '@rcm/catalogue';
 import { openDatabase, type Database } from '@rcm/data';
 import { dispatcher, unrecordedTo, type Call, type Result } from '@rcm/dispatcher';
@@ -85,6 +86,7 @@ interface Sent {
   type?: string | null;
   key?: string | null;
   isChunked?: boolean;
+  encoding?: string;
 }
 interface Answered {
   status: number | undefined;
@@ -94,10 +96,11 @@ interface Answered {
 /** One request over a socket, with a key of its own unless a test gives one. */
 async function send(path: string, body: Uint8Array, sent: Sent = {}): Promise<Answered> {
   const { method = 'PUT', who = 'worker', type = 'application/octet-stream' } = sent;
-  const { key = randomUUID(), isChunked = false } = sent;
+  const { key = randomUUID(), isChunked = false, encoding } = sent;
   const headers = {
     ...(isChunked ? { 'transfer-encoding': 'chunked' } : { 'content-length': String(body.length) }),
     ...(type !== null && { 'content-type': type }),
+    ...(encoding !== undefined && { 'content-encoding': encoding }),
     ...(who !== null && { 'x-sample-token': tokenOf(who) }),
     ...(key !== null && { 'idempotency-key': key }),
   };
@@ -234,6 +237,35 @@ test('route: a chunk is 8 MiB at most, of exactly that type, and from 1 byte on 
   assert.equal(bytesStored(upload), 'open 0');
   assert.deepEqual(said(await put(upload, 0, bytes.subarray(0, most))), stored(most));
   assert.ok(readFileSync(chunkFile(upload)).equals(bytes.subarray(0, most)));
+});
+
+test('route: a body that is encoded is refused unread, after the method, the token and the type [FR-P4-001]', async () => {
+  const before = calls.length;
+  const body = gzipSync('a file');
+  const unsupported = [415, { error: 'bad_request' }];
+  for (const encoding of ['gzip', 'identity', 'br, gzip', '']) {
+    assert.deepEqual(said(await put(nowhere, 0, body, { encoding })), unsupported, encoding);
+  }
+  const encoding = 'gzip';
+  assert.equal((await put(nowhere, 0, body, { encoding, method: 'POST' })).status, 405);
+  assert.deepEqual(said(await put(nowhere, 0, body, { encoding, who: null })), signedOut);
+  assert.equal((await put(nowhere, 0, body, { encoding, type: null })).status, 415);
+  // One that is never sent in full is answered at once.
+  const { answer, took } = await heldOpen(
+    [
+      `PUT ${pathOf(nowhere, 0)} HTTP/1.1`,
+      'Host: a',
+      'Content-Length: 1000',
+      'Content-Type: application/octet-stream',
+      'Content-Encoding: gzip',
+      `X-Sample-Token: ${tokenOf('worker')}`,
+      '',
+      'a little of it',
+    ].join('\r\n'),
+  );
+  assert.match(answer, /^HTTP\/1\.1 415 .*\r\nconnection: close\r\n/s);
+  assert.ok(took < 5000, `it took ${String(took)} ms`);
+  assert.equal(calls.length, before);
 });
 
 /** Writes a text and leaves the connection open, and gives all that came until it was closed. */
