@@ -22,6 +22,8 @@ export const codes = [
   'keys.no_root',
   'keys.no_platform',
   'keys.ready',
+  'key_client.silent',
+  'key_client.defect',
   'upload.quarantine_missing',
   'upload.firm_without_keys',
   'upload.storage_unavailable',
