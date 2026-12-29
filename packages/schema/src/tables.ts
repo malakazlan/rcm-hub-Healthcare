@@ -537,6 +537,12 @@ export const tables: Table[] = [
         owner: scopeOwner,
         columns: ['firm_id', 'account_id', 'account_kind', 'role_code', 'role_side', 'state'],
       },
+      // For the roles of who acted, in an event.
+      {
+        owner: auditOwner,
+        columns: ['firm_id', 'account_id', 'role_code', 'state'],
+        within: 'firm',
+      },
     ],
     text: { account_kind: 'code', role_code: 'code', role_side: 'code', state: 'code' },
   },

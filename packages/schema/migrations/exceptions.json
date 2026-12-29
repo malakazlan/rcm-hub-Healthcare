@@ -513,5 +513,10 @@
     "file": "20261230000700_session_functions_by_scope.sql",
     "rule": "removal",
     "reason": "The two functions as they were with a cause from the caller and a list without the mark, and the limits without the firm's minutes. The server of the same release is their only caller, and traffic is paused while the scope's new format lands."
+  },
+  {
+    "file": "20261230030100_audit_append_actor_roles.sql",
+    "rule": "definer",
+    "reason": "The one writer of audit events, replaced with the same arguments, owner, settings and rights: it fills one column more, the roles that the person of the scope holds in its firm, which it reads itself and no caller states (records 002 and 005, LD 219). It is declared in functions.ts and its definition is pinned."
   }
 ]
