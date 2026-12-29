@@ -7,16 +7,16 @@ import { createServer, type AddressInfo } from 'node:net';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test, type TestContext } from 'node:test';
-import { directoryQuarantine } from '@rcm/file-service';
 import { createLogger } from '@rcm/logger';
 import { directoryStore } from '@rcm/object-store';
 import { startServer } from '@rcm/test-db';
-import { bringRows, productDatabase, productPooler } from '@rcm/test-product';
+import { productDatabase, productPooler } from '@rcm/test-product';
 import { createApp } from './app.ts';
+import { runRelease } from './release-run.ts';
 import { listen } from './serve.ts';
 import { freePort, runServer, type RunningServer } from './test-support/run-server.ts';
 import { a1, tokenOf } from './test-support/samples.ts';
-import { memoryKeys, uploadRows, uploadsFixture } from './test-support/uploads.ts';
+import { uploadsFixture } from './test-support/uploads.ts';
 
 const main = join(import.meta.dirname, 'main.ts');
 
@@ -132,12 +132,15 @@ const folder = mkdtempSync(join(tmpdir(), 'rcm-serve-'));
 before(async () => {
   const name = await productDatabase(server);
   server.sql(name, uploadsFixture);
-  const log = createLogger({ service: 'api', build: 'dev' }, () => undefined);
-  const ports = {
-    ...{ ...memoryKeys, acceptedHashes: null, logger: log },
-    ...{ store: directoryStore(folder), quarantine: directoryQuarantine(folder) },
+  // As a deployment does: what the release brings is what the operations find.
+  let said = '';
+  const output = { write: (text: string) => (said += text) };
+  const environment = {
+    RCM_DATABASE_MIGRATION_URL: server.url(name, 'rcm_migration'),
+    BUILD: 'a1b2c3d',
   };
-  await bringRows(server, name, uploadRows(ports));
+  const code = await runRelease(['apply'], environment, { stdout: output, stderr: output });
+  assert.equal(code, 0, said);
   databaseUrl = (await productPooler(server)).url(name, 'rcm_application');
 });
 after(() => {
