@@ -366,6 +366,10 @@ test('server: a dead session is signed out with its body unread, and a live one 
   assert.equal((await ask(port, list, leaving.page, 9_000_000)).answer, 'signed_out');
   const { status, output } = await stop();
   assert.equal(status, 0, output);
+  // The stop closed the second way to the database as it closes the first, and cut neither.
+  for (const login of ['rcm_application', 'rcm_resolve']) {
+    assert.match(pooler.log(), new RegExp(`/${login}@\\S+ closing because: client close request`));
+  }
 });
 
 test('server: without the resolver’s database nobody is let in or signed out, the proof is still given, and it is not ready [NFR-AVL, LD-216]', async (t) => {

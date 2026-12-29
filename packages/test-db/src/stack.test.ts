@@ -411,6 +411,7 @@ test('stack: each container runs held as the file says [NFR-SEC]', limit, (t) =>
       mounts: [
         mount('certificates', inside.certificates, false),
         mount('certificates', '/run/rcm/identity', false),
+        mount('certificates', '/run/rcm/resolver', false),
       ],
     },
     'rcm-keys': {

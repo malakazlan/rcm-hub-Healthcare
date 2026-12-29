@@ -345,6 +345,9 @@ test('session_resolve: what the opener opens nothing for is no row, and nothing 
         await session(client, { account: elsewhere, token: twin.token, ended: true });
         refused.push([`a twin, ${idle}`, twin.token]);
       }
+      // A row whose token has not the form of one: the opener opens it for nobody either.
+      const ofAnotherForm = await session(client, { token: randomBytes(31).toString('base64url') });
+      refused.push(['of another form', ofAnotherForm.token]);
       refused.push(['of a time to come', (await session(client, { idle: '-70 seconds' })).token]);
       const before = await everything(client);
       for (const [said, token, activity, host] of refused) {
@@ -834,6 +837,19 @@ test('session_end_at_limit: it looks again under its lock, and ends no live sess
     const before = await everything(client);
     for (const one of [live, theirs, done, null]) assert.equal(await called(one), null);
     assert.equal(await called(over, false), null);
+    // Without the wall of the table as well: the function itself keeps to the firm of the scope.
+    const { rows: stood } = await client.query<{ wall: string; qual: string }>(
+      `SELECT format('ALTER POLICY %I ON identity.%I USING ', policyname, tablename) AS wall, qual
+         FROM pg_policies WHERE (tablename, policyname) IN
+              (('session', 'rcm_owner_session_update'), ('firm', 'rcm_owner_session_select'))`,
+    );
+    assert.equal(stood.length, 2);
+    try {
+      for (const { wall } of stood) await client.query(`${wall}(true)`);
+      assert.equal(await called(theirs), null);
+    } finally {
+      for (const { wall, qual } of stood) await client.query(`${wall}(${qual})`);
+    }
     assert.deepEqual(await everything(client), before);
     assert.equal(await called(over), 'idle_limit');
     assert.deepEqual((await standing(client, over))?.cause, 'idle_limit');
