@@ -816,7 +816,17 @@ test('sessions end: all the active sessions of a user of the firm end, and nobod
       assert.equal(await standing(client, mine), 'active');
       assert.equal(await standing(client, abroad), 'active');
       assert.equal(await endOf(login, colleague), 0, 'nothing is left to end');
-      assert.equal(await endOf(login, me), 1, 'one’s own');
+      await login.query('BEGIN');
+      await login.query(opens(ofMe));
+      await login.query('SELECT platform.sessions_end_of($1)', [me]);
+      const { rows } = await login.query<{ at: string }>(
+        'SELECT transaction_timestamp()::text AS at',
+      );
+      await login.query('COMMIT');
+      const { rows: ends } = await client.query<{ at: string }>(
+        `SELECT ended_at::text AS at FROM identity.session WHERE id = '${mine}' AND state = 'ended'`,
+      );
+      assert.deepEqual(ends, rows, 'one’s own, at the time of the transaction');
     });
   });
 });
