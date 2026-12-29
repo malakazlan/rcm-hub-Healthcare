@@ -749,7 +749,7 @@ ALTER FUNCTION files.restricted_permission(kind text) OWNER TO rcm_owner_files;
 CREATE FUNCTION platform.scope_reaches(code text, practice uuid) RETURNS boolean
     LANGUAGE sql STABLE SECURITY DEFINER PARALLEL RESTRICTED
     SET search_path TO 'pg_catalog', 'pg_temp'
-    RETURN CASE WHEN (platform.scope_checked() IS NOT NULL) THEN COALESCE(((code = ANY (string_to_array(current_setting('rcm.scope_permissions_firm'::text, true), ','::text))) OR ((practice IS NOT NULL) AND (code = ANY (string_to_array(current_setting('rcm.scope_permissions_assigned'::text, true), ','::text))) AND (platform.scope_all() OR (practice = ANY (platform.scope_practices()))))), false) ELSE NULL::boolean END;
+    RETURN (SELECT CASE WHEN (checked.head IS NOT NULL) THEN COALESCE(((scope_reaches.code = ANY (string_to_array(current_setting('rcm.scope_permissions_firm'::text, true), ','::text))) OR ((scope_reaches.practice IS NOT NULL) AND (scope_reaches.code = ANY (string_to_array(current_setting('rcm.scope_permissions_assigned'::text, true), ','::text))) AND ((get_byte(checked.head, 40) = 1) OR ((scope_reaches.practice)::text = ANY (string_to_array(current_setting('rcm.scope_practices'::text, true), ','::text)))))), false) ELSE NULL::boolean END AS "case" FROM (SELECT platform.scope_checked() AS head OFFSET 0) checked);
 
 
 ALTER FUNCTION platform.scope_reaches(code text, practice uuid) OWNER TO rcm_owner_scope;

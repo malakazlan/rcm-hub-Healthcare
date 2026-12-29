@@ -83,13 +83,19 @@ CREATE OR REPLACE FUNCTION platform.scope_purpose() RETURNS text
 -- those the scope holds and never the firm, and any other mark reaches nothing. Null without a
 -- scope. A scope of every practice holds no list to compare with, so any practice is reached:
 -- whoever asks compares the firm of the row, as beside scope_all().
+-- It is asked row by row, so it verifies once and reads what the verification covered; OFFSET 0
+-- keeps PostgreSQL from writing the call into each place that reads the head.
 CREATE FUNCTION platform.scope_reaches(code text, practice uuid) RETURNS boolean
   LANGUAGE sql STABLE PARALLEL RESTRICTED SECURITY DEFINER SET search_path = pg_catalog, pg_temp
-  RETURN CASE WHEN platform.scope_checked() IS NOT NULL THEN coalesce(
-           code = ANY (string_to_array(current_setting('rcm.scope_permissions_firm', true), ','))
-           OR (practice IS NOT NULL
-               AND code = ANY (string_to_array(current_setting('rcm.scope_permissions_assigned', true), ','))
-               AND (platform.scope_all() OR practice = ANY (platform.scope_practices()))), false) END;
+  RETURN (
+    SELECT CASE WHEN checked.head IS NOT NULL THEN coalesce(
+             code = ANY (string_to_array(current_setting('rcm.scope_permissions_firm', true), ','))
+             OR (practice IS NOT NULL
+                 AND code = ANY (string_to_array(current_setting('rcm.scope_permissions_assigned', true), ','))
+                 AND (get_byte(checked.head, 40) = 1
+                      OR practice::text = ANY (string_to_array(current_setting('rcm.scope_practices', true), ',')))),
+             false) END
+      FROM (SELECT platform.scope_checked() AS head OFFSET 0) AS checked);
 GRANT EXECUTE ON FUNCTION platform.scope_reaches(text, uuid)
   TO rcm_application, rcm_emergency, rcm_job_interactive, rcm_job_normal, rcm_job_bulk,
      rcm_owner_queue, rcm_owner_files;
