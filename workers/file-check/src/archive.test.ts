@@ -105,6 +105,7 @@ test('check: a ZIP holds only what Table 1 accepts, and nothing of a refused one
 
 test('check: a ZIP whose structure does not agree with itself is refused [SR-P4-007]', async () => {
   const big = Buffer.from(filler(5_000));
+  const intoDirectory = { ...good, claimedPacked: 20, claimedSize: 20 };
   const packed = Buffer.concat([deflateRawSync(big), Buffer.from('more')]);
   const withMore = zip([{ ...good, data: packed, method: 8, claimedSize: 5_000, crc: crc32(big) }]);
   const cases: [string, Buffer][] = [
@@ -128,11 +129,22 @@ test('check: a ZIP whose structure does not agree with itself is refused [SR-P4-
     ['more entries than it says', zip([good, good], { count: 1 })],
     ['fewer entries than it says', zip([good], { count: 2 })],
     ['a directory of another length', zip([good], { directoryBytes: 10 })],
+    ['a large end of another length', zip([good], { zip64: true, largeEndBytes: 45 })],
+    ['two counts', zip([good, good], { zip64: true, small: { count: 1 } })],
+    ['two lengths', zip([good], { zip64: true, small: { size: 10 } })],
+    ['two starts', zip([good], { zip64: true, small: { start: 1 } })],
+    ['local flags of its own', zip([{ ...good, local: { flags: 0x800 } }])],
+    ['data that runs into the directory', zip([intoDirectory])],
     ['no end', zip([good]).subarray(0, -1)],
     ['no directory', Buffer.from('PK\u0003\u0004 and nothing')],
     ['a broken extra field', zip([{ ...good, extra: Buffer.from([9, 9, 200, 0, 1]) }])],
   ];
   for (const [name, bytes] of cases) assert.equal(await verdict(bytes), 'broken', name);
+
+  // Its sum is wrong as well: it is refused for where it ends, before a byte is unpacked.
+  const bytes = zip([intoDirectory]);
+  const { entries, start } = readDirectory(bytes);
+  assert.throws(() => findData(bytes, entries, start), Refusal);
 });
 
 test('check: an entry is unpacked no further than the size it claims [FR-P4-003]', async () => {
@@ -171,9 +183,20 @@ test('check: a ZIP with large fields, with a comment and with names that repeat 
 });
 
 test('check: an answer of 1,000 entries with the longest names is within its bound [SR-P4-009]', async () => {
-  const names = Array.from({ length: 1_000 }, (_, at) => String(at).padStart(255, 'n'));
-  const { answer, files } = await checked(zip(names.map((name) => ({ name, data: 'a' }))));
-  assert.deepEqual(answer.outcome === 'accepted' && answer.entries?.map(({ name }) => name), names);
-  assert.equal(Object.keys(files).length, 1_000);
-  assert.deepEqual(files['entries/1000'], Buffer.from('a'));
+  const many = (name: Buffer): Buffer =>
+    zip(Array.from({ length: 1_000 }, () => ({ name, data: 'a,b' })));
+  // A letter of today, one of an older alphabet, and two that an answer writes longer.
+  for (const [byte, letter] of [
+    [0x6e, 'n'],
+    [0xe9, 'é'],
+    [0x22, '"'],
+    [0x01, '\u0001'],
+  ] as const) {
+    const { answer, files } = await checked(many(Buffer.alloc(255, byte)));
+    const entries = answer.outcome === 'accepted' ? (answer.entries ?? []) : [];
+    assert.equal(entries.length, 1_000);
+    assert.ok(entries.every(({ name }) => name === letter.repeat(255)));
+    assert.equal(Object.keys(files).length, 1_000);
+    assert.deepEqual(files['entries/1000'], Buffer.from('a,b'));
+  }
 });

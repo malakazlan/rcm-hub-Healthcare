@@ -1,4 +1,4 @@
-import { crc32, deflateRawSync } from 'node:zlib';
+import { crc32, deflateRawSync, deflateSync } from 'node:zlib';
 
 // Every file of the tests is made here from its bytes: none is kept as a file, so that no
 // scanner on a developer's machine meets one.
@@ -32,17 +32,22 @@ export interface PdfOptions {
   end?: string;
   /** A cross-reference stream in the place of the table and the trailer. */
   crossReferenceStream?: boolean;
+  /** The catalogue and the page tree packed into an object stream, as given or as they are. */
+  objectStream?: { pack?: (text: string) => Buffer; dictionary?: string };
 }
 
 /** A PDF of blank pages. */
 export function pdf(pages: number, options: PdfOptions = {}): Buffer {
   const { count = pages, trailer = '', objects = '', pageTree = true, end = '%%EOF\n' } = options;
   const kids = Array.from({ length: pages }, (_, at) => `${String(at + 10)} 0 R`).join(' ');
+  const catalogue = '<< /Type /Catalog /Pages 2 0 R >>';
+  const tree = `<< /Type /Pages /Kids [${kids}] /Count ${String(count)} >>`;
   const body = [
     '%PDF-1.7\n',
     objects,
-    '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
-    pageTree ? `2 0 obj\n<< /Type /Pages /Kids [${kids}] /Count ${String(count)} >>\nendobj\n` : '',
+    ...(options.objectStream
+      ? [objectStream([catalogue, tree], options.objectStream)]
+      : [`1 0 obj\n${catalogue}\nendobj\n`, pageTree ? `2 0 obj\n${tree}\nendobj\n` : '']),
     ...Array.from(
       { length: pages },
       (_, at) =>
@@ -54,6 +59,26 @@ export function pdf(pages: number, options: PdfOptions = {}): Buffer {
     ? `9 0 obj\n<< /Type /XRef ${dictionary} /W [1 2 1] /Length 4 >>\nstream\nabcd\nendstream\nendobj\n`
     : `xref\n0 1\n0000000000 65535 f \ntrailer\n<< ${dictionary} >>\n`;
   return Buffer.from(`${body}${reference}startxref\n${String(body.length)}\n${end}`, 'latin1');
+}
+
+/** Objects 1, 2 and so on in a stream: first their numbers and offsets, then their texts. */
+export function objectStream(
+  objects: string[],
+  {
+    pack = (text) => deflateSync(text),
+    dictionary = '/Filter /FlateDecode',
+  }: NonNullable<PdfOptions['objectStream']> = {},
+): string {
+  let offset = 0;
+  const pairs = objects.map((text, at) => {
+    const pair = `${String(at + 1)} ${String(offset)} `;
+    offset += text.length + 1;
+    return pair;
+  });
+  const first = pairs.join('');
+  const data = pack(`${first}${objects.join('\n')}\n`).toString('latin1');
+  const counts = `/N ${String(objects.length)} /First ${String(first.length)}`;
+  return `8 0 obj\n<< /Type /ObjStm ${counts} ${dictionary} /Length ${String(data.length)} >>\nstream\n${data}\nendstream\nendobj\n`;
 }
 
 const pngChunk = (type: string, data: Buffer): Buffer => {
@@ -135,7 +160,9 @@ export interface ZipEntry {
   /** The local header holds zeros and the sizes follow the data. */
   descriptor?: boolean;
   /** Written in the local header only. */
-  local?: { name?: string; size?: number; crc?: number };
+  local?: { name?: string; size?: number; crc?: number; flags?: number };
+  /** Said in both headers of the packed bytes, when it is not their right number. */
+  claimedPacked?: number;
   /** Written in the central directory in the place of the right offset. */
   offset?: number;
 }
@@ -147,6 +174,10 @@ export interface ZipOptions {
   count?: number;
   /** What the end record says of the directory's length, when it is not the right one. */
   directoryBytes?: number;
+  /** What the large end record says of its own length. */
+  largeEndBytes?: number;
+  /** What the small end record says beside a large one, in the place of "see there". */
+  small?: { count?: number; size?: number; start?: number };
 }
 
 /** A ZIP archive with the faults that each entry asks for. */
@@ -168,9 +199,10 @@ export function zip(entries: ZipEntry[], options: ZipOptions = {}): Buffer {
     const size = entry.claimedSize ?? data.length;
     const flags = (entry.flags ?? 0) | (entry.descriptor ? 8 : 0);
     const at = entry.offset ?? offset;
+    const packedSize = entry.claimedPacked ?? packed.length;
     const [localCrc, localPacked, localSize] = entry.descriptor
       ? [0, 0, 0]
-      : [entry.local?.crc ?? crc, packed.length, entry.local?.size ?? size];
+      : [entry.local?.crc ?? crc, packedSize, entry.local?.size ?? size];
     const localName = Buffer.from(entry.local?.name ?? name);
     const large = zip64 ? 0xffffffff : null;
     const localExtra = zip64
@@ -178,7 +210,14 @@ export function zip(entries: ZipEntry[], options: ZipOptions = {}): Buffer {
       : Buffer.alloc(0);
     add(
       Buffer.concat([
-        ...[u32(0x04034b50), u16(45), u16(flags), u16(method), u32(0), u32(localCrc)],
+        ...[
+          u32(0x04034b50),
+          u16(45),
+          u16(entry.local?.flags ?? flags),
+          u16(method),
+          u32(0),
+          u32(localCrc),
+        ],
         ...[u32(large ?? localPacked), u32(large ?? localSize)],
         ...[u16(localName.length), u16(localExtra.length), localName, localExtra, packed],
       ]),
@@ -188,14 +227,14 @@ export function zip(entries: ZipEntry[], options: ZipOptions = {}): Buffer {
     }
     const extra = Buffer.concat([
       zip64
-        ? Buffer.concat([u16(1), u16(24), u64(size), u64(packed.length), u64(at)])
+        ? Buffer.concat([u16(1), u16(24), u64(size), u64(packedSize), u64(at)])
         : Buffer.alloc(0),
       entry.extra ?? Buffer.alloc(0),
     ]);
     central.push(
       Buffer.concat([
         ...[u32(0x02014b50), u16(0x0314), u16(45), u16(flags), u16(method), u32(0), u32(crc)],
-        ...[u32(large ?? packed.length), u32(large ?? size), u16(name.length), u16(extra.length)],
+        ...[u32(large ?? packedSize), u32(large ?? size), u16(name.length), u16(extra.length)],
         ...[u16(0), u16(0), u16(0), u32(((entry.mode ?? 0o100644) << 16) >>> 0), u32(large ?? at)],
         ...[name, extra],
       ]),
@@ -208,14 +247,27 @@ export function zip(entries: ZipEntry[], options: ZipOptions = {}): Buffer {
     const record = offset;
     add(
       Buffer.concat([
-        ...[u32(0x06064b50), u64(44), u16(45), u16(45), u32(0), u32(0), u64(count), u64(count)],
+        ...[
+          u32(0x06064b50),
+          u64(options.largeEndBytes ?? 44),
+          u16(45),
+          u16(45),
+          u32(0),
+          u32(0),
+          u64(count),
+          u64(count),
+        ],
         ...[u64(directory.length), u64(start)],
       ]),
     );
     add(Buffer.concat([u32(0x07064b50), u32(0), u64(record), u32(1)]));
   }
   const [records, bytes, where] = zip64
-    ? [0xffff, 0xffffffff, 0xffffffff]
+    ? [
+        options.small?.count ?? 0xffff,
+        options.small?.size ?? 0xffffffff,
+        options.small?.start ?? 0xffffffff,
+      ]
     : [count, options.directoryBytes ?? directory.length, start];
   add(
     Buffer.concat([

@@ -156,7 +156,6 @@ function kindOf(bytes: Buffer): OuterKind | null {
   }
   if (isProtectedWorkbook(bytes)) throw new Refusal('password_protected');
   if (isEnvelope(bytes)) throw new Refusal('kind_not_yet_accepted');
-  if (/^(?:\u00ef\u00bb\u00bf)?<\?xml/.test(bytes.toString('latin1', 0, 8))) return null;
   return beginsAsText(bytes.subarray(0, headBytes), bytes.length <= headBytes) ? 'csv' : null;
 }
 

@@ -2,7 +2,18 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { jpeg, pdf, png, program, tiff, x12, zip } from '../test-support/build.ts';
+import { deflateSync } from 'node:zlib';
+import {
+  jpeg,
+  objectStream,
+  pdf,
+  png,
+  program,
+  tiff,
+  x12,
+  zip,
+  type PdfOptions,
+} from '../test-support/build.ts';
 import { checked, inDirectories, verdict } from '../test-support/run.ts';
 import { check, RequestError } from './check.ts';
 
@@ -113,6 +124,61 @@ test('check: what a stream, a string or a comment of a PDF says is not read as i
   assert.equal(answer.outcome === 'accepted' && answer.pages, 2);
 });
 
+test('check: the pages of a PDF are found in its object streams, and no other stream is unpacked [FR-P4-002]', async () => {
+  const mebibyte = 1024 ** 2;
+  const padded = (size: number) => ({ pack: (text: string) => deflateSync(text.padEnd(size)) });
+  const more = (count: number, size: number): string =>
+    objectStream(['<< /Note (x) >>'], padded(size)).repeat(count);
+  const cases: [PdfOptions, string][] = [
+    [{}, 'pages 3'],
+    [{ crossReferenceStream: true }, 'pages 3'],
+    [{ objectStream: { dictionary: '/Filter [/FlateDecode]' } }, 'pages 3'],
+    [{ objectStream: { pack: (text) => Buffer.from(text), dictionary: '' } }, 'pages 3'],
+    [{ count: 2_001 }, 'over_pages'],
+    // What is packed is structure like any other; what a string in it says is not.
+    [{ objects: objectStream(['(<< /Type /Pages /Count 9 >>)']) }, 'pages 3'],
+    [{ objectStream: padded(16 * mebibyte) }, 'pages 3'],
+    [{ objectStream: padded(16 * mebibyte + 1) }, 'broken'],
+    [{ objects: more(8, 15 * mebibyte) }, 'pages 3'],
+    [{ objects: more(9, 15 * mebibyte) }, 'broken'],
+    [{ objectStream: { dictionary: '/Filter /LZWDecode' } }, 'broken'],
+    [{ objectStream: { dictionary: '/Filter [/ASCIIHexDecode /FlateDecode]' } }, 'broken'],
+    [{ objectStream: { dictionary: '/Filter 5 0 R' } }, 'broken'],
+    [
+      { objectStream: { dictionary: '/Filter /FlateDecode /DecodeParms << /Predictor 12 >>' } },
+      'broken',
+    ],
+    [{ objectStream: { pack: (text) => deflateSync(text).subarray(0, -9) } }, 'broken'],
+    [{ objectStream: { pack: () => Buffer.from('no packed data') } }, 'broken'],
+    // Of a protected file they are no packed data either, and that it is protected is said.
+    [
+      { objectStream: { pack: () => Buffer.from('hidden') }, trailer: '/Encrypt 5 0 R' },
+      'password_protected',
+    ],
+    // Packed the same way, and none of our matter.
+    [
+      {
+        objects: `7 0 obj\n<< /Type /Metadata /Filter /FlateDecode /Length 3 >>\nstream\nbad\nendstream\nendobj\n`,
+      },
+      'pages 3',
+    ],
+  ];
+  for (const [options, expected] of cases) {
+    const { answer } = await checked(pdf(3, { objectStream: {}, ...options }));
+    const found = answer.outcome === 'accepted' ? `pages ${String(answer.pages)}` : answer.reason;
+    assert.equal(found, expected, JSON.stringify(options).slice(0, 200));
+  }
+  // The tree of the later change counts, wherever each of the two is packed.
+  const older = '7 0 obj\n<< /Type /Pages /Kids [] /Count 9 >>\nendobj\n';
+  for (const options of [
+    { objects: older, objectStream: {} },
+    { objects: objectStream(['<< /Type /Pages /Kids [] /Count 9 >>']) },
+  ]) {
+    const { answer } = await checked(pdf(3, options));
+    assert.equal(answer.outcome === 'accepted' && answer.pages, 3);
+  }
+});
+
 test('check: the count of a PDF that lies about its pages is believed here [FR-P4-003]', async () => {
   // It says 3 and holds 2,001. The child that draws the pages counts them, and refuses then.
   const { answer } = await checked(pdf(2_001, { count: 3 }));
@@ -195,8 +261,25 @@ test('check: a JPEG states its size after other segments [FR-P4-002]', async () 
 
 test('check: a CSV is text whose records have one number of fields [FR-P4-002]', async () => {
   const cases: [string | Buffer, string][] = [
-    ['a', 'accepted csv'],
     ['a,b\nc,d', 'accepted csv'],
+    ['a,b', 'accepted csv'],
+    // Other signs may part the fields, and a comma then stands in a number.
+    ['a;b\n1,5;2\n', 'accepted csv'],
+    ['a\tb\n1,5\t2\n', 'accepted csv'],
+    ['a;b\nc\n', 'csv_columns'],
+    // One column is a list, and any text would be one.
+    ['a', 'csv_columns'],
+    ['a\nb\nc\n', 'csv_columns'],
+    ['"a,b;c"\n"d,e;f"\n', 'csv_columns'],
+    ['\r\n\na,b\nc,d\n', 'accepted csv'],
+    ['\n\n', 'broken'],
+    ['#!/bin/sh\necho a,b\n', 'not_a_kind'],
+    ['\n \n#!/bin/sh\necho a,b\n', 'not_a_kind'],
+    ['\ufeff#!/usr/bin/env node\n', 'not_a_kind'],
+    ['<html a,b>\n', 'not_a_kind'],
+    ['\n  <x>a,b</x>\n', 'not_a_kind'],
+    [Buffer.concat([Buffer.from('#!/bin/sh\n'), Buffer.alloc(9_000, 'a'), program]), 'not_a_kind'],
+    ['#a,b\nc,d\n', 'accepted csv'],
     ['a,b\n"c\r\n,",d\n', 'accepted csv'],
     ['"a,b\n",c\nd,e\n', 'accepted csv'],
     ['a,\n,b\n', 'accepted csv'],
@@ -216,7 +299,10 @@ test('check: a CSV is text whose records have one number of fields [FR-P4-002]',
     [Buffer.concat([Buffer.alloc(9_000, 'a'), Buffer.from([0xe9, 0x0a])]), 'csv_not_text'],
     [Buffer.concat([Buffer.alloc(9_000, 'a'), Buffer.from([0x00])]), 'csv_not_text'],
     // A letter of two bytes stands across the end of the first 8 KiB.
-    [Buffer.concat([Buffer.alloc(8_191, 'a'), Buffer.from('é\n')]), 'accepted csv'],
+    [
+      Buffer.concat([Buffer.from('a,'), Buffer.alloc(8_189, 'a'), Buffer.from('é\n')]),
+      'accepted csv',
+    ],
   ];
   for (const [text, expected] of cases) {
     const bytes = Buffer.from(text as string);
@@ -227,7 +313,7 @@ test('check: a CSV is text whose records have one number of fields [FR-P4-002]',
 test('check: a text that begins like an envelope is a CSV when it is none [FR-P4-002]', async () => {
   assert.equal(await verdict(Buffer.from('ISA,b\nc,d\n')), 'accepted csv');
   assert.equal(await verdict(Buffer.from(`ISA,b\n${'c,d\n'.repeat(60)}`)), 'accepted csv');
-  assert.equal(await verdict(Buffer.from(`${'ISABELLA'.repeat(20)}\n`)), 'accepted csv');
+  assert.equal(await verdict(Buffer.from(`${'ISABELLA'.repeat(20)},b\n`)), 'accepted csv');
 });
 
 test('check: a file of another size than the runner says is refused [SR-P4-007]', async () => {
