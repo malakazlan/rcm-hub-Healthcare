@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { gitFiles, readText } from './repo-files.ts';
 
 const install = 'pnpm install --frozen-lockfile';
+const python = 'uv sync --locked --directory workers/page-draw';
 const check = 'pnpm check --all --shard "$SHARD/3"';
 const gate = 'exit 1';
 
@@ -27,6 +28,11 @@ const setUp = `
         with:
           node-version-file: package.json
           cache: pnpm
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: 0.11.32
+          python-version: 3.14.6
+      - run: ${python}
       - run: ${install}`;
 
 /**
@@ -417,7 +423,15 @@ test('pipeline: the check fails unless the tests succeeded, and publishing waits
 test('structure: the pipeline installs with a frozen lock file [ADR-001]', () => {
   assert.deepEqual(gitFiles('--cached', 'pnpm-lock.yaml'), ['pnpm-lock.yaml']);
   for (const text of workflows()) {
-    assert.deepEqual(valuesOf('run', text), [install, check, gate, install, publish]);
+    assert.deepEqual(valuesOf('run', text), [
+      python,
+      install,
+      check,
+      gate,
+      python,
+      install,
+      publish,
+    ]);
   }
 });
 
