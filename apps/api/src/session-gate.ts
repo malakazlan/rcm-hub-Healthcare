@@ -33,9 +33,9 @@ export function tokenIn(headers: readonly string[]): string | null {
   const [pair = '', ...more] = headers
     .flatMap((header) => header.split(';').map((one, at) => (at > 0 ? one.replace(/^ /, '') : one)))
     .filter((one) => one.split('=', 1)[0]?.trim() === cookieName);
+  // With a space beside the name the `=` comes later and is in here, where no token has one.
   const value = pair.slice(cookieName.length + 1);
-  const isPlain = pair.startsWith(`${cookieName}=`) && form.test(value);
-  return isPlain && more.length === 0 ? value : null;
+  return more.length === 0 && form.test(value) ? value : null;
 }
 
 /** What every answer of the interface says when sessions are on: no other site may hold it. */
