@@ -968,6 +968,55 @@ test('audit: a refusal about something outside the scope is recorded without it 
   );
 });
 
+test('audit: an act that names another session is refused by the database, and nothing of it is written [FR-P3-004, ADR-002, LD-214]', async (t) => {
+  // A careless function with the rights of its caller, as a statement of the work can reach it.
+  server.sql(
+    name,
+    `CREATE FUNCTION sample.careless_event(action text, session uuid) RETURNS uuid LANGUAGE sql
+       RETURN platform.audit_append(action => action, outcome => 'done', session => session);
+     GRANT EXECUTE ON FUNCTION sample.careless_event(text, uuid) TO rcm_application`,
+  );
+  t.after(() => server.sql(name, 'DROP FUNCTION sample.careless_event(text, uuid)'));
+  const careless = 'SELECT sample.careless_event($1, $2)';
+  const second = randomUUID();
+  server.sql(
+    name,
+    `INSERT INTO identity.session
+       (id, firm_id, account_id, identifier_hash, started_at, last_activity_at, last_authenticated_at, state)
+     VALUES ('${second}', '${firmA}', '${people.adminA.account}', sha256('${second}'),
+             clock_timestamp(), clock_timestamp(), clock_timestamp(), 'active')`,
+  );
+  for (const [what, foreign] of [
+    ['another of the same person', second],
+    ['one of another person', people.billerA.session],
+    ['one of another firm', people.adminB.session],
+    ['one that is nowhere', randomUUID()],
+    ['none', null],
+  ] as const) {
+    const action = actionOf();
+    const why = await refused(
+      db.act(tokenOf('adminA'), { action }, async (tx) => {
+        await tx.audit();
+        await tx.query(careless, [action, foreign]);
+      }),
+    );
+    assert.ok(why instanceof DatabaseError && why.kind === 'denied', what);
+    // The act is undone, and the event that it failed is of the request's own session.
+    assert.deepEqual(
+      events(action).map(({ outcome, session }) => [outcome, session]),
+      [['failed', people.adminA.session]],
+      what,
+    );
+  }
+  // The control: with its own the same statement writes.
+  const action = actionOf();
+  await db.act(tokenOf('adminA'), { action }, async (tx) => {
+    await tx.query(careless, [action, people.adminA.session]);
+    await tx.audit();
+  });
+  assert.deepEqual(outcomes(action), ['done', 'done']);
+});
+
 test('audit: the work cannot change whose event it is, nor of what [ADR-002]', async () => {
   const [action, other] = [actionOf(), actionOf()];
   const made = () => ({

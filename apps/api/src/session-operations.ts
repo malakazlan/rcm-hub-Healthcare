@@ -44,21 +44,22 @@ const onOwnSessions = () =>
 /** `already`: it had ended, by an act before this one or by a limit. */
 const outcome = z.enum(['ended', 'already']);
 
-/** Which session is the one of the request: as the opener said, and never the input. */
+/** The session to sign out of: that of the request, as the opener said, and never the input. */
 function ofTheRequest({ session }: HandlerContext): string {
   if (session === undefined) throw new Error('only the call of a session has a session');
   return session.sessionId;
 }
 
-/** Ends a session of the caller and writes the event of the act, whose subject it is. */
+/**
+ * Ends a session of the caller and writes the event of the act, whose subject it is. Whether it
+ * was signed out of or ended from another one the database knows.
+ */
 async function endOwn(
   which: string,
-  cause: 'signed_out' | 'ended_by_self',
   { audit, made, query }: HandlerContext,
 ): Promise<{ outcome: z.infer<typeof outcome> }> {
-  const [row] = await query<{ answer: string }>('SELECT platform.session_end($1, $2) AS answer', [
+  const [row] = await query<{ answer: string }>('SELECT platform.session_end($1) AS answer', [
     which,
-    cause,
   ]);
   // One of somebody else and none are one answer.
   if (row?.answer === 'not_found') throw new RefusedWith('not_found');
@@ -76,6 +77,7 @@ interface ListedSession {
   sign_in_method: string | null;
   device_type: string | null;
   approximate_location: string | null;
+  of_this_request: boolean;
 }
 
 /** What a person does with their sessions, and an administrator with those of a user (record 004). */
@@ -98,6 +100,7 @@ export const sessionOperations = (): readonly unknown[] => [
           sign_in_method: z.string().nullable(),
           device_type: z.string().nullable(),
           approximate_location: z.string().nullable(),
+          of_this_request: z.boolean(),
         }),
       ),
     }),
@@ -105,7 +108,7 @@ export const sessionOperations = (): readonly unknown[] => [
     handler: async (_input, { query }: HandlerContext) => {
       const rows = await query<ListedSession>(
         `SELECT id, started_at, last_activity_at, last_authenticated_at, sign_in_method, device_type,
-                approximate_location
+                approximate_location, of_this_request
            FROM platform.sessions_of_self()`,
       );
       return {
@@ -127,8 +130,7 @@ export const sessionOperations = (): readonly unknown[] => [
     input: z.strictObject({}),
     output: z.object({ outcome }),
     audit: { action: 'session.signed_out' },
-    handler: (_input, context: HandlerContext) =>
-      endOwn(ofTheRequest(context), 'signed_out', context),
+    handler: (_input, context: HandlerContext) => endOwn(ofTheRequest(context), context),
   }),
   defineOperation({
     ...onOwnSessions(),
@@ -136,13 +138,11 @@ export const sessionOperations = (): readonly unknown[] => [
     kind: 'change',
     activity: false,
     idempotency: 'client_key',
-    // In small letters, as the database gives it: it is compared with that of the request.
+    // In small letters, as the database gives it: what the call made is told by it.
     input: z.strictObject({ session: z.uuid().toLowerCase() }),
     output: z.object({ outcome }),
     audit: { action: 'session.ended_by_self' },
-    // To end the session of the request is to sign out.
-    handler: ({ session }, context: HandlerContext) =>
-      endOwn(session, session === ofTheRequest(context) ? 'signed_out' : 'ended_by_self', context),
+    handler: ({ session }, context: HandlerContext) => endOwn(session, context),
   }),
   defineOperation({
     ...shared(),

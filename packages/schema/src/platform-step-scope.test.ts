@@ -95,7 +95,8 @@ async function scopeOf(on: Client): Promise<Record<string, unknown>> {
     `SELECT platform.scope_firm()::text AS firm, platform.scope_account()::text AS account,
             platform.scope_kind() AS kind, platform.scope_origin() AS origin,
             platform.scope_all() AS all, platform.scope_practices()::text[] AS practices,
-            platform.scope_purpose() AS purpose, platform.scope_has('claim.read') AS reads,
+            platform.scope_purpose() AS purpose, platform.scope_session()::text AS session,
+            platform.scope_has('claim.read') AS reads,
             platform.scope_has('') AS nothing`,
   );
   assert.ok(rows[0]);
@@ -109,6 +110,7 @@ const noScope = {
   all: null,
   practices: null,
   purpose: null,
+  session: null,
   reads: null,
   nothing: null,
 };
@@ -181,6 +183,7 @@ test('platform step scope: a live lease of a run that names a firm opens the sco
       all: true,
       practices: [],
       purpose: 'deletion',
+      session: null,
       reads: false,
       nothing: false,
     });
@@ -640,6 +643,13 @@ const judged: Record<
     none: notPermitted,
     run: notPermitted,
   },
+  'files.check_object(uuid)': {
+    verdict: 'refuses',
+    as: 'rcm_job_normal',
+    call: `(SELECT state FROM files.check_object('${uuid(1)}'))`,
+    none: notPermitted,
+    run: notPermitted,
+  },
   'files.check_refuse(uuid,text)': {
     verdict: 'refuses',
     as: 'rcm_job_normal',
@@ -658,6 +668,13 @@ const judged: Record<
     verdict: 'refuses',
     as: 'rcm_job_normal',
     call: `files.check_wait('${uuid(1)}', 'scanner_down')`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'files.object_record(uuid,uuid,uuid,bigint,bytea,uuid)': {
+    verdict: 'refuses',
+    as: 'rcm_job_normal',
+    call: `files.object_record('${uuid(1)}', '${uuid(2)}', '${uuid(3)}', 1, sha256('a'), '${uuid(4)}')`,
     none: notPermitted,
     run: notPermitted,
   },
@@ -904,10 +921,16 @@ const judged: Record<
     none: null,
     run: 'metering',
   },
+  'platform.scope_session()': {
+    verdict: 'passes',
+    call: 'platform.scope_session()',
+    none: null,
+    run: null,
+  },
   // Those of sessions ask for a person of the staff.
-  'platform.session_end(uuid,text)': {
+  'platform.session_end(uuid)': {
     verdict: 'refuses',
-    call: `platform.session_end('${uuid(1)}', 'signed_out')`,
+    call: `platform.session_end('${uuid(1)}')`,
     none: notPermitted,
     run: notPermitted,
   },
@@ -1068,7 +1091,7 @@ test('platform step scope: every function with the rights of its owner that a lo
 
 test('platform step scope: no login has one without becoming an owner [ADR-002, ADR-014, LD-197, SR-P2-014]', async () => {
   const of = leasedRun(server, shared);
-  const writes = `SELECT platform.scope_write('${firm(1)}', NULL, 'platform', 'platform', true, '{}', '{}', '{}', 'metering')`;
+  const writes = `SELECT platform.scope_write('${firm(1)}', NULL, 'platform', 'platform', true, '{}', '{}', '{}', NULL, 'metering')`;
   await inOne(shared, async (holder) => {
     assert.equal((await openRun(holder, of)).answer, 'opened');
     const { rows } = await holder.query<{ value: string }>(

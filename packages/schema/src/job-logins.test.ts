@@ -43,6 +43,7 @@ const readers = [
   'platform.scope_practices()',
   'platform.scope_purpose()',
   'platform.scope_reaches(text,uuid)',
+  'platform.scope_session()',
 ];
 const dates = [
   'platform.firm_midnight(date)',
@@ -80,7 +81,7 @@ const asked = [
 ];
 /** What a person does with sessions. */
 const ofSessions = [
-  'platform.session_end(uuid,text)',
+  'platform.session_end(uuid)',
   'platform.sessions_end_of(uuid)',
   'platform.sessions_of_self()',
 ];

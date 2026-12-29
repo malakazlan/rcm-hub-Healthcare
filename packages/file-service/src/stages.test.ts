@@ -816,7 +816,7 @@ test('stages: a file of another firm, and one that is not there, is refused by e
     server.sql(
       name,
       `BEGIN;
-       DO $$ BEGIN PERFORM platform.scope_write('${firmB}', '${people.elsewhere.account}', 'job', 'person', true, '{}', '{}', '{}', 'file.check'); END $$;
+       DO $$ BEGIN PERFORM platform.scope_write('${firmB}', '${people.elsewhere.account}', 'job', 'person', true, '{}', '{}', '{}', NULL, 'file.check'); END $$;
        SET LOCAL ROLE ${jobLogin}; SELECT ${call}; ROLLBACK;`,
     );
   for (const call of [
@@ -848,7 +848,7 @@ test('stages: the functions serve the scope of a step, and no other [SR-P4-029, 
        ${
          kind === null
            ? ''
-           : `DO $$ BEGIN PERFORM platform.scope_write('${firmA}', '${people.biller.account}', '${kind}', 'person', true, '{}', '{}', '{}', 'file.check'); END $$;`
+           : `DO $$ BEGIN PERFORM platform.scope_write('${firmA}', '${people.biller.account}', '${kind}', 'person', true, '{}', '{}', '{}', ${['staff', 'portal', 'operator'].includes(kind) ? 'gen_random_uuid()' : 'NULL'}, 'file.check'); END $$;`
        }
        SET LOCAL ROLE ${jobLogin};
        SELECT ${ask};

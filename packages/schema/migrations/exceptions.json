@@ -488,5 +488,40 @@
     "file": "20261229150100_check_object_functions.sql",
     "rule": "definer",
     "reason": "The functions by which the step that checks a file begins, opens the object of the file and writes the rows of the objects of its parts, on tables that its login holds no right on (SR-P4-029). Each asks files.check_held for the scope of a step and a file of its firm, is declared in functions.ts, and its definition is pinned."
+  },
+  {
+    "file": "20261230000400_session_limit_of_the_firm.sql",
+    "rule": "definer",
+    "reason": "The one function that holds the limits of a session (LD 214). The opener asks it, and so do the functions of sessions, which have another owner: it runs with the rights of its own, so neither runs what the other can change. It reads no table and compares the times it is given. No login may call it; it is declared in functions.ts and its definition is pinned."
+  },
+  {
+    "file": "20261230000500_scope_session.sql",
+    "rule": "definer",
+    "reason": "The reader of the purpose and the three openers, replaced with the same arguments, owner, settings and rights, and one new reader, which gives the session the scope was opened with (records 002 and 004, LD 214). They read a key and rows that no role that logs in may read. Each is declared in functions.ts and its definition is pinned."
+  },
+  {
+    "file": "20261230000500_scope_session.sql",
+    "rule": "function-replaced",
+    "reason": "The one verification of the scope, replaced with the same arguments, owner and rights: it asks for the new format of the head, which holds the session (LD 214). A scope lives for one transaction, and what writes it changes in the same file, so nothing has two forms to meet but a transaction under way at that moment, which reads nothing more."
+  },
+  {
+    "file": "20261230000500_scope_session.sql",
+    "rule": "removal",
+    "reason": "The writer of the scope with its old arguments, which wrote a head without the session. Only the three openers called it, no other role could, and the same file has them call the new one."
+  },
+  {
+    "file": "20261230000600_audit_append_session.sql",
+    "rule": "definer",
+    "reason": "The one writer of audit events, replaced with the same arguments, owner, settings and rights: the session it is given has to be that of the scope (records 002 and 005, LD 214), so it writes no event that it did not write before. It is declared in functions.ts and its definition is pinned."
+  },
+  {
+    "file": "20261230000700_session_functions_by_scope.sql",
+    "rule": "definer",
+    "reason": "The list and the end of a person's own sessions, made anew with the same owner, settings and rights: the session of the request comes from the scope and no longer from the caller, and the idle limit from the firm (record 004, LD 214). Each is declared in functions.ts and its definition is pinned."
+  },
+  {
+    "file": "20261230000700_session_functions_by_scope.sql",
+    "rule": "removal",
+    "reason": "The two functions as they were with a cause from the caller and a list without the mark, and the limits without the firm's minutes. The server of the same release is their only caller, and traffic is paused while the scope's new format lands."
   }
 ]
