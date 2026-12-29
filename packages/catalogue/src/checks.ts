@@ -12,7 +12,12 @@ import {
   shown,
   unknownField,
 } from './plain.ts';
-import { noAuditReasons, noChangeAuditReasons, noPermissionReasons } from './reasons.ts';
+import {
+  noAuditReasons,
+  noChangeAuditReasons,
+  noPermissionReasons,
+  type NoChangeAuditReason,
+} from './reasons.ts';
 import { inputProblems, isObjectSchema } from './schemas.ts';
 
 /** The fields of an entry as they come: every value is unknown until it is checked. */
@@ -76,6 +81,9 @@ const holdsOnly = (fields: Entry, key: string): boolean =>
 
 const isReason = (reasons: object, value: unknown): boolean =>
   typeof value === 'string' && Object.hasOwn(reasons, value);
+
+const isChangeReason = (value: unknown): value is NoChangeAuditReason =>
+  isReason(noChangeAuditReasons, value);
 
 const names = (list: unknown, item: string): boolean => itemsOf(list)?.includes(item) === true;
 
@@ -175,7 +183,14 @@ function auditProblems(held: unknown, entry: Entry, _field: string, around: Arou
         ];
   }
   if (holdsOnly(values, 'none')) {
-    if (entry.kind === 'change' && isReason(noChangeAuditReasons, values.none)) return [];
+    if (entry.kind === 'change' && isChangeReason(values.none)) {
+      const { operation } = noChangeAuditReasons[values.none];
+      return entry.name === operation
+        ? []
+        : [
+            `its reason for no audit event is that of ${operation} alone; write audit: { action: ... }`,
+          ];
+    }
     if (entry.kind === 'change' || entry.kind === 'system') {
       return ['only a read leaves no audit event; write audit: { action: ... }'];
     }

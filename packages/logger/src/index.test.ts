@@ -256,6 +256,7 @@ test('logger: the codes are these, and no others [ADR-044]', () => {
     'operation.failed',
     'operation.deadlock',
     'operation.unrecorded',
+    'operation.after_commit',
     'catalogue.refused',
     'database.unreachable',
     'database.reachable',
@@ -270,6 +271,9 @@ test('logger: the codes are these, and no others [ADR-044]', () => {
     'keys.ready',
     'upload.quarantine_missing',
     'upload.firm_without_keys',
+    'upload.storage_unavailable',
+    'upload.chunk_file_not_removed',
+    'upload.object_not_removed',
   ]);
 });
 
