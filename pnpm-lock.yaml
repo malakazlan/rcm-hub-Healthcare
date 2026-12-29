@@ -329,6 +329,16 @@ importers:
 
   packages/logger: {}
 
+  packages/notices:
+    dependencies:
+      '@rcm/time':
+        specifier: workspace:*
+        version: link:../time
+    devDependencies:
+      '@rcm/synthetic':
+        specifier: workspace:*
+        version: link:../synthetic
+
   packages/object-store: {}
 
   packages/page-child-contract:
