@@ -29,6 +29,8 @@ export const codes = [
   'upload.storage_unavailable',
   'upload.chunk_file_not_removed',
   'upload.object_not_removed',
+  'files.on',
+  'files.off',
 ] as const;
 
 export type Code = (typeof codes)[number];

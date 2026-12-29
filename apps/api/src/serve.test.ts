@@ -1,14 +1,22 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
-import { networkInterfaces } from 'node:os';
+import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { after, before, test, type TestContext } from 'node:test';
 import { createLogger } from '@rcm/logger';
+import { directoryStore } from '@rcm/object-store';
+import { startServer } from '@rcm/test-db';
+import { productDatabase, productPooler } from '@rcm/test-product';
 import { createApp } from './app.ts';
+import { runRelease } from './release-run.ts';
 import { listen } from './serve.ts';
-import { freePort, runServer } from './test-support/run-server.ts';
+import { freePort, runServer, type RunningServer } from './test-support/run-server.ts';
+import { a1, tokenOf } from './test-support/samples.ts';
+import { uploadsFixture } from './test-support/uploads.ts';
 
 const main = join(import.meta.dirname, 'main.ts');
 
@@ -65,7 +73,13 @@ test('api: its start and stop are logged, and a stop signal closes it first', as
     .split('\n')
     .map((line) => (JSON.parse(line) as { code: string }).code);
   // The request that was open when the signal came is answered before the end.
-  assert.deepEqual(codes, ['service.start', 'request.done', 'request.done', 'service.stop']);
+  assert.deepEqual(codes, [
+    'service.start',
+    'files.off',
+    'request.done',
+    'request.done',
+    'service.stop',
+  ]);
 });
 
 test('api: a port that cannot be used ends it with a code that says so', async (t) => {
@@ -114,5 +128,183 @@ test('api: a stop signal is heard all the time, and by one listener [NFR-AVL]', 
   // What listens now was there before the other went.
   assert.deepEqual([first, second], ['removed SIGTERM, left 1', 'removed SIGINT, left 1']);
   const codes = lines.map((line) => (JSON.parse(line) as { code: string }).code);
-  assert.deepEqual(codes, ['service.start', 'service.stop']);
+  assert.deepEqual(codes, ['service.start', 'files.off', 'service.stop']);
+});
+
+const server = startServer();
+let databaseUrl: string;
+/** Holds the store, the quarantine and the lists of the tests below. */
+const folder = mkdtempSync(join(tmpdir(), 'rcm-serve-'));
+before(async () => {
+  const name = await productDatabase(server);
+  server.sql(name, uploadsFixture);
+  // As a deployment does: what the release brings is what the operations find.
+  let said = '';
+  const output = { write: (text: string) => (said += text) };
+  const environment = {
+    RCM_DATABASE_MIGRATION_URL: server.url(name, 'rcm_migration'),
+    BUILD: 'a1b2c3d',
+  };
+  const code = await runRelease(['apply'], environment, { stdout: output, stderr: output });
+  assert.equal(code, 0, said);
+  databaseUrl = (await productPooler(server)).url(name, 'rcm_application');
+});
+after(() => {
+  server.stop();
+  rmSync(folder, { recursive: true, force: true });
+});
+
+/** A store and a quarantine that nobody used, as the environment names them. */
+function newDirectories(): { RCM_FILE_STORE_DIR: string; RCM_UPLOAD_DIR: string } {
+  const own = mkdtempSync(join(folder, 'files-'));
+  const [store, quarantine] = [join(own, 'store'), join(own, 'quarantine')];
+  for (const path of [store, quarantine]) mkdirSync(path);
+  return { RCM_FILE_STORE_DIR: store, RCM_UPLOAD_DIR: quarantine };
+}
+const inside = (path: string): string[] => readdirSync(path);
+const sha256 = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex');
+
+async function ask(
+  { address }: RunningServer,
+  method: string,
+  path: string,
+  type: string,
+  body: Uint8Array<ArrayBuffer> | string,
+): Promise<{ status: number; retry: string | null; body: Record<string, unknown> }> {
+  const headers = {
+    'content-type': type,
+    'x-sample-token': tokenOf('worker'),
+    'idempotency-key': randomUUID(),
+  };
+  const answer = await fetch(`${address}${path}`, { method, headers, body });
+  return {
+    status: answer.status,
+    retry: answer.headers.get('retry-after'),
+    body: (await answer.json()) as Record<string, unknown>,
+  };
+}
+const operation = (one: RunningServer, called: string, input: unknown) =>
+  ask(one, 'POST', `/api/op/file.upload.${called}`, 'application/json', JSON.stringify(input));
+/** Begins an upload over HTTP, sends its bytes and completes it: the upload and what came. */
+async function brought(one: RunningServer, bytes: Uint8Array<ArrayBuffer>) {
+  const begun = await operation(one, 'begin', { practice: a1, declared_size: bytes.length });
+  const { outcome, upload } = begun.body.output as { outcome: string; upload: string };
+  assert.deepEqual([begun.status, outcome], [200, 'begun']);
+  const path = `/api/upload/${a1}/${upload}/0`;
+  const sent = await ask(one, 'PUT', path, 'application/octet-stream', bytes);
+  assert.deepEqual(
+    [sent.status, sent.body],
+    [200, { answer: 'ok', output: { outcome: 'stored', bytes_stored: bytes.length } }],
+  );
+  const input = { practice: a1, upload, file_name: 'invented.pdf' };
+  return { upload, completed: await operation(one, 'complete', input) };
+}
+/** The lines of the files at the start, each whole but for its time, and no path in any line. */
+async function filesLines(one: RunningServer): Promise<Record<string, unknown>[]> {
+  const { status, output } = await one.stop();
+  assert.equal(status, 0, output);
+  assert.equal(output.includes(folder), false, 'a path was written');
+  assert.doesNotMatch(output, /invented\.pdf|"dropped"/);
+  return output
+    .trimEnd()
+    .split('\n')
+    .map((line) => JSON.parse(line) as Record<string, unknown>)
+    .filter(({ code }) => String(code).startsWith('files.'))
+    .map(({ level, code, profile }) => ({
+      level,
+      code,
+      ...(profile !== undefined && { profile }),
+    }));
+}
+const running = (t: TestContext, operations: string, more: Record<string, string>) =>
+  runServer(t, { RCM_DATABASE_URL: databaseUrl, TEST_OPERATIONS: operations, ...more });
+
+test('serve: with no key client the completion of an upload answers busy and nothing is stored [LD-F-14]', async (t) => {
+  const directories = newDirectories();
+  const one = await running(t, 'product', directories);
+  const { upload, completed } = await brought(one, Uint8Array.from(randomBytes(1000)));
+  assert.deepEqual(completed, {
+    status: 503,
+    retry: '1',
+    body: { answer: 'busy', words: 'This could not be done just now, please try again.' },
+  });
+  const { body } = await operation(one, 'view', { practice: a1, upload });
+  const { state, bytes_stored } = body.output as Record<string, unknown>;
+  assert.deepEqual([state, bytes_stored], ['open', 1000]);
+  assert.deepEqual(inside(directories.RCM_FILE_STORE_DIR), []);
+  assert.deepEqual(inside(directories.RCM_UPLOAD_DIR), [`${upload}.chunks`]);
+  assert.deepEqual(await filesLines(one), [{ level: 'info', code: 'files.on', profile: 'dev' }]);
+});
+
+test('serve: with keys an upload is received over HTTP [FR-P4-001]', async (t) => {
+  const directories = newDirectories();
+  const one = await running(t, 'product with keys', directories);
+  const { completed } = await brought(one, Uint8Array.from(randomBytes(1000)));
+  const { outcome } = completed.body.output as Record<string, unknown>;
+  assert.deepEqual([completed.status, outcome], [200, 'received']);
+  assert.equal((await directoryStore(directories.RCM_FILE_STORE_DIR).list()).length, 1);
+  assert.deepEqual(inside(directories.RCM_UPLOAD_DIR), []);
+  await filesLines(one);
+});
+
+test('serve: without RCM_FILE_STORE_DIR the file operations are not registered and the server starts as before [LD-F-15]', async (t) => {
+  const one = await running(t, 'product with keys', {});
+  const called = await operation(one, 'begin', { practice: a1, declared_size: 1 });
+  assert.deepEqual(
+    [called.status, called.body],
+    [404, { answer: 'not_found', words: 'This was not found.' }],
+  );
+  const path = `/api/upload/${a1}/${randomUUID()}/0`;
+  const sent = await ask(one, 'PUT', path, 'application/octet-stream', 'a');
+  assert.deepEqual([sent.status, sent.body], [404, { error: 'not_found' }]);
+  assert.equal((await fetch(`${one.address}/readyz`)).status, 200);
+  assert.deepEqual(await filesLines(one), [{ level: 'info', code: 'files.off' }]);
+});
+
+test('serve: a server with the two directories and without a database says that its files are off [LD-F-15]', async (t) => {
+  const one = await runServer(t, newDirectories());
+  assert.deepEqual(await filesLines(one), [{ level: 'info', code: 'files.off' }]);
+});
+
+test('settings: under RCM_PROFILE=start the accepted list is read, a hash off it refuses a completion, and a missing or malformed list refuses the start [LD-F-8]', async (t) => {
+  const directories = newDirectories();
+  const [on, off] = [randomBytes(1000), randomBytes(1000)].map((made) => Uint8Array.from(made));
+  assert.ok(on && off);
+  const list = join(folder, 'accepted');
+  writeFileSync(list, `# what may be received\n${sha256(on)}\n`);
+  const start = { ...directories, RCM_PROFILE: 'start', RCM_ACCEPTED_FILES: list };
+  const one = await running(t, 'product with keys', start);
+
+  const refused = (await brought(one, off)).completed;
+  assert.deepEqual(
+    [refused.status, refused.body],
+    [200, { answer: 'ok', output: { outcome: 'not_accepted', reason: 'not_demonstration_file' } }],
+  );
+  const store = directoryStore(directories.RCM_FILE_STORE_DIR);
+  assert.deepEqual([await store.list(), inside(directories.RCM_UPLOAD_DIR)], [[], []]);
+  const taken = (await brought(one, on)).completed;
+  assert.equal((taken.body.output as Record<string, unknown>).outcome, 'received');
+  assert.equal((await store.list()).length, 1);
+  assert.deepEqual(await filesLines(one), [{ level: 'info', code: 'files.on', profile: 'start' }]);
+
+  const wrong = join(folder, 'malformed');
+  writeFileSync(wrong, `${sha256(on)}\n${sha256(off)} \n`);
+  for (const [more, code] of [
+    [{ RCM_PROFILE: 'start' }, 'setting.accepted_files'],
+    [{ RCM_PROFILE: 'start', RCM_ACCEPTED_FILES: wrong }, 'setting.accepted_files'],
+    [{ RCM_PROFILE: 'real' }, 'setting.profile'],
+    [{ RCM_UPLOAD_DIR: directories.RCM_FILE_STORE_DIR }, 'setting.file_dirs'],
+  ] as const) {
+    const { status, stdout, stderr } = spawnSync(process.execPath, [main], {
+      env: { ...process.env, PORT: '1', ...directories, ...more },
+      encoding: 'utf8',
+      timeout: 20_000,
+    });
+    assert.deepEqual([status, stderr], [1, '']);
+    const [line, ...others] = stdout.trimEnd().split('\n');
+    assert.deepEqual(others, []);
+    const { error } = JSON.parse(line ?? '') as { error: { code: string } };
+    assert.equal(error.code, code);
+    assert.equal(stdout.includes(folder) || stdout.includes(sha256(off)), false);
+  }
 });
