@@ -1,21 +1,15 @@
 import { catalogue } from '@rcm/catalogue';
 import { openDatabase, type Database } from '@rcm/data';
 import { dispatcher, unrecordedTo } from '@rcm/dispatcher';
-import {
-  directoryQuarantine,
-  fileActions,
-  fileOperations,
-  keysNotConnected,
-  type UploadPorts,
-} from '@rcm/file-service';
+import { directoryQuarantine, keysNotConnected, type UploadPorts } from '@rcm/file-service';
 import { createLogger, processOutput } from '@rcm/logger';
 import { directoryStore } from '@rcm/object-store';
 import { tables } from '@rcm/schema';
 import type { FastifyInstance } from 'fastify';
-import { actions as productActions } from './actions.ts';
+import { actionsWith } from './actions.ts';
 import { createApp } from './app.ts';
 import type { Operations } from './operation-route.ts';
-import { operations as productOperations } from './operations.ts';
+import { operationsWith } from './operations.ts';
 import { readiness } from './readiness.ts';
 import { localAddress, settingsOf, withCode, type Settings } from './settings.ts';
 
@@ -55,8 +49,8 @@ export async function serve(
   {
     addRoutes = () => undefined,
     stopLimit = defaultStopLimit,
-    operations = productOperations,
-    actions = productActions,
+    operations,
+    actions,
     tokenOf,
     // The key client of the server is to stand here, at these two ports and nowhere else.
     filePorts = { keys: keysNotConnected, hashKeys: keysNotConnected },
@@ -87,22 +81,17 @@ export async function serve(
     return;
   }
   const { files, profile, acceptedHashes } = settings;
-  const registry =
-    files === null
-      ? catalogue(operations, actions)
-      : catalogue(
-          [
-            ...operations,
-            ...fileOperations({
-              ...filePorts,
-              store: directoryStore(files.store),
-              quarantine: directoryQuarantine(files.quarantine),
-              acceptedHashes,
-              logger: log,
-            }),
-          ],
-          [...actions, ...fileActions],
-        );
+  const ports = files && {
+    ...filePorts,
+    store: directoryStore(files.store),
+    quarantine: directoryQuarantine(files.quarantine),
+    acceptedHashes,
+    logger: log,
+  };
+  const registry = catalogue(
+    operations ?? operationsWith(ports),
+    actions ?? actionsWith(ports !== null),
+  );
   if (!registry.ok) {
     // A problem quotes its entry, so the log is told how many there are and no more.
     const error = withCode('catalogue.refused', 'an operation is not declared as it has to be');
