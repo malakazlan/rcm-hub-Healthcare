@@ -28,6 +28,8 @@ export interface Settings {
   connections: number;
   /** The directories of the store and of the quarantine, or null: a server without files. */
   files: { store: string; quarantine: string } | null;
+  /** The directory in which a file is verified before it leaves, or null: nothing leaves. */
+  downloads: string | null;
   /** What the server may hold: under `start`, the files of a list alone. */
   profile: 'dev' | 'start';
   /** The SHA-256 of each file of that list, or null for whatever comes. */
@@ -89,6 +91,7 @@ export function settingsOf(env: NodeJS.ProcessEnv): Settings {
     );
   }
   const files = filesOf(env);
+  const downloads = downloadsOf(env, files);
   const keys = keysOf(env);
   const sessions = sessionsOf(env);
   const hops = env.RCM_PROXY_HOPS ?? '0';
@@ -96,7 +99,8 @@ export function settingsOf(env: NodeJS.ProcessEnv): Settings {
     throw wrong('RCM_PROXY_HOPS', 'set RCM_PROXY_HOPS to a number from 0 to 3');
   }
   return {
-    ...{ port, host, build, database, connections, files, ...profileOf(env), keys, sessions },
+    ...{ port, host, build, database, connections, files, downloads },
+    ...{ ...profileOf(env), keys, sessions },
     proxyHops: Number(hops),
   };
 }
@@ -140,6 +144,36 @@ function filesOf({
     );
   }
   return { store, quarantine };
+}
+
+/** The directory of the downloads: beside those of the files alone, and of nobody else. */
+function downloadsOf(
+  { RCM_DOWNLOAD_DIR: downloads }: NodeJS.ProcessEnv,
+  files: Settings['files'],
+): string | null {
+  if (downloads === undefined) return null;
+  const refused = (message: string): Error => withCode('setting.download_dir', message);
+  if (files === null) {
+    throw refused(
+      'RCM_DOWNLOAD_DIR is read beside RCM_FILE_STORE_DIR and RCM_UPLOAD_DIR: set them too',
+    );
+  }
+  const real = writableDirectory(downloads);
+  // Windows has no such rights, and says that all may do everything.
+  const isOpen =
+    real !== null && process.platform !== 'win32' && (statSync(real).mode & 0o077) !== 0;
+  if (real === null || isOpen) {
+    throw refused(
+      'set RCM_DOWNLOAD_DIR to the absolute path of a directory that is there, can be written and is closed to others (0700)',
+    );
+  }
+  for (const other of [realpathSync(files.store), realpathSync(files.quarantine)]) {
+    if (!isWithin(real, other) && !isWithin(other, real)) continue;
+    throw refused(
+      'set RCM_DOWNLOAD_DIR to a directory of its own, neither inside nor around the store or the quarantine',
+    );
+  }
+  return downloads;
 }
 
 /** Where a directory really is, or null for a path that is none to write in. */

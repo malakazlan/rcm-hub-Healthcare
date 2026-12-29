@@ -1,4 +1,4 @@
-import { keysNotConnected, type UploadPorts } from '@rcm/file-service';
+import { keysNotConnected, placeNotKnown, type UploadPorts } from '@rcm/file-service';
 import { withCode } from './settings.ts';
 
 const closed = (): never => {
@@ -17,5 +17,6 @@ export const noFilePorts: UploadPorts = {
     space: closed,
   },
   acceptedHashes: new Set(),
+  whereFrom: placeNotKnown,
   logger: { info: closed, warn: closed, error: closed },
 };

@@ -819,6 +819,13 @@ export const tables: Table[] = [
     text: { subject: 'code', document_kind: 'code', state: 'code' },
     lockPlace: { place: 5, within: 4 },
   },
+  // A ticket by which one person takes one document away, once. Its hash alone is here.
+  {
+    ...ofReceivedFiles,
+    name: 'files.ticket',
+    export: { not: 'a ticket is of the working of the server: its events are in the trail' },
+    text: { ticket_hash: 'secret', file_hash: 'secret', purpose: 'code', state: 'code' },
+  },
   // What is left of a file that was refused: who sent it, how long it was and a keyed hash.
   {
     name: 'files.refused_file_record',

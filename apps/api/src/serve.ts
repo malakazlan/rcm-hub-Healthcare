@@ -1,7 +1,7 @@
 import { catalogue } from '@rcm/catalogue';
 import { openDatabase, type Database } from '@rcm/data';
 import { dispatcher, unrecordedTo } from '@rcm/dispatcher';
-import { directoryQuarantine } from '@rcm/file-service';
+import { directoryQuarantine, placeNotKnown } from '@rcm/file-service';
 import { createLogger, processOutput } from '@rcm/logger';
 import { directoryStore } from '@rcm/object-store';
 import { tables } from '@rcm/schema';
@@ -80,13 +80,15 @@ export async function serve(
     process.exitCode = 1;
     return;
   }
-  const { files, profile, acceptedHashes } = settings;
+  const { files, downloads, profile, acceptedHashes } = settings;
   const { keys, hashKeys, close: closeKeys } = keyPorts(settings.keys, log.warn);
   const ports = files && {
     ...(filePorts ?? { keys, hashKeys }),
     store: directoryStore(files.store),
     quarantine: directoryQuarantine(files.quarantine),
     acceptedHashes,
+    // What tells where a call comes from is to stand here. Until then no document leaves.
+    whereFrom: placeNotKnown,
     logger: log,
   };
   const registry = catalogue(
@@ -119,6 +121,7 @@ export async function serve(
           isReady: readiness(log, () => database.reach(readyLimit)),
           operations: { ...dispatcher({ registry, database, logger: log }), tokenOf },
           uploads: files !== null,
+          downloads,
           // Whoever gives a `tokenOf` says itself who calls.
           sessions: tokenOf === undefined ? settings.sessions : null,
           proxyHops: settings.proxyHops,
@@ -166,7 +169,10 @@ export async function serve(
   log.info('service.start');
   // Without a database no operation runs, those of the files neither.
   if (files === null || database === null) log.info('files.off');
-  else log.info('files.on', { profile });
+  else {
+    log.info('files.on', { profile });
+    log.warn('files.location_unknown');
+  }
 }
 
 /** On this computer only, unless another address is given. */

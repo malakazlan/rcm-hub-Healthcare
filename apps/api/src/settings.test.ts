@@ -34,6 +34,7 @@ test('settings: without any, the server is for this computer only and has no dat
     database: null,
     connections: 60,
     files: null,
+    downloads: null,
     profile: 'dev',
     acceptedHashes: null,
     keys: null,
@@ -54,7 +55,7 @@ test('settings: what is set is taken as it is [NFR-OPS]', () => {
     }),
     {
       ...{ port: 65_535, host: '::', build: '0123abc', database: url, connections: 7 },
-      ...{ files: null, profile: 'dev', acceptedHashes: null, keys: null },
+      ...{ files: null, downloads: null, profile: 'dev', acceptedHashes: null, keys: null },
       ...{ sessions: null, proxyHops: 0 },
     },
   );
@@ -261,6 +262,40 @@ test('settings: a quarantine inside the store, or a store inside the quarantine,
     for (const url of [`/${path}`, `/..%2f${path}`, `/%2e%2e/${path}`]) {
       assert.equal((await app.inject(url)).statusCode, 404, 'a path is served');
     }
+  }
+});
+
+test('settings: the directory of downloads is of nobody else, apart from both others, and only beside them [FR-P4-081, SR-P4-020]', () => {
+  const [store, quarantine] = [folder('down', 'store'), folder('down', 'quarantine')];
+  const both = { RCM_FILE_STORE_DIR: store, RCM_UPLOAD_DIR: quarantine };
+  const downloads = folder('down', 'loads');
+  chmodSync(downloads, 0o700);
+  assert.equal(settingsOf({ ...both, RCM_DOWNLOAD_DIR: downloads }).downloads, downloads);
+  assert.equal(settingsOf(both).downloads, null);
+
+  const alone =
+    'RCM_DOWNLOAD_DIR is read beside RCM_FILE_STORE_DIR and RCM_UPLOAD_DIR: set them too';
+  assert.deepEqual(toldOf({ RCM_DOWNLOAD_DIR: downloads }), ['setting.download_dir', alone]);
+  const form =
+    'set RCM_DOWNLOAD_DIR to the absolute path of a directory that is there, can be written and is closed to others (0700)';
+  for (const wrong of ['', relative(process.cwd(), downloads), join(top, 'nowhere')]) {
+    assert.deepEqual(toldOf({ ...both, RCM_DOWNLOAD_DIR: wrong }), ['setting.download_dir', form]);
+  }
+  const open = folder('down', 'open');
+  for (const mode of [0o750, 0o701, 0o704, 0o755]) {
+    chmodSync(open, mode);
+    assert.deepEqual(toldOf({ ...both, RCM_DOWNLOAD_DIR: open }), ['setting.download_dir', form]);
+  }
+  const inner = [folder('down', 'store', 'in'), folder('down', 'quarantine', 'in')];
+  const link = join(top, 'down', 'link');
+  symlinkSync(store, link);
+  for (const path of [store, quarantine, ...inner, top]) chmodSync(path, 0o700);
+  for (const near of [store, quarantine, ...inner, link, folder('down')]) {
+    if (near === folder('down')) chmodSync(near, 0o700);
+    assert.deepEqual(toldOf({ ...both, RCM_DOWNLOAD_DIR: near }), [
+      'setting.download_dir',
+      'set RCM_DOWNLOAD_DIR to a directory of its own, neither inside nor around the store or the quarantine',
+    ]);
   }
 });
 

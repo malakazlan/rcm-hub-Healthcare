@@ -23,7 +23,16 @@ export interface Quarantine {
   space: () => Promise<{ free: number; size: number }>;
 }
 
-/** What the operations of an upload work with. */
+/** Where a call comes from, as far as it is known. */
+export type Place = 'us' | 'abroad' | 'unknown';
+
+/**
+ * Nothing says yet where a call comes from: the answer of a server until something does. An
+ * unknown place counts as outside the United States, so nothing is downloaded (SR-P2-041).
+ */
+export const placeNotKnown = (): Place => 'unknown';
+
+/** What the operations of files work with. */
 export interface UploadPorts extends FileServicePorts {
   hashKeys: FirmHashKeys;
   quarantine: Quarantine;
@@ -32,5 +41,7 @@ export interface UploadPorts extends FileServicePorts {
    * letters: every other one is refused. Null receives whatever comes.
    */
   acceptedHashes: ReadonlySet<string> | null;
+  /** Where the call comes from that runs: a document leaves for the United States alone. */
+  whereFrom: () => Place;
   logger: Logger;
 }

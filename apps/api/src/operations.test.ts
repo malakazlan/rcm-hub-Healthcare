@@ -13,7 +13,7 @@ test('route: every operation of the product is declared right [ADR-040]', () => 
 });
 
 test('release rows: what the listed operations of the files work with fails closed [LD-F-14]', async () => {
-  const { store, keys, hashKeys, quarantine, acceptedHashes, logger } = noFilePorts;
+  const { store, keys, hashKeys, quarantine, acceptedHashes, whereFrom, logger } = noFilePorts;
   const refused = { code: 'files.no_ports' };
   for (const call of [
     () => store.put('a', Readable.from([])),
@@ -41,4 +41,5 @@ test('release rows: what the listed operations of the files work with fails clos
   assert.deepEqual(await keys.openKey({ ...named, reason: 'read', reference: 'd' }), unavailable);
   assert.deepEqual(await hashKeys.hashKeys('a'), unavailable);
   assert.equal(acceptedHashes?.size, 0);
+  assert.equal(whereFrom(), 'unknown');
 });

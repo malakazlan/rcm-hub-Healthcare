@@ -40,6 +40,7 @@ pnpm dev
 | `RCM_DATABASE_CONNECTIONS` | How many database connections the server may hold, 1 to 60                 | 60               |
 | `RCM_FILE_STORE_DIR`       | The directory of the stored files; with `RCM_UPLOAD_DIR`, or neither       | None: no files   |
 | `RCM_UPLOAD_DIR`           | The directory of uploads that are not complete, apart from the store       | None: no files   |
+| `RCM_DOWNLOAD_DIR`         | Where a file is checked before it leaves; mode 0700, apart from both       | None: no route   |
 | `RCM_PROFILE`              | `dev`, or `start`, under which only the files of a list are received       | `dev`            |
 | `RCM_ACCEPTED_FILES`       | That list, under `start` alone: a file with one SHA-256 in hex a line      | None             |
 | `RCM_ORIGIN`               | Our address, `https://host[:port]`; with the secret, sessions are on       | None: signed out |

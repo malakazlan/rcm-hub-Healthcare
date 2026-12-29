@@ -1,6 +1,7 @@
 import { createHash, createHmac, timingSafeEqual, type KeyObject } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { sentAs, told } from './answering.ts';
+import { downloadPath } from './download-route.ts';
 
 /** What turns sessions on: our origin, as a browser writes it, and what proofs are made with. */
 export interface SessionSettings {
@@ -12,6 +13,14 @@ export interface SessionSettings {
 const cookieName = '__Host-sid';
 /** 32 bytes in base64url: the form of a token and of a proof. */
 const form = /^[A-Za-z0-9_-]{43}$/;
+
+const proofPath = '/api/session/proof';
+/**
+ * The routes that ask for no proof, and no other does without: the one that gives it, and the
+ * download, which a link opens. A link sends no header, and what the proof would show is shown
+ * by the ticket, which another site can read no more than a proof.
+ */
+export const withoutProof: ReadonlySet<string> = new Set([proofPath, downloadPath]);
 
 /** Takes the cookie away from the browser: with the answer to a sign-out that was done. */
 export const clearedCookie = `${cookieName}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0`;
@@ -63,24 +72,39 @@ export function sessionGate({ origin, secret }: SessionSettings) {
     return more.length === 0 && originOf(named) === origin;
   };
 
+  /** Whether the request has the proof of its own token. */
+  const isProven = (request: FastifyRequest): boolean => {
+    const [proof = '', ...more] = sentAs(request, 'x-request-proof');
+    return (
+      more.length === 0 &&
+      form.test(proof) &&
+      timingSafeEqual(Buffer.from(proof), Buffer.from(proofOf(request.sessionToken)))
+    );
+  };
+
   return {
     proofOf,
+    isProven,
     tokenOf: (request: FastifyRequest): string | undefined =>
       tokenIn(sentAs(request, 'cookie')) ?? undefined,
-    /** Whether the request has the proof of its own token. */
-    isProven: (request: FastifyRequest): boolean => {
-      const [proof = '', ...more] = sentAs(request, 'x-request-proof');
-      return (
-        more.length === 0 &&
-        form.test(proof) &&
-        timingSafeEqual(Buffer.from(proof), Buffer.from(proofOf(request.sessionToken)))
-      );
-    },
     /** Before anything that a route asks itself. */
     onRequest: (request: FastifyRequest, reply: FastifyReply, next: () => void): void => {
       markAnswer(reply);
       if (isFromOurPage(request)) next();
       else reply.send(told(reply, { answer: 'refused' }));
+    },
+    /**
+     * After all that a route asks before its body: one that forgot the proof does not get past
+     * here. A route asks for it itself to say so before it speaks of the type of the body.
+     */
+    preParsing: (
+      request: FastifyRequest,
+      reply: FastifyReply,
+      _body: unknown,
+      next: () => void,
+    ): void => {
+      if (withoutProof.has(request.routeOptions.url ?? '') || isProven(request)) next();
+      else reply.send(told(reply, { answer: 'proof_stale' }));
     },
   };
 }
@@ -90,7 +114,7 @@ export type SessionGate = ReturnType<typeof sessionGate>;
 export const proofRoute =
   ({ tokenOf, proofOf }: SessionGate) =>
   (app: FastifyInstance, _options: unknown, done: () => void): void => {
-    app.all('/api/session/proof', {
+    app.all(proofPath, {
       config: { op: 'session.proof' },
       onRequest: (request, reply) => {
         const token = tokenOf(request);

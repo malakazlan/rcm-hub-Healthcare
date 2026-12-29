@@ -16,7 +16,7 @@ import type { FastifyInstance } from 'fastify';
 import { actions } from './actions.ts';
 import { createApp, type AppOptions } from './app.ts';
 import { operations } from './operations.ts';
-import { originOf, sessionGate, tokenIn } from './session-gate.ts';
+import { originOf, sessionGate, tokenIn, withoutProof } from './session-gate.ts';
 import { runServer } from './test-support/run-server.ts';
 import { fixture, tokenOf as sessionOf } from './test-support/samples.ts';
 
@@ -36,7 +36,9 @@ const taking = [
   { method: 'POST', path: '/api/op/sample.any', type: 'application/json', limit: 1_048_576 },
   { method: 'PUT', path: upload, type: 'application/octet-stream', limit: 8_388_608 },
 ] as const;
-const everyRoute = [...taking, { method: 'GET', path: proofPath }] as const;
+const ticket = 'T'.repeat(43);
+const download = { method: 'GET', path: `/api/download/firm/${ticket}` } as const;
+const everyRoute = [...taking, { method: 'GET', path: proofPath }, download] as const;
 
 interface Answered {
   status: number | undefined;
@@ -113,7 +115,13 @@ function made(options: AppOptions = {}, result: Result = { answer: 'ok', output:
     return Promise.resolve(result);
   };
   return {
-    app: createApp(log, 'dev', { operations: { dispatch }, sessions, ...options }),
+    app: createApp(log, 'dev', {
+      operations: { dispatch },
+      sessions,
+      // Nothing is written there: the dispatcher of these tests gives no document.
+      downloads: tmpdir(),
+      ...options,
+    }),
     calls,
     lines,
   };
@@ -186,7 +194,9 @@ test('gate: a browser that says no site passes with our own origin, however it i
       const type = 'type' in route ? { 'content-type': route.type } : {};
       const sent = { ...right, ...type, 'sec-fetch-site': null, origin };
       const answered = await ask(port, route, sent, route.method === 'GET' ? '' : '{}');
-      assert.equal(marked(answered)[0], 200, `${route.path} ${origin}`);
+      // The dispatcher here has no document for a ticket.
+      const status = route === download ? 404 : 200;
+      assert.equal(marked(answered)[0], status, `${route.path} ${origin}`);
     }
   }
 });
@@ -217,6 +227,7 @@ test('gate: a method that a route does not take is told so after the origin, and
     ['/api/op/sample.any', 'POST'],
     [upload, 'PUT'],
     [proofPath, 'GET'],
+    [download.path, 'GET'],
   ] as const) {
     for (const method of ['GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'OPTIONS']) {
       if (method === allow) continue;
@@ -336,6 +347,94 @@ test('gate: without the proof of its session a request is stale, before the body
       { length: route.limit + 1 },
     );
     assert.deepEqual(marked(large), [413, { error: 'bad_request' }]);
+  }
+  assert.equal(calls.length, 0);
+});
+
+/** The routes of the interface as the server itself lists them, each with a request for it. */
+const uuid = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+const listed: Record<string, { method: string; path: string }> = {
+  '/api/session/proof': { method: 'GET', path: proofPath },
+  '/api/op/:name(^.+$)': taking[0],
+  [`/api/upload/:practice(^${uuid}$)/:upload(^${uuid}$)/:offset(^\\d{1,9}$)`]: taking[1],
+  [`/api/download/:practice(^(?:firm|${uuid})$)/:ticket(^[A-Za-z0-9_-]{43}$)`]: download,
+};
+
+test('gate: every route of the server asks for the proof but that of the proof and the download [SR-P1-002, LD-218]', async (t) => {
+  assert.deepEqual(
+    [...withoutProof],
+    [
+      '/api/session/proof',
+      `/api/download/:practice(^(?:firm|${uuid})$)/:ticket(^[A-Za-z0-9_-]{43}$)`,
+    ],
+  );
+  const { app } = made();
+  const table = new Set<string>();
+  app.addHook('onRoute', ({ url }) => void table.add(url));
+  await app.listen({ host: '127.0.0.1', port: 0 });
+  t.after(() => app.close());
+  const { port } = app.server.address() as AddressInfo;
+  const served = [...table].filter((url) => !['/healthz', '/readyz'].includes(url));
+  assert.deepEqual(served.sort(), Object.keys(listed).sort(), 'a route that is not in this list');
+  for (const url of served) {
+    const route = listed[url];
+    assert.ok(route);
+    const answered = await ask(port, route, { ...right, 'x-request-proof': null });
+    if (withoutProof.has(url)) assert.notEqual(answered.said?.answer, 'proof_stale', url);
+    else assert.deepEqual(marked(answered), [403, stale], url);
+  }
+});
+
+test('gate: a route that forgot to ask for the proof is not let off by that [SR-P1-002, LD-218]', async (t) => {
+  const { app, calls } = made();
+  app.addHook('onRoute', (route) => {
+    // As one that takes the token and asks for nothing beside it, and calls itself a download.
+    if (!route.url.startsWith('/api/op/')) return;
+    route.config = { op: 'file.download' };
+    route.onRequest = (request, _reply, next) => {
+      request.sessionToken = token;
+      next();
+    };
+  });
+  await app.listen({ host: '127.0.0.1', port: 0 });
+  t.after(() => app.close());
+  const { port } = app.server.address() as AddressInfo;
+  const sent = { ...right, 'content-type': 'application/json' };
+  const without = { ...sent, 'x-request-proof': null };
+  assert.deepEqual(marked(await ask(port, taking[0], without, { length: 9_000 })), [403, stale]);
+  assert.equal(calls.length, 0);
+  assert.equal(marked(await ask(port, taking[0], sent, '{}'))[0], 200);
+});
+
+test('download: a link of our own page is enough with the cookie, and a proof beside it is nothing [SR-P1-002, LD-218]', async (t) => {
+  const { port, calls } = await listening(t);
+  const link = { 'sec-fetch-site': 'same-origin', cookie };
+  const notFound = { answer: 'not_found', words: 'This was not found.' };
+  // Whatever proof it has: the ticket decides, and the dispatcher of these tests knows none.
+  for (const sent of [null, proof, `${proof}A`, '', [proof, proof]]) {
+    const answered = await ask(port, download, { ...link, 'x-request-proof': sent });
+    assert.deepEqual(marked(answered), [404, notFound], String(sent));
+  }
+  assert.deepEqual(
+    calls.map((call) => [call.name, call.token, call.input]),
+    Array(5).fill(['file.download.take', token, { practice: null, ticket }]),
+  );
+  calls.length = 0;
+  for (const [headers, wanted] of [
+    [{ ...link, cookie: null }, [401, signedOut]],
+    [{ ...link, 'sec-fetch-site': 'cross-site' }, [403, refused]],
+    [{ ...link, 'sec-fetch-site': 'same-site' }, [403, refused]],
+    // As an address that is typed, or opened from outside a browser.
+    [{ ...link, 'sec-fetch-site': 'none' }, [403, refused]],
+    [{ ...link, 'sec-fetch-site': null }, [403, refused]],
+    [{ ...link, 'sec-fetch-site': null, origin: 'https://hub.other.example' }, [403, refused]],
+  ] as [Headers, unknown[]][]) {
+    // A right proof does not help either.
+    for (const sent of [null, proof]) {
+      const answered = await ask(port, download, { ...headers, 'x-request-proof': sent });
+      assert.deepEqual(marked(answered), wanted, JSON.stringify(headers));
+      assert.equal(answered.headers['set-cookie'], undefined);
+    }
   }
   assert.equal(calls.length, 0);
 });
@@ -573,9 +672,9 @@ test('logs: no token, proof, cookie or byte of the secret is written, whatever w
       await ask(port, route, headers, route.method === 'GET' ? '' : '{');
     }
   }
-  assert.equal(lines.length, 12);
+  assert.equal(lines.length, 16);
   const hash = createHash('sha256').update(token).digest('hex');
-  for (const kept of [token, proof, other, '__Host-sid', bytes, hash]) {
+  for (const kept of [token, proof, other, '__Host-sid', bytes, hash, ticket]) {
     assert.equal(lines.join('\n').includes(kept), false);
   }
 });

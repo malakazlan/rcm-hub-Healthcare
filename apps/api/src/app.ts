@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { BlockList, isIP, isIPv6, type Socket } from 'node:net';
 import type { Logger } from '@rcm/logger';
 import fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
+import { downloadRoute } from './download-route.ts';
 import { operationRoute, type Operations } from './operation-route.ts';
 import { markAnswer, proofRoute, sessionGate, type SessionSettings } from './session-gate.ts';
 import { uploadRoute } from './upload-route.ts';
@@ -27,6 +28,8 @@ export interface AppOptions {
   sessions?: SessionSettings | null;
   /** How many proxies of ours stand before the server, which say whose request it is. */
   proxyHops?: number;
+  /** The directory of the downloads. Without one there is no route by which a file leaves. */
+  downloads?: string | null;
   /** How long a request has to arrive, in milliseconds; its headers have half of it. */
   timeLimit?: number | undefined;
 }
@@ -44,6 +47,7 @@ export function createApp(
     uploads = true,
     sessions = null,
     proxyHops = 0,
+    downloads = null,
     timeLimit = 10_000,
   }: AppOptions = {},
 ): FastifyInstance {
@@ -124,13 +128,17 @@ export function createApp(
       let behind = operations;
       if (sessions !== null) {
         const gate = sessionGate(sessions);
-        // A hook of its own scope: it runs before those of each route in it.
+        // Hooks of its own scope: they run before and after what each route in it asks itself.
         routes.addHook('onRequest', gate.onRequest);
+        routes.addHook('preParsing', gate.preParsing);
         void routes.register(proofRoute(gate));
         behind = { ...operations, tokenOf: gate.tokenOf, isProven: gate.isProven };
       }
       void routes.register(operationRoute(behind));
       if (uploads) void routes.register(uploadRoute(behind));
+      if (downloads !== null) {
+        void routes.register(downloadRoute({ ...behind, directory: downloads, log }));
+      }
       done();
     });
   }
@@ -141,6 +149,7 @@ export function createApp(
     return sessions !== null && request.url.startsWith('/api/');
   }
 
+  /** Never the address, which can hold a ticket: a route is told by its name (SR-P3-025). */
   function logRequest(request: FastifyRequest, reply: FastifyReply): void {
     log.info('request.done', {
       op: nameOf(request),
