@@ -1,6 +1,7 @@
 import { setTimeout as pause } from 'node:timers/promises';
 import { serve, type ServeOptions } from '../serve.ts';
 import { sampleActions, sampleOperations, sampleTokenOf, waits } from './samples.ts';
+import { memoryKeys } from './uploads.ts';
 
 const {
   TEST_STOP_LIMIT: limit,
@@ -16,6 +17,9 @@ const letGo = Promise.withResolvers<undefined>();
 const operationsOf: Record<string, ServeOptions> = {
   none: {},
   samples: { operations: sampleOperations, actions: sampleActions, tokenOf: sampleTokenOf },
+  // The operations of the product for people of the tests, without a key client and with one.
+  product: { tokenOf: sampleTokenOf },
+  'product with keys': { tokenOf: sampleTokenOf, filePorts: memoryKeys },
   // Two entries that are no operations, one with a text that is not to be written.
   wrong: {
     operations: [...sampleOperations, { name: 'Not A Name' }, null],

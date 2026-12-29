@@ -1,7 +1,15 @@
 import { catalogue } from '@rcm/catalogue';
 import { openDatabase, type Database } from '@rcm/data';
 import { dispatcher, unrecordedTo } from '@rcm/dispatcher';
+import {
+  directoryQuarantine,
+  fileActions,
+  fileOperations,
+  keysNotConnected,
+  type UploadPorts,
+} from '@rcm/file-service';
 import { createLogger, processOutput } from '@rcm/logger';
+import { directoryStore } from '@rcm/object-store';
 import { tables } from '@rcm/schema';
 import type { FastifyInstance } from 'fastify';
 import { actions as productActions } from './actions.ts';
@@ -37,6 +45,8 @@ export interface ServeOptions {
   actions?: readonly unknown[];
   /** Without it, whoever calls an operation is signed out. */
   tokenOf?: Operations['tokenOf'];
+  /** In place of the keys of the files. */
+  filePorts?: Pick<UploadPorts, 'keys' | 'hashKeys'>;
 }
 
 /** Runs the server until a stop signal. A setting that is wrong ends it before it starts. */
@@ -48,6 +58,8 @@ export async function serve(
     operations = productOperations,
     actions = productActions,
     tokenOf,
+    // The key client of the server is to stand here, at these two ports and nowhere else.
+    filePorts = { keys: keysNotConnected, hashKeys: keysNotConnected },
   }: ServeOptions = {},
 ): Promise<void> {
   const state: {
@@ -74,7 +86,23 @@ export async function serve(
     process.exitCode = 1;
     return;
   }
-  const registry = catalogue(operations, actions);
+  const { files, profile, acceptedHashes } = settings;
+  const registry =
+    files === null
+      ? catalogue(operations, actions)
+      : catalogue(
+          [
+            ...operations,
+            ...fileOperations({
+              ...filePorts,
+              store: directoryStore(files.store),
+              quarantine: directoryQuarantine(files.quarantine),
+              acceptedHashes,
+              logger: log,
+            }),
+          ],
+          [...actions, ...fileActions],
+        );
   if (!registry.ok) {
     // A problem quotes its entry, so the log is told how many there are and no more.
     const error = withCode('catalogue.refused', 'an operation is not declared as it has to be');
@@ -100,8 +128,14 @@ export async function serve(
       : {
           isReady: readiness(log, () => database.reach(readyLimit)),
           operations: { ...dispatcher({ registry, database, logger: log }), tokenOf },
+          uploads: files !== null,
         },
   );
+  // Without a database there is no operation at all, and nothing to say of these.
+  if (database !== null) {
+    if (files === null) log.info('files.off');
+    else log.info('files.on', { profile });
+  }
 
   /** One stop, whoever asks for it and how often. It ends the process and never rejects. */
   const stop = async (): Promise<void> => {
