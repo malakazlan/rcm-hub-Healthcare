@@ -1,4 +1,6 @@
+import { accessSync, constants, readFileSync, realpathSync, statSync } from 'node:fs';
 import { isIP } from 'node:net';
+import { isAbsolute, relative, sep } from 'node:path';
 import { isBuild } from '@rcm/logger';
 import { logins } from '@rcm/schema';
 
@@ -12,6 +14,12 @@ export interface Settings {
   database: string | null;
   /** How many connections this process may hold. */
   connections: number;
+  /** The directories of the store and of the quarantine, or null: a server without files. */
+  files: { store: string; quarantine: string } | null;
+  /** What the server may hold: under `start`, the files of a list alone. */
+  profile: 'dev' | 'start';
+  /** The SHA-256 of each file of that list, or null for whatever comes. */
+  acceptedHashes: ReadonlySet<string> | null;
 }
 
 /** Nothing outside this computer reaches a server that was not told otherwise. */
@@ -56,7 +64,8 @@ export function settingsOf(env: NodeJS.ProcessEnv): Settings {
       `set RCM_DATABASE_CONNECTIONS to a number from 1 to ${String(declaredConnections)}`,
     );
   }
-  return { port, host, build, database, connections };
+  const files = filesOf(env);
+  return { port, host, build, database, connections, files, ...profileOf(env) };
 }
 
 /** The log writes the code of an error and not its message. */
@@ -67,6 +76,103 @@ export const withCode = (code: string, message: string): Error =>
 function countOf(text: string, most: number): number | null {
   const count = Number(text);
   return /^[1-9]\d{0,4}$/.test(text) && count <= most ? count : null;
+}
+
+/** The two directories of the files. The quarantine stands apart from the store. */
+function filesOf({
+  RCM_FILE_STORE_DIR: store,
+  RCM_UPLOAD_DIR: quarantine,
+}: NodeJS.ProcessEnv): Settings['files'] {
+  if (store === undefined && quarantine === undefined) return null;
+  const refused = (message: string): Error => withCode('setting.file_dirs', message);
+  if (store === undefined || quarantine === undefined) {
+    const missing = store === undefined ? 'RCM_FILE_STORE_DIR' : 'RCM_UPLOAD_DIR';
+    throw refused(`set ${missing} too: files need a store and a quarantine`);
+  }
+  const [realStore, realQuarantine] = (
+    [
+      ['RCM_FILE_STORE_DIR', store],
+      ['RCM_UPLOAD_DIR', quarantine],
+    ] as const
+  ).map(([name, path]) => {
+    const real = writableDirectory(path);
+    if (real !== null) return real;
+    throw refused(
+      `set ${name} to the absolute path of a directory that is there and can be written`,
+    );
+  }) as [string, string];
+  if (isWithin(realStore, realQuarantine) || isWithin(realQuarantine, realStore)) {
+    throw refused(
+      'set RCM_FILE_STORE_DIR and RCM_UPLOAD_DIR to two directories, neither inside the other',
+    );
+  }
+  return { store, quarantine };
+}
+
+/** Where a directory really is, or null for a path that is none to write in. */
+function writableDirectory(path: string): string | null {
+  if (!isAbsolute(path)) return null;
+  try {
+    accessSync(path, constants.W_OK);
+    return statSync(path).isDirectory() ? realpathSync(path) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether a path is this directory or stands under it. */
+function isWithin(directory: string, path: string): boolean {
+  const way = relative(directory, path);
+  return way !== '..' && !way.startsWith(`..${sep}`) && !isAbsolute(way);
+}
+
+function profileOf({
+  RCM_PROFILE: profile = 'dev',
+  RCM_ACCEPTED_FILES: list,
+}: NodeJS.ProcessEnv): Pick<Settings, 'profile' | 'acceptedHashes'> {
+  if (profile === 'real') {
+    throw withCode(
+      'setting.profile',
+      'RCM_PROFILE: real needs the signed gate record, which does not exist yet',
+    );
+  }
+  if (profile === 'start') return { profile, acceptedHashes: hashesIn(list) };
+  if (profile !== 'dev') throw withCode('setting.profile', 'set RCM_PROFILE to dev or start');
+  if (list !== undefined) {
+    throw withCode(
+      'setting.accepted_files',
+      'RCM_ACCEPTED_FILES is read under RCM_PROFILE=start alone: take it away',
+    );
+  }
+  return { profile, acceptedHashes: null };
+}
+
+/** The hashes of a list: one a line, beside empty lines and those that begin with `#`. */
+function hashesIn(path = ''): ReadonlySet<string> {
+  const refused = (message: string): Error => withCode('setting.accepted_files', message);
+  const text = textOf(path);
+  if (text === null) {
+    throw refused('set RCM_ACCEPTED_FILES to the absolute path of the list of accepted files');
+  }
+  const hashes = new Set<string>();
+  for (const [index, line] of text.split('\n').entries()) {
+    if (line === '' || line.startsWith('#')) continue;
+    if (!/^[0-9a-f]{64}$/.test(line)) {
+      throw refused(`RCM_ACCEPTED_FILES: line ${String(index + 1)} is not a SHA-256 in hex`);
+    }
+    hashes.add(line);
+  }
+  return hashes;
+}
+
+/** The text of a file at an absolute path, or null: the error of the system holds the path. */
+function textOf(path: string): string | null {
+  if (!isAbsolute(path)) return null;
+  try {
+    return readFileSync(path, 'utf8');
+  } catch {
+    return null;
+  }
 }
 
 /** The error of a text that is no address holds the text, so it does not leave here. */

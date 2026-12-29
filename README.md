@@ -4,7 +4,7 @@ RCM Hub is a billing operations platform for medical billing companies that serv
 
 ## Status
 
-Early development. The repository holds its tooling (the `check` command, the git hooks, the lint rules and the pipeline), the logger, a generator of invented people, the database roles and migrations, the declaration of every table with its generated rights and row policies, monthly tables made ahead by the migration run, the connection pooler's settings generated from the roles, the one helper that locks rows in one order, the signed scope that every row policy reads (its key, its readers, and the pinned list of every database function), the first product tables (firms, practices, accounts, sessions, roles and assignments) with the function that opens a scope from a session token, the one function through which product code reaches the database (a transaction under that scope, through the pooler), a test suite that reads and writes every declared table as callers of another firm, of another practice, without the permission and without a scope, with a generator that makes a valid row for every table, the interface server with its health route and the one route by which an operation is called (`POST /api/op/<name>`, which answers that nobody is signed in until sign-in exists), and a web application with a start page. There is no product screen yet.
+Early development. The repository holds its tooling (the `check` command, the git hooks, the lint rules and the pipeline), the logger, a generator of invented people, the database roles and migrations, the declaration of every table with its generated rights and row policies, monthly tables made ahead by the migration run, the connection pooler's settings generated from the roles, the one helper that locks rows in one order, the signed scope that every row policy reads (its key, its readers, and the pinned list of every database function), the first product tables (firms, practices, accounts, sessions, roles and assignments) with the function that opens a scope from a session token, the one function through which product code reaches the database (a transaction under that scope, through the pooler), a test suite that reads and writes every declared table as callers of another firm, of another practice, without the permission and without a scope, with a generator that makes a valid row for every table, the interface server with its health route, the one route by which an operation is called (`POST /api/op/<name>`, which answers that nobody is signed in until sign-in exists) and the one for the bytes of an upload (`PUT /api/upload/<practice>/<upload>/<offset>`), and a web application with a start page. There is no product screen yet.
 
 ## Stack
 
@@ -37,6 +37,10 @@ pnpm dev
 | `LISTEN_HOST`              | The IPv4 or IPv6 address the interface server listens on                   | `127.0.0.1`      |
 | `RCM_DATABASE_URL`         | The pooler's address, as `rcm_application`; without it, health checks only | None             |
 | `RCM_DATABASE_CONNECTIONS` | How many database connections the server may hold, 1 to 60                 | 60               |
+| `RCM_FILE_STORE_DIR`       | The directory of the stored files; with `RCM_UPLOAD_DIR`, or neither       | None: no files   |
+| `RCM_UPLOAD_DIR`           | The directory of uploads that are not complete, apart from the store       | None: no files   |
+| `RCM_PROFILE`              | `dev`, or `start`, under which only the files of a list are received       | `dev`            |
+| `RCM_ACCEPTED_FILES`       | That list, under `start` alone: a file with one SHA-256 in hex a line      | None             |
 | `BROWSER_BIN`              | The Edge, Chrome or Chromium that `pnpm screens` starts                    | The one it finds |
 
 ## Commands
