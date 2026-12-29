@@ -10,8 +10,8 @@ export const limits = Object.freeze({
   archiveRatio: 100,
   xlsxExpanded: 1_073_741_824,
   xlsxRatio: 100,
-  /** An answer lists up to 1,000 names of up to 255 bytes. */
-  answer: 524_288,
+  /** An answer lists up to 1,000 names of up to 255 bytes, each written with up to six. */
+  answer: 2_097_152,
   entryName: 255,
 });
 

@@ -32,7 +32,7 @@ test('contract: the limits are those of Table 2 [FR-P4-003]', () => {
       archiveRatio: 100, // archive: expansion ratio of 100
       xlsxExpanded: 1024 ** 3, // inside an XLSX: 1 GB
       xlsxRatio: 100, // inside an XLSX: expansion ratio of 100
-      answer: 512 * 1024, // ours: the bytes of an answer
+      answer: 2 * 1024 * 1024, // ours: the bytes of an answer
       entryName: 255, // ours: the bytes of a name inside an archive
     },
   );
