@@ -285,6 +285,8 @@ test('logger: the codes are these, and no others [ADR-044]', () => {
     'file.check.wrong_runner',
     'files.on',
     'files.off',
+    'files.location_unknown',
+    'download.storage_unavailable',
   ]);
 });
 
