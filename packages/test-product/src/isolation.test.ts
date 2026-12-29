@@ -755,6 +755,7 @@ const byHand: Record<string, Table['shape']['by']> = {
   'files.classification_and_link': 'none',
   'files.retention_rule': 'none',
   'files.legal_hold': 'none',
+  'files.ticket': 'none',
   'files.refused_file_record': 'none',
   'audit.action': 'platform',
   'audit.record_type': 'platform',

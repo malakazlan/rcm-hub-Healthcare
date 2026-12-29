@@ -30,15 +30,15 @@ type Written = Record<string, string | number | null>;
 const no = (answer: string) => ({ answer });
 const lengthened = (
   years: number,
-  { who = 'keeper', kind = 'clinical_note' }: { who?: Reader; kind?: string } = {},
+  { who = 'archivist', kind = 'clinical_note' }: { who?: Reader; kind?: string } = {},
 ): Promise<Answer> => desk.call(who, 'retention.lengthen', { kind, years });
 const longer = (version: number, was: number) => ({ answer: 'ok', output: { version, was } });
-const periods = async (who: Reader = 'keeper', input: Row = {}): Promise<Row[]> => {
+const periods = async (who: Reader = 'archivist', input: Row = {}): Promise<Row[]> => {
   const { output } = await desk.call(who, 'retention.list', input);
   assert.ok(output, 'no list');
   return output.periods as Row[];
 };
-const due = async (who: Reader = 'keeper'): Promise<Row[]> => {
+const due = async (who: Reader = 'archivist'): Promise<Row[]> => {
   const { output } = await desk.call(who, 'retention.due', {});
   return output?.kinds as Row[];
 };
@@ -98,7 +98,7 @@ test('retention: with no row every kind answers 7; a lengthened kind answers its
       confirmed: false,
     })),
   );
-  assert.deepEqual(await periods('keeper', { kind: 'clinical_note' }), [
+  assert.deepEqual(await periods('archivist', { kind: 'clinical_note' }), [
     { kind: 'clinical_note', years: 9, confirmed: false },
   ]);
   // The period of one firm is none of another.
@@ -140,7 +140,7 @@ test('retention.lengthen: 7 → 9 in force at once; a part due tomorrow under 7 
   );
   const same = {
     document_kind: kind,
-    changed_by: readers.keeper.account,
+    changed_by: readers.archivist.account,
     request: null,
     has_begun: true,
   };
@@ -158,8 +158,8 @@ test('retention.lengthen: 7 → 9 in force at once; a part due tomorrow under 7 
 test('retention.lengthen: the event tells the kind and the years, the same call again changes nothing, and no other permission does it [FR-P4-104, SR-P4-043]', async () => {
   const key = randomUUID();
   const input = { kind: 'clinical_note', years: 9 };
-  assert.deepEqual(await desk.call('keeper', 'retention.lengthen', input, key), longer(1, 7));
-  assert.deepEqual(await desk.call('keeper', 'retention.lengthen', input, key), {
+  assert.deepEqual(await desk.call('archivist', 'retention.lengthen', input, key), longer(1, 7));
+  assert.deepEqual(await desk.call('archivist', 'retention.lengthen', input, key), {
     answer: 'ok',
     replayed: true,
     made: { version: 1, was: 7 },
@@ -180,7 +180,7 @@ test('retention.lengthen: the event tells the kind and the years, the same call 
     assert.deepEqual(await lengthened(10, { who }), no('refused'), who);
     assert.deepEqual(await desk.call(who, 'retention.list', {}), no('refused'), who);
   }
-  // The keeper of another firm changes the period of their own.
+  // The archivist of another firm changes the period of their own.
   assert.deepEqual(await lengthened(8, { who: 'stranger' }), longer(1, 7));
   assert.equal(versions(firmB).length, 1);
   assert.equal(versions()[0]?.years, 9);
@@ -189,7 +189,7 @@ test('retention.lengthen: the event tells the kind and the years, the same call 
 test('retention.lengthen: a confirmed period stays confirmed when it is made longer [FR-P4-107]', async () => {
   const request = randomUUID();
   server.sql(name, ruleOf({ years: 5, change_request_id: request }));
-  assert.deepEqual(await periods('keeper', { kind: 'clinical_note' }), [
+  assert.deepEqual(await periods('archivist', { kind: 'clinical_note' }), [
     { kind: 'clinical_note', years: 5, confirmed: true },
   ]);
   assert.deepEqual(await lengthened(6), longer(2, 5));
@@ -202,7 +202,7 @@ test('retention.lengthen: a confirmed period stays confirmed when it is made lon
   );
   // The request agreed to the longer one, and to no shorter one after it.
   for (const years of [5, 1]) assert.deepEqual(await lengthened(years), no('conflict'));
-  const { output } = await desk.call('keeper', 'retention.list', { kind: 'clinical_note' });
+  const { output } = await desk.call('archivist', 'retention.list', { kind: 'clinical_note' });
   const [first, second, ...more] = output?.versions as Row[];
   assert.deepEqual(more, []);
   assert.match(String(second?.in_force_from), /^\d{4}-\d\d-\d\dT/);
@@ -223,7 +223,7 @@ test('retention.lengthen: a confirmed period stays confirmed when it is made lon
       version: 2,
       years: 6,
       previous_years: 5,
-      changed_by: readers.keeper.account,
+      changed_by: readers.archivist.account,
       in_force_from: null,
       state: 'in_force',
       confirmed: true,
@@ -240,7 +240,7 @@ test('retention.lengthen: of two at the same moment one is told conflict, and no
   ] as const) {
     let other: Promise<Answer> | undefined;
     const action = 'retention.changed';
-    const answer = await desk.db.act(readerToken('keeper'), { action }, async (tx) => {
+    const answer = await desk.db.act(readerToken('archivist'), { action }, async (tx) => {
       await tx.query(`SELECT files.retention_lengthen('clinical_note', $1)`, [first]);
       await tx.audit({});
       other = lengthened(second);
@@ -248,7 +248,7 @@ test('retention.lengthen: of two at the same moment one is told conflict, and no
     });
     assert.ok(answer.opened);
     assert.deepEqual(await other, no('conflict'));
-    assert.equal((await periods('keeper', { kind: 'clinical_note' }))[0]?.years, first);
+    assert.equal((await periods('archivist', { kind: 'clinical_note' }))[0]?.years, first);
   }
   assert.deepEqual(
     versions().map(({ version, years, previous, state }) => [version, years, previous, state]),
@@ -332,7 +332,7 @@ test('retention_guard: no version is shorter than the one before without a reque
 });
 
 test('retention_guard: a period in force ends only when another takes its place, and no version is deleted [FR-P4-104, MU-P4-17]', () => {
-  const cancelled = `state = 'cancelled', cancelled_by = '${readers.keeper.account}', cancelled_at = now()`;
+  const cancelled = `state = 'cancelled', cancelled_by = '${readers.archivist.account}', cancelled_at = now()`;
   const set = (what: string, version: number): string =>
     `UPDATE files.retention_rule SET ${what}, change_request_id = '${randomUUID()}'
       WHERE firm_id = '${firmA}' AND version_number = ${String(version)}`;
@@ -341,7 +341,7 @@ test('retention_guard: a period in force ends only when another takes its place,
     `${ruleOf({ years: 8, state: 'replaced' })};
      ${ruleOf({ version_number: 2 })};
      ${ruleOf({ version_number: 3, years: 10, state: 'waiting', in_force_from: null })};
-     ${ruleOf({ version_number: 4, state: 'cancelled', in_force_from: null, cancelled_by: readers.keeper.account, cancelled_at: '2027-01-15T12:00:00Z' })}`,
+     ${ruleOf({ version_number: 4, state: 'cancelled', in_force_from: null, cancelled_by: readers.archivist.account, cancelled_at: '2027-01-15T12:00:00Z' })}`,
   );
   const before = versions();
   // Only one that waits is cancelled, and nothing comes back.
@@ -390,7 +390,7 @@ test('seal: retention_start equals the receipt date [FR-P4-101]', async () => {
 });
 
 test('retention.due: the answer says confirmed false for every kind (none is confirmed yet) [FR-P4-107]', async () => {
-  assert.deepEqual(await desk.call('keeper', 'retention.due', {}), {
+  assert.deepEqual(await desk.call('archivist', 'retention.due', {}), {
     answer: 'ok',
     output: {
       erasure_runs: false,
@@ -446,7 +446,7 @@ test('retention.due: the documents whose period has ended, by kind and count, an
 
 test('retention.due: who may set the periods sees it, and so does one who may set holds alone [FR-P4-107, SR-P2-057]', async () => {
   desk.placed({ kind: 'clinical_note', start: desk.back(8) });
-  for (const who of ['keeper', 'reviewer', 'holder'] as const) {
+  for (const who of ['archivist', 'reviewer', 'holder'] as const) {
     assert.deepEqual(await counted(who), { clinical_note: [1, 0] }, who);
   }
   assert.deepEqual(await desk.call('manager', 'retention.due', {}), no('refused'));

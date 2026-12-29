@@ -21,7 +21,7 @@ import {
 import { dispatcher, unrecordedTo, type Result } from '@rcm/dispatcher';
 import { createLogger } from '@rcm/logger';
 import { directoryStore } from '@rcm/object-store';
-import { fileActions, fileOperations } from '../index.ts';
+import { fileActions, fileOperations, placeNotKnown } from '../index.ts';
 import { documentsSql, newPart, readerToken, type Reader, type WantedPart } from './documents.ts';
 import { memoryKeys } from './memory-keys.ts';
 import { memoryHashKeys, testQuarantine } from './quarantine.ts';
@@ -108,6 +108,7 @@ export function openDesk({ name, sql, url, tables }: Place): Desk {
       hashKeys: memoryHashKeys(),
       quarantine: testQuarantine(join(folder, 'quarantine')),
       acceptedHashes: null,
+      whereFrom: placeNotKnown,
       logger,
     }),
     fileActions,

@@ -434,6 +434,20 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     definer: false,
     execute: [],
   })),
+  // How one document is taken away against a ticket (FR-P3-147, FR-P4-023).
+  ...(
+    [
+      ['part_download', 'uuid'],
+      ['ticket_issue', 'uuid', 'bytea', 'bytea', 'interval'],
+      ['ticket_take', 'uuid', 'bytea'],
+    ] as const
+  ).map(([name, ...types]) => ({
+    name: `files.${name}`,
+    arguments: [...types],
+    owner: files,
+    definer: true,
+    execute: ['rcm_application'],
+  })),
   // The trigger that closes the way out of a restricted kind (FR-P4-133).
   {
     name: 'files.kind_guard',

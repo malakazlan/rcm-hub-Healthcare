@@ -48,7 +48,7 @@ export async function partSeen(
  */
 export const eventOf = (
   { practice, part }: OfPart,
-  detail: Record<string, string | boolean | null>,
+  detail: Record<string, string | number | boolean | null>,
 ) =>
   practice === null
     ? { detail: { part, ...detail } }

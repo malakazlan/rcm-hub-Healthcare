@@ -127,9 +127,41 @@ export const readers = {
     mark: 'assigned',
     permissions: ['file.view', 'feeschedule.view'],
   },
-  /** Sets the periods of the firm, and nothing beside it. */
+  /** Takes documents of one practice away, contracts among them. */
+  lead: {
+    account: uuid('f5'),
+    firm: firmA,
+    practice: a1,
+    mark: 'assigned',
+    permissions: ['file.view', 'file.download', 'feeschedule.view'],
+  },
+  /** As the lead, for the documents of the firm. */
   keeper: {
     account: uuid('f6'),
+    firm: firmA,
+    practice: null,
+    mark: 'firm',
+    permissions: ['playbook.view', 'file.view', 'file.download'],
+  },
+  /** Takes documents away, until a test takes the role or the practice from them. */
+  leaver: {
+    account: uuid('f7'),
+    firm: firmA,
+    practice: a1,
+    mark: 'assigned',
+    permissions: ['file.view', 'file.download'],
+  },
+  /** Takes the documents of another firm away. */
+  outsider: {
+    account: uuid('f4'),
+    firm: firmB,
+    practice: null,
+    mark: 'firm',
+    permissions: ['file.view', 'file.download'],
+  },
+  /** Sets the periods of the firm, and nothing beside it. */
+  archivist: {
+    account: uuid('fd'),
     firm: firmA,
     practice: null,
     mark: 'firm',
@@ -137,7 +169,7 @@ export const readers = {
   },
   /** Reviews what the firm does: sets holds, and sees the ordinary documents. */
   reviewer: {
-    account: uuid('f7'),
+    account: uuid('fe'),
     firm: firmA,
     practice: null,
     mark: 'firm',
@@ -167,7 +199,7 @@ export const readers = {
     mark: 'firm',
     permissions: ['file.hold.manage'],
   },
-  /** The keeper and the reviewer of a firm that is suspended. */
+  /** The archivist and the reviewer of a firm that is suspended. */
   paused: {
     account: uuid('fc'),
     firm: firmC,
@@ -175,7 +207,7 @@ export const readers = {
     mark: 'firm',
     permissions: ['file.retention.manage', 'file.hold.manage'],
   },
-  /** The keeper and the reviewer of another firm. */
+  /** The archivist and the reviewer of another firm. */
   stranger: {
     account: uuid('fa'),
     firm: firmB,

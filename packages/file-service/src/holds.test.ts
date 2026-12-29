@@ -245,7 +245,7 @@ test('hold.set: a document that the caller may not see is not there, and neither
     assert.deepEqual(await call(input, who), no('not_found'), `${who} ${JSON.stringify(input)}`);
   }
   assert.deepEqual(holds(), []);
-  for (const who of ['manager', 'keeper', 'ordinary'] as const) {
+  for (const who of ['manager', 'archivist', 'ordinary'] as const) {
     assert.deepEqual(await call(on(note), who), no('refused'), who);
   }
   // In a practice that is assigned the same person sets both.
@@ -403,7 +403,7 @@ test('hold.list: the holds that the caller may see, by practice and page by page
     await desk.call('leader', 'hold.list', { limit: 9, practice: a2 }),
     no('not_found'),
   );
-  for (const who of ['manager', 'keeper'] as const) {
+  for (const who of ['manager', 'archivist'] as const) {
     assert.deepEqual(await desk.call(who, 'hold.list', { limit: 9 }), no('refused'), who);
   }
   // The function itself asks how far the permission reaches, and for nothing beside it.

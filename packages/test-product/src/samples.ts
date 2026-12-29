@@ -115,6 +115,15 @@ export const samples: Samples = {
     cleared_at: () => null,
     state: () => 'active',
   },
+  'files.ticket': {
+    ticket_hash: (n) => `\\x${n.toString(16).padStart(64, '0')}`,
+    file_hash: (n) => `\\x01${n.toString(16).padStart(64, '0')}`,
+    // Not used yet, and good for a minute.
+    state: () => 'issued',
+    used_at: () => null,
+    issued_at: () => '2026-01-01T00:00:00Z',
+    expires_at: () => '2026-01-01T00:01:00Z',
+  },
   'files.refused_file_record': {
     content_hash: (n) => `\\x01${n.toString(16).padStart(64, '0')}`,
   },

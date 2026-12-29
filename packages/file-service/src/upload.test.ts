@@ -27,7 +27,13 @@ import { createLogger } from '@rcm/logger';
 import { directoryStore, ObjectStoreError, type ObjectStore } from '@rcm/object-store';
 import { startServer } from '@rcm/test-db';
 import { bringRows, productDatabase, productPooler, tables } from '@rcm/test-product';
-import { fileActions, fileOperations, fileService, type UploadPorts } from './index.ts';
+import {
+  fileActions,
+  fileOperations,
+  fileService,
+  placeNotKnown,
+  type UploadPorts,
+} from './index.ts';
 import { memoryKeys, type MemoryKeys } from './test-support/memory-keys.ts';
 import {
   memoryHashKeys,
@@ -66,6 +72,10 @@ let hashKeys: MemoryHashKeys;
 let quarantine: TestQuarantine;
 let dispatch: Dispatcher['dispatch'];
 
+const basicPorts = (): UploadPorts => ({
+  ...{ store, keys, hashKeys, quarantine, logger },
+  ...{ acceptedHashes: null, whereFrom: placeNotKnown },
+});
 function registryOf(ports: UploadPorts): Registry {
   const registry = catalogue(fileOperations(ports), fileActions);
   assert.ok(registry.ok, registry.ok ? '' : registry.problems.join('\n'));
@@ -73,7 +83,7 @@ function registryOf(ports: UploadPorts): Registry {
 }
 /** The way to the operations with these ports, some of which a test changes. */
 const dispatchWith = (more: Partial<UploadPorts> = {}): Dispatcher['dispatch'] => {
-  const ports = { store, keys, hashKeys, quarantine, acceptedHashes: null, logger, ...more };
+  const ports = { ...basicPorts(), ...more };
   return dispatcher({ registry: registryOf(ports), database: db, logger }).dispatch;
 };
 
@@ -98,7 +108,7 @@ before(async () => {
 /** The operations, their actions and the step kinds of the product, as a release brings them. */
 async function release(): Promise<void> {
   await bringRows(server, name, {
-    ...rows(registryOf({ store, keys, hashKeys, quarantine, acceptedHashes: null, logger })),
+    ...rows(registryOf(basicPorts())),
     stepKinds: stepKindRows(
       stepKindList(
         stepKinds,
@@ -1218,7 +1228,7 @@ test('upload: every operation refuses a firm that is suspended, a person without
 });
 
 test('upload: the catalogue takes the operations with their actions [SR-P4-021, ADR-006]', () => {
-  const registry = registryOf({ store, keys, hashKeys, quarantine, acceptedHashes: null, logger });
+  const registry = registryOf(basicPorts());
   const opensSome =
     '{"anyOf":["file.view","feeschedule.view","coverage.answer.open","playbook.view"]}';
   assert.deepEqual(
@@ -1249,6 +1259,10 @@ test('upload: the catalogue takes the operations with their actions [SR-P4-021, 
       'retention.due read {"anyOf":["file.retention.manage","file.hold.manage"]} session active,suspended_contract,suspended_security none firm_settings_read',
       'hold.set change "file.hold.manage" session active,suspended_contract,suspended_security client_key hold.set',
       'hold.list read "file.hold.manage" session active,suspended_contract,suspended_security none hold.listed',
+      'file.download.ticket change "file.download" session active client_key ticket.issued',
+      'file.download.take change "file.download" session active client_key ticket.used',
+      'file.download.send read "file.download" machine active none file.downloaded',
+      'file.download.withhold system "file.download" machine active client_key integrity_failure',
     ],
   );
   assert.deepEqual(
@@ -1268,6 +1282,10 @@ test('upload: the catalogue takes the operations with their actions [SR-P4-021, 
       ['retention.changed', 'change', 'kind,years,was,lengthened,replay'],
       ['hold.set', 'change', 'scope,practice,part,replay'],
       ['hold.listed', 'list', 'practice,parts'],
+      ['ticket.issued', 'change', 'part,outcome,cause,hash_short,replay'],
+      ['ticket.used', 'change', 'part,outcome,cause,hash_short,replay'],
+      ['file.downloaded', 'export', 'part,hash_short,reference,size'],
+      ['integrity_failure', 'change', 'part,outcome,replay'],
     ],
   );
 });

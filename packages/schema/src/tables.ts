@@ -845,6 +845,13 @@ export const tables: Table[] = [
         'CREATE TRIGGER hold_guard BEFORE INSERT OR DELETE OR UPDATE ON files.legal_hold FOR EACH ROW EXECUTE FUNCTION files.hold_guard()',
     },
   },
+  // A ticket by which one person takes one document away, once. Its hash alone is here.
+  {
+    ...ofReceivedFiles,
+    name: 'files.ticket',
+    export: { not: 'a ticket is of the working of the server: its events are in the trail' },
+    text: { ticket_hash: 'secret', file_hash: 'secret', purpose: 'code', state: 'code' },
+  },
   // What is left of a file that was refused: who sent it, how long it was and a keyed hash.
   {
     name: 'files.refused_file_record',
