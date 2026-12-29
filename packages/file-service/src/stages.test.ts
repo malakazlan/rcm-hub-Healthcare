@@ -234,9 +234,9 @@ test('stages: received, checking, sealed, failed with its reason and waiting wit
     ['refuse', ['failed_later_scan']],
     ['refuse', ['confidence_low']],
   ] as const) {
-    assert.match(
+    assert.equal(
       await refusal(ask(of, other.file, [...given])),
-      /^check /,
+      'check 23514',
       `${of} ${given.join()}`,
     );
   }
