@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import type { DocumentKind } from '@rcm/catalogue';
 import { DatabaseError } from '@rcm/data';
 import { RefusedWith, type HandlerContext } from '@rcm/dispatcher';
-import { hashOf, purpose } from '@rcm/keyed-hash';
+import { hashOf, isHashOf, purpose } from '@rcm/keyed-hash';
 import { FileServiceError } from './error.ts';
 import { fileService } from './file-service.ts';
 import { eventOf, type OfPart } from './part.ts';
@@ -19,6 +19,7 @@ export const downloadCauses = [
   'expired',
   'unknown',
   'hidden',
+  'integrity',
 ] as const;
 type Cause = (typeof downloadCauses)[number];
 
@@ -81,6 +82,7 @@ interface Use {
   ticket: string | null;
   part: string | null;
   file_hash: Uint8Array | null;
+  content_hash: Uint8Array | null;
   object: string | null;
   file_kind: string | null;
   document_kind: DocumentKind | null;
@@ -117,12 +119,13 @@ export function downloads(ports: UploadPorts) {
         context.made(answer);
         return answer;
       };
-      if (!isAtHome()) return refused('location');
       const { part } = input;
       const { object, content_hash, document_kind, file_kind, is_ready } = await wantedPart(
         input,
         context,
       );
+      // After the document, so that no event names one that its caller may not see.
+      if (!isAtHome()) return refused('location');
       if (!is_ready) throw new RefusedWith('conflict');
       const [stored] = await context.query<{ state: string }>(
         'SELECT state FROM files.stored_object WHERE id = $1',
@@ -181,14 +184,14 @@ export function downloads(ports: UploadPorts) {
 
       if (!isAtHome()) return refused('location');
       const [use] = await context.query<Use>(
-        `SELECT outcome, ticket, part, file_hash, object, file_kind, document_kind
+        `SELECT outcome, ticket, part, file_hash, content_hash, object, file_kind, document_kind
            FROM files.ticket_take($1, $2)`,
         [practice, sha256(Buffer.from(input.ticket, 'base64url'))],
       );
       if (use === undefined) throw new Error('nothing was said of a ticket');
       if (use.outcome !== 'taken') return refused(use.outcome, use);
-      const { ticket, part, object, file_hash, file_kind, document_kind } = use;
-      if (ticket === null || part === null || object === null || file_hash === null) {
+      const { ticket, part, object, file_hash, content_hash, file_kind, document_kind } = use;
+      if (!ticket || !part || !object || !file_hash || !content_hash) {
         throw new Error('a ticket was used and its document is not told');
       }
 
@@ -203,10 +206,24 @@ export function downloads(ports: UploadPorts) {
         if (reason === 'not_found') throw new RefusedWith('not_found');
         throw error;
       }
+      const firmKeys = await hashKeys.hashKeys(context.principal.firmId);
+      if (!firmKeys.ok) throw new RefusedWith('busy');
+      const held = { sha256: content_hash };
+      const [stored] = await context.query<{ is_same: boolean }>(
+        'SELECT content_hash = $2 AS is_same FROM files.stored_object WHERE id = $1',
+        [object, content_hash],
+      );
+      // The bytes are held to the hash of the object as they are read: here, that this is the
+      // hash of the document, and that of the ticket too.
+      const isOfTicket = isHashOf(file_hash, purpose('file_content'), firmKeys.keyOf, held);
+      if (!isOfTicket || stored?.is_same !== true) {
+        return { ...(await refused('integrity', use)), part, object };
+      }
       await told(use, { outcome: 'taken' });
       return {
         outcome: 'taken' as const,
         part,
+        object,
         name: nameOf(document_kind, ticket, file_kind),
         content_type: formOf(file_kind)[1],
         reference: referenceOf(ticket),
@@ -223,14 +240,25 @@ export function downloads(ports: UploadPorts) {
       return {};
     },
 
-    /** Withholds the object of a document whose bytes were found changed (FR-P4-081). */
-    withhold: async (input: OfPart, context: HandlerContext) => {
-      const { object } = await wantedPart(input, context);
+    /**
+     * Withholds the object of a document whose bytes were found changed (FR-P4-081). The
+     * document itself is not asked for: hidden meanwhile, its object is changed all the same.
+     */
+    withhold: async (input: OfPart & { object: string }, context: HandlerContext) => {
+      const { practice, part, object } = input;
       const table = 'files.stored_object';
       await context.takeLocks([{ table, ids: [object] }]);
-      await context.query(`UPDATE ${table} SET state = 'withheld' WHERE id = $1`, [object]);
-      await context.audit(eventOf(input, {}));
-      context.made({ part: input.part });
+      const [row] = await context.query<{ state: string }>(
+        `SELECT state FROM ${table} WHERE id = $1 AND practice_id IS NOT DISTINCT FROM $2`,
+        [object, practice],
+      );
+      if (row === undefined) throw new RefusedWith('not_found');
+      const isStored = row.state === 'stored';
+      if (isStored) {
+        await context.query(`UPDATE ${table} SET state = 'withheld' WHERE id = $1`, [object]);
+      }
+      await context.audit(eventOf(input, { outcome: isStored ? 'withheld' : 'was_withheld' }));
+      context.made({ part });
       return {};
     },
   };

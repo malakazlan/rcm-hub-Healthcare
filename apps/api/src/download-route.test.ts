@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
+  fstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -20,7 +21,7 @@ import { openDatabase, type Database } from '@rcm/data';
 import { dispatcher, unrecordedTo, type Call, type Result } from '@rcm/dispatcher';
 import { fileActions, fileOperations, type UploadPorts } from '@rcm/file-service';
 import { createLogger } from '@rcm/logger';
-import { directoryStore } from '@rcm/object-store';
+import { directoryStore, ObjectStoreError } from '@rcm/object-store';
 import { people } from '@rcm/synthetic';
 import { startServer } from '@rcm/test-db';
 import { bringRows, productDatabase, productPooler, tables } from '@rcm/test-product';
@@ -45,6 +46,10 @@ const log = createLogger({ service: 'api', build: 'dev' }, (line) => void lines.
 /** Every call that the dispatcher was given, and what a test does before it is answered. */
 const calls: string[] = [];
 let beforeCall: (call: Call) => void = () => undefined;
+/** An answer in place of the dispatcher's, where a test gives one. */
+let answerFor: (call: Call) => Result | undefined = () => undefined;
+/** Whether the disk of the store fails. */
+let storeFails = false;
 /** Where every call comes from. */
 let place: ReturnType<UploadPorts['whereFrom']> = 'us';
 
@@ -54,7 +59,14 @@ const downloads = join(folder, 'downloads');
 const store = directoryStore(join(folder, 'store'));
 const ports: UploadPorts = {
   ...openingKeys(),
-  store,
+  store: {
+    ...store,
+    // As the real one, which fails when it is read and not when it is asked.
+    get: async function* (location) {
+      if (storeFails) throw new ObjectStoreError('io');
+      yield* store.get(location);
+    },
+  },
   quarantine: {
     directory: join(folder, 'quarantine'),
     space: () => Promise.resolve({ free: 1e12, size: 1e12 }),
@@ -73,7 +85,8 @@ const appWith = (directory: string | null): FastifyInstance => {
       dispatch: (call): Promise<Result> => {
         calls.push(`${call.caller} ${call.name}`);
         beforeCall(call);
-        return dispatch(call);
+        const given = answerFor(call);
+        return given === undefined ? dispatch(call) : Promise.resolve(given);
       },
       tokenOf: sampleTokenOf,
     },
@@ -98,10 +111,11 @@ before(async () => {
 });
 beforeEach(() => {
   [calls.length, lines.length, place] = [0, 0, 'us'];
-  beforeCall = () => undefined;
+  [beforeCall, answerFor, storeFails] = [() => undefined, () => undefined, false];
   server.sql(
     name,
-    'DELETE FROM audit.event_unsealed; DELETE FROM audit.event_record; DELETE FROM audit.event',
+    `DELETE FROM audit.event_unsealed; DELETE FROM audit.event_record; DELETE FROM audit.event;
+     UPDATE identity.role_grant SET state = 'in_force', ended_at = NULL WHERE state = 'ended'`,
   );
 });
 after(async () => {
@@ -178,11 +192,11 @@ const events = (): { action: string; outcome: string; detail: Record<string, unk
   ) as never;
 const actions = (): string[] => events().map(({ action, outcome }) => `${action} ${outcome}`);
 /** The files of the directory of the downloads that this process holds open, named or not. */
-const heldOpen = (): string[] =>
+const heldOpen = (): { descriptor: number; path: string }[] =>
   readdirSync('/proc/self/fd').flatMap((descriptor) => {
     try {
       const path = readlinkSync(`/proc/self/fd/${descriptor}`);
-      return path.startsWith(downloads) ? [path] : [];
+      return path.startsWith(downloads) ? [{ descriptor: Number(descriptor), path }] : [];
     } catch {
       // It was closed while the list was read.
       return [];
@@ -204,7 +218,6 @@ const breakByte = (location: string): void => {
 };
 
 test('route: a ticket gives the original bytes under a name of ours, with nosniff, CSP sandbox, no-store and no-referrer [SR-P4-025, SR-P4-026, FR-P4-084]', async () => {
-  // More than one piece of the sealed form.
   const bytes = randomBytes(300_000);
   const { part, object } = await letter(bytes);
   const { ticket, name: file } = await ticketFor(part);
@@ -254,15 +267,112 @@ test('route: the ticket of another person, or under another practice, is not fou
   assert.equal((await ask(pathOf(ticket))).status, 200);
 });
 
+test('route: three pieces of the store are sent byte for byte, under a length that is their sum [FR-P4-081, SR-P4-025]', async () => {
+  // A piece of the sealed form is 1 MiB: two whole ones and a rest.
+  const bytes = randomBytes(2_500_000);
+  const { part } = await letter(bytes);
+  const { ticket } = await ticketFor(part);
+  const { status, headers, body } = await ask(pathOf(ticket));
+  assert.deepEqual([status, headers['content-length']], [200, '2500000']);
+  assert.equal(body.length, 2_500_000);
+  assert.ok(body.equals(bytes));
+  await nothingLeft();
+});
+
+test('route: a ticket, its document and its object that disagree on the bytes give 404 and no byte; the object is withheld with its event [FR-P3-147, FR-P4-081]', async () => {
+  const other = createHash('sha256').update('other bytes').digest('hex');
+  for (const isBefore of [true, false]) {
+    const { part, object } = await letter(randomBytes(100));
+    const change = (): string =>
+      server.sql(name, `UPDATE files.part SET content_hash = '\\x${other}' WHERE id = '${part}'`);
+    if (isBefore) change();
+    const { ticket } = await ticketFor(part);
+    if (!isBefore) change();
+    const answer = await ask(pathOf(ticket));
+    assert.deepEqual(said(answer), notFound);
+    assert.equal(answer.headers['content-disposition'], undefined);
+    assert.equal(stateOf(object), 'withheld');
+    assert.deepEqual(actions().slice(-3), [
+      ...['ticket.issued done', 'ticket.used done', 'integrity_failure done'],
+    ]);
+    await nothingLeft();
+  }
+});
+
+const codesSaid = (): string[] => lines.map((line) => (JSON.parse(line) as { code: string }).code);
+
+test('route: changed bytes of a document that was hidden meanwhile are withheld all the same [FR-P4-081]', async () => {
+  const { part, object, location } = await letter(randomBytes(100));
+  const { ticket } = await ticketFor(part);
+  breakByte(location);
+  beforeCall = ({ name: called }) => {
+    if (called !== 'file.download.withhold') return;
+    server.sql(name, `UPDATE files.part SET state = 'removed' WHERE id = '${part}'`);
+  };
+  assert.deepEqual(said(await ask(pathOf(ticket))), notFound);
+  assert.equal(stateOf(object), 'withheld');
+  assert.deepEqual(actions().slice(-1), ['integrity_failure done']);
+  assert.equal(codesSaid().includes('download.not_withheld'), false);
+});
+
+test('route: an object that could not be withheld is an error in the log, and nothing of it is sent [FR-P4-081, SR-P3-025]', async () => {
+  const { part, object, location } = await letter(randomBytes(100));
+  const { ticket } = await ticketFor(part, 'mover');
+  breakByte(location);
+  beforeCall = ({ name: called }) => {
+    if (called === 'file.download.withhold') server.sql(name, roleOfMoverEnds);
+  };
+  assert.deepEqual(said(await ask(pathOf(ticket), { who: 'mover' })), notFound);
+  assert.equal(stateOf(object), 'stored');
+  assert.deepEqual(actions().slice(-1), ['integrity_failure refused']);
+  const line = lines
+    .map((text) => JSON.parse(text) as Record<string, unknown>)
+    .find(({ code }) => code === 'download.not_withheld');
+  const { level, op, answer } = line ?? {};
+  assert.deepEqual([level, op, answer], ['error', 'file.download', 'refused']);
+  for (const secret of [ticket, part, object, folder, person.familyName]) {
+    assert.equal(lines.join('').includes(secret), false, 'something was told');
+  }
+  await nothingLeft();
+});
+
+test('route: a withholding that finds the server busy is tried once more, and no more [FR-P4-081]', async () => {
+  for (const times of [1, 2]) {
+    const { part, object, location } = await letter(randomBytes(100));
+    const { ticket } = await ticketFor(part);
+    breakByte(location);
+    [calls.length, lines.length] = [0, 0];
+    let left = times;
+    answerFor = ({ name: called }) =>
+      called === 'file.download.withhold' && left-- > 0 ? { answer: 'busy' } : undefined;
+    assert.deepEqual(said(await ask(pathOf(ticket))), notFound);
+    assert.equal(calls.filter((called) => called.endsWith('.withhold')).length, 2);
+    assert.equal(stateOf(object), times === 1 ? 'withheld' : 'stored');
+    assert.equal(codesSaid().includes('download.not_withheld'), times === 2);
+  }
+});
+
+test('route: a store that fails answers busy and withholds nothing [FR-P4-081]', async () => {
+  const { part, object } = await letter(randomBytes(100));
+  const { ticket } = await ticketFor(part);
+  storeFails = true;
+  const answer = await ask(pathOf(ticket));
+  assert.deepEqual([answer.status, answer.headers['retry-after']], [503, '1']);
+  assert.equal((JSON.parse(answer.body.toString()) as { answer: string }).answer, 'busy');
+  assert.ok(codesSaid().includes('download.storage_unavailable'));
+  assert.equal(stateOf(object), 'stored');
+  await nothingLeft();
+});
+
 test('route: a changed byte in the store gives 404 and no byte; the object is withheld with its event [FR-P4-081]', async () => {
-  // The change is in the last piece: all before it was read as right.
-  const { part, object, location } = await letter(randomBytes(300_000));
+  // The change is in the last piece, the second: the one before it was read as right.
+  const { part, object, location } = await letter(randomBytes(1_300_000));
   const { ticket } = await ticketFor(part);
   breakByte(location);
   const answer = await ask(pathOf(ticket));
   assert.deepEqual(said(answer), notFound);
   assert.equal(answer.headers['content-disposition'], undefined);
-  assert.notEqual(answer.headers['content-length'], '300000');
+  assert.notEqual(answer.headers['content-length'], '1300000');
   assert.equal(stateOf(object), 'withheld');
   assert.deepEqual(actions(), ['ticket.issued done', 'ticket.used done', 'integrity_failure done']);
   await nothingLeft();
@@ -411,11 +521,18 @@ test('route: the clear bytes on the disk are for nobody else and have no name wh
   const { part } = await letter(randomBytes(100_000));
   const { ticket } = await ticketFor(part);
   let seen: string[] = ['nothing was looked at'];
+  let modes: number[] = [];
   beforeCall = ({ name: called }) => {
-    if (called === 'file.download.send') seen = readdirSync(downloads);
+    if (called !== 'file.download.send') return;
+    seen = readdirSync(downloads);
+    // Of the open file, which has had these rights since it was made.
+    if (process.platform === 'linux') {
+      modes = heldOpen().map(({ descriptor }) => fstatSync(descriptor).mode & 0o777);
+    }
   };
   assert.equal((await ask(pathOf(ticket))).status, 200);
   assert.deepEqual(seen, []);
+  if (process.platform === 'linux') assert.deepEqual(modes, [0o600]);
 });
 
 test('route: a reader that goes away in the middle leaves no file open [FR-P4-081]', async () => {

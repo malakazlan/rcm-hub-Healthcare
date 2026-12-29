@@ -41,6 +41,7 @@ export const codes = [
   'files.off',
   'files.location_unknown',
   'download.storage_unavailable',
+  'download.not_withheld',
 ] as const;
 
 export type Code = (typeof codes)[number];

@@ -62,5 +62,9 @@ export const fileActions: readonly Action[] = [
     class: 'export',
     detailKeys: ['part', 'hash_short', 'reference', 'size'],
   }),
-  defineAction({ code: 'integrity_failure', class: 'change', detailKeys: ['part', 'replay'] }),
+  defineAction({
+    code: 'integrity_failure',
+    class: 'change',
+    detailKeys: ['part', 'outcome', 'replay'],
+  }),
 ];

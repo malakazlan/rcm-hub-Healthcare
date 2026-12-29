@@ -273,7 +273,17 @@ test('serve: a server gives no ticket and no download, since it cannot tell wher
     ...directories,
     RCM_DOWNLOAD_DIR: downloads,
   });
-  const input = JSON.stringify({ practice: a1, part: randomUUID() });
+  const [part, receipt] = [randomUUID(), randomUUID()];
+  server.sql(
+    name,
+    `INSERT INTO files.received_file_live_key (id, firm_id, content_hash)
+     VALUES ('${receipt}', '${firmA}', '\\x01${'0a'.repeat(32)}');
+     INSERT INTO files.part (id, firm_id, practice_id, receipt_id, number, origin, received_at,
+                             received_file_hash, content_hash, page_range, state)
+     VALUES ('${part}', '${firmA}', '${a1}', '${receipt}', 1, 'platform', clock_timestamp(),
+             '\\x01${'0a'.repeat(32)}', '\\x${'0a'.repeat(32)}', '[1]', 'ready')`,
+  );
+  const input = JSON.stringify({ practice: a1, part });
   const path = '/api/op/file.download.ticket';
   const refused = await ask(one, 'POST', path, 'application/json', input);
   assert.deepEqual(

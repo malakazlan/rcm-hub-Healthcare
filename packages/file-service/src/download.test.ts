@@ -18,7 +18,7 @@ import { dispatcher, unrecordedTo, type Dispatcher, type Result } from '@rcm/dis
 import { hashOf, purpose } from '@rcm/keyed-hash';
 import { createLogger } from '@rcm/logger';
 import { directoryStore } from '@rcm/object-store';
-import { startServer } from '@rcm/test-db';
+import { startServer, waitFor } from '@rcm/test-db';
 import { bringRows, productDatabase, productPooler, tables } from '@rcm/test-product';
 import { fileActions, fileOperations, fileService, type UploadPorts } from './index.ts';
 import {
@@ -46,13 +46,21 @@ let name: string;
 let db: Database;
 let dispatch: Dispatcher['dispatch'];
 let whereFrom: UploadPorts['whereFrom'];
+/** What happens while the keys of hashes are asked for. */
+let whileKeysAreAsked: () => void;
 const lines: string[] = [];
 const logger = createLogger({ service: 'test', build: 'dev' }, (line) => void lines.push(line));
 
 before(async () => {
   const registry = catalogue(
     fileOperations({
-      ...{ store, keys, hashKeys, logger, acceptedHashes: null },
+      ...{ store, keys, logger, acceptedHashes: null },
+      hashKeys: {
+        hashKeys: (firm) => {
+          whileKeysAreAsked();
+          return hashKeys.hashKeys(firm);
+        },
+      },
       quarantine: testQuarantine(join(folder, 'quarantine')),
       whereFrom: () => whereFrom(),
     }),
@@ -83,6 +91,7 @@ beforeEach(() => {
   lines.length = 0;
   [keys.refusal, hashKeys.refusal] = [null, null];
   whereFrom = () => 'us';
+  whileKeysAreAsked = () => undefined;
   server.sql(
     name,
     `DELETE FROM files.ticket; DELETE FROM files.classification_and_link; DELETE FROM files.part;
@@ -615,6 +624,9 @@ test('download: with no keys the answer is busy, and the ticket stays good [FR-P
   assert.deepEqual(tickets(), []);
   hashKeys.refusal = null;
   const ticket = await ticketFor('ordinary', part);
+  hashKeys.refusal = 'unavailable';
+  assert.deepEqual(await taken('ordinary', ticket), { answer: 'busy' });
+  hashKeys.refusal = null;
   keys.refusal = 'unavailable';
   assert.deepEqual(await taken('ordinary', ticket), { answer: 'busy' });
   assert.equal(tickets()[0]?.state, 'issued');
@@ -627,7 +639,7 @@ test('download: with no keys the answer is busy, and the ticket stays good [FR-P
 test('download: what the route tells afterwards is of this process alone, not of a session [ADR-040, FR-P4-023]', async () => {
   const { part, object } = await placed();
   const send = { practice: a1, part, reference: '0123abcd', hash_short: '89abcdef', size: 500 };
-  const withhold = { practice: a1, part };
+  const withhold = { practice: a1, part, object };
   assert.deepEqual(await call('ordinary', 'send', send), { answer: 'not_found' });
   assert.deepEqual(await call('ordinary', 'withhold', withhold), { answer: 'not_found' });
   assert.deepEqual(events(), []);
@@ -656,8 +668,120 @@ test('download: what the route tells afterwards is of this process alone, not of
   assert.equal(stateOf(), 'withheld');
   assert.deepEqual(events()[3], {
     ...{ action: 'integrity_failure', outcome: 'done', practice: a1, type: 'part', record: part },
-    ...{ detail: {}, tickets: null },
+    ...{ detail: { outcome: 'withheld' }, tickets: null },
   });
+  // Under another practice than its own, and for one without the right.
+  const other = { ...withhold, practice: a2 };
+  assert.deepEqual(await call('keeper', 'withhold', other, { caller }), { answer: 'not_found' });
+  assert.deepEqual(await call('manager', 'withhold', withhold, { caller }), { answer: 'refused' });
+});
+
+test('withhold: a hidden document is no reason to leave changed bytes in service [FR-P4-081]', async () => {
+  for (const change of [
+    `state = 'removed'`,
+    'file_state_ok = false',
+    `document_kind = 'fee_schedule', restricted_kind = 'fee_schedule'`,
+  ]) {
+    const { part, object } = await placed();
+    server.sql(name, `UPDATE files.part SET ${change} WHERE id = '${part}'`);
+    const input = { practice: a1, part, object };
+    const answer = await call('ordinary', 'withhold', input, { caller: 'machine' });
+    assert.equal(answer.answer, 'ok', change);
+    const state = `SELECT state FROM files.stored_object WHERE id = '${object}'`;
+    assert.equal(server.sql(name, state), 'withheld', change);
+  }
+});
+
+test('withhold: of two at once the second waits for the row, sees it withheld and withholds nothing again [FR-P4-081, ADR-055]', async () => {
+  const { part, object } = await placed();
+  const input = { practice: a1, part, object };
+  const table = 'files.stored_object';
+  let second: Promise<Answer> | undefined;
+  await db.inScope(readerToken('lead'), async (tx) => {
+    await tx.takeLocks([{ table, ids: [object] }]);
+    second = call('ordinary', 'withhold', input, { caller: 'machine' });
+    await waitFor(
+      'the second waits for a lock',
+      () =>
+        server.sql(
+          name,
+          `SELECT count(*) FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+        ) === '1',
+    );
+    await tx.query(`UPDATE ${table} SET state = 'withheld' WHERE id = $1`, [object]);
+  });
+  assert.equal((await second)?.answer, 'ok');
+  assert.deepEqual(
+    events().map(({ action, detail }) => [action, detail]),
+    [['integrity_failure', { outcome: 'was_withheld' }]],
+  );
+  assert.equal((await issued('ordinary', part)).output?.cause, 'withheld');
+});
+
+test('take: a ticket, its document and its object that disagree on the bytes give nothing [FR-P3-147, FR-P4-081]', async () => {
+  const otherHash = hex(sha256('other bytes'));
+  const changeHash = (part: string): void => {
+    server.sql(name, `UPDATE files.part SET content_hash = ${otherHash} WHERE id = '${part}'`);
+  };
+  // The document is of other bytes than when the ticket was issued, and than its object.
+  const one = await placed();
+  const first = await ticketFor('ordinary', one.part);
+  changeHash(one.part);
+  // The ticket is of the document, and both are of other bytes than the object.
+  const two = await placed();
+  changeHash(two.part);
+  const second = await ticketFor('ordinary', two.part);
+  // The document and its object changed together, and the ticket is of what was there before.
+  const three = await placed();
+  const third = await ticketFor('ordinary', three.part);
+  const four = await placed();
+  server.sql(
+    name,
+    `UPDATE files.part SET object = NULL WHERE id = '${four.part}';
+     UPDATE files.part SET object = '${four.object}', content_hash = ${hex(sha256(four.bytes))}
+      WHERE id = '${three.part}'`,
+  );
+  for (const [part, object, ticket] of [
+    [one.part, one.object, first],
+    [two.part, two.object, second],
+    [three.part, four.object, third],
+  ] as const) {
+    assert.deepEqual(await taken('ordinary', ticket), {
+      ...{ answer: 'ok', output: { outcome: 'refused', cause: 'integrity', part, object } },
+    });
+    const { action, record, detail } = events().at(-1) ?? {};
+    assert.deepEqual([action, record], ['ticket.used', part]);
+    assert.equal((detail as Row).cause, 'integrity');
+  }
+  assert.deepEqual(
+    tickets().map(({ state }) => state),
+    ['used', 'used', 'used'],
+  );
+});
+
+test('ticket: a document that is hidden or no longer ready since it was read gives none [FR-P3-148, FR-P4-023]', async () => {
+  for (const [change, answer] of [
+    [`state = 'removed'`, 'not_found'],
+    [`state = 'reading'`, 'conflict'],
+  ] as const) {
+    const { part } = await placed();
+    whileKeysAreAsked = () => {
+      server.sql(name, `UPDATE files.part SET ${change} WHERE id = '${part}'`);
+    };
+    assert.deepEqual(await issued('ordinary', part), { answer }, change);
+  }
+  assert.deepEqual(tickets(), []);
+});
+
+test('ticket: a hidden document is not told by the place of the call [FR-P3-148, FR-P2-076]', async () => {
+  const { part } = await placed({ kind: 'fee_schedule' });
+  whereFrom = () => 'unknown';
+  assert.deepEqual(await issued('ordinary', part), { answer: 'not_found' });
+  assert.deepEqual(
+    events().filter(({ outcome, detail }) => outcome === 'done' || detail !== null),
+    [],
+  );
 });
 
 test('download: a changed byte ends the reading with an error before its end [FR-P4-081]', async () => {

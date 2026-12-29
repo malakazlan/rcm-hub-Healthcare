@@ -49,7 +49,7 @@ $$;
 -- Uses a ticket up, once, for the account it was issued to, and gives what a download needs of
 -- its document. "unknown" is also the ticket of another person or of another practice.
 CREATE FUNCTION files.ticket_take(practice uuid, hash bytea) RETURNS TABLE (
-  outcome text, ticket uuid, part uuid, file_hash bytea, object uuid, file_kind text, document_kind text
+  outcome text, ticket uuid, part uuid, file_hash bytea, content_hash bytea, object uuid, file_kind text, document_kind text
 )
   LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS $$
@@ -72,7 +72,8 @@ BEGIN
     RETURN NEXT;
     RETURN;
   END IF;
-  SELECT d.is_ready, d.object, d.file_kind, d.document_kind INTO ready, object, file_kind, document_kind
+  SELECT d.is_ready, d.content_hash, d.object, d.file_kind, d.document_kind
+    INTO ready, content_hash, object, file_kind, document_kind
     FROM files.part_download(part) AS d;
   outcome := CASE WHEN ready THEN 'taken' ELSE 'hidden' END;
   RETURN NEXT;

@@ -18,12 +18,16 @@ export interface DownloadOptions extends Operations {
 interface Taken {
   outcome: 'taken';
   part: string;
+  object: string;
   name: string;
   content_type: string;
   reference: string;
   hash_short: string;
   bytes: AsyncIterable<Uint8Array>;
 }
+
+/** A refusal, which names its document and object where their bytes are not the ticket's. */
+type Refused = { outcome: 'refused' } | { outcome: 'refused'; part: string; object: string };
 
 const uuid = uuidForm.source.slice(1, -1);
 const op = 'file.download';
@@ -79,9 +83,25 @@ export const downloadRoute =
         const taking = await run('file.download.take', 'session', { practice, ticket });
         const taken = outputOf(taking);
         if (taken === null) return told(reply, taking);
+        /** Nothing of changed bytes is sent, whether or not the object could be withheld. */
+        const withheld = async (part: string, object: string) => {
+          const asked = { practice, part, object };
+          let answer = await run('file.download.withhold', 'machine', asked);
+          if (answer.answer === 'busy') {
+            answer = await run('file.download.withhold', 'machine', asked);
+          }
+          if (answer.answer !== 'ok') {
+            const error = new Error('changed bytes are still in service');
+            log.error('download.not_withheld', error, { op, answer: answer.answer });
+          }
+          return told(reply, { answer: 'not_found' });
+        };
         // Used, late, of another person or of nobody: the event says which, and the answer not.
-        if (taken.outcome !== 'taken') return told(reply, { answer: 'not_found' });
-        const { part, name, content_type, reference, hash_short, bytes } = taken as Taken;
+        if (taken.outcome !== 'taken') {
+          if ('object' in taken) return withheld(taken.part, taken.object);
+          return told(reply, { answer: 'not_found' });
+        }
+        const { part, object, name, content_type, reference, hash_short, bytes } = taken;
 
         let file: FileHandle | undefined;
         let isSent = false;
@@ -95,8 +115,7 @@ export const downloadRoute =
           return await sendFile(reply, file, { name, content_type, size });
         } catch (error) {
           if (error instanceof FileServiceError && error.reason === 'integrity') {
-            await run('file.download.withhold', 'machine', { practice, part });
-            return told(reply, { answer: 'not_found' });
+            return await withheld(part, object);
           }
           const isOfStore =
             error instanceof FileServiceError && error.reason === 'store_unavailable';
@@ -113,8 +132,8 @@ export const downloadRoute =
   };
 
 /** What an operation gave, or null when it refused or ran before. */
-const outputOf = (result: Result): { outcome: string } | null =>
-  result.answer === 'ok' && 'output' in result ? (result.output as { outcome: string }) : null;
+const outputOf = (result: Result): Taken | Refused | null =>
+  result.answer === 'ok' && 'output' in result ? (result.output as Taken | Refused) : null;
 
 /**
  * A new file that loses its name at once: whatever becomes of this process, nothing of a

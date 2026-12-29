@@ -928,7 +928,7 @@ ALTER FUNCTION files.ticket_issue(part uuid, hash bytea, file_hash bytea, lasts 
 -- Name: ticket_take(uuid, bytea); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
 --
 
-CREATE FUNCTION files.ticket_take(practice uuid, hash bytea) RETURNS TABLE(outcome text, ticket uuid, part uuid, file_hash bytea, object uuid, file_kind text, document_kind text)
+CREATE FUNCTION files.ticket_take(practice uuid, hash bytea) RETURNS TABLE(outcome text, ticket uuid, part uuid, file_hash bytea, content_hash bytea, object uuid, file_kind text, document_kind text)
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
@@ -951,7 +951,8 @@ BEGIN
     RETURN NEXT;
     RETURN;
   END IF;
-  SELECT d.is_ready, d.object, d.file_kind, d.document_kind INTO ready, object, file_kind, document_kind
+  SELECT d.is_ready, d.content_hash, d.object, d.file_kind, d.document_kind
+    INTO ready, content_hash, object, file_kind, document_kind
     FROM files.part_download(part) AS d;
   outcome := CASE WHEN ready THEN 'taken' ELSE 'hidden' END;
   RETURN NEXT;

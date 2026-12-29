@@ -303,6 +303,8 @@ export function fileOperations(ports: UploadPorts): readonly unknown[] {
       output: z.object({
         outcome: z.enum(['taken', 'refused']),
         part: z.uuid().optional(),
+        /** What to withhold, where the bytes are not those that the ticket was issued for. */
+        object: z.uuid().optional(),
         name: z.string().optional(),
         content_type: z.string().optional(),
         reference: eightHex.optional(),
@@ -341,7 +343,7 @@ export function fileOperations(ports: UploadPorts): readonly unknown[] {
       callers: ['machine'],
       target: partTarget,
       idempotency: 'client_key',
-      input: z.strictObject(ofPart),
+      input: z.strictObject({ ...ofPart, object: z.uuid() }),
       output: z.object({}),
       audit: { action: 'integrity_failure' },
       handler: (input, context: HandlerContext) => download.withhold(input, context),

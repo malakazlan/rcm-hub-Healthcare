@@ -288,6 +288,7 @@ test('logger: the codes are these, and no others [ADR-044]', () => {
     'files.off',
     'files.location_unknown',
     'download.storage_unavailable',
+    'download.not_withheld',
   ]);
 });
 

@@ -1277,7 +1277,7 @@ test('upload: the catalogue takes the operations with their actions [SR-P4-021, 
       ['ticket.issued', 'change', 'part,outcome,cause,hash_short,replay'],
       ['ticket.used', 'change', 'part,outcome,cause,hash_short,replay'],
       ['file.downloaded', 'export', 'part,hash_short,reference,size'],
-      ['integrity_failure', 'change', 'part,replay'],
+      ['integrity_failure', 'change', 'part,outcome,replay'],
     ],
   );
 });
