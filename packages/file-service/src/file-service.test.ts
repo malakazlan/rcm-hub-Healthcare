@@ -217,6 +217,7 @@ test("sealed object: a scan of the store finds no clear byte, and the location i
   assert.deepEqual(Object.keys(exported).sort(), [
     'FileServiceError',
     'directoryQuarantine',
+    'discardObject',
     'fileActions',
     'fileOperations',
     'fileService',

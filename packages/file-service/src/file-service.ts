@@ -107,8 +107,12 @@ const ofOpenKey: Readonly<Record<KeyRefusal['reason'], FileServiceReason>> = {
   destroyed: 'not_found',
 };
 
+/** Where the object of a token is. The database makes the same of it in the row. */
+export const locationOf = (objectToken: string): string =>
+  `${objectToken.slice(0, 2)}/${objectToken}`;
+
 /** The error to throw on: ours for one of the store or the sealing, else the source's own. */
-function told(error: unknown): unknown {
+export function told(error: unknown): unknown {
   if (error instanceof ObjectStoreError) return new FileServiceError(ofStore[error.reason]);
   if (error instanceof SealedObjectError) return new FileServiceError(ofSealing[error.reason]);
   return error;
@@ -161,10 +165,9 @@ export function fileService({ store, keys }: FileServicePorts): FileService {
     { owner, practice, actor }: ObjectToStore,
     source: AsyncIterable<Uint8Array>,
   ): Promise<Stored> {
-    // Both are made here and are in no input: nobody chooses where an object goes. The
-    // database makes the location of the row from the token in the same way.
+    // Both are made here and are in no input: nobody chooses where an object goes.
     const objectToken = randomUUID();
-    const location = `${objectToken.slice(0, 2)}/${objectToken}`;
+    const location = locationOf(objectToken);
     const binding: Binding = { firm: tx.principal.firmId, practice, objectToken };
 
     const made = await keys.newKey({ ...binding, actor, reason: 'write' });

@@ -318,5 +318,20 @@
     "file": "20261229061100_firm_dates.sql",
     "rule": "definer",
     "reason": "The two functions that say today and midnight for the firm of the scope read its time zone, on which the logins of the jobs hold no right (record 038, LD 206). They take no firm, are declared in functions.ts, and their definitions are pinned."
+  },
+  {
+    "file": "20261229070600_part_and_refused_file.sql",
+    "rule": "rows",
+    "reason": "The kind of record that the events of a part name is a new row of a list that ships with a release (audit.record_type): no old row is changed."
+  },
+  {
+    "file": "20261229070700_file_check_begin.sql",
+    "rule": "grant",
+    "reason": "The right to make things in the schema of files, for the owner of the functions of received files and for the one file that makes those of the check (20261229070800): the file after it takes the right away, and the check of the catalogue reports it where it is still held."
+  },
+  {
+    "file": "20261229070800_file_check.sql",
+    "rule": "definer",
+    "reason": "The five functions by which a step moves a received file through its check, whose tables no login holds a right to write on (SR-P4-029). Each takes the firm from the scope of the step, is declared in functions.ts, and its definition is pinned."
   }
 ]

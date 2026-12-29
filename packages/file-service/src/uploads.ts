@@ -84,6 +84,22 @@ const end = (
     state,
   ]);
 
+/** Opens the job of the check of a file. Without it the file would never be read. */
+async function queueCheck(
+  { query }: HandlerContext,
+  practice: string,
+  file: string,
+): Promise<void> {
+  const [opened] = await query<{ answer: string }>(
+    `SELECT answer
+       FROM queue.job_open('file.check', false, ARRAY[$1::uuid], 'file.check', 'received_file', $2,
+                           clock_timestamp(), 5::smallint)
+      WHERE job IS NOT NULL`,
+    [practice, file],
+  );
+  if (opened?.answer !== 'opened') throw new Error('the check of the file was not queued');
+}
+
 /** What the system says when a disk is full, or fails. Another try later can go well. */
 const ofDisk = ['ENOSPC', 'EDQUOT', 'EIO'];
 const isOfStorage = (error: unknown): boolean =>
@@ -266,6 +282,7 @@ export function uploads(ports: UploadPorts) {
               WHERE id = $1`,
             [upload, file],
           );
+          await queueCheck(inner, practice, file);
           await inner.audit({
             practice,
             record: { type: 'received_file', id: file },

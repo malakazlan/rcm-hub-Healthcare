@@ -196,4 +196,16 @@ export function stepKindList(
  * brings them into the database. `stepKindList` checks them, at every release and in the
  * tests: a kind that is wrong stops both.
  */
-export const stepKinds: readonly StepKind[] = Object.freeze([]);
+export const stepKinds: readonly StepKind[] = Object.freeze([
+  {
+    code: 'file.check',
+    of: 'firm',
+    class: 'reading',
+    runtime: 'node',
+    role: 'job_normal',
+    maxCrashes: 3,
+    maxFailures: 3,
+    purposeFrom: 'job',
+    owner: { table: 'files.received_file', key: 'id' },
+  },
+]);

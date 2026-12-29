@@ -279,10 +279,10 @@ export function seedRows(
     const valueOf = (column: Column): Value => {
       const scoped = ofScope(column.name);
       if (scoped !== undefined) return scoped;
-      const inherited = ofParent(column.name);
-      if (inherited !== undefined) return inherited;
       const sample = samples[table.name]?.[column.name];
       if (sample !== undefined) return sample(n);
+      const inherited = ofParent(column.name);
+      if (inherited !== undefined) return inherited;
       // A column of a unique index holds a value: an empty one meets no other row's.
       const isCompared = table.uniques.some((columns) => columns.includes(column.name));
       if (column.nullable && !isCompared) return null;

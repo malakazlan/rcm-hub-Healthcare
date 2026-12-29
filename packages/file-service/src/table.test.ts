@@ -203,6 +203,13 @@ test('stored object table: its declaration and its rights [FR-P4-020, NFR-ISO, A
         'key_reference',
       ],
       updatableColumns: ['last_checked_at', 'state'],
+      // Whose an object is, for the seal of a file: not its token, its hash or its key.
+      ownerReads: [
+        {
+          owner: 'rcm_owner_files',
+          columns: ['id', 'firm_id', 'practice_id', 'owner_type', 'owner_id'],
+        },
+      ],
       dataClass: 'C4',
       erase: { with: 'firm' },
       export: { not: 'the bytes leave with the record that owns them' },
@@ -238,6 +245,7 @@ test('stored object table: its declaration and its rights [FR-P4-020, NFR-ISO, A
       'rcm_application INSERT content_hash,firm_id,key_reference,object_token,owner_id,owner_type,practice_id,size',
       'rcm_application SELECT content_hash,firm_id,id,key_reference,last_checked_at,location,object_token,owner_id,owner_type,practice_id,size,state,stored_at,wrapped_by',
       'rcm_application UPDATE last_checked_at,state',
+      'rcm_owner_files SELECT firm_id,id,owner_id,owner_type,practice_id',
     ].join('\n'),
   );
 });
