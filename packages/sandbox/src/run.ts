@@ -2,7 +2,18 @@ import { names } from '@rcm/file-child-contract';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
-import { chmod, copyFile, lstat, mkdir, open, readdir, rm, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  copyFile,
+  lstat,
+  mkdir,
+  open,
+  readdir,
+  rename,
+  rmdir,
+  unlink,
+  writeFile,
+} from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import type { FailedRun, Limits, Outcome, Run } from './sandbox.ts';
@@ -213,25 +224,49 @@ async function answerFault(output: string, { answerBytes }: Limits): Promise<Fai
   }
 }
 
+/** The received file first: whatever a child did to its output, that is gone. */
 async function remove(folder: string): Promise<void> {
   try {
-    await openAll(folder);
-    await rm(folder, { recursive: true, force: true, maxRetries: 3 });
+    if (!(await isThere(folder))) return;
+    await chmod(folder, 0o700);
+    const input = join(folder, 'in');
+    if (await isThere(input)) await removeTree(input, folder);
+    await removeTree(folder, folder);
+    await rmdir(folder);
   } catch {
     // The file of a firm may still be there: this is no outcome of a run.
     throw new Error('sandbox.not_removed');
   }
 }
 
-/** Gives us back the directories that we, or the child, closed. Follows no link. */
-async function openAll(folder: string): Promise<void> {
-  try {
-    await chmod(folder, 0o700);
-  } catch (error) {
-    if ((error as { code?: unknown }).code === 'ENOENT') return;
-    throw error;
-  }
-  for (const found of await readdir(folder, { withFileTypes: true })) {
-    if (found.isDirectory()) await openAll(join(folder, found.name));
+/**
+ * Removes a directory of the run, or all that is in the run's own, and follows no link. A child can make directories in
+ * each other until no path reaches the deepest: each is therefore moved up into the directory
+ * of the run before it is opened, so that no path is longer than two names below that.
+ */
+async function removeTree(top: string, folder: string): Promise<void> {
+  // The rights that we, or the child, took away.
+  await chmod(top, 0o700);
+  const waiting = [top];
+  for (let path = waiting.pop(); path !== undefined; path = waiting.pop()) {
+    // Names as bytes: the ones that a child gives need be no text.
+    for (const found of await readdir(path, { withFileTypes: true, encoding: 'buffer' })) {
+      const inside = Buffer.concat([Buffer.from(`${path}/`), found.name]);
+      if (!found.isDirectory()) {
+        await unlink(inside);
+        continue;
+      }
+      const moved = join(folder, randomUUID());
+      await chmod(inside, 0o700);
+      await rename(inside, moved);
+      waiting.push(moved);
+    }
+    if (path !== folder) await rmdir(path);
   }
 }
+
+const isThere = (path: string): Promise<boolean> =>
+  lstat(path).then(
+    () => true,
+    () => false,
+  );

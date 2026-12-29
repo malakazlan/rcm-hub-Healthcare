@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { isUtf8 } from 'node:buffer';
 import { execFileSync } from 'node:child_process';
-import { openSync, closeSync, readFileSync, readdirSync } from 'node:fs';
+import { openSync, closeSync, readFileSync, readdirSync, watch, type FSWatcher } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { inPlace, limits, processesWith, readAnswer } from '../test-support/children.ts';
+import { setTimeout } from 'node:timers/promises';
+import { inPlace, limits, nests, processesWith, readAnswer } from '../test-support/children.ts';
 import { plainSandbox, type Outcome } from './index.ts';
 
 const request = { version: 1, declaredSize: 4 };
@@ -225,6 +226,8 @@ test('sandbox: what a child leaves is removed, also what it closed to others [ST
       const { chmodSync, mkdirSync } = await import('node:fs');
       mkdirSync(output + '/a/b', { recursive: true });
       writeFileSync(output + '/a/b/c', 'x');
+      // A name of bytes that are no text.
+      writeFileSync(Buffer.concat([Buffer.from(output + '/a/'), Buffer.from([0xff, 0xfe])]), 'x');
       chmodSync(output + '/a/b', 0);
       chmodSync(output + '/a', 0);
       answer(1);
@@ -232,6 +235,31 @@ test('sandbox: what a child leaves is removed, also what it closed to others [ST
     const run = { input: { path: input, request }, limits };
     assert.ok((await plainSandbox({ root }).run(hides, run, readAnswer)).ok);
     assert.deepEqual(readdirSync(root), []);
+  }));
+
+test('sandbox: directories deeper than a path may be long are removed, and the input before them [ST-P4-010]', () =>
+  inPlace(async ({ root, input, child }) => {
+    const run = { input: { path: input, request }, limits };
+    const gone: string[] = [];
+    let watcher: FSWatcher | undefined;
+    const outcome = await plainSandbox({ root }).run(child(nests), run, () => {
+      // Named from here, the deepest one is out of reach.
+      const [folder = ''] = readdirSync(root);
+      watcher = watch(join(root, folder), (_, name) => {
+        // The directory of the run says its own changes under its own name.
+        if (name !== null && name !== folder) gone.push(name);
+      });
+      const path = join(root, folder, 'out', ...Array<string>(20).fill('d'.repeat(200)));
+      assert.throws(() => readdirSync(join(path, 'd'.repeat(60))), { code: 'ENAMETOOLONG' });
+      return Promise.resolve('read');
+    });
+    assert.deepEqual(plainly(outcome), { ok: true, answer: 'read' });
+    assert.deepEqual(readdirSync(root), []);
+    while (!gone.includes('out')) await setTimeout(5);
+    watcher?.close();
+    // The received file goes with its directory, before anything of the child is touched.
+    const first = gone.findIndex((name) => name !== 'in');
+    assert.ok(first > 0 && !gone.includes('in', first), gone.join());
   }));
 
 test('sandbox: what cannot be started is said without a path and without a word of the child [SR-P4-007]', () =>
