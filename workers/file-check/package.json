@@ -1,0 +1,14 @@
+{
+  "name": "@rcm/file-check",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The first child of a file: its kind, its limits and the entries of an archive",
+  "license": "UNLICENSED",
+  "type": "module",
+  "rcm": {
+    "kind": "worker"
+  },
+  "dependencies": {
+    "@rcm/file-child-contract": "workspace:*"
+  }
+}
