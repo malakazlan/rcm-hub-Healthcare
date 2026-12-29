@@ -730,12 +730,18 @@ test('stack: the programs of the keys have their settings and their words, and n
     ['rcm-certificates', [...certificates, '--identity', 'other=1001']],
     ['rcm-certificates', [...certificates, '--days', '90']],
     ['rcm-certificates', certificates.with(1, '/run/rcm/other')],
-    ...['rcm_application=1105', 'rcm_emergency=1000', 'rcm_key_service=1000'].map(
-      (owner): [string, string[]] => [
-        'rcm-certificates',
-        certificates.map((word) => (word.startsWith(owner.replace(/\d+/, '')) ? owner : word)),
-      ],
-    ),
+    ...[
+      'rcm_application=1105',
+      'rcm_emergency=1000',
+      'rcm_queue=1000',
+      'rcm_job_interactive=1106',
+      'rcm_job_normal=1109',
+      'rcm_job_bulk=1108',
+      'rcm_key_service=1000',
+    ].map((owner): [string, string[]] => [
+      'rcm-certificates',
+      certificates.map((word) => (word.startsWith(owner.replace(/\d+/, '')) ? owner : word)),
+    ]),
     ['rcm-certificates', certificates.map((word) => word.replace('api=1000', 'api=1001'))],
     ['rcm-certificates', certificates.map((word) => word.replace('rcm-keys', 'rcm-api'))],
     ['rcm-certificates', certificates.slice(0, -2)],

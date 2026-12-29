@@ -87,7 +87,7 @@ before(async () => {
   // Elsewhere as long as the product lets it, which no busy machine comes near.
   server.sql(impatient, `ALTER ROLE ${role} IN DATABASE ${impatient} SET lock_timeout = '50ms'`);
   pooler = await productPooler(server, (login) =>
-    login.name === role ? { ...login, connections: 2 } : login,
+    login.name === role ? { ...login, connections: 2, pool: { wait: 10_000, clients: 60 } } : login,
   );
   db = database(2);
 });

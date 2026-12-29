@@ -803,7 +803,7 @@ test('enqueue_platform: a run keeps its firm, and a wrong name, run or firm writ
   });
 });
 
-test('queue functions: the application opens and queues; nobody but the owner queues for the platform [ADR-014, ADR-003]', async () => {
+test('queue functions: the application opens and queues, a job queues, and nobody but the owner queues for the platform [ADR-014, ADR-003]', async () => {
   assert.equal(
     server.sql(
       shared,
@@ -815,29 +815,29 @@ test('queue functions: the application opens and queues; nobody but the owner qu
         GROUP BY p.oid ORDER BY p.proname`,
     ),
     [
-      'queue.enqueue(uuid,text,text,uuid,timestamp with time zone,smallint) rcm_application',
+      'queue.enqueue(uuid,text,text,uuid,timestamp with time zone,smallint) rcm_application,rcm_job_bulk,rcm_job_interactive,rcm_job_normal',
       'queue.enqueue_platform(text,text,uuid,boolean,text,text,uuid,timestamp with time zone,smallint) nobody',
-      'queue.extend(uuid[],bytea[]) nobody',
+      'queue.extend(uuid[],bytea[]) rcm_job_bulk,rcm_job_interactive,rcm_job_normal',
       'queue.job_open(text,boolean,uuid[],text,text,uuid,timestamp with time zone,smallint) rcm_application',
-      'queue.job_settle(integer) nobody',
-      'queue.job_stop(uuid,bytea) nobody',
+      'queue.job_settle(integer) rcm_queue',
+      'queue.job_stop(uuid,bytea) rcm_job_bulk,rcm_job_interactive,rcm_job_normal',
       'queue.lease_time() nobody',
       'queue.platform_job_drop(uuid,bytea) nobody',
-      'queue.platform_job_settle(integer) nobody',
+      'queue.platform_job_settle(integer) rcm_queue',
       'queue.platform_step_fail(uuid,bytea) nobody',
       'queue.platform_step_finish(uuid,bytea) nobody',
       'queue.platform_step_hold(uuid,bytea) rcm_owner_scope',
       'queue.platform_step_retry(uuid,bytea,integer,boolean) nobody',
       'queue.step_add(uuid,uuid,text,text,uuid,timestamp with time zone,smallint) nobody',
-      'queue.step_fail(uuid,bytea) nobody',
-      'queue.step_finish(uuid,bytea) nobody',
+      'queue.step_fail(uuid,bytea) rcm_job_bulk,rcm_job_interactive,rcm_job_normal',
+      'queue.step_finish(uuid,bytea) rcm_job_bulk,rcm_job_interactive,rcm_job_normal',
       'queue.step_hold(uuid,bytea) rcm_owner_scope',
       'queue.step_is_right(text,text,text,uuid,timestamp with time zone,smallint) nobody',
       'queue.step_key(text,text,uuid,timestamp with time zone) nobody',
-      'queue.step_retry(uuid,bytea,integer,boolean) nobody',
+      'queue.step_retry(uuid,bytea,integer,boolean) rcm_job_bulk,rcm_job_interactive,rcm_job_normal',
       'queue.steps_used_up(uuid[],uuid[]) nobody',
-      'queue.sweep(integer) nobody',
-      'queue.take(text,text,text[],integer,integer) nobody',
+      'queue.sweep(integer) rcm_queue',
+      'queue.take(text,text,text[],integer,integer) rcm_queue',
     ].join('\n'),
   );
   const calls = [
@@ -863,6 +863,10 @@ test('queue functions: the application opens and queues; nobody but the owner qu
       rcm_migration: [notPermitted, notPermitted, notPermitted, notPermitted],
       rcm_application: [1, 1, notPermitted, notPermitted],
       rcm_emergency: [notPermitted, notPermitted, notPermitted, notPermitted],
+      rcm_queue: [notPermitted, notPermitted, notPermitted, notPermitted],
+      rcm_job_interactive: [notPermitted, 1, notPermitted, notPermitted],
+      rcm_job_normal: [notPermitted, 1, notPermitted, notPermitted],
+      rcm_job_bulk: [notPermitted, 1, notPermitted, notPermitted],
     },
   );
   // The functions are the only door: under a scope that opens a job, no table opens.

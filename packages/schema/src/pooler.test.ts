@@ -24,7 +24,7 @@ const small: Login[] = logins.map((login) => ({
   // The emergency role gets one more than PostgreSQL allows it, as a wrong file would.
   connections: login.name === 'rcm_application' ? 1 : login.connections + 1,
   limits: { ...login.limits, statement: 1000, idleInTransaction: 1000, transaction: 2000 },
-  pool: login.pool && { wait: 1000, clients: login.name === 'rcm_application' ? 3 : 6 },
+  pool: login.pool && { wait: 1000, clients: login.name === 'rcm_application' ? 3 : 7 },
 }));
 
 const server = startServer();

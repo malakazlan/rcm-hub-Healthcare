@@ -1223,7 +1223,7 @@ test("deployed: the certificates are made once, last 90 days, and the authority'
   const ends = (folder: string): Ended => inKeeper(['rcm-certificates', '--ends', folder]);
   const fresh = ends('/certificates');
   assert.equal(fresh.status, 0);
-  assert.match(fresh.stdout, /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ [a-z_/]+\.crt\n){5}$/);
+  assert.match(fresh.stdout, /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ [a-z_/]+\.crt\n){9}$/);
   const [first = ''] = fresh.stdout.split(' ');
   assert.equal(Date.parse(first), Date.parse(newAuthority.validTo));
   for (const [days, status] of [
@@ -1242,7 +1242,7 @@ test("deployed: the certificates are made once, last 90 days, and the authority'
   };
   const ended = endsWith('cp /invented/ended/client.crt rcm_emergency/client.crt');
   assert.deepEqual([ended.status, ended.stderr], [2, ''], 'one of them has ended');
-  assert.match(ended.stdout, /^([^\n]+\n){5}$/);
+  assert.match(ended.stdout, /^([^\n]+\n){9}$/);
   assert.equal(ends('/etc').status, 2, 'a folder without certificates');
   // One of before a role was added. The pooler lets the role in, and nobody could knock as it.
   for (const role of Object.keys(numbers)) {
@@ -1334,7 +1334,7 @@ test('deployed: the door of the keys and an identity get certificates of the sam
     /rcm_key_service\/client\.crt\n\S+ keys\/server\.crt\n\S+ id_api\/client\.crt\n\S+ id_a+\/client\.crt\n$/,
   );
   // Those of before are asked for as before.
-  assert.match(ends().stdout, /^([^\n]+\n){5}$/);
+  assert.match(ends().stdout, /^([^\n]+\n){9}$/);
 
   const listing =
     `cd ${folder}/keys/ && find . -printf 'keys/%P %m %U\\n' | LC_ALL=C sort; ` +

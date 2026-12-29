@@ -96,6 +96,8 @@ async function made(firms?: number): Promise<string> {
   server.sql(
     database,
     `${openerSql} GRANT EXECUTE ON FUNCTION platform.scope_open_for_test TO ${logins.map(({ name }) => name).join(', ')};
+     -- The taker has nothing to call in this schema, and is asked under a scope here as the others.
+     GRANT USAGE ON SCHEMA platform TO rcm_queue;
      -- A copy has not the rights on the database itself, and the samples have a schema of their own.
      GRANT CREATE ON DATABASE ${database} TO rcm_owner_tables;
      ${sampleSql}

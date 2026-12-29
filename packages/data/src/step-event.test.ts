@@ -44,7 +44,7 @@ before(async () => {
   name = await productDatabase(server);
   server.sql(name, fixture);
   pooler = await productPooler(server, (login) =>
-    login.name === role ? { ...login, connections: 2 } : login,
+    login.name === role ? { ...login, connections: 2, pool: { wait: 10_000, clients: 60 } } : login,
   );
   db = openDatabase({
     connectionString: pooler.url(name, role),

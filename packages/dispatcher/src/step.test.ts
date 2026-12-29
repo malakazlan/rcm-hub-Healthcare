@@ -438,13 +438,14 @@ test('dispatchStep: a handler is told by its context whether a session or a step
   };
   const registry = registryWith([], base);
   const all = dispatcher({ registry, database: db, logger });
+  const ofSessions = dispatcher({ registry, database: ofStaff(), logger });
   const call = {
     name: base.name,
     caller: 'session' as const,
     token: tokenOf('worker'),
     input: { subject: { kind: 'practice', id: a1 } },
   };
-  const answer = await all.dispatch(call);
+  const answer = await ofSessions.dispatch(call);
   assert.equal(answer.answer, 'ok');
   const of = leased(server, name, newFirm(server, name));
   assert.deepEqual(await all.dispatchStep(of), { outcome: 'job_done' });
