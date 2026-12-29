@@ -85,8 +85,8 @@ test('isolation: without a scope every login reads nothing and writes nothing [S
     lines.reduce((sum, line) => sum + line.probes.P9[which], 0);
   assert.equal(count('ran') + count('notApplicable'), all.length * logins.length * 5);
   // Not run: the read of a list by a login that may read it (six lists of roles and
-  // permissions, three of the audit trail, and the operations by both that log in through
-  // the pooler), and the insert of the migration login into its own record.
+  // permissions, three of the audit trail, and the operations by the two logins for people),
+  // and the insert of the migration login into its own record.
   assert.equal(count('notApplicable'), 14);
   // The six logins of the pooler went through it: the application alone does something else here.
   for (const login of logins.filter(({ pool }) => pool !== null)) {

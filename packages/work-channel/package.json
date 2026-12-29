@@ -1,0 +1,15 @@
+{
+  "name": "@rcm/work-channel",
+  "version": "0.0.0",
+  "private": true,
+  "description": "What the taker and the runners say to each other, and what both are told and tell of themselves",
+  "license": "UNLICENSED",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "rcm": {
+    "kind": "core"
+  },
+  "dependencies": {
+    "zod": "4.6.7"
+  }
+}

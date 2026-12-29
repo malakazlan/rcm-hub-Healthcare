@@ -668,11 +668,36 @@ test('job logins: the bootstrap brings them to a server of the release before, a
 test('job logins: outside this package no test gives a function of a step or of the queue to a login [LD-199, LD-203]', () => {
   // In here some do, to show that the check of the catalogue names it.
   const root = resolve(import.meta.dirname, '../../..');
-  const gives =
-    /GRANT\s+(?:EXECUTE|ALL)\b[^;]*?\b(?:queue\.|scope_begin_|audit_append)[^;]*?\bTO\b/i;
+  const gives = new RegExp(
+    [
+      String.raw`(?:EXECUTE|ALL)\b[^;]*?\b(?:queue\.|scope_begin_|audit_append)[^;]*?`,
+      // Every function of a schema at once.
+      String.raw`(?:EXECUTE|ALL)\b[^;]*?\bIN\s+SCHEMA\b[^;]*?\b(?:queue|platform)\b[^;]*?`,
+      // One of the logins itself, whose rights the member then has.
+      String.raw`(?:"?\w+"?\s*,\s*)*"?rcm_(?:queue|job_\w+)\b[^;]*?`,
+    ]
+      .map((what) => String.raw`GRANT\s+${what}\bTO\b`)
+      .join('|'),
+    'i',
+  );
   const files = globSync(['packages/*/src/**/*.ts', 'apps/*/src/**/*.ts', 'tools/**/*.ts'], {
     cwd: root,
   });
+  for (const line of [
+    'GRANT EXECUTE ON FUNCTION queue.take(text) TO rcm_application',
+    'GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA queue TO rcm_application',
+    'GRANT ALL ON ALL ROUTINES IN SCHEMA sample, platform TO rcm_application',
+    'GRANT rcm_queue TO rcm_application',
+    'GRANT rcm_application, rcm_job_bulk TO CURRENT_USER',
+  ]) {
+    assert.match(line, gives);
+  }
+  for (const line of [
+    'GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA sample TO rcm_job_normal',
+    'GRANT SELECT ON sample.note TO rcm_job_normal',
+  ]) {
+    assert.doesNotMatch(line, gives);
+  }
   const found = files.filter((file) => gives.test(readFileSync(resolve(root, file), 'utf8')));
   const here = found.filter((file) => file.startsWith('packages/schema/'));
   assert.ok(here.includes('packages/schema/src/job-logins.test.ts'), 'the control');
