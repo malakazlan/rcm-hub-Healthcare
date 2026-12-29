@@ -1441,6 +1441,79 @@ test('deployed: the door of the keys and an identity get certificates of the sam
   assert.match(nobodys.stderr, /rcm_key_service is not a role of the pooler/);
 });
 
+test('deployed: the secret of the proofs is made once, for its identity alone, and outlives the certificates [LD-215]', () => {
+  const folder = '/tmp/proofs';
+  const own = makes.map((word) => (word === '/certificates' ? folder : word));
+  const [command = ''] = own;
+  const identity = ['--identity', 'api=1000'];
+  // In the order of the stack, where the identity comes last.
+  const asked = [...own, '--proof-secret', 'api', ...identity];
+  const file = `${folder}/id_api/proof.secret`;
+  /** The number of its bytes, its rights, its owner and its sum: never the bytes themselves. */
+  const about = (): string =>
+    inKeeper(['sh', '-c', `stat -L -c '%s %a %u %F' ${file} && sha256sum < ${file}`]).stdout;
+  const secrets = (): string =>
+    inKeeper(['sh', '-c', `cd ${folder}/current/ && find . -name '*secret*'`]).stdout;
+  assert.equal(inKeeper(['mkdir', folder]).status, 0);
+
+  // Certificates of before it get it beside them, and stay as they are.
+  assert.equal(inKeeper([...own, ...identity]).status, 0);
+  assert.equal(secrets(), '');
+  const set = inKeeper(['readlink', `${folder}/current`]).stdout;
+  const certificate = read(`${folder}/id_api/client.crt`);
+  assert.deepEqual(inKeeper(asked), {
+    status: 0,
+    stdout: `made the secret of the proofs in ${folder}/id_api\n`,
+    stderr: '',
+  });
+  const first = about();
+  assert.match(first, /^32 400 1000 regular file\n[0-9a-f]{64} {2}-\n$/);
+  assert.equal(secrets(), './id_api/proof.secret\n');
+  assert.equal(inKeeper(['readlink', `${folder}/current`]).stdout, set);
+  assert.equal(read(`${folder}/id_api/client.crt`), certificate);
+  assert.equal(inKeeper(['stat', '-c', '%a %u', `${folder}/id_api/`]).stdout, '500 1000\n');
+
+  // A second run finds it and changes nothing.
+  assert.deepEqual(inKeeper(asked), {
+    status: 1,
+    stdout: '',
+    stderr: `rcm-certificates: ${folder} already holds certificates: --replace makes all of them again\n`,
+  });
+  assert.equal(about(), first);
+
+  // New certificates keep it, also when it is not asked for.
+  for (const words of [asked, [...own, ...identity], asked]) {
+    assert.equal(inKeeper([...words, '--replace']).status, 0);
+    assert.equal(about(), first);
+  }
+  assert.notEqual(read(`${folder}/id_api/client.crt`), certificate);
+  assert.equal(secrets(), './id_api/proof.secret\n');
+
+  // One that was cut off before the file had its name is made again, whole.
+  inKeeper(['sh', '-c', `rm ${folder}/id_api/proof.secret; echo x > ${folder}/id_api/.new`]);
+  assert.equal(inKeeper(asked).status, 0);
+  const second = about();
+  assert.match(second, /^32 400 1000 regular file\n/);
+  assert.notEqual(second, first);
+  assert.equal(inKeeper(['ls', '-A', `${folder}/id_api/`]).stdout.includes('.new'), false);
+
+  // With new certificates and none before, it comes with them.
+  inKeeper(['rm', '-rf', folder]);
+  inKeeper(['mkdir', folder]);
+  assert.match(inKeeper(asked).stdout, /^made in /);
+  assert.match(about(), /^32 400 1000 regular file\n/);
+
+  for (const name of ['', 'web', 'api=1000', 'rcm_application', '../api', 'api\n']) {
+    const { status, stderr } = inKeeper([...own, ...identity, '--proof-secret', name, '--replace']);
+    assert.deepEqual(
+      [status, stderr],
+      [2, 'rcm-certificates: --proof-secret takes the name of an --identity\n'],
+      JSON.stringify(name),
+    );
+  }
+  assert.deepEqual(inKeeper([command, folder, '--proof-secret']).status, 2);
+});
+
 test('deployed: the image is built from the pinned parts and nothing fetched while building [ADR-001]', () => {
   // It was built without a network, by `buildImage`.
   assert.match(run(['exec', database, 'postgres', '--version']), /^postgres \(PostgreSQL\) 18\.7 /);

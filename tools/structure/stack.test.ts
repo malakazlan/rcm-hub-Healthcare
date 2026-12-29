@@ -802,6 +802,7 @@ test('stack: the programs of the keys have their settings and their words, and n
     ['rcm-certificates', certificates.map((word) => word.replace('api=1000', 'api=1001'))],
     ['rcm-certificates', certificates.map((word) => word.replace('rcm-keys', 'rcm-api'))],
     ['rcm-certificates', certificates.slice(0, -2)],
+    ['rcm-certificates', certificates.filter((word) => !/^(--proof-secret|api)$/.test(word))],
     ['rcm-keyroot', [...root, 'again']],
     ['rcm-keyroot', [...root, '--replace']],
     ['rcm-keyroot', root.slice(0, -1)],
@@ -1026,6 +1027,8 @@ test('stack: it holds no secret, and asks for four values that are none [NFR-SEC
     'RCM_APPLICATION_IMAGE',
     'RCM_BUILD',
     'RCM_DATABASE_IMAGE',
+    'RCM_ORIGIN',
+    'RCM_PROXY_HOPS',
     'RCM_PROXY_NETWORK',
   ]);
   const doorOfKeys = 'https://rcm-keys:4200';
@@ -1041,6 +1044,10 @@ test('stack: it holds no secret, and asks for four values that are none [NFR-SEC
     RCM_KEYS_CERTIFICATE: '/run/rcm/identity/client.crt',
     RCM_KEYS_KEY: '/run/rcm/identity/client.key',
     RCM_KEYS_AUTHORITY: '/run/rcm/identity/authority.crt',
+    // Of the sessions, which are off until the first of them is given.
+    RCM_ORIGIN: '${RCM_ORIGIN:-}',
+    RCM_PROOF_SECRET_FILE: '${RCM_ORIGIN:+/run/rcm/identity/proof.secret}',
+    RCM_PROXY_HOPS: '${RCM_PROXY_HOPS:-0}',
   });
   const reason = 'its settings hold a secret, or a value that is not one of the four';
   const word = ['pass', 'word'].join('');
@@ -1070,6 +1077,17 @@ test('stack: it holds no secret, and asks for four values that are none [NFR-SEC
     assert.deepEqual(faults({ RCM_KEYS_SERVER_KEY: path }), name === 'rcm-keys' ? [] : fault);
     assert.deepEqual(faults({ RCM_KEYS_SERVER_KEY: '0f0f' }), fault);
     assert.deepEqual(faults({ RCM_KEYS_ROOT_KEY: path }), fault);
+    // Those of the sessions are for the server alone, each word for word.
+    for (const [variable, value] of [
+      ['RCM_ORIGIN', '${RCM_ORIGIN:-}'],
+      ['RCM_PROOF_SECRET_FILE', '${RCM_ORIGIN:+/run/rcm/identity/proof.secret}'],
+      ['RCM_PROXY_HOPS', '${RCM_PROXY_HOPS:-0}'],
+    ] as const) {
+      assert.deepEqual(faults({ [variable]: value }), name === 'rcm-api' ? [] : fault);
+      assert.deepEqual(faults({ [variable]: value.replace(':', '') }), fault);
+      assert.deepEqual(faults({ [`X_${variable}`]: value }), fault);
+    }
+    assert.deepEqual(faults({ RCM_PROOF_SECRET_FILE: '0f0f' }), fault);
     // Nor that of the key by which the server is known there.
     const ofServer = '/run/rcm/identity/client.key';
     assert.deepEqual(faults({ RCM_KEYS_KEY: ofServer }), name === 'rcm-api' ? [] : fault);
@@ -1135,7 +1153,7 @@ test('stack: each runs the program that it is named for, as the user that the pi
       'rcm-certificates /run/rcm/certificates --pooler-names rcm-pooler' +
         ' --owner rcm_application=1000 --owner rcm_emergency=1103 --owner rcm_queue=1106' +
         ' --owner rcm_job_interactive=1107 --owner rcm_job_normal=1108 --owner rcm_job_bulk=1109' +
-        ' --owner rcm_key_service=1105' +
+        ' --owner rcm_key_service=1105 --proof-secret api' +
         ' --key-door-names rcm-keys --identity api=1000',
     ],
     'rcm-keyroot': ['root', program('root.ts make')],

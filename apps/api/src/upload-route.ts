@@ -12,7 +12,7 @@ const uuid = uuidForm.source;
  * no JSON carries: the body is the bytes, and the rest is as at the route of the operations.
  */
 export const uploadRoute =
-  ({ dispatch, tokenOf }: Operations) =>
+  ({ dispatch, tokenOf, isProven }: Operations) =>
   (app: FastifyInstance, _options: unknown, done: () => void): void => {
     app.addContentTypeParser<Buffer>(
       bytesType,
@@ -36,6 +36,8 @@ export const uploadRoute =
             reply.code(405).header('allow', 'PUT').send({ error: 'method_not_allowed' });
           } else if (request.sessionToken === '') {
             reply.send(told(reply, { answer: 'signed_out' }));
+          } else if (isProven?.(request) === false) {
+            reply.send(told(reply, { answer: 'proof_stale' }));
           } else if (request.headers['content-type'] !== bytesType) {
             reply.code(415).send({ error: 'bad_request' });
           } else if (request.headers['content-encoding'] !== undefined) {

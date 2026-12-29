@@ -337,6 +337,10 @@ export const stack: Stack = {
         RCM_KEYS_CERTIFICATE: `${place.identity}/client.crt`,
         RCM_KEYS_KEY: `${place.identity}/client.key`,
         RCM_KEYS_AUTHORITY: `${place.identity}/authority.crt`,
+        // Without our origin there are no sessions, and so no secret: every call is signed out.
+        RCM_ORIGIN: '${RCM_ORIGIN:-}',
+        RCM_PROOF_SECRET_FILE: `\${RCM_ORIGIN:+${place.identity}/proof.secret}`,
+        RCM_PROXY_HOPS: '${RCM_PROXY_HOPS:-0}',
       },
       volumes: [certificatesOf('rcm_application'), certificatesOf('id_api', place.identity)],
       tmpfs: ['/tmp:size=16m'],
@@ -409,6 +413,7 @@ export const stack: Stack = {
           '--owner',
           `${role}=${String(number)}`,
         ]),
+        ...['--proof-secret', 'api'],
         ...['--key-door-names', keyDoorName],
         ...Object.entries(identities).flatMap(([name, number]) => [
           '--identity',

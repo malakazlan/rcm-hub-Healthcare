@@ -31,6 +31,7 @@ type Refused = { outcome: 'refused' } | { outcome: 'refused'; part: string; obje
 
 const uuid = uuidForm.source.slice(1, -1);
 const op = 'file.download';
+export const downloadPath = `/api/download/:practice(^(?:firm|${uuid})$)/:ticket(^[A-Za-z0-9_-]{43}$)`;
 
 /** The disk of the downloads failed, or is full. The cause names a path and is not kept. */
 class NoRoom extends Error {}
@@ -52,7 +53,7 @@ export const downloadRoute =
   (app: FastifyInstance, _options: unknown, done: () => void): void => {
     app.decorateRequest('sessionToken', '');
     app.all<{ Params: { practice: string; ticket: string } }>(
-      `/api/download/:practice(^(?:firm|${uuid})$)/:ticket(^[A-Za-z0-9_-]{43}$)`,
+      downloadPath,
       {
         config: { op },
         onRequest: (request: FastifyRequest, reply, next) => {
