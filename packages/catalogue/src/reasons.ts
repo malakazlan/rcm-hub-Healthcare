@@ -8,6 +8,8 @@ export const noPermissionReasons = Object.freeze({
 export const noAuditReasons = Object.freeze({
   own_session_read: 'The caller reads what it is itself.',
   public_status: 'It tells the health of the service and nothing of a firm.',
+  firm_settings_read:
+    'It tells the periods and the counts of the firm, and no record of a patient.',
 });
 
 /**
