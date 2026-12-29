@@ -235,8 +235,26 @@ test('session.list_own: a person gets their own active sessions, and no event is
         sign_in_method: 'passkey',
         device_type: 'desktop',
         approximate_location: 'Ohio',
+        of_this_request: true,
       },
-      { id: there.id, sign_in_method: null, device_type: null, approximate_location: null },
+      {
+        id: there.id,
+        sign_in_method: null,
+        device_type: null,
+        approximate_location: null,
+        of_this_request: false,
+      },
+    ],
+  );
+  // Asked by the other one, that one is marked.
+  const other = (await ask(list, there)).said as unknown as typeof said & {
+    output: { sessions: { id: string; of_this_request: boolean }[] };
+  };
+  assert.deepEqual(
+    other.output.sessions.map(({ id, of_this_request: marked }) => [id, marked]),
+    [
+      [here.id, false],
+      [there.id, true],
     ],
   );
   assert.equal(countOfEvents(), before);

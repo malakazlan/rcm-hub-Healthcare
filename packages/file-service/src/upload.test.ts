@@ -1048,7 +1048,7 @@ test('receipt: the bytes of a refused file are received again [FR-P4-035, FR-P4-
   server.sql(
     name,
     `BEGIN;
-     DO $$ BEGIN PERFORM platform.scope_write('${firmA}', '${people.biller.account}', 'job', 'person', false, '{${a1}}', '{}', '{}', 'file.check'); END $$;
+     DO $$ BEGIN PERFORM platform.scope_write('${firmA}', '${people.biller.account}', 'job', 'person', false, '{${a1}}', '{}', '{}', NULL, 'file.check'); END $$;
      SET LOCAL ROLE rcm_job_normal;
      SELECT * FROM files.check_begin('${file}');
      SELECT * FROM files.check_refuse('${file}', 'failed_scan');

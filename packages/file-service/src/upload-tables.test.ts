@@ -322,7 +322,7 @@ test('receipt: the functions serve a scope that the staff opened, and no other [
     server.sql(
       name,
       `BEGIN;
-       DO $$ BEGIN PERFORM platform.scope_write('${firmA}', '${people.biller.account}', '${kind}', 'person', true, '{}', '{}', '{}', 'sample.run'); END $$;
+       DO $$ BEGIN PERFORM platform.scope_write('${firmA}', '${people.biller.account}', '${kind}', 'person', true, '{}', '{}', '{}', ${['staff', 'portal', 'operator'].includes(kind) ? 'gen_random_uuid()' : 'NULL'}, 'sample.run'); END $$;
        SET LOCAL ROLE rcm_application;
        SELECT ${asks};
        ROLLBACK;`,

@@ -93,6 +93,8 @@ export function generate(table: Table): Generated {
   const changers = [...(table.ownerChanges ?? [])].sort((a, b) => a.localeCompare(b));
   const updaters = [...(table.ownerUpdates ?? [])].sort((a, b) => a.owner.localeCompare(b.owner));
   const ofTheFirm = `firm_id = (select ${scope}.scope_firm())`;
+  // The table of the firms holds the firm as its own key.
+  const ofItsFirm = table.shape.by === 'tenant' ? rowsOf(table.shape) : ofTheFirm;
   const isWrite = (right: Right): boolean => right === 'INSERT' || right === 'UPDATE';
   const isForced = table.shape.by !== 'platform';
   const stated = Array.isArray(table.writableColumns) ? table.writableColumns : null;
@@ -140,7 +142,7 @@ export function generate(table: Table): Generated {
             name: `${owner}_select`,
             command: 'SELECT' as const,
             role: owner,
-            using: within === 'firm' ? ofTheFirm : 'true',
+            using: within === 'firm' ? ofItsFirm : 'true',
             check: null,
           }))
         : []),
@@ -336,9 +338,8 @@ export function declarationProblems(
       ...(ownerChanges.length > 0 && shape.by !== 'none'
         ? [said('an owner changes rows only of a table that no role reads')]
         : []),
-      ...(ownerReads.some(({ within }) => within === 'firm') &&
-      (shape.by === 'platform' || shape.by === 'tenant')
-        ? [said('an owner reads for a firm only of a table that holds firm_id')]
+      ...(ownerReads.some(({ within }) => within === 'firm') && shape.by === 'platform'
+        ? [said('an owner reads for a firm only of a table that holds a firm')]
         : []),
       // Its policy holds a row to the firm of the scope: the table has to hold the firm.
       ...(ownerWrites.length + ownerUpdates.length > 0 &&
