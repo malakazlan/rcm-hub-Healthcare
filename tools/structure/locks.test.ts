@@ -47,7 +47,7 @@ const allowed: Record<string, string[]> = {
     'pg_advisory',
   ],
   // One begin of an upload of a firm at a time, while the room on the disk is counted.
-  'packages/schema/migrations/20261229040450_upload_bytes_awaited.sql': ['pg_advisory'],
+  'packages/schema/migrations/20261229050450_upload_bytes_awaited.sql': ['pg_advisory'],
   'packages/schema/schema.sql': ['FOR NO KEY UPDATE', 'FOR SHARE', 'pg_advisory'],
   'packages/key-store/bootstrap.sql': ['pg_advisory'],
   // The scanner names what it looks for.
