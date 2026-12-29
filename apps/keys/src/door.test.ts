@@ -10,11 +10,14 @@ import { keyDoor, type Door } from './door.ts';
 import { identities } from './identities.ts';
 import type { KeyService, Response } from './service.ts';
 import {
+  answerOf,
   ask,
   call,
+  callId,
   head,
   lineTo,
   message,
+  requestOf,
   type Asking,
   type Line as Connected,
   type Place,
@@ -89,6 +92,7 @@ async function opened(
 
 const refusedBy = (more: Line): Line => ({ level: 'warn', code: 'keys.refused', ...more });
 const fetchLeaf = { operation: 'leaf.fetch', firm: '0193a000-0000-7000-8000-00000000000a' };
+const okText = answerOf({ ok: true });
 const badRequest = { ok: false, reason: 'bad_request' };
 const notAllowed = { ok: false, reason: 'not_allowed' };
 const isNought = (bytes: Uint8Array): boolean => bytes.every((byte) => byte === 0);
@@ -123,21 +127,21 @@ async function wiped(work: () => Promise<unknown>): Promise<string[]> {
 
 test('key door: the certificate names the caller, and nothing that it sends does [LD-187, ADR-021]', async (t) => {
   const place = await opened(t);
-  const answer = await call(place, api, JSON.stringify(fetchLeaf), {
+  const answer = await call(place, api, requestOf(fetchLeaf), {
     headers: {
       'X-Forwarded-For': 'id.other',
       'X-Forwarded-Client-Cert': 'CN=id.other',
       From: 'other',
     },
   });
-  assert.deepEqual([answer.status, answer.text], [200, '{"ok":true}']);
+  assert.deepEqual([answer.status, answer.text], [200, okText]);
   assert.deepEqual(place.asked, [['api', fetchLeaf]]);
   const { date, connection, ...headers } = answer.headers;
   assert.ok(date !== undefined && connection !== undefined);
   assert.deepEqual(headers, {
     'cache-control': 'no-store',
     'content-type': 'application/json',
-    'content-length': '11',
+    'content-length': String(okText.length),
   });
   assert.deepEqual(place.lines(), []);
 });
@@ -212,7 +216,7 @@ test('key door: a session is not taken up again, so a certificate is looked at e
   const first = await lineTo(place, api);
   first.socket.on('session', (session: Buffer) => sessions.push(session));
   first.socket.write(message(fetchLeaf));
-  await until('the answer', () => first.said().includes('{"ok":true}'));
+  await until('the answer', () => first.said().includes(okText));
   await pause(50);
   first.socket.destroy();
   const { cert, key } = api;
@@ -225,8 +229,9 @@ test('key door: a session is not taken up again, so a certificate is looked at e
 
 test('key door: what is no request is refused by its status, and the core is not asked [LD-187]', async (t) => {
   const place = await opened(t);
-  const good = JSON.stringify(fetchLeaf);
-  const long = (length: number): string => `{"a":"${'x'.repeat(length - 8)}"}`;
+  const good = requestOf(fetchLeaf);
+  const long = (length: number): string =>
+    requestOf({ a: 'x'.repeat(length - requestOf({ a: '' }).length) });
   const type = (text: string): Asking => ({ headers: { 'Content-Type': text } });
   const shapes: [status: number, body: string | Buffer, asking?: Asking][] = [
     [404, good, { path: '/' }],
@@ -263,15 +268,90 @@ test('key door: what is no request is refused by its status, and the core is not
   assert.deepEqual(place.asked, []);
   // The longest that there may be, and a field that is no field of an object.
   assert.equal((await call(place, api, long(4096))).status, 200);
-  assert.equal((await call(place, api, '{"__proto__":{"operation":"leaf.fetch"}}')).status, 200);
+  assert.equal(
+    (await call(place, api, `{"__proto__":{"operation":"leaf.fetch"},"id":"${callId}"}`)).status,
+    200,
+  );
   const request = place.asked[1]?.[1];
   assert.deepEqual(Object.getPrototypeOf(request), Object.prototype);
   assert.deepEqual(Object.keys(Object(request) as object), ['__proto__']);
 });
 
+test('key door: a request is named by 22 letters, and by nothing else [LD-208]', async (t) => {
+  const place = await opened(t);
+  const letters = 'Aa0_-'.padEnd(22, 'z');
+  const named = (id: unknown): string => JSON.stringify({ ...fetchLeaf, id });
+  const wrongs = [
+    JSON.stringify(fetchLeaf),
+    ...['', letters.slice(1), `${letters}z`, letters.repeat(100)].map(named),
+    ...['+', '/', '=', '.', ' ', '\n', '\0', '"', 'é', '\ud83d'].flatMap((sign) =>
+      [`${sign}${letters.slice(1)}`, `${letters.slice(1)}${sign}`].map(named),
+    ),
+    `${JSON.stringify({ ...fetchLeaf, id: letters }).slice(0, -2)}\\n"}`,
+    ...[null, 1, true, [letters], { id: letters }].map(named),
+    JSON.stringify({ ...fetchLeaf, Id: letters }),
+  ];
+  for (const [index, wrong] of wrongs.entries()) {
+    const { status, text } = await call(place, api, wrong);
+    // Nothing of what was sent comes back.
+    assert.deepEqual([status, text], [400, JSON.stringify(badRequest)], wrong);
+    assert.deepEqual(place.lines().slice(index), [
+      refusedBy({ identity: 'api', status: 400, answer: 'bad_request' }),
+    ]);
+  }
+  assert.deepEqual(place.asked, []);
+  // The control. The core is not told the name: it knows every field that it takes.
+  const { status, body } = await call(place, api, named(letters));
+  assert.deepEqual([status, body], [200, { ok: true, id: letters }]);
+  assert.deepEqual(place.asked, [['api', fetchLeaf]]);
+});
+
+test('key door: every answer to a request names it, a refusal and a mistake of ours too [LD-208]', async (t) => {
+  const refusals = ['bad_request', 'not_allowed', 'not_found', 'exists', 'destroyed'] as const;
+  const answers: (Response | Error)[] = [
+    ...refusals.map((reason) => ({ ok: false as const, reason })),
+    { ok: false, reason: 'exists', reference: '0193a000-0000-7000-8000-000000000071' },
+    new Error('Seeded'),
+  ];
+  const place = await opened(t, () => {
+    const answer = answers[place.asked.length - 1];
+    return answer instanceof Error || !answer
+      ? Promise.reject(new Error())
+      : Promise.resolve(answer);
+  });
+  for (const [index, answer] of answers.entries()) {
+    const id = String(index).padStart(22, '-');
+    const { status, body } = await call(place, api, JSON.stringify({ ...fetchLeaf, id }));
+    const said = answer instanceof Error ? { ok: false, reason: 'unavailable' } : answer;
+    assert.deepEqual([status, body], [200, { ...said, id }]);
+  }
+});
+
+test('key door: each answer is that of the request in hand, whichever is ready first [LD-208]', async (t) => {
+  const firmOf = (at: number): string => `0193a000-0000-7000-8000-${String(at).padStart(12, '0')}`;
+  const keys = new Map(Array.from({ length: 40 }, (_, at) => [firmOf(at), randomBytes(32)]));
+  const place = await opened(t, async (_identity, request) => {
+    const { firm } = request as { firm: string };
+    // The last to ask is the first to be answered.
+    await pause(200 - 5 * Number(firm.slice(-3)));
+    return { ok: true, key: Uint8Array.from(keys.get(firm) ?? []) };
+  });
+  await Promise.all(
+    [...keys].map(async ([firm, key], at) => {
+      // A few at a time: not all may be at their handshake.
+      await pause(20 * Math.floor(at / 8));
+      const id = randomBytes(16).toString('base64url');
+      const text = JSON.stringify({ operation: 'leaf.fetch', firm, id });
+      const { body } = await call(place, api, text);
+      assert.deepEqual(body, { ok: true, key: key.toString('base64'), id });
+    }),
+  );
+  assert.equal(place.asked.length, 40);
+});
+
 test('key door: a request that lies about its length, or breaks off, is no request [LD-187]', async (t) => {
   const place = await opened(t, undefined, { timeLimit: 2000 });
-  const text = JSON.stringify(fetchLeaf);
+  const text = requestOf(fetchLeaf);
   const saying = async (bytes: string, isEnded = false): Promise<string> => {
     const line = await lineTo(place, api);
     if (isEnded) line.socket.end(bytes);
@@ -312,14 +392,14 @@ test('key door: a request that lies about its length, or breaks off, is no reque
   waits.socket.write(head(Buffer.byteLength(text), ...many, 'Expect: 100-continue'));
   await until('it may send', () => waits.said() === 'HTTP/1.1 100 Continue\r\n\r\n');
   waits.socket.write(text);
-  await until('the answer', () => waits.said().endsWith('{"ok":true}'));
+  await until('the answer', () => waits.said().endsWith(okText));
   waits.socket.destroy();
 });
 
 test('key door: what the runtime would refuse by itself is refused by us, the name first [LD-187]', async (t) => {
   const place = await opened(t);
   const other = authority.issue('/CN=rcm_application');
-  const text = JSON.stringify(fetchLeaf);
+  const text = requestOf(fetchLeaf);
   const length = `Content-Length: ${String(text.length)}`;
   const type = 'Content-Type: application/json';
   for (const [index, [status, bytes]] of (
@@ -399,7 +479,7 @@ test('key door: a certificate that ends lets its connection live, and opens no o
   const line = await lineTo(place, brief);
   await pause(4000);
   line.socket.write(message(fetchLeaf));
-  await until('the answer', () => line.said().endsWith('{"ok":true}'));
+  await until('the answer', () => line.said().endsWith(okText));
   await assert.rejects(ask(place, brief, fetchLeaf));
   assert.equal(place.asked.length, 1);
 });
@@ -433,7 +513,7 @@ test('key door: 200 calls over connections that are kept are each answered [NFR-
   agent.on('free', () => (connected += 1));
   const answers = await Promise.all(
     Array.from({ length: 200 }, () =>
-      call(place, api, JSON.stringify(fetchLeaf), { agent }).then(({ status }) => status),
+      call(place, api, requestOf(fetchLeaf), { agent }).then(({ status }) => status),
     ),
   );
   assert.deepEqual([...new Set(answers)], [200]);
@@ -565,6 +645,7 @@ test('key door: every key goes out as base64, and no buffer of it is left [NFR-K
   assert.deepEqual(JSON.parse(text), {
     ok: true,
     data: { newest: 3, keys: texts.map((key, at) => ({ version: at + 1, key })) },
+    id: callId,
   });
   assert.deepEqual(overwritten, [text]);
   assert.ok(keys.every(isNought));
@@ -637,7 +718,7 @@ test('key door: a caller that goes between the head and the body of its answer h
   assert.equal(overwritten.length, 1);
   assert.ok(overwritten[0]?.includes(texts[0] ?? 'none'));
   assert.ok(keys.every(isNought));
-  assert.equal((await ask(place, api, fetchLeaf)).text, '{"ok":true}');
+  assert.equal((await ask(place, api, fetchLeaf)).text, okText);
 });
 
 test('key door: what is still held is overwritten when the process has to end [NFR-KEY-09]', async (t) => {
@@ -669,9 +750,10 @@ test('key door: a mistake of ours is answered as unavailable, and the next call 
   });
   for (let turn = 1; turn <= 3; turn += 1) {
     const { status, text } = await ask(place, api, fetchLeaf);
-    assert.deepEqual([status, text], [200, '{"ok":false,"reason":"unavailable"}'], String(turn));
+    const unavailable = answerOf({ ok: false, reason: 'unavailable' });
+    assert.deepEqual([status, text], [200, unavailable], String(turn));
   }
-  assert.equal((await ask(place, api, fetchLeaf)).text, '{"ok":true}');
+  assert.equal((await ask(place, api, fetchLeaf)).text, okText);
 });
 
 test('key door: a refusal without its line is unavailable, and the door goes on [NFR-KEY-05]', async (t) => {
@@ -720,7 +802,7 @@ test('key door: a stop answers the calls that run, and nobody else [LD-187]', as
   await stopped;
   assert.ok(performance.now() - began < 5000);
   await running.gone;
-  assert.match(running.said(), /\r\nConnection: close\r\n[^]*\{"ok":true\}$/);
+  assert.match(running.said(), /\r\nConnection: close\r\n[^]*\{"ok":true,"id":"[^"]+"\}$/);
 
   // One that does not end is cut at the limit.
   const other = await opened(t, () => new Promise(() => undefined));

@@ -24,6 +24,7 @@ export const codes = [
   'keys.ready',
   'key_client.silent',
   'key_client.defect',
+  'key_client.wrong_id',
   'channel.lost',
   'channel.back',
   'channel.refused',

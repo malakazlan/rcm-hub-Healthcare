@@ -118,12 +118,13 @@ export function told(error: unknown): unknown {
   return error;
 }
 
-/** The key as the runtime holds it. The bytes that were given are overwritten here. */
-function taken(bytes: Uint8Array): KeyObject {
+/** The key as the runtime holds it. One that was given as bytes is overwritten here. */
+function taken(key: Uint8Array | KeyObject): KeyObject {
+  if (!(key instanceof Uint8Array)) return key;
   try {
-    return createSecretKey(bytes);
+    return createSecretKey(key);
   } finally {
-    bytes.fill(0);
+    key.fill(0);
   }
 }
 

@@ -1,3 +1,5 @@
+import type { KeyObject } from 'node:crypto';
+
 /** Whose key it is: the key service refuses a request that does not fit the key's own row. */
 export interface KeyName {
   firm: string;
@@ -21,14 +23,14 @@ export interface KeyRefusal {
 
 /**
  * What the file service asks of the key service (record 021). It says no component: that is
- * for whoever connects the two, so that no caller can name another. Key bytes that are
- * answered are the caller's, who overwrites them.
+ * for whoever connects the two, so that no caller can name another. A key that is answered as
+ * bytes is the caller's, who overwrites them.
  */
 export interface ObjectKeys {
   newKey: (
     named: KeyName & Why,
-  ) => Promise<{ ok: true; reference: string; key: Uint8Array } | KeyRefusal>;
+  ) => Promise<{ ok: true; reference: string; key: Uint8Array | KeyObject } | KeyRefusal>;
   openKey: (
     named: KeyName & Why & { reference: string },
-  ) => Promise<{ ok: true; key: Uint8Array } | KeyRefusal>;
+  ) => Promise<{ ok: true; key: Uint8Array | KeyObject } | KeyRefusal>;
 }

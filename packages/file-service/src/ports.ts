@@ -1,3 +1,4 @@
+import type { KeyObject } from 'node:crypto';
 import type { Logger } from '@rcm/logger';
 import type { FileServicePorts } from './file-service.ts';
 
@@ -8,7 +9,7 @@ export interface FirmHashKeys {
         ok: true;
         newest: number;
         /** The key of a version, 32 bytes, or `undefined` when there is none. */
-        keyOf: (version: number) => Uint8Array | undefined;
+        keyOf: (version: number) => Uint8Array | KeyObject | undefined;
       }
     | { ok: false; reason: 'not_found' | 'unavailable' }
   >;

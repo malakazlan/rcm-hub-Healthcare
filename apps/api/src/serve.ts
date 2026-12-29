@@ -1,13 +1,14 @@
 import { catalogue } from '@rcm/catalogue';
 import { openDatabase, type Database } from '@rcm/data';
 import { dispatcher, unrecordedTo } from '@rcm/dispatcher';
-import { directoryQuarantine, keysNotConnected, type UploadPorts } from '@rcm/file-service';
+import { directoryQuarantine } from '@rcm/file-service';
 import { createLogger, processOutput } from '@rcm/logger';
 import { directoryStore } from '@rcm/object-store';
 import { tables } from '@rcm/schema';
 import type { FastifyInstance } from 'fastify';
 import { actionsWith } from './actions.ts';
 import { createApp } from './app.ts';
+import { keyPorts, type KeyPorts } from './key-ports.ts';
 import type { Operations } from './operation-route.ts';
 import { operationsWith } from './operations.ts';
 import { readiness } from './readiness.ts';
@@ -39,8 +40,8 @@ export interface ServeOptions {
   actions?: readonly unknown[];
   /** Without it, whoever calls an operation is signed out. */
   tokenOf?: Operations['tokenOf'];
-  /** In place of the keys of the files. */
-  filePorts?: Pick<UploadPorts, 'keys' | 'hashKeys'>;
+  /** In place of the keys of the key service. */
+  filePorts?: KeyPorts;
 }
 
 /** Runs the server until a stop signal. A setting that is wrong ends it before it starts. */
@@ -52,8 +53,7 @@ export async function serve(
     operations,
     actions,
     tokenOf,
-    // The key client of the server is to stand here, at these two ports and nowhere else.
-    filePorts = { keys: keysNotConnected, hashKeys: keysNotConnected },
+    filePorts,
   }: ServeOptions = {},
 ): Promise<void> {
   const state: {
@@ -81,8 +81,9 @@ export async function serve(
     return;
   }
   const { files, profile, acceptedHashes } = settings;
+  const { keys, hashKeys, close: closeKeys } = keyPorts(settings.keys, log.warn);
   const ports = files && {
-    ...filePorts,
+    ...(filePorts ?? { keys, hashKeys }),
     store: directoryStore(files.store),
     quarantine: directoryQuarantine(files.quarantine),
     acceptedHashes,
@@ -129,6 +130,8 @@ export async function serve(
       // Closed while it begins to listen, it would fail; how that ends is told by its caller.
       await state.listening?.catch(() => undefined);
       await close(app, stopLimit);
+      // After the last request, which may have waited for a key.
+      closeKeys();
       if (database !== null) await within(databaseLimit, database.end());
     } catch (error) {
       fail(error);

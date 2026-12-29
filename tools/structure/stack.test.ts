@@ -812,6 +812,67 @@ test('stack: the programs of the keys have their settings and their words, and n
   }
 });
 
+test('stack: the server is told the door of the keys and its own three files there, and not one thing more [LD-208]', () => {
+  const settings = 'rcm-api: its settings are not exactly those that are written down';
+  const own = stack.services['rcm-api']?.environment ?? {};
+  const given = (environment: Record<string, string | undefined>): string[] =>
+    changed((services) => (at(services, 'rcm-api').environment = environment));
+  assert.deepEqual(given({ ...own }), []);
+  // A fifth variable about the keys, or anything else.
+  for (const more of [
+    { RCM_KEYS_ROOT_FILE: '/run/rcm/root/root.key' },
+    { RCM_KEYS_PORT: '4200' },
+    { RCM_KEYS_SERVER_NAME: 'rcm-keys' },
+    { X: 'x' },
+  ]) {
+    assert.deepEqual(given({ ...own, ...more }), [settings], JSON.stringify(more));
+  }
+  for (const [name, values] of [
+    // Another place, another file of the right one, and a way out of it.
+    ...['CERTIFICATE', 'AUTHORITY'].map((word): [string, string[]] => [
+      `RCM_KEYS_${word}`,
+      [
+        '/run/rcm/certificates/authority.crt',
+        '/run/rcm/keys/server.crt',
+        '/tmp/client.crt',
+        '/run/rcm/identity/../certificates/client.crt',
+        '/run/rcm/identity',
+        '',
+      ],
+    ]),
+    [
+      'RCM_KEYS_URL',
+      [
+        'https://rcm-keys:4100',
+        'https://rcm-keys',
+        'https://rcm-pooler:4200',
+        'https://keys:4200',
+        'http://rcm-keys:4200',
+        'https://rcm-keys:4200/',
+        '',
+      ],
+    ],
+  ] as [string, string[]][]) {
+    for (const value of values) {
+      const found = given({ ...own, [name]: value });
+      assert.ok(found.includes(settings), `${name}=${value}`);
+    }
+  }
+  for (const missing of Object.keys(own).filter((name) => name.startsWith('RCM_KEYS_'))) {
+    const others = Object.entries(own).filter(([name]) => name !== missing);
+    assert.deepEqual(given(Object.fromEntries(others)), [settings], `without ${missing}`);
+  }
+  // No other service is told of the door, though its own settings are not held as a whole.
+  const foreign = 'rcm-migrate: it has another address of a database than its own';
+  assert.deepEqual(
+    changed((services) => {
+      const { RCM_KEYS_URL = '' } = own;
+      Object.assign(services['rcm-migrate']?.environment ?? {}, { RCM_KEYS_URL });
+    }),
+    [foreign],
+  );
+});
+
 test('stack: nothing waits for the key service, without which the product serves [LD-190]', () => {
   const reason = 'it waits for the key service, without which it has to serve';
   const pooler = { 'rcm-pooler': { condition: 'service_healthy' } };
@@ -967,6 +1028,7 @@ test('stack: it holds no secret, and asks for four values that are none [NFR-SEC
     'RCM_DATABASE_IMAGE',
     'RCM_PROXY_NETWORK',
   ]);
+  const doorOfKeys = 'https://rcm-keys:4200';
   assert.deepEqual(stack.services['rcm-api']?.environment, {
     BUILD: '${RCM_BUILD:?the commit that the images are built from}',
     RCM_DATABASE_CONNECTIONS: '10',
@@ -975,6 +1037,10 @@ test('stack: it holds no secret, and asks for four values that are none [NFR-SEC
       '&sslrootcert=/run/rcm/certificates/authority.crt' +
       '&sslcert=/run/rcm/certificates/client.crt' +
       '&sslkey=/run/rcm/certificates/client.key',
+    RCM_KEYS_URL: doorOfKeys,
+    RCM_KEYS_CERTIFICATE: '/run/rcm/identity/client.crt',
+    RCM_KEYS_KEY: '/run/rcm/identity/client.key',
+    RCM_KEYS_AUTHORITY: '/run/rcm/identity/authority.crt',
   });
   const reason = 'its settings hold a secret, or a value that is not one of the four';
   const word = ['pass', 'word'].join('');
@@ -1004,6 +1070,12 @@ test('stack: it holds no secret, and asks for four values that are none [NFR-SEC
     assert.deepEqual(faults({ RCM_KEYS_SERVER_KEY: path }), name === 'rcm-keys' ? [] : fault);
     assert.deepEqual(faults({ RCM_KEYS_SERVER_KEY: '0f0f' }), fault);
     assert.deepEqual(faults({ RCM_KEYS_ROOT_KEY: path }), fault);
+    // Nor that of the key by which the server is known there.
+    const ofServer = '/run/rcm/identity/client.key';
+    assert.deepEqual(faults({ RCM_KEYS_KEY: ofServer }), name === 'rcm-api' ? [] : fault);
+    for (const value of ['0f0f', path, '/run/rcm/certificates/client.key']) {
+      assert.deepEqual(faults({ RCM_KEYS_KEY: value }), fault);
+    }
   }
   // Without a look at the certificate, whoever has the name of the pooler is the pooler.
   const blind = 'its settings weaken the look at a certificate, or change how a program runs';
