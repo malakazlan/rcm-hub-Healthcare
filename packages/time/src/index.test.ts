@@ -13,13 +13,16 @@ import {
 
 const day = parseDay;
 
-/** Runs the work in each zone, and shows that the machine's zone was another one each time. */
+/**
+ * Runs the work in each zone, and shows that the machine's zone was another one each time.
+ * Only a zone east of UTC tells a local midnight, which is of the day before there.
+ */
 function inEveryZone(work: () => void): void {
   const before = process.env.TZ;
   const winter = new Date(Date.UTC(2027, 0, 15));
   const offsets: number[] = [];
   try {
-    for (const zone of ['America/New_York', 'Pacific/Honolulu', 'UTC']) {
+    for (const zone of ['America/New_York', 'Pacific/Honolulu', 'UTC', 'Asia/Tokyo']) {
       process.env.TZ = zone;
       offsets.push(winter.getTimezoneOffset());
       work();
@@ -28,7 +31,7 @@ function inEveryZone(work: () => void): void {
     if (before === undefined) delete process.env.TZ;
     else process.env.TZ = before;
   }
-  assert.deepEqual(offsets, [300, 600, 0]);
+  assert.deepEqual(offsets, [300, 600, 0, -540]);
 }
 
 const refused = [
