@@ -703,6 +703,43 @@ const judged: Record<
     none: '0',
     run: '0',
   },
+  // Periods and holds are those of a firm, set by a person of its staff.
+  'files.retention_years(uuid,text)': {
+    verdict: 'refuses',
+    call: `files.retention_years('${uuid(1)}', 'other')`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'files.retention_lengthen(text,integer)': {
+    verdict: 'refuses',
+    call: `(SELECT was FROM files.retention_lengthen('other', 9))`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'files.hold_set(text,uuid,uuid,text)': {
+    verdict: 'refuses',
+    call: `files.hold_set('firm', NULL, NULL, 'invented')`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'files.retention_versions(text)': {
+    verdict: 'passes',
+    call: '(SELECT count(*) FROM files.retention_versions(NULL))',
+    none: '0',
+    run: '0',
+  },
+  'files.holds_of(uuid,uuid,integer)': {
+    verdict: 'passes',
+    call: '(SELECT count(*) FROM files.holds_of(NULL, NULL, 10))',
+    none: '0',
+    run: '0',
+  },
+  'files.erasure_due()': {
+    verdict: 'passes',
+    call: '(SELECT count(*) FROM files.erasure_due())',
+    none: '0',
+    run: '0',
+  },
   // A document is taken out of use and brought back by a person, and here is none.
   'files.part_remove(uuid,integer,text)': {
     verdict: 'refuses',

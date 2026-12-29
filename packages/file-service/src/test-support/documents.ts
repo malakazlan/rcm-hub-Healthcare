@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { a1, a2, firmA, firmB, uploadsSql } from './uploads.ts';
+import { a1, a2, firmA, firmB, firmC, uploadsSql } from './uploads.ts';
 
 const uuid = (tail: string): string => `0193a000-0000-7000-8000-0000000000${tail}`;
 
@@ -208,6 +208,62 @@ export const readers = {
     mark: 'firm',
     permissions: ['file.view', 'file.download'],
   },
+  /** Sets the periods of the firm, and nothing beside it. */
+  archivist: {
+    account: uuid('fd'),
+    firm: firmA,
+    practice: null,
+    mark: 'firm',
+    permissions: ['file.retention.manage'],
+  },
+  /** Reviews what the firm does: sets holds, and sees the ordinary documents. */
+  reviewer: {
+    account: uuid('fe'),
+    firm: firmA,
+    practice: null,
+    mark: 'firm',
+    permissions: ['file.hold.manage', 'file.view'],
+  },
+  /** Sets holds, and may open no document. */
+  holder: {
+    account: uuid('21'),
+    firm: firmA,
+    practice: null,
+    mark: 'firm',
+    permissions: ['file.hold.manage'],
+  },
+  /** Sets holds in the one practice assigned. */
+  leader: {
+    account: uuid('22'),
+    firm: firmA,
+    practice: a1,
+    mark: 'assigned',
+    permissions: ['file.hold.manage', 'file.view'],
+  },
+  /** Sets holds for the whole firm, and works for its second practice alone. */
+  warden: {
+    account: uuid('fb'),
+    firm: firmA,
+    practice: a2,
+    mark: 'firm',
+    permissions: ['file.hold.manage'],
+  },
+  /** The archivist and the reviewer of a firm that is suspended. */
+  paused: {
+    account: uuid('fc'),
+    firm: firmC,
+    practice: null,
+    mark: 'firm',
+    permissions: ['file.retention.manage', 'file.hold.manage'],
+  },
+  /** The archivist and the reviewer of another firm. */
+  counterpart: {
+    account: uuid('fa'),
+    firm: firmB,
+    practice: null,
+    mark: 'firm',
+    permissions: ['file.retention.manage', 'file.hold.manage', 'file.view'],
+  },
   foreign: {
     account: uuid('e9'),
     firm: firmB,
@@ -226,6 +282,7 @@ const everyone = Object.entries(readers) as [Reader, One][];
 const permissions = [
   ...['file.view', 'file.classify.confirm', 'file.download', 'file.remove'],
   ...['feeschedule.view', 'coverage.answer.open', 'playbook.view'],
+  ...['file.retention.manage', 'file.hold.manage'],
 ];
 
 /** The firms of the uploads, and the people above in them, for an empty database. */
@@ -268,6 +325,8 @@ export interface WantedPart {
   fileStateOk?: boolean;
   /** How many practices one of no practice is of. */
   count?: number;
+  /** The day from which the time it is kept is counted. */
+  start?: string | null;
   firm?: string;
 }
 const restrictedOnes = [
@@ -285,6 +344,7 @@ export function newPart({
   state = 'ready',
   fileStateOk = true,
   count = 0,
+  start = null,
   firm = firmA,
 }: WantedPart = {}): { sql: string; receipt: string } {
   const receipt = randomUUID();
@@ -294,9 +354,9 @@ export function newPart({
     VALUES ('${receipt}', '${firm}', '\\x01${hash}');
     INSERT INTO files.part (firm_id, practice_id, receipt_id, number, origin, received_at, received_file_hash,
                             content_hash, page_range, page_count, file_name, document_kind, restricted_kind,
-                            file_state_ok, practice_count, state)
+                            file_state_ok, practice_count, retention_start, state)
     VALUES ('${firm}', ${orNull(practice)}, '${receipt}', 1, 'platform', '2027-01-15T12:00:00Z', '\\x01${hash}',
             '\\x${hash}', '[1]', 3, 'an invented name.pdf', ${orNull(kind)}, ${orNull(restricted)},
-            ${String(fileStateOk)}, ${String(count)}, '${state}')`;
+            ${String(fileStateOk)}, ${String(count)}, ${orNull(start)}, '${state}')`;
   return { sql, receipt };
 }

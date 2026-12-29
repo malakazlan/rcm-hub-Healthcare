@@ -498,6 +498,43 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     definer: false,
     execute: [],
   },
+  // How long documents are kept, what is held back and what is due (FR-P4-104, FR-P4-105).
+  ...(
+    [
+      ['retention_years', 'uuid', 'text'],
+      ['retention_lengthen', 'text', 'integer'],
+      ['retention_versions', 'text'],
+      ['hold_set', 'text', 'uuid', 'uuid', 'text'],
+      ['holds_of', 'uuid', 'uuid', 'integer'],
+      ['erasure_due'],
+    ] as const
+  ).map(([name, ...types]) => ({
+    name: `files.${name}`,
+    arguments: [...types],
+    owner: files,
+    definer: true,
+    execute: ['rcm_application'],
+  })),
+  ...(
+    [
+      ['hold_lock', 'uuid'],
+      ['holds_copy', 'uuid', 'uuid[]'],
+    ] as const
+  ).map(([name, ...types]) => ({
+    name: `files.${name}`,
+    arguments: [...types],
+    owner: files,
+    definer: false,
+    execute: [],
+  })),
+  // The triggers that keep one person from a shorter period and from clearing a hold.
+  ...['retention_guard', 'retention_in_force', 'hold_guard'].map((name) => ({
+    name: `files.${name}`,
+    arguments: [],
+    owner: 'rcm_owner_tables',
+    definer: false,
+    execute: [],
+  })),
   {
     name: 'platform.scope_key_renew',
     arguments: [],
