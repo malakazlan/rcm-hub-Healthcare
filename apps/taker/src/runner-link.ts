@@ -170,6 +170,7 @@ export function linkTo({ at, queue, calls, kinds, firmCaps, log }: LinkOptions):
 
     /** How many steps more the runner can have, by its word and by what it was sent. */
     const room = (places: number): number => {
+      if (!line.isOpen) return 0;
       let running = 0;
       for (const times of sent.values()) running += times;
       return Math.min(line.free, places - running);

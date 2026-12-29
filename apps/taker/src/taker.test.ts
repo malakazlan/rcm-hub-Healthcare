@@ -262,6 +262,45 @@ test('taker: two classes of one runner share its places, and neither waits behin
   );
 });
 
+test('taker: once a runner is lost nothing more is asked for in its round [ADR-014, LD-204]', async (t) => {
+  const name = database();
+  const signature = 'text, text, text[], integer, integer';
+  // Slow, so that the connection ends while the first of the two classes is asked for.
+  server.sql(
+    name,
+    `CREATE SCHEMA sample;
+     CREATE TABLE sample.asked (class text);
+     ALTER FUNCTION queue.take(${signature}) RENAME TO take_of_the_product;
+     CREATE FUNCTION queue.take(of_class text, text, text[], integer, integer)
+     RETURNS TABLE(id uuid, side text, job uuid, class text, kind text, token bytea)
+     LANGUAGE plpgsql SECURITY DEFINER
+     AS $$ BEGIN PERFORM pg_sleep(1); INSERT INTO sample.asked VALUES (of_class); END $$;`,
+  );
+  let greetings = 0;
+  const { runner } = await bench(
+    t,
+    (line) => {
+      greetings += 1;
+      if (greetings === 1) greeting({ kinds: ['sample.normal', 'sample.second'] })(line);
+    },
+    { name },
+  );
+  const asked = (): string => server.sql(name, 'SELECT count(*) FROM sample.asked');
+  await waitFor(
+    'the first take',
+    () =>
+      server.sql(
+        name,
+        `SELECT count(*) FROM pg_stat_activity
+          WHERE datname = '${name}' AND state = 'active' AND query LIKE '%queue.take(%' AND usename = 'rcm_queue'`,
+      ) === '1',
+  );
+  runner.lines[0]?.drop();
+  await waitFor('its end', () => asked() === '1');
+  await pause(1500);
+  assert.equal(asked(), '1');
+});
+
 test('taker: a firm has half the places of a class, rounded up, unless it is told otherwise [LD-204]', async (t) => {
   for (const [more, count] of [
     [{}, 2],
