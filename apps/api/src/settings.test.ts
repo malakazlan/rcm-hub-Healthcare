@@ -1,7 +1,17 @@
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
-import { test } from 'node:test';
+import { createHash, randomBytes } from 'node:crypto';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, relative } from 'node:path';
+import { after, test } from 'node:test';
+import { createLogger } from '@rcm/logger';
+import { createApp } from './app.ts';
 import { settingsOf } from './settings.ts';
+
+const top = mkdtempSync(join(tmpdir(), 'rcm-settings-'));
+after(() => {
+  rmSync(top, { recursive: true, force: true });
+});
 
 /** The error that an environment is refused with. */
 function refusedWith(env: NodeJS.ProcessEnv): Error & { code?: unknown } {
@@ -21,6 +31,10 @@ test('settings: without any, the server is for this computer only and has no dat
     build: 'dev',
     database: null,
     connections: 60,
+    files: null,
+    profile: 'dev',
+    acceptedHashes: null,
+    keys: null,
   });
 });
 
@@ -34,7 +48,10 @@ test('settings: what is set is taken as it is [NFR-OPS]', () => {
       RCM_DATABASE_URL: url,
       RCM_DATABASE_CONNECTIONS: '7',
     }),
-    { port: 65_535, host: '::', build: '0123abc', database: url, connections: 7 },
+    {
+      ...{ port: 65_535, host: '::', build: '0123abc', database: url, connections: 7 },
+      ...{ files: null, profile: 'dev', acceptedHashes: null, keys: null },
+    },
   );
   for (const host of ['0.0.0.0', '10.1.2.3', '::1', 'fd00::1']) {
     assert.equal(settingsOf({ LISTEN_HOST: host }).host, host);
@@ -101,6 +118,297 @@ test('settings: each that is wrong is refused by its code and its name, never it
       assert.equal(all.includes(password), false, name);
       // The same sentence whatever the value: it can hold none of it.
       assert.equal(error.message, refusedWith({ [name]: '' }).message);
+    }
+  }
+});
+
+/** What an environment is refused with: the code, and the sentence, which holds no value. */
+function toldOf(env: Record<string, string>): [code: unknown, message: string] {
+  const error = refusedWith(env);
+  const all = [error.message, String(error.stack), JSON.stringify(error)].join('\n');
+  assert.equal(error.cause, undefined);
+  assert.deepEqual(Object.keys(error), ['code']);
+  for (const value of Object.values(env)) {
+    // The two profiles that the sentences name themselves.
+    if (['', 'real', 'start', 'dev'].includes(value)) continue;
+    assert.equal(all.includes(value), false, 'a value was told');
+  }
+  assert.equal(error.message.includes(top), false, 'a path was told');
+  return [error.code, error.message];
+}
+const folder = (...parts: string[]): string => {
+  const path = join(top, ...parts);
+  mkdirSync(path, { recursive: true });
+  return path;
+};
+const file = (name: string, text: string | Uint8Array): string => {
+  const path = join(top, name);
+  writeFileSync(path, text);
+  return path;
+};
+
+test('settings: the two directories of the files are both there, or neither is [LD-F-15]', () => {
+  const [store, quarantine] = [folder('both', 'store'), folder('both', 'quarantine')];
+  assert.deepEqual(settingsOf({ RCM_FILE_STORE_DIR: store, RCM_UPLOAD_DIR: quarantine }).files, {
+    store,
+    quarantine,
+  });
+  const missing = (name: string): unknown[] => [
+    'setting.file_dirs',
+    `set ${name} too: files need a store and a quarantine`,
+  ];
+  assert.deepEqual(toldOf({ RCM_FILE_STORE_DIR: store }), missing('RCM_UPLOAD_DIR'));
+  assert.deepEqual(toldOf({ RCM_UPLOAD_DIR: quarantine }), missing('RCM_FILE_STORE_DIR'));
+});
+
+test('settings: a directory of the files is one that is there and can be written [LD-F-15]', () => {
+  const good = { RCM_FILE_STORE_DIR: folder('one', 'a'), RCM_UPLOAD_DIR: folder('one', 'b') };
+  for (const name of ['RCM_FILE_STORE_DIR', 'RCM_UPLOAD_DIR'] as const) {
+    for (const wrong of [
+      '',
+      relative(process.cwd(), folder('one', 'c')),
+      join(top, 'nowhere'),
+      file('a-file', 'no directory'),
+      `${top}/one\0`,
+    ]) {
+      assert.deepEqual(toldOf({ ...good, [name]: wrong }), [
+        'setting.file_dirs',
+        `set ${name} to the absolute path of a directory that is there and can be written`,
+      ]);
+    }
+  }
+});
+
+test(
+  'settings: a directory that cannot be written refuses the start [LD-F-15]',
+  { skip: process.getuid?.() === 0 && 'root writes everywhere' },
+  () => {
+    const [store, closed] = [folder('closed', 'a'), folder('closed', 'b')];
+    // Neither one that takes no new name, nor one whose names cannot be reached.
+    for (const mode of [0o500, 0o200]) {
+      chmodSync(closed, mode);
+      const [code, message] = toldOf({ RCM_FILE_STORE_DIR: store, RCM_UPLOAD_DIR: closed });
+      assert.equal(code, 'setting.file_dirs');
+      assert.match(message, /RCM_UPLOAD_DIR/);
+    }
+    chmodSync(closed, 0o300);
+    const env = { RCM_FILE_STORE_DIR: store, RCM_UPLOAD_DIR: closed };
+    assert.equal(settingsOf(env).files?.quarantine, closed);
+  },
+);
+
+test('settings: a quarantine inside the store, or a store inside the quarantine, refuses the start; no route serves a path under either [SR-P4-020]', async () => {
+  const [outer, inner] = [folder('in'), folder('in', 'deep', 'er')];
+  const [link, linkInside] = [join(top, 'link'), join(top, 'link-inside')];
+  symlinkSync(outer, link);
+  symlinkSync(inner, linkInside);
+  for (const [store, quarantine] of [
+    [outer, outer],
+    [outer, `${outer}/`],
+    [outer, inner],
+    [inner, outer],
+    [link, outer],
+    [link, inner],
+    [inner, link],
+    [outer, linkInside],
+    [linkInside, outer],
+    // Two dots at the start of a name are no way out.
+    [outer, folder('in', '..name')],
+  ] as const) {
+    assert.deepEqual(
+      toldOf({ RCM_FILE_STORE_DIR: store, RCM_UPLOAD_DIR: quarantine }),
+      [
+        'setting.file_dirs',
+        'set RCM_FILE_STORE_DIR and RCM_UPLOAD_DIR to two directories, neither inside the other',
+      ],
+      `${relative(top, store)} ${relative(top, quarantine)}`,
+    );
+  }
+  // Beside each other, also where one name begins with the other; a link is used as given.
+  const [a, ab] = [folder('beside', 'a'), folder('beside', 'ab')];
+  const linked = join(top, 'linked');
+  symlinkSync(a, linked);
+  for (const [store, quarantine] of [
+    [a, ab],
+    [ab, a],
+    [linked, ab],
+  ] as const) {
+    const env = { RCM_FILE_STORE_DIR: store, RCM_UPLOAD_DIR: quarantine };
+    assert.deepEqual(settingsOf(env).files, { store, quarantine });
+  }
+
+  // All that is served: no address here names a directory or a file in one.
+  const log = createLogger({ service: 'api', build: 'dev' }, () => undefined);
+  const dispatch = (): Promise<never> => assert.fail('it was dispatched');
+  const app = createApp(log, 'dev', { operations: { dispatch, tokenOf: () => 'a token' } });
+  await app.ready();
+  const uuid = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+  const served = app.printRoutes({ commonPrefix: false }).match(/\/.*?(?= \()/g);
+  assert.deepEqual(served?.sort(), [
+    '/api/op/:name(^.+$)',
+    `/api/upload/:practice(^${uuid}$)/:upload(^${uuid}$)/:offset(^\\d{1,9}$)`,
+    '/healthz',
+    '/readyz',
+  ]);
+  const chunks = 'c0000000-0000-7000-8000-000000000001.chunks';
+  for (const path of [chunks, `quarantine/${chunks}`, `api/upload/${chunks}`, outer.slice(1)]) {
+    for (const url of [`/${path}`, `/..%2f${path}`, `/%2e%2e/${path}`]) {
+      assert.equal((await app.inject(url)).statusCode, 404, 'a path is served');
+    }
+  }
+});
+
+/** What the lines of a list are: the SHA-256 of an invented text, in hexadecimal letters. */
+const hashOf = (text: string): string => createHash('sha256').update(text).digest('hex');
+const [one, two, three] = [hashOf('one'), hashOf('two'), hashOf('three')];
+
+test('settings: under RCM_PROFILE=start the accepted list is read, and a missing or malformed list refuses the start [LD-F-8]', () => {
+  const listed = (text: string | Uint8Array): Record<string, string> => ({
+    RCM_PROFILE: 'start',
+    RCM_ACCEPTED_FILES: file('list', text),
+  });
+  const { profile, acceptedHashes } = settingsOf(
+    listed(`# three files\n${one}\n\n${two}\n#${two}\n${three}\n`),
+  );
+  assert.equal(profile, 'start');
+  assert.deepEqual(acceptedHashes, new Set([one, two, three]));
+  assert.deepEqual(settingsOf(listed(one)).acceptedHashes, new Set([one]));
+  // An empty list accepts nothing, which is not the same as no list.
+  for (const nothing of ['', '\n', '# none\n']) {
+    assert.deepEqual(settingsOf(listed(nothing)).acceptedHashes, new Set());
+  }
+
+  for (const wrong of [
+    one.slice(1),
+    `${one}0`,
+    one.toUpperCase(),
+    `${one} `,
+    ` ${one}`,
+    `${one}\r`,
+    ` # ${one}`,
+    `${one},${two}`,
+    'g'.repeat(64),
+  ]) {
+    const [code, message] = toldOf(listed(`${two}\n\n${wrong}\n${three}`));
+    assert.deepEqual(
+      [code, message],
+      ['setting.accepted_files', 'RCM_ACCEPTED_FILES: line 3 is not a SHA-256 in hex'],
+    );
+  }
+
+  const noList = [
+    'setting.accepted_files',
+    'set RCM_ACCEPTED_FILES to the absolute path of the list of accepted files',
+  ];
+  assert.deepEqual(toldOf({ RCM_PROFILE: 'start' }), noList);
+  const good = file('list', one);
+  for (const path of ['', relative(process.cwd(), good), join(top, 'no-list'), top]) {
+    assert.deepEqual(toldOf({ RCM_PROFILE: 'start', RCM_ACCEPTED_FILES: path }), noList);
+  }
+});
+
+test('settings: the profile is dev or start, and a list that nobody reads is refused [LD-F-8, LD-F-15]', () => {
+  assert.equal(settingsOf({}).profile, 'dev');
+  assert.equal(settingsOf({ RCM_PROFILE: 'dev' }).profile, 'dev');
+  const list = file('list', one);
+  for (const more of [{}, { RCM_PROFILE: 'dev' }]) {
+    assert.deepEqual(toldOf({ ...more, RCM_ACCEPTED_FILES: list }), [
+      'setting.accepted_files',
+      'RCM_ACCEPTED_FILES is read under RCM_PROFILE=start alone: take it away',
+    ]);
+  }
+  assert.deepEqual(toldOf({ RCM_PROFILE: 'real', RCM_ACCEPTED_FILES: list }), [
+    'setting.profile',
+    'RCM_PROFILE: real needs the signed gate record, which does not exist yet',
+  ]);
+  for (const profile of ['', 'demo', 'Start', 'start ', 'toString']) {
+    assert.deepEqual(toldOf({ RCM_PROFILE: profile }), [
+      'setting.profile',
+      'set RCM_PROFILE to dev or start',
+    ]);
+  }
+});
+
+const address = 'https://rcm-keys:4200';
+/** Where nothing is: a server starts all the same, and has its keys as soon as they are there. */
+const ofKeys = {
+  RCM_KEYS_URL: address,
+  RCM_KEYS_CERTIFICATE: '/run/nowhere/client.crt',
+  RCM_KEYS_KEY: '/run/nowhere/client.key',
+  RCM_KEYS_AUTHORITY: '/run/nowhere/authority.crt',
+};
+type NameOfKeys = keyof typeof ofKeys;
+const namesOfKeys = Object.keys(ofKeys) as NameOfKeys[];
+
+test('settings: the four of the key service are all there, or none is [LD-208]', () => {
+  assert.deepEqual(settingsOf(ofKeys).keys, {
+    address: 'rcm-keys:4200',
+    serverName: 'rcm-keys',
+    certificate: '/run/nowhere/client.crt',
+    key: '/run/nowhere/client.key',
+    authority: '/run/nowhere/authority.crt',
+  });
+  // Every other choice of them, the first that is missing named.
+  for (let choice = 1; choice < 15; choice += 1) {
+    const chosen = namesOfKeys.filter((_, at) => (choice >> at) % 2 === 1);
+    const env = Object.fromEntries(chosen.map((name) => [name, ofKeys[name]]));
+    const [missing = ''] = namesOfKeys.filter((name) => !chosen.includes(name));
+    assert.deepEqual(
+      toldOf(env),
+      [`setting.${missing.toLowerCase()}`, `set ${missing} too: the key service needs all four`],
+      chosen.join(),
+    );
+  }
+});
+
+test('settings: the address of the key service is https, a name and a port, and the files have whole paths [LD-208]', () => {
+  for (const [url, wanted] of [
+    ['https://localhost:1', 'localhost:1'],
+    ['https://keys-2.internal:65535', 'keys-2.internal:65535'],
+  ] as const) {
+    assert.equal(settingsOf({ ...ofKeys, RCM_KEYS_URL: url }).keys?.address, wanted);
+  }
+  const wrongUrls = [
+    ...['', 'rcm-keys:4200', 'rcm-keys', 'http://rcm-keys:4200', 'HTTPS://rcm-keys:4200'],
+    ...['https://rcm-keys', 'https://rcm-keys:', 'https://rcm-keys:0', 'https://rcm-keys:04200'],
+    ...['https://rcm-keys:65536', 'https://rcm-keys:4200/', 'https://rcm-keys:4200/v1'],
+    ...['https://rcm-keys:4200?a', 'https://rcm-keys:4200#a', 'https://a@rcm-keys:4200'],
+    ...[
+      'https://:4200',
+      'https://rcm keys:4200',
+      ' https://rcm-keys:4200',
+      'https://rcm-keys:4200\n',
+    ],
+    ...['https://-:1', 'https://a..b:1', 'https://.a:1', 'https://a.:1', 'https://a_b:1'],
+    // The certificate of the door is of a name, and an address has none.
+    ...['https://127.0.0.1:4200', 'https://[::1]:4200', 'https://2130706433:4200'],
+  ];
+  for (const url of wrongUrls) {
+    assert.deepEqual(
+      toldOf({ ...ofKeys, RCM_KEYS_URL: url }),
+      ['setting.rcm_keys_url', 'set RCM_KEYS_URL to https://, a name and a port, and no more'],
+      JSON.stringify(url),
+    );
+  }
+  for (const name of namesOfKeys.slice(1)) {
+    for (const path of ['', 'client.crt', './client.crt', '/run/a\nb', '/run/a\0']) {
+      assert.deepEqual(
+        toldOf({ ...ofKeys, [name]: path }),
+        [`setting.${name.toLowerCase()}`, `set ${name} to the whole path of a file`],
+        JSON.stringify(path),
+      );
+    }
+  }
+});
+
+test('settings: a variable that could undo the authority of the key service refuses the start with it [LD-208]', () => {
+  for (const name of ['NODE_EXTRA_CA_CERTS', 'NODE_TLS_REJECT_UNAUTHORIZED']) {
+    for (const value of ['', 'false', '/run/nowhere/other.crt']) {
+      const [code, message] = toldOf({ ...ofKeys, [name]: value });
+      assert.equal(code, `setting.${name.toLowerCase()}`);
+      assert.equal(message, `take ${name} away: the key service is believed by its own authority`);
+      // Without the key service nobody minds it, as before.
+      assert.equal(settingsOf({ [name]: value }).keys, null);
     }
   }
 });

@@ -837,8 +837,8 @@ test('release rows: an event takes a new action right after the step, and a reti
   server.sql(database, openerSql);
   server.sql(
     database,
-    `INSERT INTO identity.firm (id, state, restricted_administration)
-     VALUES ('${String(firm)}', 'active', false);
+    `INSERT INTO identity.firm (id, state, restricted_administration, time_zone)
+     VALUES ('${String(firm)}', 'active', false, 'America/New_York');
      INSERT INTO identity.account (id, firm_id, kind, state)
      VALUES ('${String(account)}', '${String(firm)}', 'firm_user', 'active')`,
   );

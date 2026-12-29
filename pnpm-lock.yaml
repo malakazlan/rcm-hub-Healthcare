@@ -44,9 +44,18 @@ importers:
       '@rcm/dispatcher':
         specifier: workspace:*
         version: link:../../packages/dispatcher
+      '@rcm/file-service':
+        specifier: workspace:*
+        version: link:../../packages/file-service
+      '@rcm/key-client':
+        specifier: workspace:*
+        version: link:../../packages/key-client
       '@rcm/logger':
         specifier: workspace:*
         version: link:../../packages/logger
+      '@rcm/object-store':
+        specifier: workspace:*
+        version: link:../../packages/object-store
       '@rcm/schema':
         specifier: workspace:*
         version: link:../../packages/schema
@@ -54,6 +63,12 @@ importers:
         specifier: 5.12.10
         version: 5.12.10
     devDependencies:
+      '@rcm/key-store':
+        specifier: workspace:*
+        version: link:../../packages/key-store
+      '@rcm/keyed-hash':
+        specifier: workspace:*
+        version: link:../../packages/keyed-hash
       '@rcm/synthetic':
         specifier: workspace:*
         version: link:../../packages/synthetic
@@ -76,6 +91,9 @@ importers:
         specifier: workspace:*
         version: link:../../packages/logger
     devDependencies:
+      '@rcm/key-client':
+        specifier: workspace:*
+        version: link:../../packages/key-client
       '@rcm/keyed-hash':
         specifier: workspace:*
         version: link:../../packages/keyed-hash
@@ -88,6 +106,62 @@ importers:
       '@rcm/test-db':
         specifier: workspace:*
         version: link:../../packages/test-db
+
+  apps/runner:
+    dependencies:
+      '@rcm/catalogue':
+        specifier: workspace:*
+        version: link:../../packages/catalogue
+      '@rcm/data':
+        specifier: workspace:*
+        version: link:../../packages/data
+      '@rcm/dispatcher':
+        specifier: workspace:*
+        version: link:../../packages/dispatcher
+      '@rcm/logger':
+        specifier: workspace:*
+        version: link:../../packages/logger
+      '@rcm/schema':
+        specifier: workspace:*
+        version: link:../../packages/schema
+      '@rcm/work-channel':
+        specifier: workspace:*
+        version: link:../../packages/work-channel
+    devDependencies:
+      '@rcm/test-db':
+        specifier: workspace:*
+        version: link:../../packages/test-db
+      '@rcm/test-product':
+        specifier: workspace:*
+        version: link:../../packages/test-product
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+
+  apps/taker:
+    dependencies:
+      '@rcm/catalogue':
+        specifier: workspace:*
+        version: link:../../packages/catalogue
+      '@rcm/data':
+        specifier: workspace:*
+        version: link:../../packages/data
+      '@rcm/logger':
+        specifier: workspace:*
+        version: link:../../packages/logger
+      '@rcm/work-channel':
+        specifier: workspace:*
+        version: link:../../packages/work-channel
+    devDependencies:
+      '@rcm/schema':
+        specifier: workspace:*
+        version: link:../../packages/schema
+      '@rcm/test-db':
+        specifier: workspace:*
+        version: link:../../packages/test-db
+      '@rcm/test-product':
+        specifier: workspace:*
+        version: link:../../packages/test-product
 
   apps/web:
     dependencies:
@@ -184,6 +258,52 @@ importers:
         specifier: workspace:*
         version: link:../test-product
 
+  packages/file-child-contract:
+    dependencies:
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+
+  packages/file-service:
+    dependencies:
+      '@rcm/catalogue':
+        specifier: workspace:*
+        version: link:../catalogue
+      '@rcm/data':
+        specifier: workspace:*
+        version: link:../data
+      '@rcm/dispatcher':
+        specifier: workspace:*
+        version: link:../dispatcher
+      '@rcm/keyed-hash':
+        specifier: workspace:*
+        version: link:../keyed-hash
+      '@rcm/logger':
+        specifier: workspace:*
+        version: link:../logger
+      '@rcm/object-store':
+        specifier: workspace:*
+        version: link:../object-store
+      '@rcm/sealed-object':
+        specifier: workspace:*
+        version: link:../sealed-object
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@rcm/test-db':
+        specifier: workspace:*
+        version: link:../test-db
+      '@rcm/test-product':
+        specifier: workspace:*
+        version: link:../test-product
+
+  packages/key-client:
+    dependencies:
+      '@rcm/logger':
+        specifier: workspace:*
+        version: link:../logger
+
   packages/key-store:
     dependencies:
       '@rcm/key-wrap':
@@ -218,7 +338,65 @@ importers:
 
   packages/logger: {}
 
+  packages/mail: {}
+
+  packages/notices:
+    dependencies:
+      '@rcm/time':
+        specifier: workspace:*
+        version: link:../time
+    devDependencies:
+      '@rcm/synthetic':
+        specifier: workspace:*
+        version: link:../synthetic
+
+  packages/object-store: {}
+
+  packages/page-child-contract:
+    dependencies:
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+
+  packages/page-child-test:
+    dependencies:
+      '@rcm/page-child-contract':
+        specifier: workspace:*
+        version: link:../page-child-contract
+      '@rcm/picture':
+        specifier: workspace:*
+        version: link:../picture
+      '@rcm/sandbox':
+        specifier: workspace:*
+        version: link:../sandbox
+      '@rcm/synthetic':
+        specifier: workspace:*
+        version: link:../synthetic
+
+  packages/picture: {}
+
   packages/protected-field: {}
+
+  packages/read-child-contract:
+    dependencies:
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+
+  packages/read-child-test:
+    dependencies:
+      '@rcm/page-child-contract':
+        specifier: workspace:*
+        version: link:../page-child-contract
+      '@rcm/page-child-test':
+        specifier: workspace:*
+        version: link:../page-child-test
+      '@rcm/read-child-contract':
+        specifier: workspace:*
+        version: link:../read-child-contract
+      '@rcm/sandbox':
+        specifier: workspace:*
+        version: link:../sandbox
 
   packages/request-keys:
     dependencies:
@@ -232,6 +410,12 @@ importers:
       '@rcm/test-product':
         specifier: workspace:*
         version: link:../test-product
+
+  packages/sandbox:
+    dependencies:
+      '@rcm/file-child-contract':
+        specifier: workspace:*
+        version: link:../file-child-contract
 
   packages/scanner: {}
 
@@ -250,6 +434,8 @@ importers:
       '@types/pg':
         specifier: 8.23.1
         version: 8.23.1
+
+  packages/sealed-object: {}
 
   packages/settings: {}
 
@@ -311,7 +497,21 @@ importers:
         specifier: workspace:*
         version: link:../test-db
 
+  packages/time: {}
+
   packages/ui: {}
+
+  packages/work-channel:
+    dependencies:
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+
+  workers/file-check:
+    dependencies:
+      '@rcm/file-child-contract':
+        specifier: workspace:*
+        version: link:../../packages/file-child-contract
 
 packages:
 

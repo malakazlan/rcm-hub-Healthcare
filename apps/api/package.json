@@ -10,11 +10,16 @@
     "@rcm/contract-answers": "workspace:*",
     "@rcm/data": "workspace:*",
     "@rcm/dispatcher": "workspace:*",
+    "@rcm/file-service": "workspace:*",
+    "@rcm/key-client": "workspace:*",
     "@rcm/logger": "workspace:*",
+    "@rcm/object-store": "workspace:*",
     "@rcm/schema": "workspace:*",
     "fastify": "5.12.10"
   },
   "devDependencies": {
+    "@rcm/key-store": "workspace:*",
+    "@rcm/keyed-hash": "workspace:*",
     "@rcm/synthetic": "workspace:*",
     "@rcm/test-db": "workspace:*",
     "@rcm/test-product": "workspace:*",

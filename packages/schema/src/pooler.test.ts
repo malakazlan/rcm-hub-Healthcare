@@ -24,7 +24,7 @@ const small: Login[] = logins.map((login) => ({
   // The emergency role gets one more than PostgreSQL allows it, as a wrong file would.
   connections: login.name === 'rcm_application' ? 1 : login.connections + 1,
   limits: { ...login.limits, statement: 1000, idleInTransaction: 1000, transaction: 2000 },
-  pool: login.pool && { wait: 1000, clients: login.name === 'rcm_application' ? 3 : 6 },
+  pool: login.pool && { wait: 1000, clients: login.name === 'rcm_application' ? 3 : 7 },
 }));
 
 const server = startServer();
@@ -103,7 +103,15 @@ const backend = async (client: Client): Promise<number> => {
 };
 
 test('roles: every login looks for a deadlock after its declared time, also through the pooler, and cannot change it [ADR-055]', async () => {
-  const declared = { rcm_migration: '500ms', rcm_application: '100ms', rcm_emergency: '100ms' };
+  const declared = {
+    rcm_migration: '500ms',
+    rcm_application: '100ms',
+    rcm_emergency: '100ms',
+    rcm_queue: '1s',
+    rcm_job_interactive: '1s',
+    rcm_job_normal: '1s',
+    rcm_job_bulk: '1s',
+  };
   assert.deepEqual(
     Object.keys(declared),
     logins.map(({ name }) => name),
@@ -148,13 +156,17 @@ server_reset_query_always = 1
 max_prepared_statements = 0
 disable_pqexec = 1
 server_login_retry = 1
-max_db_connections = 62
+max_db_connections = 79
 client_login_timeout = 5
-max_client_conn = 324
+max_client_conn = 358
 
 [users]
 rcm_application = pool_size=60 max_user_client_connections=120 query_wait_timeout=2 query_timeout=14 idle_transaction_timeout=7 transaction_timeout=17
 rcm_emergency = pool_size=2 max_user_client_connections=4 query_wait_timeout=2 query_timeout=14 idle_transaction_timeout=7 transaction_timeout=17
+rcm_queue = pool_size=3 max_user_client_connections=6 query_wait_timeout=2 query_timeout=34 idle_transaction_timeout=7 transaction_timeout=62
+rcm_job_interactive = pool_size=6 max_user_client_connections=12 query_wait_timeout=10 query_timeout=42 idle_transaction_timeout=7 transaction_timeout=62
+rcm_job_normal = pool_size=4 max_user_client_connections=8 query_wait_timeout=10 query_timeout=42 idle_transaction_timeout=7 transaction_timeout=62
+rcm_job_bulk = pool_size=4 max_user_client_connections=8 query_wait_timeout=10 query_timeout=42 idle_transaction_timeout=7 transaction_timeout=62
 `,
   );
   assert.equal(margin, 2000);
@@ -163,13 +175,24 @@ rcm_emergency = pool_size=2 max_user_client_connections=4 query_wait_timeout=2 q
   const pooled = logins.filter(({ pool }) => pool !== null);
   assert.deepEqual(
     pooled.map(({ name }) => name),
-    ['rcm_application', 'rcm_emergency'],
+    [
+      'rcm_application',
+      'rcm_emergency',
+      'rcm_queue',
+      'rcm_job_interactive',
+      'rcm_job_normal',
+      'rcm_job_bulk',
+    ],
   );
   for (const { name, connections } of pooled) {
     assert.match(text, new RegExp(`^${name} = pool_size=${String(connections)} `, 'm'));
   }
   assert.doesNotMatch(text, /rcm_migration/);
-  assert.equal(renderPoolerUsers(logins), '"rcm_application" ""\n"rcm_emergency" ""\n');
+  assert.equal(
+    renderPoolerUsers(logins),
+    '"rcm_application" ""\n"rcm_emergency" ""\n"rcm_queue" ""\n' +
+      '"rcm_job_interactive" ""\n"rcm_job_normal" ""\n"rcm_job_bulk" ""\n',
+  );
 
   // A role without a limit of its own gets none from the pooler either, and says so.
   const [first] = pooled;
@@ -246,16 +269,16 @@ test('pooler: each database that is named has the limit of its own roles, and no
   const text = renderPooler({ rcm: logins, other: [other] }, place);
   assert.match(
     text,
-    /^\[databases\]\nrcm = host=127\.0\.0\.1 port=5432 max_db_connections=62\nother = host=127\.0\.0\.1 port=5432 max_db_connections=3\n\n/m,
+    /^\[databases\]\nrcm = host=127\.0\.0\.1 port=5432 max_db_connections=79\nother = host=127\.0\.0\.1 port=5432 max_db_connections=3\n\n/m,
   );
   // The one for all databases would be the smaller of the two for one of them.
   assert.equal(text.match(/max_db_connections/g)?.length, 2);
   // Every caller of every role, and room for those who are still logging in.
-  const callers = 120 + 4 + (emergency.pool?.clients ?? 0) + 200;
+  const callers = 120 + 4 + 6 + 12 + 8 + 8 + (emergency.pool?.clients ?? 0) + 200;
   assert.match(text, new RegExp(`^max_client_conn = ${String(callers)}$`, 'm'));
   assert.match(
     text,
-    /^\[users\]\nrcm_application = .*\nrcm_emergency = .*\nother_service = .*\n$/m,
+    /^\[users\]\nrcm_application = .*\nrcm_emergency = .*\n(?:rcm_(?:queue|job_\w+) = .*\n){4}other_service = .*\n$/m,
   );
   // The pooler knows a role by its name alone, so one role has one pool size and one door.
   assert.throws(

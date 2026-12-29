@@ -1,0 +1,262 @@
+import {
+  defineOperation,
+  documentKinds,
+  permissionOfReferenceDocument,
+  permissionOfRestrictedKind,
+  restrictedKinds,
+  type Operation,
+} from '@rcm/catalogue';
+import { RefusedWith, type HandlerContext } from '@rcm/dispatcher';
+import * as z from 'zod';
+import { decideKind } from './kinds.ts';
+import { listParts, openPart, type OfPart } from './part.ts';
+import type { UploadPorts } from './ports.ts';
+import { chunkText, uploads } from './uploads.ts';
+
+/** 200 MB: the most that a file may hold. */
+const mostBytes = 209_715_200;
+
+/** What is the same for each. Lists of their own: a registry freezes what it is given. */
+const shared = () =>
+  ({
+    context: 'files',
+    permission: 'file.upload',
+    callers: ['session'],
+    runsIn: ['active'],
+    freshness: 'none',
+    activity: true,
+    proof: 'none',
+    secondPerson: 'none',
+    locks: [],
+    tableUses: 'unbounded',
+    access: [],
+    ports: [],
+    agentText: [],
+    inverse: 'none',
+    agent: 'never',
+    limit: 'none',
+  }) satisfies Partial<Operation>;
+
+/** What each operation of an upload that is there names. */
+interface Named {
+  practice: string;
+  upload: string;
+}
+const named = { practice: z.uuid(), upload: z.uuid() };
+const targetOf = ({ practice, upload }: Named) => ({
+  practices: [practice],
+  records: [{ type: 'upload', id: upload }],
+});
+
+/**
+ * What may open a document of some kind. Which of them opens the one that is asked for is
+ * decided by its gate in the database, which row by row asks for that one alone (FR-P4-130).
+ */
+const opensSome = (): { anyOf: [string, string, ...string[]] } => ({
+  anyOf: [
+    'file.view',
+    permissionOfRestrictedKind.fee_schedule,
+    permissionOfRestrictedKind.coverage_answer,
+    permissionOfReferenceDocument,
+  ],
+});
+/** The states in which a document is shown at all. */
+const shownState = z.enum(['waiting', 'reading', 'ready', 'needs_attention', 'failed']);
+/** What a list says of a document. No file name: it can name a patient. */
+const listedPart = {
+  id: z.uuid(),
+  practice: z.uuid().nullable(),
+  kind: z.enum(documentKinds).nullable(),
+  restricted_kind: z.enum(restrictedKinds).nullable(),
+  state: shownState,
+  reason: z.string().nullable(),
+  page_count: z.int().nullable(),
+  received_at: z.iso.datetime(),
+  origin: z.string(),
+};
+const partTarget = ({ practice, part }: OfPart) =>
+  practice === null
+    ? { firm: true as const }
+    : { practices: [practice], records: [{ type: 'part', id: part }] };
+
+/** The operations by which files come in and are checked, and documents are read and sorted. */
+export function fileOperations(ports: UploadPorts): readonly unknown[] {
+  const handle = uploads(ports);
+  return [
+    defineOperation({
+      ...shared(),
+      name: 'file.upload.begin',
+      kind: 'change',
+      target: ({ practice }) => ({ practices: [practice] }),
+      idempotency: 'client_key',
+      input: z.strictObject({
+        practice: z.uuid(),
+        declared_size: z.int().min(1).max(mostBytes),
+      }),
+      output: z.object({
+        outcome: z.enum(['begun', 'refused']),
+        upload: z.uuid().optional(),
+        expires_at: z.iso.datetime().optional(),
+        reason: z.literal('storage_full').optional(),
+      }),
+      audit: { action: 'file.upload.begun' },
+      handler: (input, context: HandlerContext) => handle.begin(input, context),
+    }),
+    defineOperation({
+      ...shared(),
+      name: 'file.upload.chunk',
+      kind: 'change',
+      target: targetOf,
+      idempotency: 'client_key',
+      input: z.strictObject({
+        ...named,
+        offset: z
+          .int()
+          .min(0)
+          .max(mostBytes - 1),
+        // The bytes as base64: the key of a change stands for an input that JSON can carry.
+        bytes: z.string().max(chunkText.mostLength).refine(chunkText.isRight),
+      }),
+      output: z.object({
+        outcome: z.enum(['stored', 'cancelled', 'expired']),
+        bytes_stored: z.int().optional(),
+        reason: z.literal('over_declared_size').optional(),
+      }),
+      audit: { none: 'upload_chunk' },
+      handler: (input, context: HandlerContext) => handle.chunk(input, context),
+    }),
+    defineOperation({
+      ...shared(),
+      name: 'file.upload.view',
+      kind: 'read',
+      target: targetOf,
+      idempotency: 'none',
+      input: z.strictObject(named),
+      output: z.object({
+        state: z.enum(['open', 'complete', 'expired', 'cancelled']),
+        bytes_stored: z.int(),
+        declared_size: z.int(),
+        expires_at: z.iso.datetime(),
+        received_file: z.uuid().nullable(),
+      }),
+      audit: { action: 'file.upload.viewed' },
+      handler: (input, context: HandlerContext) => handle.view(input, context),
+    }),
+    defineOperation({
+      ...shared(),
+      name: 'file.upload.complete',
+      kind: 'change',
+      target: targetOf,
+      idempotency: 'client_key',
+      input: z.strictObject({
+        ...named,
+        file_name: z
+          .string()
+          .min(1)
+          .max(255)
+          // What the database cannot hold: half a character, and the character of nought.
+          .refine((name) => name.isWellFormed() && !name.includes('\0')),
+      }),
+      output: z.object({
+        outcome: z.enum(['received', 'duplicate', 'not_accepted', 'expired']),
+        received_file: z.uuid().optional(),
+        /** Of a duplicate, for one who holds the practice of the earlier file. */
+        received_at: z.iso.datetime().optional(),
+        by: z.uuid().optional(),
+        reason: z.literal('not_demonstration_file').optional(),
+      }),
+      audit: { action: 'file.received' },
+      handler: (input, context: HandlerContext) => handle.complete(input, context),
+    }),
+    defineOperation({
+      ...shared(),
+      name: 'file.upload.cancel',
+      kind: 'change',
+      target: targetOf,
+      idempotency: 'client_key',
+      input: z.strictObject(named),
+      output: z.object({ outcome: z.literal('cancelled') }),
+      audit: { action: 'file.upload.cancelled' },
+      handler: (input, context: HandlerContext) => handle.cancel(input, context),
+    }),
+    defineOperation({
+      ...shared(),
+      name: 'file.check',
+      kind: 'change',
+      callers: ['job'],
+      // A received file is of the firm: its parts can be of several practices.
+      target: () => ({ firm: true }),
+      idempotency: 'step_key',
+      input: z.strictObject({
+        subject: z.strictObject({ kind: z.literal('received_file'), id: z.uuid() }),
+      }),
+      output: z.object({ outcome: z.enum(['sealed', 'refused']) }),
+      audit: { action: 'file.checked' },
+      // The check has work outside a transaction, which the one that runs a step in a single
+      // transaction cannot do: such a runner has taken a step that is not its own.
+      handler: () => {
+        ports.logger.warn('file.check.wrong_runner', { op: 'file.check' });
+        throw new RefusedWith('conflict');
+      },
+    }),
+    defineOperation({
+      ...shared(),
+      name: 'document.open',
+      kind: 'read',
+      permission: opensSome(),
+      target: partTarget,
+      idempotency: 'none',
+      input: z.strictObject({ practice: z.uuid().nullable(), part: z.uuid() }),
+      output: z.object({
+        ...listedPart,
+        received_file: z.uuid().nullable(),
+        number: z.int(),
+        is_protected: z.boolean(),
+        file_name: z.string().nullable(),
+        version: z.int(),
+        /** What is known of its kind: who said it, and how sure code was. */
+        kind_state: z.enum(['proposed', 'confirmed', 'corrected']).nullable(),
+        kind_confidence: z.number().nullable(),
+      }),
+      audit: { action: 'document.opened' },
+      handler: (input, context: HandlerContext) => openPart(input, context),
+    }),
+    defineOperation({
+      ...shared(),
+      name: 'document.list',
+      kind: 'read',
+      permission: opensSome(),
+      target: ({ practice }) => (practice === null ? { firm: true } : { practices: [practice] }),
+      idempotency: 'none',
+      input: z.strictObject({
+        // Null for the documents of the firm, which are of no practice.
+        practice: z.uuid().nullable(),
+        states: z.array(shownState).min(1).optional(),
+        kinds: z.array(z.enum(documentKinds)).min(1).optional(),
+        /** The last document of the page before. */
+        after: z.uuid().optional(),
+        limit: z.int().min(1).max(100),
+      }),
+      output: z.object({ parts: z.array(z.object(listedPart)), count: z.int() }),
+      audit: { action: 'document.listed' },
+      handler: (input, context: HandlerContext) => listParts(input, context),
+    }),
+    defineOperation({
+      ...shared(),
+      name: 'document.kind.decide',
+      kind: 'change',
+      permission: 'file.classify.confirm',
+      target: partTarget,
+      idempotency: 'client_key',
+      input: z.strictObject({
+        practice: z.uuid().nullable(),
+        part: z.uuid(),
+        kind: z.enum(documentKinds),
+        decision: z.enum(['confirmed', 'corrected']),
+      }),
+      output: z.object({ kind: z.enum(documentKinds), restricted: z.boolean() }),
+      audit: { action: 'document.kind.decided' },
+      handler: (input, context: HandlerContext) => decideKind(input, context),
+    }),
+  ];
+}

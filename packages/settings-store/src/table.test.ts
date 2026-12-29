@@ -302,7 +302,15 @@ test('settings table: it only grows, whoever is signed in to the database [GR-06
   const rows = (): string => server.sql(name, 'SELECT t::text FROM settings.setting t ORDER BY id');
   const kept = rows();
   assert.notEqual(kept, '');
-  const logins = ['rcm_application', 'rcm_emergency', 'rcm_migration'];
+  const logins = [
+    'rcm_application',
+    'rcm_emergency',
+    'rcm_job_bulk',
+    'rcm_job_interactive',
+    'rcm_job_normal',
+    'rcm_migration',
+    'rcm_queue',
+  ];
   assert.equal(
     server.sql(
       name,

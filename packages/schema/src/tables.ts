@@ -232,6 +232,20 @@ const keptBy = (
   [whole]: `CREATE TRIGGER ${whole} BEFORE TRUNCATE ON ${table} FOR EACH STATEMENT EXECUTE FUNCTION platform.${kept}()`,
 });
 
+/** The owner of the functions of received files (SR-P4-029). */
+const filesOwner = 'rcm_owner_files';
+
+/** A table of files: the functions of one owner are the only door. */
+const ofReceivedFiles = {
+  kind: 'editable',
+  shape: { by: 'none' },
+  rights: {},
+  ownerReads: [{ owner: filesOwner, columns: 'all' }],
+  ownerChanges: [filesOwner],
+  dataClass: 'C4',
+  erase: { with: 'firm' },
+} satisfies Partial<Table>;
+
 export const tables: Table[] = [
   {
     name: 'platform.schema_migration',
@@ -363,9 +377,11 @@ export const tables: Table[] = [
     kind: 'editable',
     shape: { by: 'tenant' },
     rights: { rcm_application: ['SELECT'] },
-    ownerReads: [{ owner: scopeOwner, columns: ['id', 'state', 'restricted_administration'] }],
+    ownerReads: [
+      { owner: scopeOwner, columns: ['id', 'state', 'restricted_administration', 'time_zone'] },
+    ],
     erase: { kept: 'the row stays when the firm is deleted, with its state alone (LD 13/3)' },
-    text: { state: 'code' },
+    text: { state: 'code', time_zone: 'code' },
     lockPlace: { place: 1, within: 0 },
   },
   {
@@ -604,7 +620,7 @@ export const tables: Table[] = [
     rights: {},
     ownerReads: [
       { owner: queueOwner, columns: 'all' },
-      { owner: scopeOwner, columns: ['code', 'purpose_from'] },
+      { owner: scopeOwner, columns: ['code', 'purpose_from', 'role'] },
     ],
     dataClass: 'C2',
     erase: { kept: 'it is shipped with the release and holds nothing of a customer' },
@@ -644,6 +660,132 @@ export const tables: Table[] = [
       'reason',
     ],
     text: { key: 'code', value: 'person', reason: 'person', written_by: 'code' },
+  },
+  // Data file 03. One row for each object in the store: where it is, whose it is, what its
+  // bytes were and which key opens it. A row without a practice is of the firm. The owner of
+  // an object can be a patient's document. A row is of one object for good: its state and
+  // the time of its last check are all that changes.
+  {
+    ...ofAFirm,
+    name: 'files.stored_object',
+    kind: 'editable',
+    shape: { by: 'practice', firmRows: true },
+    rights: { rcm_application: ['SELECT', 'INSERT', 'UPDATE'] },
+    writableColumns: [
+      'firm_id',
+      'practice_id',
+      'owner_type',
+      'owner_id',
+      'object_token',
+      'size',
+      'content_hash',
+      'key_reference',
+    ],
+    updatableColumns: ['last_checked_at', 'state'],
+    // Whose an object is, for the seal of a file: not its token, its hash or its key.
+    ownerReads: [
+      {
+        owner: 'rcm_owner_files',
+        columns: ['id', 'firm_id', 'practice_id', 'owner_type', 'owner_id'],
+      },
+    ],
+    dataClass: 'C4',
+    export: { not: 'the bytes leave with the record that owns them' },
+    text: {
+      owner_type: 'code',
+      location: 'code',
+      content_hash: 'code',
+      wrapped_by: 'code',
+      state: 'code',
+    },
+    lockPlace: { place: 5, within: 9 },
+  },
+  // Data file 03. An upload in progress, of the one who began it: another user of the firm
+  // sees none of it. What has arrived so far and how it ended are all that changes. The
+  // owner of received files asks whose it is and whether all of it is there.
+  {
+    ...ofAFirm,
+    name: 'files.upload',
+    kind: 'editable',
+    shape: { by: 'account', column: 'account_id' },
+    rights: { rcm_application: ['SELECT', 'INSERT', 'UPDATE'] },
+    writableColumns: ['firm_id', 'account_id', 'practice_id', 'declared_size'],
+    updatableColumns: ['bytes_stored', 'state', 'ended_at', 'received_file_id'],
+    ownerReads: [{ owner: filesOwner, columns: 'all' }],
+    export: { not: 'an upload in progress is of the working of the server' },
+    text: { state: 'code' },
+    lockPlace: { place: 5, within: 0 },
+  },
+  // One row for each receipt, which outlives the file: its hash says whether the firm holds
+  // the same bytes already.
+  {
+    ...ofReceivedFiles,
+    name: 'files.received_file_live_key',
+    export: { not: 'a keyed hash of the working of the server' },
+    text: { content_hash: 'secret' },
+    lockPlace: { place: 5, within: 1 },
+  },
+  // A file as it arrived, whole. It is of no practice, because its parts can be of several.
+  {
+    ...ofReceivedFiles,
+    name: 'files.received_file',
+    export: { not: 'the sealed file is not exported; its parts are' },
+    text: {
+      content_hash: 'code',
+      file_name: 'patient',
+      origin: 'code',
+      state: 'code',
+      file_kind: 'code',
+      reason: 'code',
+    },
+    lockPlace: { place: 5, within: 2 },
+  },
+  // A document of a practice, taken from a received file. No role that logs in holds a right
+  // on it: which rows a caller sees is what `files.part_visible` says.
+  {
+    ...ofReceivedFiles,
+    name: 'files.part',
+    export: true,
+    text: {
+      file_name: 'patient',
+      transfer_trace_number: 'patient',
+      origin: 'code',
+      state: 'code',
+      document_kind: 'code',
+      restricted_kind: 'code',
+      reason: 'code',
+      received_file_hash: 'secret',
+      content_hash: 'code',
+      byte_ranges: 'code',
+      page_range: 'code',
+    },
+    lockPlace: { place: 5, within: 3 },
+    triggers: {
+      kind_guard:
+        'CREATE TRIGGER kind_guard BEFORE UPDATE OF document_kind, restricted_kind ON files.part FOR EACH ROW EXECUTE FUNCTION files.kind_guard()',
+    },
+  },
+  // What a document is and what it concerns, as code proposed it and a person decided it.
+  {
+    ...ofReceivedFiles,
+    name: 'files.classification_and_link',
+    export: true,
+    text: { subject: 'code', document_kind: 'code', state: 'code' },
+    lockPlace: { place: 5, within: 4 },
+  },
+  // What is left of a file that was refused: who sent it, how long it was and a keyed hash.
+  {
+    name: 'files.refused_file_record',
+    kind: 'fact',
+    shape: { by: 'none' },
+    rights: {},
+    ownerReads: [{ owner: filesOwner, columns: 'all' }],
+    ownerWrites: [filesOwner],
+    dataClass: 'C4',
+    erase: { with: 'firm' },
+    export: { not: 'a record of the working of the server, of a file that was not kept' },
+    text: { content_hash: 'secret', reason: 'code' },
+    lockPlace: { place: 5, within: 5 },
   },
   // Data file 02, the audit trail (record 005). The operator's twins come with its roles.
   {

@@ -1180,7 +1180,7 @@ test('step end: who was stopped after the scope was opened still ends the step o
 
 const names = ['step_fail', 'step_finish', 'step_retry'];
 
-test('step end: no login and no other owner ends a step [ADR-014, ADR-003, SR-P2-014]', async () => {
+test('step end: without the scope of its job no login and no other owner ends a step [ADR-014, ADR-003, SR-P2-014]', async () => {
   const database = await made();
   await on(database, async (client) => {
     const step = await one(client, database);
@@ -1213,7 +1213,7 @@ test('step end: no login and no other owner ends a step [ADR-014, ADR-003, SR-P2
     names
       .map(
         (name) =>
-          `${name}: text {${queueOwner}=X/${queueOwner}} true search_path=pg_catalog, pg_temp; enable_seqscan=off; plan_cache_mode=force_custom_plan`,
+          `${name}: text {${queueOwner}=X/${queueOwner},rcm_job_interactive=X/${queueOwner},rcm_job_normal=X/${queueOwner},rcm_job_bulk=X/${queueOwner}} true search_path=pg_catalog, pg_temp; enable_seqscan=off; plan_cache_mode=force_custom_plan`,
       )
       .join('\n'),
   );
@@ -1225,9 +1225,9 @@ test('step end: no login and no other owner ends a step [ADR-014, ADR-003, SR-P2
       )
       .sort(),
     [
-      `queue.step_fail uuid bytea ${queueOwner} true`,
-      `queue.step_finish uuid bytea ${queueOwner} true`,
-      `queue.step_retry uuid bytea integer boolean ${queueOwner} true`,
+      `queue.step_fail uuid bytea ${queueOwner} true rcm_job_interactive rcm_job_normal rcm_job_bulk`,
+      `queue.step_finish uuid bytea ${queueOwner} true rcm_job_interactive rcm_job_normal rcm_job_bulk`,
+      `queue.step_retry uuid bytea integer boolean ${queueOwner} true rcm_job_interactive rcm_job_normal rcm_job_bulk`,
     ],
   );
 });

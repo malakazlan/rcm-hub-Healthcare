@@ -14,6 +14,7 @@ import { migrate } from './migrate.ts';
 import { logins, owners } from './roles.ts';
 import { tables } from './tables.ts';
 import { connected, inTransaction } from './test-support/client.ts';
+import { beforeTimeZones } from './test-support/samples.ts';
 
 const server = startServer();
 after(() => {
@@ -98,8 +99,8 @@ const insertion = (table: Name, row: object): { text: string; values: unknown[] 
 };
 
 const people = `
-INSERT INTO identity.firm (id, state, restricted_administration)
-VALUES ('${firmA}', 'active', false), ('${firmB}', 'active', false);
+INSERT INTO identity.firm (id, state, restricted_administration, time_zone)
+VALUES ('${firmA}', 'active', false, 'America/New_York'), ('${firmB}', 'active', false, 'America/New_York');
 INSERT INTO identity.practice (id, firm_id, state)
 VALUES ('${a1}', '${firmA}', 'active'), ('${a2}', '${firmA}', 'active'), ('${b1}', '${firmB}', 'active');
 INSERT INTO identity.account (id, firm_id, kind, state)
@@ -192,12 +193,12 @@ test('jobs: the migration goes on an empty database and on one of the release be
     );
     const database = server.createDatabase();
     const withoutTheQueue = owners.filter(({ name }) => name !== queueOwner);
-    assert.equal(withoutTheQueue.length, 3);
+    assert.equal(withoutTheQueue.length, 4);
     server.sql(database, renderBootstrap(withoutTheQueue, logins));
     const url = server.url(database, 'rcm_migration');
     const earlier = tables.filter(({ name }) => !(six as readonly string[]).includes(name));
     await migrate({ url, folder, tables: earlier });
-    server.sql(database, people);
+    server.sql(database, beforeTimeZones(people));
     // The release: the roles first, then what is new.
     server.sql(database, renderBootstrap(owners, logins));
     await migrate({ url, folder: migrationsFolder });
@@ -211,7 +212,15 @@ test('jobs: the migration goes on an empty database and on one of the release be
 test('jobs: no login reads or writes any of the six, by a query or in the catalogue [ADR-014, SR-P2-021]', async () => {
   assert.deepEqual(
     logins.map(({ name }) => name),
-    ['rcm_migration', 'rcm_application', 'rcm_emergency'],
+    [
+      'rcm_migration',
+      'rcm_application',
+      'rcm_emergency',
+      'rcm_queue',
+      'rcm_job_interactive',
+      'rcm_job_normal',
+      'rcm_job_bulk',
+    ],
   );
   for (const { name: login } of logins) {
     await connected(server.url(shared, login), async (client) => {
@@ -281,7 +290,17 @@ test('jobs: no login reads or writes any of the six, by a query or in the catalo
          FROM pg_namespace n, aclexplode(n.nspacl) a
         WHERE n.nspname = 'queue' AND a.grantee <> n.nspowner`,
     ),
-    `rcm_application USAGE, ${queueOwner} USAGE, rcm_owner_scope USAGE`,
+    [
+      'rcm_application',
+      'rcm_job_bulk',
+      'rcm_job_interactive',
+      'rcm_job_normal',
+      queueOwner,
+      'rcm_owner_scope',
+      'rcm_queue',
+    ]
+      .map((name) => `${name} USAGE`)
+      .join(', '),
   );
 });
 
@@ -312,7 +331,7 @@ test('jobs: the owner of the queue cannot log in, is in no role, and only the mi
 test('jobs: the login files of the deployment do not know the owner of the queue [ADR-003]', () => {
   const product = { name: 'rcm', logins, release: { map: 'release', user: 'rcm_release' } };
   for (const [name, text] of Object.entries(renderDeployment([product]))) {
-    assert.doesNotMatch(text, /queue/, name);
+    assert.doesNotMatch(text, /owner/, name);
   }
 });
 
@@ -1142,7 +1161,7 @@ test('jobs: a firm with a job, a step or a turn is not removed, and nothing goes
   const firm = uuid('0c');
   server.sql(
     database,
-    `INSERT INTO identity.firm (id, state, restricted_administration) VALUES ('${firm}', 'active', false)`,
+    `INSERT INTO identity.firm (id, state, restricted_administration, time_zone) VALUES ('${firm}', 'active', false, 'America/New_York')`,
   );
   await connected(server.url(database), (client) =>
     inTransaction(client, async () => {
@@ -1445,6 +1464,13 @@ test('locks: the envelope of a step comes first, the rows of a firm keep their o
       '1/0 identity.firm',
       '1/2 identity.practice',
       '1/3 identity.account',
+      '5/0 files.upload',
+      '5/1 files.received_file_live_key',
+      '5/2 files.received_file',
+      '5/3 files.part',
+      '5/4 files.classification_and_link',
+      '5/5 files.refused_file_record',
+      '5/9 files.stored_object',
       '8/0 identity.job',
       '8/1 identity.platform_job',
     ],

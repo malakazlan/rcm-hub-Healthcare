@@ -484,7 +484,9 @@ async function withTestOpener(): Promise<string> {
   const database = await madeQueue(server);
   server.sql(
     database,
-    `${openerSql} GRANT EXECUTE ON FUNCTION platform.scope_open_for_test TO ${logins.map(({ name }) => name).join(', ')}`,
+    `${openerSql} GRANT EXECUTE ON FUNCTION platform.scope_open_for_test TO ${logins.map(({ name }) => name).join(', ')};
+     -- The taker has nothing to call in this schema, and is asked under a scope here as the others.
+     GRANT USAGE ON SCHEMA platform TO rcm_queue`,
   );
   return database;
 }
@@ -522,22 +524,27 @@ test('platform step scope: for each login, the policies that would let it throug
         all.map(({ table, command }) => `${table} ${command}`),
       );
       through[name] = await passing(on, name, runScope(1), rowOfFirm(1));
+      // Also with an account and with every permission, which no opener gives such a scope.
+      assert.deepEqual(
+        await passing(on, name, { ...staff, kind: 'platform', origin: 'platform' }, rowOfFirm(1)),
+        [],
+        name,
+      );
       assert.deepEqual(await passing(on, name, runScope(1), rowOfFirm(2)), [], name);
     });
   }
-  // What the policies by purpose have to close before a login may open this scope.
+  // Every policy of a login asks whether the scope is of a member of the staff.
   assert.deepEqual(through, {
     rcm_migration: [],
-    rcm_application: [
-      'identity.firm SELECT',
-      'identity.practice SELECT',
-      'settings.setting INSERT',
-      'settings.setting SELECT',
-    ],
-    rcm_emergency: ['settings.setting SELECT'],
+    rcm_application: [],
+    rcm_emergency: [],
+    rcm_queue: [],
+    rcm_job_interactive: [],
+    rcm_job_normal: [],
+    rcm_job_bulk: [],
   });
 
-  // The same with rows: all of its firm, and none of the other.
+  // The same with rows: none, of its own firm neither.
   const seen = async (on: Client, column: string, table: string): Promise<string[]> =>
     (
       await on.query<{ value: string }>(`SELECT ${column}::text AS value FROM ${table} ORDER BY 1`)
@@ -545,9 +552,9 @@ test('platform step scope: for each login, the policies that would let it throug
   await connected(server.url(database, 'rcm_application'), (on) =>
     inTransaction(on, async () => {
       await on.query(opens(runScope(1)));
-      assert.deepEqual(await seen(on, 'id', 'identity.firm'), [firm(1)]);
-      assert.deepEqual(await seen(on, 'id', 'identity.practice'), [uuid(501), uuid(502)]);
-      assert.deepEqual(await seen(on, 'practice_id', 'settings.setting'), [uuid(501), uuid(502)]);
+      assert.deepEqual(await seen(on, 'id', 'identity.firm'), []);
+      assert.deepEqual(await seen(on, 'id', 'identity.practice'), []);
+      assert.deepEqual(await seen(on, 'practice_id', 'settings.setting'), []);
       for (const table of [
         ...['account', 'location_setting', 'practice_assignment', 'role_grant', 'session'].map(
           (name) => `identity.${name}`,
@@ -558,18 +565,16 @@ test('platform step scope: for each login, the policies that would let it throug
         const told = await attempt(on, `SELECT FROM ${table}`);
         assert.ok(told === 0 || told === notPermitted, table);
       }
-      // The policy lets a new setting through. A rule of the table stops it: a value that a
-      // person sets has its person, and here is none.
       const sets = `INSERT INTO settings.setting (firm_id, key, value, version, replaced_version, weakens, reason)
                     VALUES ('${firm(1)}', 'sample.other', 'one', 1, 0, false, 'invented')`;
-      assert.equal(await attempt(on, sets), '23514');
+      assert.equal(await attempt(on, sets), notPermitted);
       assert.equal(await attempt(on, sets.replace(firm(1), firm(2))), notPermitted);
     }),
   );
   await connected(server.url(database, 'rcm_emergency'), async (on) => {
     await inTransaction(on, async () => {
       await on.query(opens(runScope(1)));
-      assert.deepEqual(await seen(on, 'practice_id', 'settings.setting'), [uuid(501), uuid(502)]);
+      assert.deepEqual(await seen(on, 'practice_id', 'settings.setting'), []);
     });
     // One more policy that asks for the firm alone is seen, for this login as for any.
     server.sql(
@@ -579,7 +584,6 @@ test('platform step scope: for each login, the policies that would let it throug
     );
     assert.deepEqual(await passing(on, 'rcm_emergency', runScope(1), rowOfFirm(1)), [
       'platform.request_key SELECT',
-      'settings.setting SELECT',
     ]);
   });
 });
@@ -614,6 +618,88 @@ const judged: Record<
     run: string | null;
   }
 > = {
+  // A file is checked by a step of a job of its firm, and here is none.
+  'files.check_begin(uuid)': {
+    verdict: 'refuses',
+    as: 'rcm_job_normal',
+    call: `(SELECT outcome FROM files.check_begin('${uuid(1)}'))`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'files.check_fail(uuid,text)': {
+    verdict: 'refuses',
+    as: 'rcm_job_normal',
+    call: `(SELECT outcome FROM files.check_fail('${uuid(1)}', 'worker_failed'))`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'files.check_refuse(uuid,text)': {
+    verdict: 'refuses',
+    as: 'rcm_job_normal',
+    call: `(SELECT outcome FROM files.check_refuse('${uuid(1)}', 'failed_scan'))`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'files.check_seal(uuid,text,jsonb)': {
+    verdict: 'refuses',
+    as: 'rcm_job_normal',
+    call: `(SELECT outcome FROM files.check_seal('${uuid(1)}', 'pdf', '[]'))`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'files.check_wait(uuid,text)': {
+    verdict: 'refuses',
+    as: 'rcm_job_normal',
+    call: `files.check_wait('${uuid(1)}', 'scanner_down')`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  // The kind of a document is decided by a person, and proposed by a step of a job of its firm.
+  'files.kind_decide(uuid,text,text)': {
+    verdict: 'refuses',
+    call: `(SELECT outcome FROM files.kind_decide('${uuid(1)}', 'other', 'corrected'))`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'files.kind_propose(uuid,text,numeric)': {
+    verdict: 'refuses',
+    as: 'rcm_job_normal',
+    call: `(SELECT outcome FROM files.kind_propose('${uuid(1)}', 'other', 0.5))`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  // Documents are shown to the staff of a firm, and here is none.
+  'files.part_open(uuid)': {
+    verdict: 'passes',
+    call: `(SELECT count(*) FROM files.part_open('${uuid(1)}'))`,
+    none: '0',
+    run: '0',
+  },
+  'files.parts_count(uuid,text[],text[])': {
+    verdict: 'passes',
+    call: 'files.parts_count(NULL, NULL, NULL)',
+    none: '0',
+    run: '0',
+  },
+  'files.parts_list(uuid,text[],text[],uuid,integer)': {
+    verdict: 'passes',
+    call: '(SELECT count(*) FROM files.parts_list(NULL, NULL, NULL, NULL, 10))',
+    none: '0',
+    run: '0',
+  },
+  // A file is received from a person, and here is none.
+  'files.receive_file(uuid,uuid,uuid,bytea,bytea,bigint,text)': {
+    verdict: 'refuses',
+    call: `(SELECT outcome FROM files.receive_file('${uuid(1)}', '${uuid(1)}', '${uuid(1)}', '', '', 1, 'invented'))`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'files.upload_bytes_awaited()': {
+    verdict: 'passes',
+    call: 'files.upload_bytes_awaited()',
+    none: '0',
+    run: '0',
+  },
   'platform.answering_version(text,date,date)': {
     verdict: 'asks no scope',
     call: `platform.answering_version('invented', '2026-01-01', '2026-01-01')`,
@@ -628,6 +714,19 @@ const judged: Record<
       none: notPermitted,
       run: notPermitted,
     },
+  // A run of the platform is of no one firm's day, also when it concerns a firm (LD 206).
+  'platform.firm_midnight(date)': {
+    verdict: 'refuses',
+    call: `platform.firm_midnight('2027-01-15')`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'platform.firm_today()': {
+    verdict: 'refuses',
+    call: 'platform.firm_today()',
+    none: notPermitted,
+    run: notPermitted,
+  },
   'platform.holiday_day(text,date[],date)': {
     verdict: 'asks no scope',
     call: `(SELECT count(*) FROM platform.holiday_day('invented', '{2026-01-01}', '2026-01-01'))`,
@@ -653,6 +752,14 @@ const judged: Record<
     none: '0',
     run: alreadyUnderWay,
   },
+  // Under a scope it opens no other: it is the first of its transaction.
+  'platform.scope_begin_step(uuid,bytea)': {
+    verdict: 'refuses',
+    as: 'rcm_job_normal',
+    call: `(SELECT answer FROM platform.scope_begin_step('${uuid(1)}', sha256('invented')))`,
+    none: 'gone',
+    run: alreadyUnderWay,
+  },
   'platform.scope_firm()': {
     verdict: 'passes',
     call: 'platform.scope_firm()',
@@ -672,6 +779,12 @@ const judged: Record<
     call: 'platform.scope_key_renew()',
     none: '',
     run: '',
+  },
+  'platform.scope_is_of_staff()': {
+    verdict: 'passes',
+    call: 'platform.scope_is_of_staff()',
+    none: null,
+    run: 'false',
   },
   'platform.scope_kind()': {
     verdict: 'passes',
@@ -709,6 +822,72 @@ const judged: Record<
     call: `(SELECT answer FROM queue.job_open('sample.run', true, '{}', 'sample.kind', 'sample', '${uuid(1)}', now(), 5::smallint))`,
     none: 'not_allowed',
     run: 'not_allowed',
+  },
+  // It goes by the tokens alone: a step's worker keeps its lease under a scope and without.
+  'queue.extend(uuid[],bytea[])': {
+    verdict: 'asks no scope',
+    as: 'rcm_job_normal',
+    call: `(SELECT count(*) FROM queue.extend('{}', '{}'))`,
+    none: '0',
+    run: '0',
+  },
+  // Those of the taker, and the stop of a job, run where no scope is open.
+  'queue.job_settle(integer)': {
+    verdict: 'refuses',
+    as: 'rcm_queue',
+    call: `queue.job_settle(1)`,
+    none: '0',
+    run: alreadyUnderWay,
+  },
+  'queue.job_stop(uuid,bytea)': {
+    verdict: 'refuses',
+    as: 'rcm_job_normal',
+    call: `queue.job_stop('${uuid(1)}', sha256('invented'))`,
+    none: 'gone',
+    run: alreadyUnderWay,
+  },
+  'queue.platform_job_settle(integer)': {
+    verdict: 'refuses',
+    as: 'rcm_queue',
+    call: `queue.platform_job_settle(1)`,
+    none: '0',
+    run: alreadyUnderWay,
+  },
+  // The ends of a firm's step ask for the scope of a job.
+  'queue.step_fail(uuid,bytea)': {
+    verdict: 'refuses',
+    as: 'rcm_job_normal',
+    call: `queue.step_fail('${uuid(1)}', sha256('invented'))`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'queue.step_finish(uuid,bytea)': {
+    verdict: 'refuses',
+    as: 'rcm_job_normal',
+    call: `queue.step_finish('${uuid(1)}', sha256('invented'))`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'queue.step_retry(uuid,bytea,integer,boolean)': {
+    verdict: 'refuses',
+    as: 'rcm_job_normal',
+    call: `queue.step_retry('${uuid(1)}', sha256('invented'), 0, true)`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'queue.sweep(integer)': {
+    verdict: 'refuses',
+    as: 'rcm_queue',
+    call: `queue.sweep(1)`,
+    none: '0',
+    run: alreadyUnderWay,
+  },
+  'queue.take(text,text,text[],integer,integer)': {
+    verdict: 'refuses',
+    as: 'rcm_queue',
+    call: `(SELECT count(*) FROM queue.take('bulk', 'node', '{sample.kind}', 1, 1))`,
+    none: '0',
+    run: alreadyUnderWay,
   },
 };
 

@@ -1365,15 +1365,12 @@ test('platform job settle: a run whose only step crashed for good fails, by the 
     assert.equal(await settle(client), 0, 'once');
     assert.deepEqual(jobRow(database, job), now);
 
-    // One that runs, and ended by the sweep. No scope is asked and none matters.
+    // One that runs, and ended by the sweep. No scope is asked.
     const next = oneMoreRun(server, database, of, { state: 'running' });
     putIn(database, of, next, 1, { crashes: '5' });
     const { rows } = await client.query<{ swept: number }>('SELECT queue.sweep(10) AS swept');
     assert.equal(rows[0]?.swept, 1);
-    await client.query('BEGIN');
-    await writeScope(client, 'staff', 2);
     assert.equal(await settle(client), 1);
-    await client.query('COMMIT');
     assert.equal(jobOf(database, next), 'failed and over');
   });
 });
@@ -1408,6 +1405,30 @@ test('platform job settle: a run that ended, one without a step and one with a s
     }
     assert.equal(await settle(client), 1);
     assert.equal(jobOf(database, mixed), 'failed and over');
+  });
+});
+
+test('platform job settle: with a scope open no run is settled, read or told of, whatever its kind [ADR-014, ADR-002, SR-P2-014, LD-202]', async () => {
+  await eachSort(async (of, database, client) => {
+    putIn(database, of, runOf(of), 1, crashedAlready);
+    const before = all(database);
+    for (const kind of ['job', 'staff', 'portal', 'operator', 'platform', 'link']) {
+      await inTransaction(client, async () => {
+        await writeScope(client, kind);
+        const start = await readsOf(client);
+        await client.query('SAVEPOINT asked');
+        await assert.rejects(
+          client.query('SELECT queue.platform_job_settle(10)'),
+          { code: underWay, message: 'jobs are settled where no scope is open' },
+          kind,
+        );
+        await client.query('ROLLBACK TO asked');
+        assert.deepEqual(await readsOf(client), start, 'no run was read');
+      });
+    }
+    assert.deepEqual(all(database), before);
+    const { rows } = await client.query('SELECT queue.platform_job_settle(10) AS settled');
+    assert.deepEqual(rows, [{ settled: 1 }], 'the control');
   });
 });
 
@@ -1726,7 +1747,7 @@ const names = [
   'platform_step_retry',
 ];
 
-test('platform step end: no login and no other owner ends, removes or settles anything [ADR-014, ADR-003, SR-P2-014, LD-198]', async () => {
+test('platform step end: the taker settles, and no other login or owner ends, removes or settles anything [ADR-014, ADR-003, SR-P2-014, LD-198]', async () => {
   await eachSort(async (of, database, client) => {
     const step = await one(client, database, of);
     const calls = [
@@ -1739,10 +1760,13 @@ test('platform step end: no login and no other owner ends, removes or settles an
       return given;
     };
     const refused = calls.map(() => notPermitted);
+    // The settling is the last of them.
+    const settles = [...refused.slice(0, -1), 1];
+    const expected = (name: string) => (name === 'rcm_queue' ? settles : refused);
     for (const { name } of [...logins, ...owners].filter((role) => role.name !== queueOwner)) {
       await inTransaction(client, async () => {
         await client.query(`SET LOCAL ROLE ${name}`);
-        assert.deepEqual(await answers(client), refused, name);
+        assert.deepEqual(await answers(client), expected(name), name);
       });
     }
     // The logins themselves, too, and not only a superuser that takes their name.
@@ -1750,7 +1774,7 @@ test('platform step end: no login and no other owner ends, removes or settles an
       await connected(server.url(database, name), (login) =>
         inTransaction(login, async () => {
           await login.query('SET TRANSACTION READ WRITE');
-          assert.deepEqual(await answers(login), refused, name);
+          assert.deepEqual(await answers(login), expected(name), name);
         }),
       );
     }
@@ -1773,7 +1797,7 @@ test('platform step end: no login and no other owner ends, removes or settles an
         .map((name) => {
           const isSettling = name === 'platform_job_settle';
           return [
-            `${name}: ${isSettling ? 'integer' : 'text'} v true {${queueOwner}=X/${queueOwner}} search_path=pg_catalog, pg_temp`,
+            `${name}: ${isSettling ? 'integer' : 'text'} v true {${queueOwner}=X/${queueOwner}${isSettling ? `,rcm_queue=X/${queueOwner}` : ''}} search_path=pg_catalog, pg_temp`,
             'enable_seqscan=off',
             ...(isSettling ? ['enable_sort=off'] : []),
             'plan_cache_mode=force_custom_plan',
@@ -1791,7 +1815,7 @@ test('platform step end: no login and no other owner ends, removes or settles an
       .sort(),
     [
       `queue.platform_job_drop uuid bytea ${queueOwner} true`,
-      `queue.platform_job_settle integer ${queueOwner} true`,
+      `queue.platform_job_settle integer ${queueOwner} true rcm_queue`,
       `queue.platform_step_fail uuid bytea ${queueOwner} true`,
       `queue.platform_step_finish uuid bytea ${queueOwner} true`,
       `queue.platform_step_retry uuid bytea integer boolean ${queueOwner} true`,

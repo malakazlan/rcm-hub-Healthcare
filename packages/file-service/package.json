@@ -1,0 +1,26 @@
+{
+  "name": "@rcm/file-service",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Receives a file in chunks, puts its bytes away as one sealed object with a row that names it, and opens or checks it again",
+  "license": "UNLICENSED",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "rcm": {
+    "kind": "context"
+  },
+  "dependencies": {
+    "@rcm/catalogue": "workspace:*",
+    "@rcm/data": "workspace:*",
+    "@rcm/dispatcher": "workspace:*",
+    "@rcm/keyed-hash": "workspace:*",
+    "@rcm/logger": "workspace:*",
+    "@rcm/object-store": "workspace:*",
+    "@rcm/sealed-object": "workspace:*",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@rcm/test-db": "workspace:*",
+    "@rcm/test-product": "workspace:*"
+  }
+}

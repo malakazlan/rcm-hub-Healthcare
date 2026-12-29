@@ -1202,15 +1202,12 @@ test('job settle: a job whose only step crashed for good fails, by the take or b
     assert.equal(await settle(client), 0, 'once');
     assert.deepEqual(jobRow(database), now);
 
-    // Of the other firm and running, and ended by the sweep. No scope is asked and none matters.
+    // Of the other firm and running, and ended by the sweep. No scope is asked.
     put(server, database, { of: 2, more: { crashes: '5' } });
     server.sql(database, `UPDATE identity.job SET state = 'running' WHERE id = '${firm(2)}'`);
     const { rows } = await client.query<{ swept: number }>('SELECT queue.sweep(10) AS swept');
     assert.equal(rows[0]?.swept, 1);
-    await client.query('BEGIN');
-    await writeScope(client, 'staff', 1);
     assert.equal(await settle(client), 1);
-    await client.query('COMMIT');
     assert.equal(jobState(database, firm(2)), 'failed over');
   });
 });
@@ -1241,6 +1238,35 @@ test('job settle: a job that ended, one without a step and one with a step that 
     }
     assert.equal(await settle(client), 1);
     assert.equal(jobState(database, mixed), 'failed over');
+  });
+});
+
+test('job settle: with a scope open no job is settled, read or told of, whatever its kind [ADR-014, ADR-002, SR-P2-014, LD-202]', async () => {
+  const database = await made();
+  for (const party of [1, 2]) {
+    put(server, database, {
+      of: party,
+      more: { state: "'failed'", failed_code: "'crashes_used_up'", failed_at: 'now()' },
+    });
+  }
+  const before = all(database);
+  await on(database, async (client) => {
+    for (const kind of ['job', 'staff', 'portal', 'operator', 'platform', 'link']) {
+      await inTransaction(client, async () => {
+        await writeScope(client, kind);
+        const start = await readsOf(client);
+        await client.query('SAVEPOINT asked');
+        await assert.rejects(
+          client.query(settling(10)),
+          { code: underWay, message: 'jobs are settled where no scope is open' },
+          kind,
+        );
+        await client.query('ROLLBACK TO asked');
+        assert.deepEqual(await readsOf(client), start, 'no job was read');
+      });
+    }
+    assert.deepEqual(all(database), before);
+    assert.equal(await settle(client), 2, 'the control');
   });
 });
 
@@ -1437,14 +1463,15 @@ test('job stop: a job can be told that its firm closed, and nothing that is not 
   );
 });
 
-test('job stop: no login and no other owner stops, settles or asks for a cause [ADR-014, ADR-003, SR-P2-014]', async () => {
+test('job stop: a job stops, the taker settles, and no other login or owner does either or asks for a cause [ADR-014, ADR-003, SR-P2-014]', async () => {
   const database = await made();
   await on(database, async (client) => {
     const step = await one(client, database);
     server.sql(database, personGone.change(1));
+    // The settling first: it is refused in a transaction that has written.
     const calls = [
-      stopping(step.id, step.token),
       settling(1),
+      stopping(step.id, step.token),
       causing(step.id, hashOf(step.token)),
     ];
     const answers = async (as: Client): Promise<(string | number)[]> => {
@@ -1453,9 +1480,12 @@ test('job stop: no login and no other owner stops, settles or asks for a cause [
       return given;
     };
     const refused = calls.map(() => notPermitted);
+    const jobs = ['rcm_job_interactive', 'rcm_job_normal', 'rcm_job_bulk'];
     const expected: Record<string, (string | number)[]> = {
       [queueOwner]: [1, 1, 1],
       [scopeOwner]: [notPermitted, notPermitted, 1],
+      rcm_queue: [1, notPermitted, notPermitted],
+      ...Object.fromEntries(jobs.map((name) => [name, [notPermitted, 1, notPermitted]])),
     };
     for (const { name } of [...logins, ...owners]) {
       await inTransaction(client, async () => {
@@ -1468,7 +1498,7 @@ test('job stop: no login and no other owner stops, settles or asks for a cause [
       await connected(server.url(database, name), (login) =>
         inTransaction(login, async () => {
           await login.query('SET TRANSACTION READ WRITE');
-          assert.deepEqual(await answers(login), refused, name);
+          assert.deepEqual(await answers(login), expected[name] ?? refused, name);
         }),
       );
     }
@@ -1484,8 +1514,8 @@ test('job stop: no login and no other owner stops, settles or asks for a cause [
         WHERE p.proname IN ('job_settle', 'job_stop', 'step_cause') ORDER BY p.proname`,
     ),
     [
-      `job_settle: integer v true {${queueOwner}=X/${queueOwner}} search_path=pg_catalog, pg_temp; enable_seqscan=off; enable_sort=off; plan_cache_mode=force_custom_plan`,
-      `job_stop: text v true {${queueOwner}=X/${queueOwner}} ${settings}`,
+      `job_settle: integer v true {${queueOwner}=X/${queueOwner},rcm_queue=X/${queueOwner}} search_path=pg_catalog, pg_temp; enable_seqscan=off; enable_sort=off; plan_cache_mode=force_custom_plan`,
+      `job_stop: text v true {${queueOwner}=X/${queueOwner},rcm_job_interactive=X/${queueOwner},rcm_job_normal=X/${queueOwner},rcm_job_bulk=X/${queueOwner}} ${settings}`,
       // One that may not write, and that the server so refuses a lock too.
       `step_cause: text s true {${scopeOwner}=X/${scopeOwner},${queueOwner}=X/${scopeOwner}} ${settings}`,
     ].join('\n'),
@@ -1499,8 +1529,8 @@ test('job stop: no login and no other owner stops, settles or asks for a cause [
       .sort(),
     [
       `platform.step_cause uuid bytea ${scopeOwner} true ${queueOwner}`,
-      `queue.job_settle integer ${queueOwner} true`,
-      `queue.job_stop uuid bytea ${queueOwner} true`,
+      `queue.job_settle integer ${queueOwner} true rcm_queue`,
+      `queue.job_stop uuid bytea ${queueOwner} true rcm_job_interactive rcm_job_normal rcm_job_bulk`,
     ],
   );
 });

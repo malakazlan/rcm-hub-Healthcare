@@ -199,8 +199,11 @@ test('purposes: what is right is a list, at every limit and when it is empty [AD
   ];
   assert.deepEqual(problemsOf(purpose('changing', ...changing)), []);
 
-  // The product has none yet, and its list is a right one.
-  assert.deepEqual(purposes, []);
+  // The list of the product is a right one.
+  assert.deepEqual(
+    purposes.map(({ name }) => name),
+    ['file_content'],
+  );
   assert.ok(Object.isFrozen(purposes));
   assert.ok(definePurposes(purposes).ok);
 

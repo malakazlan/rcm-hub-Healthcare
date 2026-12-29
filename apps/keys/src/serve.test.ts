@@ -10,7 +10,7 @@ import { setTimeout as pause } from 'node:timers/promises';
 import { protectText, revealText, type DataKeys, type Place as Field } from '@rcm/protected-field';
 import { startServer } from '@rcm/test-db';
 import { benchOf, firmA, firmB, formsOf, uuid, type Bench } from './test-support/bench.ts';
-import { ask, head, lineTo, message, type Place } from './test-support/caller.ts';
+import { answerOf, ask, head, lineTo, message, type Place } from './test-support/caller.ts';
 import { workshop, type Pair } from './test-support/certificates.ts';
 import { foundIn } from './test-support/memory.ts';
 import { connectionsOf } from './serve.ts';
@@ -140,7 +140,7 @@ test('key program: a firm is made and its keys are fetched through the door, and
   const { status, body } = await ask(service, api, fetchLeaf());
   assert.equal(status, 200);
   const leaves = body as Leaves;
-  assert.deepEqual(Object.keys(leaves).sort(), ['data', 'hash', 'ok']);
+  assert.deepEqual(Object.keys(leaves).sort(), ['data', 'hash', 'id', 'ok']);
 
   const stored = await bench.store.leafKeys(firmA);
   assert.ok(stored.ok);
@@ -350,7 +350,7 @@ test('key program: with its output closed nothing is given, and it lives on [NFR
   assert.equal(reasonOf((await ask(service, api, create(firm))).body), 'ok');
   assert.equal(reasonOf((await ask(service, api, fetchLeaf(firm))).body), 'ok');
   service.stopReading();
-  const unavailable = '{"ok":false,"reason":"unavailable"}';
+  const unavailable = { ok: false, reason: 'unavailable' };
   const other = authority.issue('/CN=rcm_application');
   for (const [pair, asked] of [
     [api, fetchLeaf(firm)],
@@ -359,7 +359,9 @@ test('key program: with its output closed nothing is given, and it lives on [NFR
     [other, fetchLeaf(firm)],
     [api, fetchLeaf(firm)],
   ] as [Pair, object][]) {
-    assert.equal((await ask(service, pair, asked)).text, unavailable);
+    // A name that is not in the table is answered before its body is read.
+    const text = pair === other ? JSON.stringify(unavailable) : answerOf(unavailable);
+    assert.equal((await ask(service, pair, asked)).text, text);
   }
   assert.equal((await fetch(`${service.health}/healthz`)).status, 200);
   assert.ok(!service.isOver());

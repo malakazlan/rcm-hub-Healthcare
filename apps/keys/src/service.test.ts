@@ -123,7 +123,11 @@ function storeOf(functions: Partial<KeyStore>): KeyStore {
 test('key service: each identity may do what its row says and nothing else [ADR-021, NFR-KEY-04]', async () => {
   // Written out by hand: an identity that is added without its row here fails.
   const allowed: Record<string, { operations: Operation[]; leaf: string[] }> = {
-    api: { operations: ['firm.create', 'practice.create', 'leaf.fetch'], leaf: ['data', 'hash'] },
+    api: {
+      // The file service runs in the interface server. Nobody may move a key yet.
+      operations: ['firm.create', 'practice.create', 'leaf.fetch', 'object.new', 'object.open'],
+      leaf: ['data', 'hash'],
+    },
   };
   assert.deepEqual(Object.keys(identities).sort(), Object.keys(allowed).sort());
   const { service, lines } = serviceOver(bench.store);
@@ -141,7 +145,7 @@ test('key service: each identity may do what its row says and nothing else [ADR-
     lines()
       .filter((line) => line.answer === 'not_allowed')
       .map((line) => line.op),
-    ['platform_hash.fetch', 'object.new', 'object.open', 'object.move'],
+    ['platform_hash.fetch', 'object.move'],
   );
 });
 
@@ -167,7 +171,7 @@ test('key service: who is not in the table is refused whatever it asks, before t
     assert.deepEqual([line.code, 'identity' in line], ['keys.refused', false]);
   }
   // Known, and asking for what is not given to it: said before the form of it is judged.
-  const wrong = { operation: 'object.open', firm: 'x' };
+  const wrong = { operation: 'object.move', firm: 'x' };
   assert.deepEqual(await service.serve('api', wrong), no('not_allowed'));
   for (const request of [undefined, [], { operation: 'leaf.fetch ' }, { operation: 'other' }]) {
     assert.deepEqual(await service.serve('api', request), no('bad_request'));
@@ -501,10 +505,10 @@ test('key service: one line is written for each call, with who asked, for what a
 
   // What was refused before the store was asked. What it named is there when it was whole.
   const refused = { level: 'warn', code: 'keys.refused', ms: 2.5 };
-  assert.deepEqual(await lineOf('object.open', requests['object.open'], 'api'), {
+  assert.deepEqual(await lineOf('object.move', requests['object.move'], 'api'), {
     ...refused,
     ...read,
-    ...{ op: 'object.open', identity: 'api', answer: 'not_allowed' },
+    ...{ op: 'object.move', identity: 'api', answer: 'not_allowed' },
   });
   assert.deepEqual(await lineOf('leaf.fetch', requests['leaf.fetch'], 'nobody'), {
     ...refused,

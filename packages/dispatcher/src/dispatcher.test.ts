@@ -589,18 +589,21 @@ test('dispatch: a handler never runs for a caller that authorize refuses [FR-P2-
 
   // Whom it lets through runs, and the handler sees the person that was checked.
   let seen: HandlerContext['principal'] | undefined;
+  let session: HandlerContext['session'];
   const allowed = sample(noteRead, async (input: ReadInput, context) => {
     seen = context.principal;
+    ({ session } = context);
     await context.audit();
     return readNote(input, context);
   });
   assert.deepEqual(await allowed.dispatch(reading()), firstNote);
-  assert.ok(seen);
+  assert.ok(seen && session);
   assert.deepEqual([seen.accountId, seen.practices], [people.worker.account, [a1]]);
   for (const held of [
     seen,
     seen.practices,
-    seen.abroadPractices,
+    session,
+    session.abroadPractices,
     seen.permissions,
     ...seen.permissions,
   ]) {
@@ -626,24 +629,22 @@ test('dispatch: whom authorize lets through once is asked again before a second 
 test('dispatch: the principal cannot be changed by the handler [FR-P2-020]', async () => {
   const seen: unknown[] = [];
   const of = sample(noteRead, async (input: ReadInput, context) => {
-    const { principal } = context;
-    const { lastAuthenticatedAt } = principal;
+    const { principal, session } = context;
+    assert.ok(session);
+    const { lastAuthenticatedAt } = session;
     const at = lastAuthenticatedAt.getTime();
     lastAuthenticatedAt.setTime(0);
     await context.attempt((inner) => {
-      seen.push(
-        inner.principal === principal,
-        inner.principal.lastAuthenticatedAt.getTime() === at,
-      );
+      seen.push(inner.principal === principal, inner.session?.lastAuthenticatedAt.getTime() === at);
       return Promise.resolve();
     });
-    seen.push(principal.lastAuthenticatedAt.getTime() === at, at > 0);
+    seen.push(session.lastAuthenticatedAt.getTime() === at, at > 0);
     for (const change of [
-      () => principal.practices.push(a2),
-      () => principal.permissions.pop(),
+      () => (principal.practices as string[]).push(a2),
+      () => (principal.permissions as unknown[]).pop(),
       () => Object.assign(principal.permissions[0] ?? {}, { mark: 'firm' }),
       () => Object.assign(principal, { firmId: a2 }),
-      () => Object.assign(principal, { lastAuthenticatedAt: new Date(0) }),
+      () => Object.assign(session, { lastAuthenticatedAt: new Date(0) }),
     ]) {
       try {
         change();
@@ -1409,7 +1410,7 @@ test('dispatch: a context that is kept is over with its transaction [ADR-006]', 
   for (const context of kept) {
     assert.ok(Object.isFrozen(context));
     assert.deepEqual(Object.keys(context).sort(), [
-      ...['attempt', 'audit', 'made', 'principal', 'query', 'takeLocks'],
+      ...['afterCommit', 'attempt', 'audit', 'made', 'principal', 'query', 'session', 'takeLocks'],
     ]);
     assert.equal(context.principal, kept[0]?.principal);
   }
@@ -1749,6 +1750,108 @@ test(
     assert.deepEqual([undone.ran(), notes('at once, and undone')], [2, 1]);
   },
 );
+
+test('dispatch: what is left for after the commit runs once it is kept, and never when it is not [ADR-006, FR-P4-030]', async () => {
+  const ran: string[] = [];
+  const later = (what: string, body: string) => (): Promise<void> => {
+    // By another connection: the note is there for everybody.
+    ran.push(`${what} ${String(notes(body))}`);
+    return Promise.resolve();
+  };
+  const body = 'what is after it';
+  let end: () => void = () => undefined;
+  const of = sample(noteAdd, async (input: AddInput, context) => {
+    context.afterCommit(later('first', input.body));
+    await context.attempt((inner) => {
+      inner.afterCommit(later('kept attempt', input.body));
+      return Promise.resolve();
+    });
+    await context
+      .attempt((inner) => {
+        inner.afterCommit(later('undone attempt', input.body));
+        return Promise.reject(new Error('undone'));
+      })
+      .catch(() => undefined);
+    const row = await addNote(input, context);
+    await context.audit();
+    context.made({ note: row.id, version: 1 });
+    end();
+    return row;
+  });
+  const sent = adding(body);
+  end = () => {
+    assert.deepEqual(ran, []);
+  };
+  const first = await of.dispatch(sent);
+  assert.ok('output' in first);
+  assert.deepEqual(ran, ['first 1', 'kept attempt 1']);
+  // A replay has nothing left to do.
+  assert.deepEqual(await of.dispatch(sent), madeNote(first));
+  assert.equal(ran.length, 2);
+
+  // Neither for a refusal, nor for a commit that the database refuses.
+  end = () => {
+    throw refusedWith('conflict');
+  };
+  assert.deepEqual(await of.dispatch(adding('refused, with work after it')), {
+    answer: 'conflict',
+  });
+  end = () => undefined;
+  server.sql(
+    name,
+    `CREATE FUNCTION public.refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'invented'; END $$;
+     CREATE CONSTRAINT TRIGGER refuse AFTER INSERT ON sample.note DEFERRABLE INITIALLY DEFERRED
+       FOR EACH ROW EXECUTE FUNCTION public.refuse();`,
+  );
+  try {
+    assert.deepEqual(await of.dispatch(adding('not committed')), { answer: 'failed' });
+  } finally {
+    server.sql(name, 'DROP TRIGGER refuse ON sample.note; DROP FUNCTION public.refuse();');
+  }
+  assert.deepEqual([notes('not committed'), ran.length], [0, 2]);
+
+  // One that fails changes no answer and keeps no other from its turn. The log says it.
+  const failing = sample(noteAdd, async (input: AddInput, context) => {
+    context.afterCommit(() => Promise.reject(new Error(secret('the work after the commit'))));
+    context.afterCommit(trap);
+    context.afterCommit(later('last', input.body));
+    const row = await addNote(input, context);
+    await context.audit();
+    return row;
+  });
+  assert.equal((await failing.dispatch(adding('work after it fails'))).answer, 'ok');
+  assert.equal(ran.at(-1), 'last 1');
+  const line = { level: 'error', code: 'operation.after_commit', op: 'sample.note_add' };
+  assert.deepEqual(failing.said(), [
+    { ...line, error: 'Error' },
+    { ...line, error: 'Error' },
+  ]);
+
+  // It ends with its transaction: nothing is taken that would never run.
+  let kept: HandlerContext | undefined;
+  await sample(noteAdd, (_, context) => {
+    kept = context;
+    throw refusedWith('conflict');
+  }).dispatch(adding('kept'));
+  assert.throws(() => kept?.afterCommit(trap), TypeError);
+});
+
+test('dispatch: a change that leaves no event is replayed without one [ADR-040, FR-P4-030]', async () => {
+  const of = sample(
+    noteAdd,
+    async (input: AddInput, context) => {
+      const row = await addNote(input, context);
+      context.made({ note: row.id, version: 1 });
+      return row;
+    },
+    { name: 'file.upload.chunk', audit: { none: 'upload_chunk' } },
+  );
+  const before = allEvents();
+  const sent = adding('sent twice, without an event', { name: 'file.upload.chunk' });
+  const first = await of.dispatch(sent);
+  assert.deepEqual(await of.dispatch(sent), madeNote(first));
+  assert.deepEqual([of.ran(), notes('sent twice, without an event'), allEvents()], [1, 1, before]);
+});
 
 test('dispatch: a replay is answered only to a caller who may still do the act [ADR-040]', async () => {
   const of = add();
@@ -2175,6 +2278,7 @@ test('dispatch: the log names the operation and the answer, and nothing of the c
     }
   }
   assert.deepEqual([...codes].sort(), [
+    'operation.after_commit',
     'operation.deadlock',
     'operation.failed',
     'operation.refused',

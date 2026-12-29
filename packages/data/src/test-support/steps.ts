@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 /** What is asked of the server of a test. */
 interface Server {
   sql: (database: string, text: string) => string;
+  script: (database: string, role: string, text: string) => string;
 }
 
 export const uuid = (tail: string): string => `0193a000-0000-7000-8000-0000000000${tail}`;
@@ -14,21 +15,28 @@ export const [item1, item2] = [uuid('f3'), uuid('f4')];
 export const note1 = uuid('f1');
 export const subject = uuid('51');
 
-/** The role that the tests connect as. */
-export const role = 'rcm_application';
+/** The login that the tests connect as: the one that the kind of every step here is registered to. */
+export const role = 'rcm_job_normal';
 
 /**
- * No login may execute these yet. A test database gives them to the role of its tests, here
- * and nowhere else, until slice 11c brings the logins of the jobs with rights of their own.
+ * What the work of a step reads of its firm. The login of a job has no right on a table of the
+ * product until a module adds an operation for jobs (LD 202 point 4), so a test database gives
+ * it these rows, and asks for the kind of its scope as those policies will.
  */
-export const stepRights = `
-GRANT EXECUTE ON FUNCTION platform.scope_begin_step, queue.extend, queue.step_finish,
-  queue.step_retry, queue.step_fail, queue.job_stop TO ${role};`;
+export const stepReads = `
+GRANT USAGE ON SCHEMA identity TO ${role};
+GRANT SELECT ON identity.firm, identity.practice TO ${role};
+CREATE POLICY job_reads ON identity.firm FOR SELECT TO ${role}
+  USING (id = (SELECT platform.scope_firm()) AND (SELECT platform.scope_kind()) = 'job');
+CREATE POLICY job_reads ON identity.practice FOR SELECT TO ${role}
+  USING (firm_id = (SELECT platform.scope_firm())
+         AND ((SELECT platform.scope_all()) OR id = ANY ((SELECT platform.scope_practices())::uuid[]))
+         AND (SELECT platform.scope_kind()) = 'job');`;
 
 /** Two firms with their people, a step kind, words of an event, tables the role may write. */
 export const fixture = `
-INSERT INTO identity.firm (id, state, restricted_administration)
-VALUES ('${firmA}', 'active', false), ('${firmB}', 'active', true);
+INSERT INTO identity.firm (id, state, restricted_administration, time_zone)
+VALUES ('${firmA}', 'active', false, 'America/New_York'), ('${firmB}', 'active', true, 'America/New_York');
 INSERT INTO identity.practice (id, firm_id, state)
 VALUES ('${a1}', '${firmA}', 'active'), ('${a2}', '${firmA}', 'active'), ('${b1}', '${firmB}', 'active');
 INSERT INTO identity.account (id, firm_id, kind, state)
@@ -77,7 +85,7 @@ BEGIN ATOMIC
 END;
 CREATE FUNCTION sample.conflict() RETURNS void LANGUAGE plpgsql
 AS $$ BEGIN RAISE EXCEPTION 'of the work' USING ERRCODE = 'serialization_failure'; END $$;
-${stepRights}`;
+${stepReads}`;
 
 export interface Step {
   id: string;
@@ -130,13 +138,15 @@ export function queued(
 
 /**
  * Takes what can be taken and gives back the lease of this step, or null when it was not
- * among it. Whatever else waited is taken too: what an earlier test left is of no use.
+ * among it. Whatever else waited is taken too: what an earlier test left is of no use. The
+ * login of the taker takes, in a transaction of its own.
  */
 export function taken(server: Server, database: string, { id, job }: Step): Taken | null {
-  const row = server.sql(
+  const row = server.script(
     database,
+    'rcm_queue',
     `SELECT encode(t.token, 'hex') FROM queue.take('normal', 'none', '{sample.kind}', 100, 1000) AS t
-      WHERE t.id = '${id}'`,
+      WHERE t.id = '${id}';`,
   );
   return row === '' ? null : { id, job, token: Buffer.from(row, 'hex') };
 }

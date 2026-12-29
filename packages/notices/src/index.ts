@@ -1,0 +1,33 @@
+import { noticeCatalogue } from './catalogue.ts';
+import { noticeKinds } from './kinds.ts';
+
+export {
+  noticeCatalogue,
+  NoticeKindsRefused,
+  readersOf,
+  type NoticeCatalogue,
+  type Problem,
+} from './catalogue.ts';
+export type { NoticeKind, Recipient, RecipientRule, Wording } from './kinds.ts';
+export type { Case, Chain, Channel, Moment, NoticeClass, Reader, RecipientCode } from './lists.ts';
+export {
+  noticeRenderer,
+  type Blocked,
+  type EmailWords,
+  type InAppWords,
+  type NoticeRenderer,
+  type NotReady,
+  type Values,
+} from './render.ts';
+export type { ScanRule } from './scan.ts';
+export {
+  emailTemplate,
+  inAppTemplate,
+  TemplateRefused,
+  type EmailTemplate,
+  type InAppTemplate,
+  type TemplateWord,
+} from './template.ts';
+
+/** Every kind of notice of the product. A kind that is wrong stops the program's start. */
+export const notices = noticeCatalogue(noticeKinds);

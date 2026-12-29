@@ -1,14 +1,6 @@
-import { isIP } from 'node:net';
-import { answers } from '@rcm/contract-answers';
-import type { Call, Dispatcher, Result } from '@rcm/dispatcher';
-import fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
-
-declare module 'fastify' {
-  interface FastifyRequest {
-    /** The token of a call to an operation, and an empty text everywhere else. */
-    sessionToken: string;
-  }
-}
+import type { Call, Dispatcher } from '@rcm/dispatcher';
+import fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
+import { sentWith, told } from './answering.ts';
 
 /** What runs an operation, and what says whose call it is. */
 export interface Operations {
@@ -20,13 +12,12 @@ export interface Operations {
 /** The largest body of a call, in bytes. */
 const bodyLimit = 1_048_576;
 const jsonType = /^application\/json(?:[ \t]*;[ \t]*charset=(?:utf-8|"utf-8"))?$/i;
-/** The one form of a client key, which the dispatcher asks for. */
-const keyForm = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /**
- * `POST /api/op/<name>`, the one way to an operation over HTTP. It says what the
- * dispatcher answered, in the status and the words of the list of answers, and adds
- * nothing. The parser of its bodies is for this route alone.
+ * `POST /api/op/<name>`, the one way to an operation over HTTP but for the bytes of an
+ * upload, which `upload-route.ts` takes. It says what the dispatcher answered, in the status
+ * and the words of the list of answers, and adds nothing. The parser of its bodies is for
+ * this route alone.
  */
 export const operationRoute =
   ({ dispatch, tokenOf }: Operations) =>
@@ -83,34 +74,6 @@ export const operationRoute =
 function callOf(request: FastifyRequest<{ Params: { name: string } }>): Call {
   const { params, body: input, sessionToken: token } = request;
   return { name: params.name, caller: 'session', token, input, ...sentWith(request) };
-}
-
-/** The client key and the address of a call, each only when it has its form. */
-function sentWith({ raw, ip }: FastifyRequest): Pick<Call, 'key' | 'origin'> {
-  // As they were sent: Node joins two headers of one name to one text.
-  const keys = raw.rawHeaders.filter(
-    (_, at) => at % 2 === 1 && raw.rawHeaders[at - 1]?.toLowerCase() === 'idempotency-key',
-  );
-  const [key = '', ...more] = keys;
-  return {
-    ...(more.length === 0 && keyForm.test(key) && { key }),
-    // The database takes no address with a zone, which names a port of this computer.
-    ...(isIP(ip) !== 0 && !ip.includes('%') && { origin: { sourceAddress: ip } }),
-  };
-}
-
-/** Sets the status and the headers of an answer, and gives its body. */
-function told(reply: FastifyReply, result: Result): object {
-  const { status, retry, words } = answers[result.answer];
-  reply.code(status);
-  if (retry) reply.header('retry-after', '1');
-  if (result.answer !== 'ok') {
-    const { answer, fields } = result;
-    return { answer, words, ...(fields && { fields }) };
-  }
-  return 'replayed' in result
-    ? { answer: 'ok', replayed: true, made: result.made }
-    : { answer: 'ok', output: result.output };
 }
 
 /**

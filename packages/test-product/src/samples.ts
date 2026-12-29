@@ -31,6 +31,7 @@ export const samples: Samples = {
   'identity.firm': {
     // Empty only for a closed firm.
     restricted_administration: () => 'false',
+    time_zone: () => 'America/New_York',
   },
   'identity.permission_key': {
     name: (n) => `generated.permission_${String.fromCharCode(97 + (n % 26))}`,
@@ -64,6 +65,39 @@ export const samples: Samples = {
     // The first value of its key: the version it replaced is always one less.
     version: () => '1',
     replaced_version: () => '0',
+  },
+  'files.upload': {
+    // It is open, so it made no file and has not ended.
+    received_file_id: () => null,
+  },
+  'files.received_file_live_key': {
+    // The place of its version, then 32 bytes.
+    content_hash: (n) => `\\x01${n.toString(16).padStart(64, '0')}`,
+  },
+  'files.part': {
+    received_file_hash: (n) => `\\x01${n.toString(16).padStart(64, '0')}`,
+    // Several parts can come of one file, each with its own number and its own object.
+    number: (n) => String(n + 1),
+    object: () => null,
+    // It was taken from bytes of its file, and not from pages.
+    byte_ranges: () => '{"method": "stored", "ranges": [[0, 100]]}',
+    page_range: () => null,
+    // The share of no transfer.
+    transfer_trace_number: () => null,
+  },
+  'files.classification_and_link': {
+    // One row for each claim that a document concerns, and no other value beside it.
+    subject: () => 'claim',
+    document_kind: () => null,
+    patient_id: () => null,
+    insurer_id: () => null,
+    payment_id: () => null,
+    // As code proposed it.
+    decided_by: () => null,
+    decided_at: () => null,
+  },
+  'files.refused_file_record': {
+    content_hash: (n) => `\\x01${n.toString(16).padStart(64, '0')}`,
   },
   'identity.location_setting': {
     // A row that names a practice is of the level of practices.

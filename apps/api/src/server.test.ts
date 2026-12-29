@@ -105,8 +105,8 @@ before(async () => {
   name = await productDatabase(server);
   server.sql(
     name,
-    `INSERT INTO identity.firm (id, state, restricted_administration)
-     VALUES ('${firm}', 'active', false);
+    `INSERT INTO identity.firm (id, state, restricted_administration, time_zone)
+     VALUES ('${firm}', 'active', false, 'America/New_York');
      INSERT INTO identity.account (id, firm_id, kind, state)
      VALUES ('${account}', '${firm}', 'firm_user', 'active');
      INSERT INTO identity.session
@@ -446,7 +446,7 @@ test('server: a second signal, however soon, is not another end [NFR-AVL]', sign
     await new Promise((resolve) => setTimeout(resolve, gap));
     one.signal();
     assert.equal(await one.ended, 0, `${String(gap)} ms apart`);
-    assert.deepEqual(codesOf(one.output()), ['service.start', 'service.stop']);
+    assert.deepEqual(codesOf(one.output()), ['service.start', 'files.off', 'service.stop']);
   };
   for (let round = 0; round < 10; round += 1) {
     await Promise.all(Array.from({ length: 10 }, (_, at) => once((at * 10 + round) % 11)));
@@ -461,7 +461,7 @@ test(
     await ask(`${one.address}/fail-twice`, { method: 'POST' });
     assert.equal(await one.ended, 1);
     const codes = codesOf(one.output()).filter((code) => code !== 'request.done');
-    assert.deepEqual(codes, ['service.start', 'error.unhandled', 'service.stop']);
+    assert.deepEqual(codes, ['service.start', 'files.off', 'error.unhandled', 'service.stop']);
   },
 );
 
@@ -473,13 +473,13 @@ test(
     const { status, output } = await one.stop();
     assert.equal(status, 1, output);
     const codes = codesOf(output).filter((code) => code !== 'request.done');
-    assert.deepEqual(codes, ['service.start', 'error.unhandled', 'service.stop']);
+    assert.deepEqual(codes, ['service.start', 'files.off', 'error.unhandled', 'service.stop']);
   },
 );
 
 test('server: a stop signal during the start is a stop [NFR-AVL]', patience, async (t) => {
   const stopped = ['service.stop'];
-  const started = ['service.start', ...stopped];
+  const started = ['service.start', 'files.off', ...stopped];
   for (const [at, codes] of [
     // Before it listens, nothing is started; after that, its start is told before its stop.
     ['routes', stopped],

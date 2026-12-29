@@ -85,10 +85,10 @@ test('isolation: without a scope every login reads nothing and writes nothing [S
     lines.reduce((sum, line) => sum + line.probes.P9[which], 0);
   assert.equal(count('ran') + count('notApplicable'), all.length * logins.length * 5);
   // Not run: the read of a list by a login that may read it (six lists of roles and
-  // permissions, three of the audit trail, and the operations by both that log in through
-  // the pooler), and the insert of the migration login into its own record.
+  // permissions, three of the audit trail, and the operations by the two logins for people),
+  // and the insert of the migration login into its own record.
   assert.equal(count('notApplicable'), 14);
-  // The two logins of the pooler went through it: the emergency login does nothing else here.
+  // The six logins of the pooler went through it: the application alone does something else here.
   for (const login of logins.filter(({ pool }) => pool !== null)) {
     assert.match(pooler.log(), new RegExp(`user=${login.name}\\b`), login.name);
   }
@@ -101,6 +101,13 @@ test('isolation: without a scope every login reads nothing and writes nothing [S
       }),
     ),
   );
+  const holdsNothing = [
+    'rcm_migration',
+    'rcm_queue',
+    'rcm_job_interactive',
+    'rcm_job_normal',
+    'rcm_job_bulk',
+  ];
   for (const login of logins) {
     assert.match(
       server.script(
@@ -109,7 +116,7 @@ test('isolation: without a scope every login reads nothing and writes nothing [S
         `SELECT count(*) FROM sample.paper${login.pool === null ? ';' : ' \\bind \\g'}\n\\echo :SQLSTATE`,
         login.pool !== null,
       ),
-      login.name === 'rcm_migration' ? /^42501$/ : /^0\n00000$/,
+      holdsNothing.includes(login.name) ? /^42501$/ : /^0\n00000$/,
       login.name,
     );
   }
@@ -677,6 +684,13 @@ const byHand: Record<string, Table['shape']['by']> = {
   'queue.turn': 'none',
   'queue.step_kind': 'platform',
   'settings.setting': 'practice',
+  'files.stored_object': 'practice',
+  'files.upload': 'account',
+  'files.received_file_live_key': 'none',
+  'files.received_file': 'none',
+  'files.part': 'none',
+  'files.classification_and_link': 'none',
+  'files.refused_file_record': 'none',
   'audit.action': 'platform',
   'audit.record_type': 'platform',
   'audit.reason_code': 'platform',

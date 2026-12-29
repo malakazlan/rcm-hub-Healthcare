@@ -6,5 +6,8 @@ export {
   type Dispatcher,
   type DispatcherOptions,
   type Result,
+  type StepDispatcher,
+  type StepDispatcherOptions,
 } from './dispatcher.ts';
 export { RefusedWith, type RefusalAnswer } from './refusal.ts';
+export type { StepCall, StepOutcome } from './step.ts';

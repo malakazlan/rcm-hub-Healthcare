@@ -19,6 +19,7 @@ import {
 } from './release-rows.ts';
 import { logins, owners } from './roles.ts';
 import { attempt, connected, inTransaction } from './test-support/client.ts';
+import { beforeTimeZones } from './test-support/samples.ts';
 
 const server = startServer();
 after(() => {
@@ -35,8 +36,8 @@ const [jobA, jobB, runA, run] = [uuid('d1'), uuid('d2'), uuid('e1'), uuid('e2')]
 
 /** Two firms with a job each, a run of the platform for the first and one that is of no firm. */
 const work = `
-INSERT INTO identity.firm (id, state, restricted_administration)
-VALUES ('${firmA}', 'active', false), ('${firmB}', 'active', false);
+INSERT INTO identity.firm (id, state, restricted_administration, time_zone)
+VALUES ('${firmA}', 'active', false, 'America/New_York'), ('${firmB}', 'active', false, 'America/New_York');
 INSERT INTO identity.account (id, firm_id, kind, state)
 VALUES ('${userA}', '${firmA}', 'firm_user', 'active'), ('${userB}', '${firmB}', 'firm_user', 'active');
 INSERT INTO identity.job
@@ -184,8 +185,10 @@ test('step kinds: no login holds a right on the list, and the owner of the queue
          LEFT JOIN pg_roles g ON g.oid = a.grantee
         WHERE c.oid = '${table}'::regclass AND a.grantee <> c.relowner`,
     ),
-    // The owner of the scope reads two columns, and each is a right of its own.
-    [queueOwner, 'rcm_owner_scope', 'rcm_owner_scope'].map((name) => `${name} SELECT`).join('\n'),
+    // The owner of the scope reads three columns, and each is a right of its own.
+    [queueOwner, ...Array<string>(3).fill('rcm_owner_scope')]
+      .map((name) => `${name} SELECT`)
+      .join('\n'),
   );
   // And a right that somebody gives by hand is reported.
   const opened = await made();
@@ -855,7 +858,7 @@ test('step kinds: the migration of the reference refuses a table that holds a st
     server.sql(database, renderBootstrap(owners, logins));
     const url = asMigration(database);
     await migrate({ url, folder });
-    server.sql(database, work);
+    server.sql(database, beforeTimeZones(work));
     // One that waits, and one that has failed.
     for (const step of [
       { id: '01', of: jobB },

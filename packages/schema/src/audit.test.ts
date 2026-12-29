@@ -70,8 +70,8 @@ const eventColumns = [
 ];
 
 const fixture = `
-INSERT INTO identity.firm (id, state, restricted_administration)
-VALUES ('${firmA}', 'active', false), ('${firmB}', 'active', false);
+INSERT INTO identity.firm (id, state, restricted_administration, time_zone)
+VALUES ('${firmA}', 'active', false, 'America/New_York'), ('${firmB}', 'active', false, 'America/New_York');
 INSERT INTO identity.practice (id, firm_id, state)
 VALUES ('${a1}', '${firmA}', 'active'), ('${a2}', '${firmA}', 'active'), ('${b1}', '${firmB}', 'active');
 INSERT INTO identity.account (id, firm_id, kind, state)
@@ -773,7 +773,7 @@ test('audit: no login and not the audit owner changes or removes an event [FR-P3
       await client.query('ROLLBACK');
     });
   }
-  // Only the application calls the function, and nobody its helpers.
+  // Only the application and the logins of the jobs call the function, and nobody its helpers.
   assert.deepEqual(
     await read(
       `SELECT p.proname::text AS function, r.rolname::text AS role
@@ -783,7 +783,10 @@ test('audit: no login and not the audit owner changes or removes an event [FR-P3
           AND pg_catalog.has_function_privilege(r.oid, p.oid, 'EXECUTE')
         ORDER BY 1, 2`,
     ),
-    [{ function: 'audit_append', role: 'rcm_application' }],
+    ['rcm_application', 'rcm_job_bulk', 'rcm_job_interactive', 'rcm_job_normal'].map((role) => ({
+      function: 'audit_append',
+      role,
+    })),
   );
 
   // The owner of the function adds, for the firm of the scope, and does nothing else.

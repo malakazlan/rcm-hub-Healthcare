@@ -45,7 +45,15 @@ const build = 'a1b2c3d4e5f6';
 const databaseName = 'rcm-database';
 const poolerName = 'rcm-pooler';
 /** The image's own user, and numbers that hold the certificates of the other roles. */
-const numbers = { rcm_application: 1000, rcm_emergency: 2002, rcm_key_service: 2005 };
+const numbers = {
+  rcm_application: 1000,
+  rcm_emergency: 2002,
+  rcm_queue: 2006,
+  rcm_job_interactive: 2007,
+  rcm_job_normal: 2008,
+  rcm_job_bulk: 2009,
+  rcm_key_service: 2005,
+};
 const health = ['node', '/usr/local/lib/rcm-health.mjs'];
 
 let context: string;
@@ -131,8 +139,8 @@ const migration = ['RCM_DATABASE_MIGRATION_URL', 'rcm_migration'] as const;
 const [firm, other] = ['a', 'b'].map((end) => `0193a000-0000-7000-8000-00000000000${end}`);
 const token = createHash('sha256').update('an invented session of a server').digest('base64url');
 const fixture = `
-INSERT INTO identity.firm (id, state, restricted_administration)
-  VALUES ('${String(firm)}', 'active', false), ('${String(other)}', 'active', false);
+INSERT INTO identity.firm (id, state, restricted_administration, time_zone)
+  VALUES ('${String(firm)}', 'active', false, 'America/New_York'), ('${String(other)}', 'active', false, 'America/New_York');
 INSERT INTO identity.account (id, firm_id, kind, state)
   VALUES ('0193a000-0000-7000-8000-0000000000c1', '${String(firm)}', 'firm_user', 'active');
 INSERT INTO identity.session
@@ -313,10 +321,52 @@ test('image: it runs as nobody special and writes nowhere [NFR-SEC]', () => {
     assert.match(stderr, /Permission denied/, path);
   }
   // No program lends the rights of its owner or its group to who runs it.
-  const lends = once(['--user=root'], image, ['find', '/', '-xdev', '-perm', '/6000']);
+  const lends = once(['--user=root'], image, [
+    'find',
+    '/',
+    '-xdev',
+    '-not',
+    '-type',
+    'd',
+    '-perm',
+    '/6000',
+  ]);
   assert.deepEqual(lends, { status: 0, stdout: '', stderr: '' });
   const notRoots = once([], image, ['find', '/app', '-not', '-user', 'root']);
   assert.deepEqual(notRoots, { status: 0, stdout: '', stderr: '' });
+});
+
+test('image: the folders of the runners are theirs and of the group of the taker, and nothing else is of another owner [ADR-014, LD-205]', () => {
+  const listed = once(['--user=root', '--network=none'], image, [
+    ...['find', '/', '-xdev', '(', '-not', '-user', 'root', '-o', '-not', '-group', 'root'],
+    ...['-o', '-perm', '/6000', '-o', '-path', '/run/rcm*', ')'],
+    ...['-printf', '%m %U:%G %y %p\\n'],
+  ]);
+  assert.deepEqual([listed.status, listed.stderr], [0, '']);
+  assert.deepEqual(listed.stdout.trim().split('\n').sort(), [
+    // The set-group bit gives the socket file the group of the taker.
+    '2750 1107:1106 d /run/rcm/work-fast',
+    '2750 1107:1106 d /run/rcm/work/fast',
+    '2750 1108:1106 d /run/rcm/work-normal',
+    '2750 1108:1106 d /run/rcm/work/normal',
+    '2750 1109:1106 d /run/rcm/work-bulk',
+    '2750 1109:1106 d /run/rcm/work/bulk',
+    // As the base has them.
+    '640 0:4 f /var/log/apt/term.log',
+    '640 0:42 f /etc/gshadow',
+    '640 0:42 f /etc/gshadow-',
+    '640 0:42 f /etc/shadow',
+    '640 0:42 f /etc/shadow-',
+    '660 0:43 f /var/log/btmp',
+    '664 0:43 f /var/log/lastlog',
+    '664 0:43 f /var/log/wtmp',
+    '700 42:0 d /var/cache/apt/archives/partial',
+    '755 0:0 d /run/rcm',
+    '755 0:0 d /run/rcm/work',
+    '755 42:0 d /var/lib/apt/lists/auxfiles',
+  ]);
+  const inside = once(['--user=root'], image, ['find', '/run/rcm', '-mindepth', '3']);
+  assert.deepEqual(inside, { status: 0, stdout: '', stderr: '' });
 });
 
 test('image: it holds what runs and nothing else [NFR-SEC-03]', () => {
@@ -797,6 +847,8 @@ function needed(): Needed {
   const folders = new Set([
     'apps/api',
     'apps/keys',
+    'apps/taker',
+    'apps/runner',
     'packages/schema',
     'packages/shipped-tables',
     'packages/key-store',

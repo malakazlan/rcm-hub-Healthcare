@@ -170,9 +170,9 @@ export interface DatabaseOptions {
   /** Throw when a transaction breaks the lock order. Default: true. */
   checkLockOrder?: boolean;
   /**
-   * How long a work may run, in milliseconds, before it is given up. Default: 16,000, a
-   * second above the limit the application role has on a transaction, so that the
-   * database's own answer comes first where there is one.
+   * How long a work may run, in milliseconds, before it is given up. Default: 16,000, and
+   * 61,000 for the login of a job: a second above the limit that the role has on a
+   * transaction, so that the database's own answer comes first where there is one.
    */
   workLimit?: number;
   /**
@@ -185,6 +185,15 @@ export interface DatabaseOptions {
 
 /** As long as a request waits for a connection before it is told "busy". */
 const waitForConnection = 2000;
+
+/** The logins that run the steps of jobs, whose transactions may last a minute. */
+const jobLogins = ['rcm_job_interactive', 'rcm_job_normal', 'rcm_job_bulk'];
+/** The limit of a work when none is stated, by the login that the address names to the driver. */
+function defaultLimit(address: string): number {
+  if (!URL.canParse(address)) return 16_000;
+  const { searchParams, username } = new URL(address);
+  return jobLogins.includes(searchParams.get('user') ?? username) ? 61_000 : 16_000;
+}
 
 /** The longest time a timer of the runtime holds; a longer one would end at once. */
 const longestLimit = 2 ** 31 - 1;
@@ -313,7 +322,7 @@ interface Statement {
 }
 
 /** The one place that sends: every statement by the extended protocol, unnamed. */
-function sendOn(
+export function sendOn(
   client: PoolClient,
   text: string,
   values: readonly unknown[] = [],
@@ -503,7 +512,7 @@ export function openDatabase({
   tables,
   connections,
   checkLockOrder = true,
-  workLimit = 16_000,
+  workLimit = defaultLimit(connectionString),
   onUnrecorded = () => undefined,
 }: DatabaseOptions): StepDatabase {
   if (!Number.isInteger(workLimit) || workLimit < 1 || workLimit > longestLimit) {

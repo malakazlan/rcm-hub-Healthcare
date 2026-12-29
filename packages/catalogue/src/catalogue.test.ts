@@ -110,6 +110,17 @@ test('catalogue: a change names its audit action [FR-P3-001]', () => {
   assert.deepEqual(alone(noteRead, { audit: { none: 'own_session_read' } }), []);
   assert.deepEqual(alone(noteRead, { audit: { none: 'public_status' } }), []);
 
+  // The one reason of a change is for a change alone, and for the one that it names.
+  const chunk = { name: 'file.upload.chunk', audit: { none: 'upload_chunk' } };
+  assert.deepEqual(alone(noteAdd, chunk), []);
+  assert.deepEqual(alone(noteSweep, chunk), [
+    'file.upload.chunk: only a read leaves no audit event; write audit: { action: ... }',
+  ]);
+  for (const name of ['sample.note_add', 'file.upload.complete']) {
+    assert.deepEqual(alone(noteAdd, { ...chunk, name }), [
+      `${name}: its reason for no audit event is that of file.upload.chunk alone; write audit: { action: ... }`,
+    ]);
+  }
   for (const entry of [noteAdd, noteSweep]) {
     for (const none of ['own_session_read', 'public_status', 'because']) {
       assert.deepEqual(alone(entry, { audit: { none } }), [
@@ -117,7 +128,7 @@ test('catalogue: a change names its audit action [FR-P3-001]', () => {
       ]);
     }
   }
-  for (const none of ['own_session', 'because', 'toString', undefined]) {
+  for (const none of ['own_session', 'upload_chunk', 'because', 'toString', undefined]) {
     assert.deepEqual(alone(noteRead, { audit: { none } }), [
       'its reason for no audit event is not on the list; write one of own_session_read, public_status, or name its action',
     ]);
@@ -645,10 +656,16 @@ test('structure: the package exports the catalogue, the names and the closed lis
     'catalogue',
     'defineAction',
     'defineOperation',
+    'documentKinds',
     'firmStates',
     'noAuditReasons',
+    'noChangeAuditReasons',
     'noPermissionReasons',
     'operationName',
+    'permissionOfReferenceDocument',
+    'permissionOfRestrictedKind',
+    'restrictedKindOf',
+    'restrictedKinds',
     'rows',
     'stepKindList',
     'stepKindRows',
@@ -657,10 +674,20 @@ test('structure: the package exports the catalogue, the names and the closed lis
   ]);
   assert.deepEqual(Object.keys(noPermissionReasons), ['own_session', 'public_status']);
   assert.deepEqual(Object.keys(noAuditReasons), ['own_session_read', 'public_status']);
-  for (const sentence of Object.values({ ...noPermissionReasons, ...noAuditReasons })) {
+  const { upload_chunk, ...more } = exported.noChangeAuditReasons;
+  assert.deepEqual([upload_chunk.operation, more], ['file.upload.chunk', {}]);
+  const every = { ...noPermissionReasons, ...noAuditReasons, upload_chunk: upload_chunk.sentence };
+  for (const sentence of Object.values(every)) {
     assert.match(sentence, /^[A-Z].{20,}\.$/);
   }
-  for (const list of [callers, firmStates, noPermissionReasons, noAuditReasons]) {
+  for (const list of [
+    callers,
+    firmStates,
+    noPermissionReasons,
+    noAuditReasons,
+    exported.noChangeAuditReasons,
+    upload_chunk,
+  ]) {
     assert.ok(Object.isFrozen(list));
   }
 });

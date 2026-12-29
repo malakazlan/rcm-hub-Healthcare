@@ -15,6 +15,7 @@ test('structure: every pinned line has an end date; check warns within 6 months 
     clamav: 'deploy/scanner/pins.json',
     pgbouncer: 'deploy/database/pins.json',
     postgres: 'deploy/database/pins.json',
+    python: 'workers/page-draw/pins.json',
   };
   assert.deepEqual(
     Object.keys(lines).sort(),

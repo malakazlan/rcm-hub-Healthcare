@@ -40,8 +40,8 @@ const hashOf = (token: Buffer): Buffer => createHash('sha256').update(token).dig
 const hexOf = (token: Buffer): string => hashOf(token).toString('hex');
 
 const people = `
-INSERT INTO identity.firm (id, state, restricted_administration)
-VALUES ('${firmA}', 'active', false), ('${firmB}', 'active', false);
+INSERT INTO identity.firm (id, state, restricted_administration, time_zone)
+VALUES ('${firmA}', 'active', false, 'America/New_York'), ('${firmB}', 'active', false, 'America/New_York');
 INSERT INTO identity.practice (id, firm_id, state)
 VALUES ('${a1}', '${firmA}', 'active'), ('${a2}', '${firmA}', 'active'), ('${a3}', '${firmA}', 'setup'),
        ('${a4}', '${firmA}', 'active'), ('${b1}', '${firmB}', 'active');
@@ -199,16 +199,23 @@ async function begin(on: Client, { step, token }: Proof): Promise<Answer> {
   return row;
 }
 
-/** Work as the owner of the scope: no login may open the scope of a step yet. */
+/** The login that every kind here is registered to. */
+const jobLogin = 'rcm_job_normal';
+/** Work as that login, which waits for a lock for ten seconds. */
+const asJob = <T>(database: string, work: (on: Client) => Promise<T>): Promise<T> =>
+  connected(server.url(database, jobLogin), work);
+/** Work as the owner of the scope, which opens nothing itself. */
 const asOwner = <T>(database: string, work: (on: Client) => Promise<T>): Promise<T> =>
   connected(server.url(database), async (on) => {
     await on.query(`SET ROLE ${scopeOwner}`);
     await on.query("SET lock_timeout = '10s'");
     return await work(on);
   });
+const asOwnerInOne = <T>(database: string, work: (on: Client) => Promise<T>): Promise<T> =>
+  asOwner(database, (on) => inTransaction(on, () => work(on)));
 /** In one transaction, which is undone. */
 const inOne = <T>(database: string, work: (on: Client) => Promise<T>): Promise<T> =>
-  asOwner(database, (on) => inTransaction(on, () => work(on)));
+  asJob(database, (on) => inTransaction(on, () => work(on)));
 const answerOf = (database: string, of: Proof): Promise<Answer> =>
   inOne(database, (on) => begin(on, of));
 const wordOf = async (database: string, of: Proof): Promise<string> => {
@@ -686,7 +693,7 @@ test('step scope, two firms: a step of one firm never opens a scope of the other
     practices: [b1],
     purpose: 'sample.of_b',
   });
-  await asOwner(database, async (on) => {
+  await asJob(database, async (on) => {
     for (const [of, firm, account, practices, purpose] of [
       [ofB, firmB, adminB, [b1], 'sample.of_b'],
       [ofA, firmA, biller, [a1, a2], 'sample.run_notes'],
@@ -948,7 +955,7 @@ test('step scope: it is opened first in its transaction, and once [ADR-002]', as
   const right = call(of.step, of.token);
   const ofOther = call(other.step, other.token);
   const wrong = call(nowhere, null);
-  await asOwner(shared, async (on) => {
+  await asJob(shared, async (on) => {
     await inTransaction(on, async () => {
       assert.equal(await attempt(on, right), 1);
       for (const again of [right, ofOther, wrong]) {
@@ -993,7 +1000,7 @@ test('step scope: it is opened first in its transaction, and once [ADR-002]', as
     // A transaction of another level could read a person who was stopped since as active.
     for (const level of ['REPEATABLE READ', 'SERIALIZABLE']) {
       await on.query(`BEGIN ISOLATION LEVEL ${level}`);
-      await on.query('SELECT FROM identity.role_key');
+      await on.query('SELECT FROM pg_namespace');
       assert.equal(await attempt(on, right), alreadyUnderWay, level);
       assert.deepEqual(await scopeOf(on), noScope);
       await on.query('ROLLBACK');
@@ -1005,7 +1012,7 @@ test('step scope: it is opened first in its transaction, and once [ADR-002]', as
   });
 });
 
-test('step scope: no login and no other owner opens one or holds an envelope [ADR-014, ADR-003]', async () => {
+test('step scope: the login of its kind alone opens one, and none holds an envelope [ADR-014, ADR-003]', async () => {
   const of = leased(shared);
   const calls = [
     call(of.step, of.token),
@@ -1017,13 +1024,19 @@ test('step scope: no login and no other owner opens one or holds an envelope [AD
     return given;
   };
   const refused = [notPermitted, notPermitted];
+  const jobs = ['rcm_job_interactive', 'rcm_job_normal', 'rcm_job_bulk'];
   for (const { name } of [...logins, ...owners]) {
     const given = await connected(server.url(shared), async (on) => {
       await on.query(`SET ROLE ${name}`);
       return await inTransaction(on, () => answers(on));
     });
-    // The owner of the queue may call what it owns; it is no way to a scope.
-    const expected = { [scopeOwner]: [1, 1], rcm_owner_queue: [notPermitted, 1] }[name];
+    // The owner of the queue may call what it owns; it is no way to a scope. Whoever only took
+    // the name of a job's login may call the opener, which job-logins.test.ts holds to "gone".
+    const expected = {
+      [scopeOwner]: [1, 1],
+      rcm_owner_queue: [notPermitted, 1],
+      ...Object.fromEntries(jobs.map((job) => [job, [1, notPermitted]])),
+    }[name];
     assert.deepEqual(given, expected ?? refused, name);
   }
   // The logins themselves, too, and not only a superuser that takes their name.
@@ -1031,7 +1044,8 @@ test('step scope: no login and no other owner opens one or holds an envelope [AD
     await connected(server.url(shared, name), (on) =>
       inTransaction(on, async () => {
         await on.query('SET TRANSACTION READ WRITE');
-        assert.deepEqual(await answers(on), refused, name);
+        const expected = jobs.includes(name) ? [1, notPermitted] : refused;
+        assert.deepEqual(await answers(on), expected, name);
       }),
     );
   }
@@ -1043,7 +1057,7 @@ test('step scope: no login and no other owner opens one or holds an envelope [AD
       )
       .sort(),
     [
-      'platform.scope_begin_step uuid bytea rcm_owner_scope true',
+      'platform.scope_begin_step uuid bytea rcm_owner_scope true rcm_job_interactive rcm_job_normal rcm_job_bulk',
       'queue.step_hold uuid bytea rcm_owner_queue true rcm_owner_scope',
     ],
   );
@@ -1068,7 +1082,7 @@ test('step scope: its owner reads what it asks and changes nothing of the queue 
         ...['id', 'firm_id', 'job_id', 'step_kind', 'purpose', 'subject_kind', 'subject_id'],
         ...['lease_hash', 'state'],
       ],
-      ['code', 'purpose_from'],
+      ['code', 'purpose_from', 'role'],
       ['firm_id', 'job_id', 'practice_id'],
       ['id', 'firm_id', 'state'],
       [
@@ -1079,7 +1093,7 @@ test('step scope: its owner reads what it asks and changes nothing of the queue 
     ],
   );
   const of = leased(shared);
-  await inOne(shared, async (on) => {
+  await asOwnerInOne(shared, async (on) => {
     for (const table of ['queue.step', 'queue.platform_step', 'queue.step_kind', 'queue.turn']) {
       for (const statement of [
         `UPDATE ${table} SET class = class`,
@@ -1117,7 +1131,7 @@ test('step scope: an envelope is held by the hash of its token alone, and says w
         attempt(on, `SELECT FROM queue.step WHERE id = '${of.step}' FOR ${clause} NOWAIT`),
       ),
     );
-  await inOne(shared, async (on) => {
+  await asOwnerInOne(shared, async (on) => {
     for (const [step, by] of [
       [nowhere, hash],
       [of.step, hashOf(tokenOf('nobody'))],
@@ -1175,7 +1189,7 @@ test('step scope: the check reports a right that was given and a body that was c
 test('step scope: each transaction of a step asks again [ADR-014, FR-P2-069]', async () => {
   const database = await made();
   const of = leased(database);
-  await asOwner(database, async (on) => {
+  await asJob(database, async (on) => {
     const committed = async (): Promise<string> => {
       await on.query('BEGIN');
       const { answer } = await begin(on, of);
@@ -1197,7 +1211,7 @@ test('step scope: each transaction of a step asks again [ADR-014, FR-P2-069]', a
 test('step scope: two openers with one token come one after the other, and one that is undone holds nothing [ADR-014]', async () => {
   const of = leased(shared);
   const before = rowOf(shared, of.step);
-  await asOwner(shared, async (first) => {
+  await asJob(shared, async (first) => {
     await inTransaction(first, async () => {
       assert.equal((await begin(first, of)).answer, 'opened');
       // The same lease and so the same worker: the second waits, and then opens too. That its

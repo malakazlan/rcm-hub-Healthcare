@@ -42,7 +42,7 @@ const sampleKind: StepKind = {
   owner: { table: 'identity.job', key: 'id' },
 };
 const samples: Lists = {
-  operations: sampleOperations,
+  operations: [...productOperations, ...sampleOperations],
   actions: [...productActions, ...sampleActions],
   stepKinds: [sampleKind],
 };
@@ -136,9 +136,57 @@ test('release rows: a release brings the lists of the product into a new databas
   assert.equal(held(database), before);
 });
 
+test('release rows: a release brings the operations of the files and their actions [ADR-006, FR-P4-001]', async () => {
+  const database = await productDatabase(server);
+  const environment = environmentOf(database);
+  const answer = await release(['check'], environment);
+  assert.deepEqual(
+    [answer.code, answer.err.filter((line) => line.includes('missing: file.'))],
+    [
+      1,
+      [
+        'check: action missing: file.check_failed',
+        'check: action missing: file.check_waiting',
+        'check: action missing: file.checked',
+        'check: action missing: file.received',
+        'check: action missing: file.refused',
+        'check: action missing: file.upload.begun',
+        'check: action missing: file.upload.cancelled',
+        'check: action missing: file.upload.viewed',
+        'check: operation missing: file.check',
+        'check: operation missing: file.upload.begin',
+        'check: operation missing: file.upload.cancel',
+        'check: operation missing: file.upload.chunk',
+        'check: operation missing: file.upload.complete',
+        'check: operation missing: file.upload.view',
+        'check: step kind missing: file.check',
+      ],
+    ],
+  );
+  assert.equal((await release(['apply'], environment)).code, 0);
+  assert.deepEqual(await release(['check'], environment), same);
+  assert.equal(
+    server.sql(
+      database,
+      `SELECT string_agg(code || ' ' || class, ',' ORDER BY code) FROM audit.action
+        WHERE code LIKE 'file.%'`,
+    ),
+    'file.checked change,file.check_failed other,file.check_waiting other,file.received change,file.refused change,file.upload.begun change,file.upload.cancelled change,file.upload.viewed view',
+  );
+  assert.equal(
+    server.sql(
+      database,
+      `SELECT string_agg(name, ',' ORDER BY name) FROM platform.operation
+        WHERE permissions = '{file.upload}'`,
+    ),
+    'file.check,file.upload.begin,file.upload.cancel,file.upload.chunk,file.upload.complete,file.upload.view',
+  );
+});
+
 test('release rows: the command says what it did, what differs and what it refuses [NFR-OPS]', async () => {
   const database = await productDatabase(server);
   const environment = environmentOf(database);
+  assert.equal((await release(['apply'], environment)).code, 0);
   assert.deepEqual(
     await release(['check'], environment, samples),
     failed(
@@ -152,14 +200,15 @@ test('release rows: the command says what it did, what differs and what it refus
       'check: operation missing: sample.note_refuse',
       'check: operation missing: sample.note_wait',
       'check: step kind missing: sample.note_reading',
+      'check: step kind not in the list: file.check',
     ),
   );
   assert.deepEqual(
     await release(['apply'], environment, samples),
     done(
-      'apply: actions: 2 added, 0 extended, 0 retired, 1 left',
-      'apply: operations: 6 added, 0 changed, 0 removed, 0 left',
-      'apply: step kinds: 1 added, 0 changed, 0 removed, 0 left',
+      'apply: actions: 2 added, 0 extended, 0 retired, 12 left',
+      'apply: operations: 6 added, 0 changed, 0 removed, 9 left',
+      'apply: step kinds: 1 added, 0 changed, 1 removed, 0 left',
     ),
   );
   assert.deepEqual(await release(['check'], environment, samples), same);
@@ -183,7 +232,7 @@ test('release rows: the command says what it did, what differs and what it refus
   );
   assert.equal(held(database), before);
   const retired: Lists = {
-    operations: [],
+    operations: productOperations,
     stepKinds: [],
     actions: [
       ...productActions,
@@ -194,8 +243,8 @@ test('release rows: the command says what it did, what differs and what it refus
   assert.deepEqual(
     await release(['apply'], environmentOf(database, second), retired),
     done(
-      'apply: actions: 0 added, 1 extended, 2 retired, 1 left',
-      'apply: operations: 0 added, 0 changed, 6 removed, 0 left',
+      'apply: actions: 0 added, 1 extended, 2 retired, 12 left',
+      'apply: operations: 0 added, 0 changed, 6 removed, 9 left',
       'apply: step kinds: 0 added, 0 changed, 1 removed, 0 left',
     ),
   );
@@ -204,6 +253,7 @@ test('release rows: the command says what it did, what differs and what it refus
 
 test('release rows: each wrong use has its exit code, and says no address [NFR-OPS]', async () => {
   const database = await productDatabase(server);
+  assert.equal((await release(['apply'], environmentOf(database))).code, 0);
   const environment = environmentOf(database);
   const before = held(database);
   for (const words of [[], [''], ['up'], ['toString'], ['apply', 'check'], ['check', '']]) {
@@ -268,10 +318,10 @@ test('release rows: each wrong use has its exit code, and says no address [NFR-O
   // The catalogue takes more operations than the step does: the list is at fault, and not
   // the database.
   const portal = sampleOperations.at(-1);
-  const many = Array.from({ length: 5001 }, (_, n) => ({
-    ...portal,
-    name: `sample.op_${String(n)}`,
-  }));
+  const many = [
+    ...productOperations,
+    ...Array.from({ length: 5001 }, (_, n) => ({ ...portal, name: `sample.op_${String(n)}` })),
+  ];
   assert.ok(catalogue(many, productActions).ok);
   for (const word of ['apply', 'check']) {
     assert.deepEqual(
@@ -347,6 +397,7 @@ test('release rows: what does not end is ended, and leaves nothing [NFR-OPS]', a
 
 test('release rows: a check that waits for a lock is cut when its time is over [NFR-OPS]', async (t) => {
   const database = await productDatabase(server);
+  assert.equal((await release(['apply'], environmentOf(database))).code, 0);
   const sql = (text: string): string => server.sql(database, text);
   const comes = async (condition: string): Promise<void> => {
     const deadline = Date.now() + 30_000;

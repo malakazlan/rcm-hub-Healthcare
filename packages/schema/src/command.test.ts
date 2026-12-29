@@ -275,8 +275,8 @@ test('command: roles makes the roles as declared, any number of times [ADR-003]'
         WHERE r.rolname LIKE 'rcm%' ORDER BY 1`,
     );
   const before = roles();
-  // Four owners and three logins.
-  assert.equal(before.split('\n').length, 7);
+  // Five owners and seven logins.
+  assert.equal(before.split('\n').length, 12);
   assert.deepEqual(await command(['roles'], environment), done('roles: applied'));
   assert.equal(roles(), before);
 

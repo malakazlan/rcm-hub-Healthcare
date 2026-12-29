@@ -11,7 +11,7 @@ import {
   until,
   type Ended,
 } from '@rcm/test-db';
-import { ask, type Place } from './test-support/caller.ts';
+import { ask, callId, type Place } from './test-support/caller.ts';
 import { workshop } from './test-support/certificates.ts';
 
 const suite = containers('rcm-kse');
@@ -41,7 +41,15 @@ after(() => {
 const build = 'a1b2c3d4e5f6';
 const [databaseName, poolerName] = ['rcm-database', 'rcm-pooler'];
 /** The number of the key service holds its certificate for the pooler, and its root. */
-const numbers = { rcm_application: 2001, rcm_emergency: 2002, rcm_key_service: 2003 };
+const numbers = {
+  rcm_application: 2001,
+  rcm_emergency: 2002,
+  rcm_queue: 2004,
+  rcm_job_interactive: 2005,
+  rcm_job_normal: 2006,
+  rcm_job_bulk: 2007,
+  rcm_key_service: 2003,
+};
 const files = '/run/rcm/keys';
 const authority = shop.authority();
 const own = authority.issue('/CN=localhost');
@@ -214,7 +222,11 @@ test('key image: the service runs from it as the first process, is healthy, give
       await assert.rejects(fetch(outside, { signal: AbortSignal.timeout(5000) }));
 
       const place: Place = { port: portOf(name, 4200), ca: authority.cert };
-      const said = async (asked: object): Promise<unknown> => (await ask(place, api, asked)).body;
+      const said = async (asked: object): Promise<unknown> => {
+        const { id, ...answer } = (await ask(place, api, asked)).body as Record<string, unknown>;
+        assert.equal(id, callId);
+        return answer;
+      };
       const unavailable = { ok: false, reason: 'unavailable' };
       const fetching = { operation: 'leaf.fetch', firm };
       assert.deepEqual(await said({ operation: 'firm.create', firm }), { ok: true });

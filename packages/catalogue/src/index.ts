@@ -6,6 +6,15 @@ export {
   type Refusal,
   type Registry,
 } from './catalogue.ts';
+export {
+  documentKinds,
+  permissionOfReferenceDocument,
+  permissionOfRestrictedKind,
+  restrictedKindOf,
+  restrictedKinds,
+  type DocumentKind,
+  type RestrictedKind,
+} from './kinds.ts';
 export { operationName, toolName } from './names.ts';
 export {
   callers,
@@ -19,8 +28,10 @@ export {
 } from './operation.ts';
 export {
   noAuditReasons,
+  noChangeAuditReasons,
   noPermissionReasons,
   type NoAuditReason,
+  type NoChangeAuditReason,
   type NoPermissionReason,
 } from './reasons.ts';
 export { rows, stepKindRows, type Rows, type StepKindRow } from './rows.ts';

@@ -2,7 +2,8 @@
  * The one way a function of the product is run, for every caller. The steps are in one
  * order, and the handler is called in one place, after `authorize` in the transaction of
  * the act. A change with the key of its client runs once, however often it is sent.
- * Whatever is thrown on the way comes to one word of the list of answers.
+ * Whatever is thrown on the way comes to one word of the list of answers. What runs for a
+ * step of a job, by the same check, is in `step.ts`.
  */
 import { authorize } from '@rcm/authorize';
 import type { Caller, Operation, Registry } from '@rcm/catalogue';
@@ -12,14 +13,16 @@ import type {
   DatabaseOptions,
   Opened,
   Origin,
+  StepDatabase,
   Transaction,
 } from '@rcm/data';
 import type { Code, Fields, Logger } from '@rcm/logger';
 import { claim, settle, unsettled, type Asked, type Made } from '@rcm/request-keys';
 import { parse } from 'zod/v4/core';
-import { contextOf } from './context.ts';
+import { contextOf, runAfter, type AfterCommit } from './context.ts';
 import { copied, isKey, parsedBy, subjectOf, targetFrom } from './given.ts';
 import { endingOf, NotAuthorized, RefusedWith, type RefusalAnswer } from './refusal.ts';
+import { stepsOf, type StepCall, type StepOutcome } from './step.ts';
 
 export interface Call {
   /** The name of an operation. */
@@ -51,6 +54,18 @@ export interface Dispatcher {
   dispatch: (call: Call) => Promise<Result>;
 }
 
+export interface StepDispatcherOptions extends DispatcherOptions {
+  database: StepDatabase;
+  /** From 0 to below 1: how much a step waits beyond the least. Default: `Math.random`. */
+  random?: () => number;
+}
+
+/** A dispatcher on a database that runs steps too. */
+export interface StepDispatcher extends Dispatcher {
+  /** Runs the operation that the job of a step names, and ends the step. It never rejects. */
+  dispatchStep: (call: StepCall) => Promise<StepOutcome>;
+}
+
 /** The `onUnrecorded` of the database: tells the log of an act whose event is missing. */
 export const unrecordedTo =
   (logger: Logger): NonNullable<DatabaseOptions['onUnrecorded']> =>
@@ -58,7 +73,13 @@ export const unrecordedTo =
     logger.error('operation.unrecorded', reason, { op: action });
   };
 
-export function dispatcher({ registry, database, logger }: DispatcherOptions): Dispatcher {
+export function dispatcher(options: StepDispatcherOptions): StepDispatcher;
+export function dispatcher(options: DispatcherOptions): Dispatcher;
+export function dispatcher(
+  options: DispatcherOptions | StepDispatcherOptions,
+): Dispatcher | StepDispatcher {
+  const { registry, database, logger } = options;
+
   /** One line, of names only. A log that fails changes no answer. */
   function told(code: Code, fields: Fields, thrown?: { error: unknown }): void {
     try {
@@ -101,6 +122,8 @@ export function dispatcher({ registry, database, logger }: DispatcherOptions): D
   async function dispatch(call: Call): Promise<Result> {
     let entry: Operation | undefined;
     let run: () => Promise<Opened<Result>>;
+    /** What the handler left for after the commit, each time it runs. */
+    let after: AfterCommit[] = [];
     try {
       // Read once, before anything else: nothing that is changed later is used.
       const { name, caller, token, key, origin } = call;
@@ -143,7 +166,8 @@ export function dispatcher({ registry, database, logger }: DispatcherOptions): D
 
       const work = async (tx: Transaction | ActTransaction): Promise<Result> => {
         const declared: (Made | null)[] = [];
-        const context = contextOf(tx, asked && declared);
+        after = [];
+        const context = contextOf(tx, asked && declared, after);
         const subject = context.principal;
         const verdict = authorize({ registry, operation: found, caller, subject, target });
         if (!verdict.allowed) throw new NotAuthorized(verdict);
@@ -153,7 +177,9 @@ export function dispatcher({ registry, database, logger }: DispatcherOptions): D
         if (claimed?.is === 'running') throw new RefusedWith('in_progress');
         if (claimed?.is === 'done') {
           if (claimed.outcome !== 'ok') throw new Error('nothing writes this outcome of a key');
-          await context.audit({ ...subjectOf(target), detail: { replay: true } });
+          if ('action' in found.audit) {
+            await context.audit({ ...subjectOf(target), detail: { replay: true } });
+          }
           return { answer: 'ok', replayed: true, made: claimed.made };
         }
         const value = await found.handler(given(), context);
@@ -187,8 +213,21 @@ export function dispatcher({ registry, database, logger }: DispatcherOptions): D
       return { answer: 'failed' };
     }
 
+    const { name: op } = entry;
+    const once = async (): Promise<Result> => {
+      let result: Result;
+      try {
+        result = resultOf(await run());
+      } finally {
+        Object.freeze(after);
+      }
+      await runAfter(after, (error) => {
+        told('operation.after_commit', { op }, { error });
+      });
+      return result;
+    };
     try {
-      return resultOf(await run());
+      return await once();
     } catch (error) {
       // Only what changes nothing is run a second time, and there is no third.
       const isAgain = entry.kind === 'read' && endingOf(error).code === 'operation.deadlock';
@@ -196,14 +235,23 @@ export function dispatcher({ registry, database, logger }: DispatcherOptions): D
       told('operation.deadlock', { op: entry.name }, { error });
     }
     try {
-      return resultOf(await run());
+      return await once();
     } catch (error) {
       return ended(error, entry.name);
     }
   }
 
-  return { dispatch };
+  if (!isForSteps(options)) return { dispatch };
+  const { random = Math.random } = options;
+  return {
+    dispatch,
+    dispatchStep: stepsOf({ registry, database: options.database, random, told }),
+  };
 }
+
+const isForSteps = (
+  options: DispatcherOptions | StepDispatcherOptions,
+): options is StepDispatcherOptions => 'actStep' in options.database;
 
 const resultOf = (opened: Opened<Result>): Result =>
   opened.opened ? opened.value : { answer: 'signed_out' };

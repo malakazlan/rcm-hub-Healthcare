@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
-import { resolve } from 'node:path';
+import { realpathSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { setTimeout as pause } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
 import { inside, stackSuite, until, type Ended, type Project } from './index.ts';
 
 const file = resolve(import.meta.dirname, '../../../deploy/compose.yaml');
@@ -14,6 +16,10 @@ let images: { database: string; application: string };
 let shared: string;
 let project: Project;
 let compose: Project['compose'];
+
+/** Those that serve without a job, and those that run the steps of the queue. */
+const older = ['rcm-database', 'rcm-pooler', 'rcm-api', 'rcm-keys'];
+const workers = ['rcm-taker', 'rcm-jobsfast', 'rcm-jobs', 'rcm-jobsbulk'];
 
 /** Many times what a test here takes, so that one that is stuck is ended and named. */
 const limit = { timeout: 300_000 };
@@ -52,6 +58,8 @@ const renewal = [
   ...certificates,
   ...['rcm-certificates', inside.certificates, '--pooler-names', 'rcm-pooler'],
   ...['--owner', 'rcm_application=1000', '--owner', 'rcm_emergency=1103'],
+  ...['--owner', 'rcm_queue=1106', '--owner', 'rcm_job_interactive=1107'],
+  ...['--owner', 'rcm_job_normal=1108', '--owner', 'rcm_job_bulk=1109'],
   ...['--owner', 'rcm_key_service=1105'],
   ...['--key-door-names', 'rcm-keys', '--identity', 'api=1000', '--replace'],
 ];
@@ -80,9 +88,9 @@ test(
     const { status, stderr } = compose('up', '--detach');
     assert.equal(status, 1);
     assert.match(stderr, /certificates\/_data\/pooler: no such file or directory/);
-    const stay = ['rcm-database', 'rcm-pooler', 'rcm-api', 'rcm-keys'];
+    const stay = [...older, ...workers];
     const states = (): string[] => stay.map(stateOf);
-    const waits = ['running 0', 'created 0', 'created 0', 'created 0'];
+    const waits = ['running 0', ...Array<string>(7).fill('created 0')];
     assert.deepEqual(states(), waits);
     await pause(3000);
     assert.deepEqual(states(), waits, 'nothing is tried again');
@@ -91,15 +99,19 @@ test(
 
     assert.equal(
       works(compose(...certificates)),
-      `made in ${inside.certificates}, for 90 days: authority.crt pooler rcm_application rcm_emergency rcm_key_service keys id_api\n`,
+      `made in ${inside.certificates}, for 90 days: authority.crt pooler rcm_application rcm_emergency rcm_queue rcm_job_interactive rcm_job_normal rcm_job_bulk rcm_key_service keys id_api\n`,
     );
     // A second run changes nothing: only a renewal, by its own word, does.
     const again = compose(...certificates);
     assert.deepEqual([again.status, again.stdout], [1, '']);
     assert.match(again.stderr, /already holds certificates/);
     assert.equal(works(compose('run', '--rm', 'rcm-keyroot')), 'root: made\n');
-    works(compose('up', '--detach', '--wait'));
-    assert.deepEqual(states(), Array(4).fill('running 0'));
+    // The workers are for later: a database without their roles lets none of them in.
+    works(compose('up', '--detach', '--wait', ...older));
+    assert.deepEqual(states(), [
+      ...Array<string>(4).fill('running 0'),
+      ...Array<string>(4).fill('created 0'),
+    ]);
     // The server is alive. The database is empty, and its role is not there yet.
     assert.equal(readiness(), 503);
 
@@ -116,6 +128,12 @@ test('stack: brought up as written, it is ready through the door [LD-169]', limi
   );
   assert.equal(works(compose('run', '--rm', 'rcm-check')), 'check: no difference\n');
   await until('the server is ready', 30, () => readiness() === 200);
+  // Last of all the taker and the runners, and each says that it works.
+  works(compose('up', '--detach', '--wait'));
+  for (const service of workers) {
+    assert.ok(isHealthy(project.of(service)), service);
+    assert.equal(stateOf(service), 'running 0');
+  }
 
   const door = JSON.parse(
     run(['network', 'inspect', `${project.name}_door`, '--format={{json .}}']),
@@ -124,7 +142,7 @@ test('stack: brought up as written, it is ready through the door [LD-169]', limi
   const members = Object.values(door.Containers);
   assert.deepEqual(
     members.map(({ Name }) => Name).sort(),
-    ['rcm-api', 'rcm-keys', 'rcm-pooler'].map((service) => project.of(service)),
+    ['rcm-api', 'rcm-keys', 'rcm-pooler', ...workers].map((service) => project.of(service)).sort(),
   );
   assert.equal(
     inspected(
@@ -232,7 +250,7 @@ test(
     });
     works(other.compose(...certificates));
     assert.equal(works(other.compose('run', '--rm', 'rcm-keyroot')), 'root: made\n');
-    works(other.compose('up', '--detach', '--wait'));
+    works(other.compose('up', '--detach', '--wait', ...older));
     const release = (): string[] =>
       [
         ...['roles', 'keyroles', 'migrate', 'keymigrate', 'keyinit', 'operations'],
@@ -352,6 +370,13 @@ test('stack: each container runs held as the file says [NFR-SEC]', limit, (t) =>
     processes: 100,
     capabilities: [],
   };
+  const worker = {
+    restart: 'unless-stopped',
+    stop: 30,
+    share: 0.5,
+    processes: 100,
+    capabilities: [],
+  };
   for (const [service, expected] of Object.entries({
     'rcm-database': {
       user: 'postgres',
@@ -398,6 +423,46 @@ test('stack: each container runs held as the file says [NFR-SEC]', limit, (t) =>
         mount('certificates', inside.certificates, false),
         mount('certificates', '/run/rcm/keys', false),
         root,
+      ],
+    },
+    'rcm-taker': {
+      ...worker,
+      user: '1106:1106',
+      stop: 10,
+      share: 0.25,
+      memory: 96,
+      mounts: [
+        mount('certificates', inside.certificates, false),
+        mount('workfast', '/run/rcm/work/fast', false),
+        mount('work', '/run/rcm/work/normal', false),
+        mount('workbulk', '/run/rcm/work/bulk', false),
+      ],
+    },
+    'rcm-jobsfast': {
+      ...worker,
+      user: '1107:1107',
+      memory: 128,
+      mounts: [
+        mount('certificates', inside.certificates, false),
+        mount('workfast', '/run/rcm/work-fast', true),
+      ],
+    },
+    'rcm-jobs': {
+      ...worker,
+      user: '1108:1108',
+      memory: 160,
+      mounts: [
+        mount('certificates', inside.certificates, false),
+        mount('work', '/run/rcm/work-normal', true),
+      ],
+    },
+    'rcm-jobsbulk': {
+      ...worker,
+      user: '1109:1109',
+      memory: 128,
+      mounts: [
+        mount('certificates', inside.certificates, false),
+        mount('workbulk', '/run/rcm/work-bulk', true),
       ],
     },
     'rcm-certificates': {
@@ -452,15 +517,15 @@ test('stack: each container runs held as the file says [NFR-SEC]', limit, (t) =>
       [['ALL'], ['no-new-privileges:true'], 'private', false],
       service,
     );
-    // Those that hold the root have no swap and leave no file of their memory.
-    const isClosed = ['rcm-keys', 'rcm-keyroot', 'rcm-keyinit'].includes(service);
+    // Those that hold the root and the workers have no swap and leave no file of their memory.
+    const isClosed = ['rcm-keys', 'rcm-keyroot', 'rcm-keyinit', ...workers].includes(service);
     assert.equal(HostConfig.MemorySwap === HostConfig.Memory, isClosed, service);
     const noFile = [{ Name: 'core', Hard: 0, Soft: 0 }];
     assert.deepEqual(HostConfig.Ulimits ?? [], isClosed ? noFile : [], service);
     assert.equal(HostConfig.ReadonlyRootfs, service !== 'rcm-database', service);
     assert.deepEqual(HostConfig.PortBindings ?? {}, {}, service);
     // The database shares memory between its processes, and has what Docker gives.
-    const isSmall = ['rcm-pooler', 'rcm-api', 'rcm-keys'].includes(service);
+    const isSmall = ['rcm-pooler', 'rcm-api', 'rcm-keys', ...workers].includes(service);
     assert.equal(HostConfig.ShmSize, (isSmall ? 1 : 64) * megabyte, service);
     assert.deepEqual(HostConfig.LogConfig.Config, { 'max-file': '3', 'max-size': '10m' }, service);
   }
@@ -483,6 +548,10 @@ test('stack: each container runs held as the file says [NFR-SEC]', limit, (t) =>
     ['rcm-database', 999],
     ['rcm-pooler', 1101],
     ['rcm-api', 1000],
+    ['rcm-taker', 1106],
+    ['rcm-jobsfast', 1107],
+    ['rcm-jobs', 1108],
+    ['rcm-jobsbulk', 1109],
   ] as const) {
     const status = run(['exec', project.of(service), 'cat', '/proc/1/status']);
     assert.match(status, new RegExp(`^Uid:(\\t${String(number)}){4}$`, 'm'), service);
@@ -497,6 +566,11 @@ test('stack: each container runs held as the file says [NFR-SEC]', limit, (t) =>
   for (const [service, places] of [
     ['rcm-pooler', shared],
     ['rcm-api', [...shared, '/tmp']],
+    // Nor can the taker write where the sockets are, and a runner writes in one place alone.
+    ['rcm-taker', [...shared, '/tmp']],
+    ['rcm-jobsfast', [...shared, '/run/rcm/work-fast', '/tmp']],
+    ['rcm-jobs', [...shared, '/run/rcm/work-normal', '/tmp']],
+    ['rcm-jobsbulk', [...shared, '/run/rcm/work-bulk', '/tmp']],
   ] as const) {
     const container = project.of(service);
     const found = run(['exec', container, 'sh', '-c', open]).trim().split('\n').sort();
@@ -542,6 +616,8 @@ test(
         images.database,
         ['rcm-certificates', '/foreign', '--pooler-names', 'rcm-pooler,pooler'].concat([
           ...['--owner', 'rcm_application=1000', '--owner', 'rcm_emergency=1103'],
+          ...['--owner', 'rcm_queue=1106', '--owner', 'rcm_job_interactive=1107'],
+          ...['--owner', 'rcm_job_normal=1108', '--owner', 'rcm_job_bulk=1109'],
           ...['--owner', 'rcm_key_service=1105'],
         ]),
       ),
@@ -730,7 +806,7 @@ test(
     // As the runbook has it, in one breath: how long the server is away.
     const earlier = seen().length;
     works(compose(...renewal));
-    works(compose('restart', 'rcm-pooler', 'rcm-api', 'rcm-keys'));
+    works(compose('restart', 'rcm-pooler', 'rcm-api', 'rcm-keys', ...workers));
     await until('the server is ready', 30, () => {
       const last = seen().slice(earlier).at(-1);
       return last?.[1] === 200;
@@ -747,6 +823,10 @@ test(
   limit,
   async (t) => {
     const services = [
+      ['rcm-taker', 10],
+      ['rcm-jobsfast', 30],
+      ['rcm-jobs', 30],
+      ['rcm-jobsbulk', 30],
       ['rcm-keys', 10],
       ['rcm-api', 30],
       ['rcm-pooler', 15],
@@ -778,6 +858,354 @@ test(
   },
 );
 
+/** What runs each worker, and the folder of its socket as it sees it. */
+const runners = [
+  { service: 'rcm-jobsfast', number: 1107, own: '/run/rcm/work-fast', seen: '/run/rcm/work/fast' },
+  { service: 'rcm-jobs', number: 1108, own: '/run/rcm/work-normal', seen: '/run/rcm/work/normal' },
+  { service: 'rcm-jobsbulk', number: 1109, own: '/run/rcm/work-bulk', seen: '/run/rcm/work/bulk' },
+] as const;
+/** Another stack with the same images. */
+const oneMore = (): Project =>
+  suite.project(file, {
+    RCM_DATABASE_IMAGE: images.database,
+    RCM_APPLICATION_IMAGE: images.application,
+    RCM_BUILD: build,
+    RCM_PROXY_NETWORK: shared,
+  });
+
+test(
+  'stack: the folder of a runner is its own and of the group of the taker, whoever was there first [ADR-014, LD-205]',
+  limit,
+  async () => {
+    for (const isTakerFirst of [true, false]) {
+      const other = oneMore();
+      works(other.compose(...certificates));
+      const names = runners.map(({ service }) => service);
+      // Each step makes its containers and starts them before the next: the first one that a
+      // volume is mounted in gives it its owner. They need no database for that.
+      const up = (...services: string[]): string =>
+        works(other.compose('up', '--detach', '--no-deps', ...services));
+      if (isTakerFirst) up('rcm-taker');
+      up(...names);
+      if (!isTakerFirst) up('rcm-taker');
+      const inTaker = (...words: string[]): Ended =>
+        attempted(['exec', other.of('rcm-taker'), ...words]);
+      const rights = ['stat', '--format=%a %u:%g %F'];
+      /** The sockets that a process of the container finds, wherever it can look. */
+      const socketsIn = (service: string): string[] =>
+        run([
+          ...['exec', other.of(service), 'sh', '-c'],
+          'find / -path /proc -prune -o -type s -print 2>/dev/null || :',
+        ])
+          .trim()
+          .split('\n')
+          .sort();
+      for (const { service, number, own, seen } of runners) {
+        const container = other.of(service);
+        const owned = `${String(number)}:1106`;
+        await until(`${service} listens`, 60, () => socketsIn(service).includes(`${own}/s`));
+        assert.equal(
+          run(['exec', container, ...rights, own, `${own}/s`]),
+          `2750 ${owned} directory\n660 ${owned} socket\n`,
+          `${service}, the taker first: ${String(isTakerFirst)}`,
+        );
+        assert.equal(works(inTaker(...rights, seen)), `2750 ${owned} directory\n`);
+        // Of the others there is nothing but the empty folders of the image, closed to it.
+        assert.deepEqual(socketsIn(service), [`${own}/s`]);
+        for (const { own: theirs } of runners.filter((one) => one.service !== service)) {
+          const { status, stderr } = attempted(['exec', container, 'ls', theirs]);
+          assert.notEqual(status, 0, `${service} ${theirs}`);
+          assert.match(stderr, /Permission denied/);
+        }
+        // The taker connects, and can neither take the socket away nor put one in its place.
+        for (const words of [
+          ['rm', `${seen}/s`],
+          ['mv', `${seen}/s`, `${seen}/t`],
+          ['touch', `${seen}/t`],
+        ]) {
+          const { status, stderr } = inTaker(...words);
+          assert.notEqual(status, 0, words.join(' '));
+          assert.match(stderr, /Read-only file system/);
+        }
+      }
+      assert.deepEqual(socketsIn('rcm-taker'), runners.map(({ seen }) => `${seen}/s`).sort());
+      // By its number alone, on a mount that is open, it could not do it either.
+      const open = `--volume=${other.name}_work:/open`;
+      const asTaker = once(['--user=1106:1106', '--network=none', open], images.application, [
+        ...['rm', '--force', '/open/s'],
+      ]);
+      assert.notEqual(asTaker.status, 0);
+      assert.match(asTaker.stderr, /Permission denied/);
+      works(other.compose('down', '--volumes'));
+    }
+  },
+);
+
+test(
+  'stack: a runner whose volume is of another owner refuses to start, and says why on one line [LD-204, LD-205]',
+  limit,
+  async () => {
+    const other = oneMore();
+    works(other.compose(...certificates));
+    // As an older image may have left it: Docker gives an owner to an empty volume alone.
+    const volume = `${other.name}_work`;
+    run(['volume', 'create', volume]);
+    works(
+      once(['--user=root', '--network=none', `--volume=${volume}:/work`], images.database, [
+        ...['touch', '/work/left'],
+      ]),
+    );
+    works(other.compose('up', '--detach', '--no-deps', 'rcm-jobs'));
+    const log = (): string[] => logOf(other.of('rcm-jobs')).trim().split('\n');
+    await until('it was tried again', 60, () => log().length > 1);
+    for (const line of log()) {
+      const { code, level, ...more } = JSON.parse(line) as Record<string, unknown>;
+      assert.equal(level, 'error');
+      assert.equal(code, 'error.unhandled');
+      assert.match(JSON.stringify(more), /setting\.rcm_runner_socket/);
+    }
+    await until('it has ended again', 30, () =>
+      /^\w+ 1$/.test(inspected(other.of('rcm-jobs'), '{{.State.Status}} {{.State.ExitCode}}')),
+    );
+    works(other.compose('down', '--volumes'));
+    // Compose leaves a volume that it did not make.
+    run(['volume', 'rm', '--force', volume]);
+  },
+);
+
+test(
+  'stack: the health of a worker is its own word, not older than 15 seconds [LD-205]',
+  limit,
+  () => {
+    const asked = workers.map((service) =>
+      inspected(project.of(service), '{{json .Config.Healthcheck.Test}}'),
+    );
+    const [how, command = ''] = JSON.parse(asked[0] ?? '') as string[];
+    assert.equal(how, 'CMD-SHELL');
+    assert.deepEqual(new Set(asked).size, 1);
+    assert.doesNotMatch(command, /node/);
+    const healthAfter = (prepare: string): number =>
+      once(
+        ['--user=1106:1106', '--network=none', '--read-only', '--tmpfs=/tmp:size=1m'],
+        images.application,
+        ['sh', '-c', `${prepare}\n${command}`],
+      ).status;
+    const says = (word: string): string => `printf '${word}' > /tmp/state`;
+    const ready = says('ready 1234567890\\n');
+    for (const [what, prepare, isWell] of [
+      ['ready', ready, true],
+      ['ready, 13 seconds ago', `${ready}; touch -d '13 seconds ago' /tmp/state`, true],
+      ['ready, 16 seconds ago', `${ready}; touch -d '16 seconds ago' /tmp/state`, false],
+      ['ready, a day ago', `${ready}; touch -d '1 day ago' /tmp/state`, false],
+      ['ready, in a minute', `${ready}; touch -d '1 minute' /tmp/state`, false],
+      ['nothing', ':', false],
+      ['no word', says(''), false],
+      ['unready', says('unready 1234567890\\n'), false],
+      ['another word', says('already 1234567890\\n'), false],
+      ['ready and more', says('ready 1234567890 not\\n'), false],
+      ['ready, unread', `${ready}; chmod 0 /tmp/state`, false],
+    ] as const) {
+      const status = healthAfter(prepare);
+      assert.equal(status === 0, isWell, `${what}: ${String(status)}`);
+    }
+  },
+);
+
+/** What the tests of both programs give a runner to do, from the files of those tests. */
+const root = resolve(import.meta.dirname, '../../..');
+interface Sample {
+  fixture: string;
+  kinds: Record<'job_interactive' | 'job_normal' | 'job_bulk', object>;
+  queued: (
+    server: { sql: (database: string, text: string) => string },
+    database: string,
+    kind: object,
+    count?: number,
+  ) => { job: string; steps: string[] };
+}
+
+test(
+  'stack: a step that a person queued is done by the taker and the normal runner, through the pooler [ADR-014, LD-203, LD-205]',
+  { timeout: 600_000 },
+  async (t) => {
+    const samples = join(root, 'apps/runner/src/test-support');
+    const sample = (await import(pathToFileURL(join(samples, 'product.ts')).href)) as Sample;
+    const other = oneMore();
+    // The product has no operation of a job yet. So the programs of the image are started by
+    // the files of their own tests, which hand them one; all else is as the stack has it.
+    const reads = (from: string, target: string): object => ({
+      type: 'bind',
+      source: realpathSync(join(root, from)),
+      target: `/app/${target}`,
+      read_only: true,
+    });
+    const samplesOfRunner = [
+      reads('apps/runner/src/test-support', 'apps/runner/src/test-support'),
+      reads('apps/runner/node_modules/zod', 'apps/runner/node_modules/zod'),
+    ];
+    const address = (login: string): string =>
+      `postgres://${login}@rcm-pooler:6432/rcm?sslmode=verify-full` +
+      `&sslrootcert=${inside.certificates}/authority.crt` +
+      `&sslcert=${inside.certificates}/client.crt&sslkey=${inside.certificates}/client.key`;
+    const runner = (login: string): object => ({
+      command: ['node', 'apps/runner/src/test-support/program.ts'],
+      environment: { TEST_DATABASE: address(login) },
+      volumes: samplesOfRunner,
+    });
+    const over = join(suite.makeFolder(), 'over.yaml');
+    writeFileSync(
+      over,
+      JSON.stringify({
+        services: {
+          'rcm-taker': {
+            command: ['node', 'apps/taker/src/test-support/program.ts'],
+            environment: {
+              TEST_DATABASE: address('rcm_queue'),
+              TEST_KINDS: JSON.stringify(
+                Object.values(sample.kinds).map((kind) => ({
+                  ...kind,
+                  owner: { table: 'sample.note', key: 'id' },
+                })),
+              ),
+            },
+            volumes: [reads('apps/taker/src/test-support', 'apps/taker/src/test-support')],
+          },
+          'rcm-jobsfast': runner('rcm_job_interactive'),
+          'rcm-jobs': runner('rcm_job_normal'),
+          'rcm-jobsbulk': runner('rcm_job_bulk'),
+          'rcm-operations': { volumes: samplesOfRunner },
+        },
+      }),
+    );
+    const with_ = (...words: string[]): string => works(other.compose(`--file=${over}`, ...words));
+    const sql = (text: string): string =>
+      run(
+        [
+          ...['exec', '--interactive', other.of('rcm-database'), 'psql', '--no-psqlrc', '--quiet'],
+          ...['--tuples-only', '--no-align', '--set=ON_ERROR_STOP=1'],
+          ...[`--host=${inside.socket}`, '--dbname=rcm'],
+        ],
+        text,
+      ).trim();
+
+    with_(...certificates);
+    with_('up', '--detach', '--wait', 'rcm-pooler');
+    for (const word of ['roles', 'migrate', 'check']) with_('run', '--rm', `rcm-${word}`);
+    // The lists of a release, with the one operation, as the user of a release.
+    with_(
+      ...['run', '--rm', 'rcm-operations', 'node', '--input-type=module', '--eval'],
+      `import { catalogue, rows } from '/app/packages/catalogue/src/index.ts';
+       import { applyRows } from '/app/packages/schema/src/index.ts';
+       import { kinds, stepRan, stepRun } from '/app/apps/runner/src/test-support/product.ts';
+       const { operations, actions } = rows(catalogue([stepRun], [stepRan]));
+       const there = JSON.parse(process.argv[1]);
+       const stepKinds = Object.values(kinds).map(({ owner, ...kind }) => ({
+         ...kind, ownerTable: owner.table, ownerKey: owner.key,
+       }));
+       await applyRows(
+         process.env.RCM_DATABASE_MIGRATION_URL,
+         { operations, actions: [...actions, ...there], stepKinds },
+         '${build}',
+       );`,
+      sql(`SELECT coalesce(json_agg(json_build_object(
+             'code', code, 'class', class, 'detailKeys', detail_keys, 'retired', retired)), '[]')
+           FROM audit.action`),
+    );
+    sql(sample.fixture);
+    const queued = (word: keyof Sample['kinds']): string =>
+      sample.queued({ sql: (_, text) => sql(text) }, 'rcm', sample.kinds[word]).job;
+    const stateOfJob = (job: string): string =>
+      sql(`SELECT state FROM identity.job WHERE id = '${job}'`);
+    const done = (job: string): Promise<void> =>
+      until('the end of the job', 60, () => stateOfJob(job) === 'done');
+
+    // The taker alone is well, and takes nothing.
+    with_('up', '--detach', '--wait', 'rcm-taker');
+    const job = queued('job_normal');
+    await pause(6000);
+    assert.equal(
+      sql(`SELECT state || ' ' || crashes FROM queue.step WHERE job_id = '${job}'`),
+      'ready 0',
+    );
+    assert.ok(isHealthy(other.of('rcm-taker')));
+    with_('up', '--detach', '--wait', ...workers);
+    await done(job);
+    assert.equal(sql('SELECT login FROM sample.run'), 'rcm_job_normal');
+    assert.equal(
+      sql(`SELECT action || ' ' || outcome FROM audit.event WHERE job_id = '${job}'`),
+      'step.ran done',
+    );
+
+    // For longer than a minute, with steps in between. Then while its health is asked again and
+    // again: that is a shell and two small programs beside it.
+    const shares = (when: string, most: number): void => {
+      const containers = workers.map((service) => other.of(service));
+      const lines = run([
+        ...['stats', '--no-stream', '--format={{.Name}}|{{.MemPerc}}|{{.MemUsage}}', ...containers],
+      ])
+        .trim()
+        .split('\n');
+      assert.equal(lines.length, workers.length);
+      for (const line of lines) {
+        const [name = '', share = '', used = ''] = line.split('|');
+        const service = workers.find((one) => other.of(one) === name) ?? '';
+        t.diagnostic(`the memory of ${service} ${when}: ${used}, ${share}`);
+        assert.ok(Number.parseFloat(share) > 0 && Number.parseFloat(share) < most, line);
+      }
+    };
+    const until65 = Date.now() + 65_000;
+    while (Date.now() < until65) {
+      shares('at rest', 75);
+      await done(queued('job_normal'));
+      await pause(8000);
+    }
+    for (const word of ['job_interactive', 'job_bulk'] as const) await done(queued(word));
+    assert.equal(
+      sql("SELECT string_agg(DISTINCT login, ' ' ORDER BY login) FROM sample.run"),
+      'rcm_job_bulk rcm_job_interactive rcm_job_normal',
+    );
+    for (const service of workers) {
+      const [, command = ''] = JSON.parse(
+        inspected(other.of(service), '{{json .Config.Healthcheck.Test}}'),
+      ) as string[];
+      const again = `while :; do ${command} || :; done`;
+      run(['exec', '--detach', other.of(service), 'timeout', '15', 'sh', '-c', again]);
+    }
+    for (let count = 0; count < 3; count += 1) shares('while its health is asked', 90);
+
+    // A runner that is started anew has a new socket, and the taker finds it by itself.
+    const startOf = (service: string): string =>
+      inspected(other.of(service), '{{.State.StartedAt}}');
+    const began = startOf('rcm-taker');
+    with_('restart', '--no-deps', 'rcm-jobs');
+    const restarted = Date.now();
+    await done(queued('job_normal'));
+    t.diagnostic(`a step after the restart took ${String((Date.now() - restarted) / 1000)} s`);
+    assert.equal(startOf('rcm-taker'), began);
+
+    // Cut off from the database, it says that it does not work; the taker beside it goes on.
+    const door = `${other.name}_door`;
+    run(['network', 'disconnect', door, other.of('rcm-jobs')]);
+    const healthOf = (service: string): string =>
+      inspected(other.of(service), '{{.State.Health.Status}}');
+    const cut = Date.now();
+    await until('it is unhealthy', 150, () => healthOf('rcm-jobs') === 'unhealthy');
+    t.diagnostic(`unhealthy ${String((Date.now() - cut) / 1000)} s after its way was cut`);
+    assert.equal(healthOf('rcm-taker'), 'healthy');
+    run(['network', 'connect', door, other.of('rcm-jobs')]);
+    await until('it is healthy again', 60, () => healthOf('rcm-jobs') === 'healthy');
+
+    for (const service of workers) {
+      assert.equal(
+        inspected(other.of(service), '{{.RestartCount}} {{.State.OOMKilled}}'),
+        '0 false',
+        service,
+      );
+    }
+    with_('down', '--volumes');
+  },
+);
+
 test('stack: taken down, nothing of it is left [LD-169]', limit, () => {
   const left = (): string[] =>
     [
@@ -787,10 +1215,11 @@ test('stack: taken down, nothing of it is left [LD-169]', limit, () => {
     ].flatMap((list) =>
       run(list)
         .split('\n')
-        .filter((name) => name.startsWith(project.name)),
+        // Not that of another stack of this suite, whose number begins as this one's does.
+        .filter((name) => ['-', '_'].some((sign) => name.startsWith(project.name + sign))),
     );
-  // Four containers, four volumes and the door.
-  assert.equal(left().length, 9);
+  // Eight containers, seven volumes and the door.
+  assert.equal(left().length, 16);
   works(compose('down', '--volumes'));
   assert.deepEqual(left(), []);
   // The network of the proxy is not of the stack, and stays.

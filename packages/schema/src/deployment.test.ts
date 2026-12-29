@@ -29,6 +29,10 @@ test('deployment: the login files name each login by its user and end by refusin
   assert.deepEqual(lines('pg_hba.conf'), [
     'local rcm rcm_application peer map=pooler',
     'local rcm rcm_emergency peer map=pooler',
+    'local rcm rcm_queue peer map=pooler',
+    'local rcm rcm_job_interactive peer map=pooler',
+    'local rcm rcm_job_normal peer map=pooler',
+    'local rcm rcm_job_bulk peer map=pooler',
     'local rcm rcm_migration peer map=release',
     'local all postgres peer',
     'local all all reject',
@@ -37,16 +41,31 @@ test('deployment: the login files name each login by its user and end by refusin
   assert.deepEqual(lines('pg_ident.conf'), [
     'pooler pgbouncer rcm_application',
     'pooler pgbouncer rcm_emergency',
+    'pooler pgbouncer rcm_queue',
+    'pooler pgbouncer rcm_job_interactive',
+    'pooler pgbouncer rcm_job_normal',
+    'pooler pgbouncer rcm_job_bulk',
     'release rcm_release rcm_migration',
   ]);
   assert.deepEqual(lines('pgbouncer_hba.conf'), [
     'hostssl rcm rcm_application 0.0.0.0/0 cert',
     'hostssl rcm rcm_emergency 0.0.0.0/0 cert',
+    'hostssl rcm rcm_queue 0.0.0.0/0 cert',
+    'hostssl rcm rcm_job_interactive 0.0.0.0/0 cert',
+    'hostssl rcm rcm_job_normal 0.0.0.0/0 cert',
+    'hostssl rcm rcm_job_bulk 0.0.0.0/0 cert',
     'local all all reject',
     'host all all 0.0.0.0/0 reject',
     'host all all ::/0 reject',
   ]);
-  assert.deepEqual(lines('pgbouncer_users.txt'), ['"rcm_application" ""', '"rcm_emergency" ""']);
+  assert.deepEqual(lines('pgbouncer_users.txt'), [
+    '"rcm_application" ""',
+    '"rcm_emergency" ""',
+    '"rcm_queue" ""',
+    '"rcm_job_interactive" ""',
+    '"rcm_job_normal" ""',
+    '"rcm_job_bulk" ""',
+  ]);
   for (const [name, text] of Object.entries(rendered)) {
     for (const { name: owner } of owners) assert.ok(!text.includes(owner), `${owner} in ${name}`);
   }
@@ -57,9 +76,17 @@ test('deployment: a second database has doors, a map and a limit of its own [LD-
   assert.deepEqual(lines('pg_hba.conf', files), [
     'local rcm rcm_application peer map=pooler',
     'local rcm rcm_emergency peer map=pooler',
+    'local rcm rcm_queue peer map=pooler',
+    'local rcm rcm_job_interactive peer map=pooler',
+    'local rcm rcm_job_normal peer map=pooler',
+    'local rcm rcm_job_bulk peer map=pooler',
     'local rcm rcm_migration peer map=release',
     'local rcm_other other_application peer map=pooler',
     'local rcm_other other_emergency peer map=pooler',
+    'local rcm_other other_queue peer map=pooler',
+    'local rcm_other other_job_interactive peer map=pooler',
+    'local rcm_other other_job_normal peer map=pooler',
+    'local rcm_other other_job_bulk peer map=pooler',
     'local rcm_other other_migration peer map=otherrelease',
     'local all postgres peer',
     'local all all reject',
@@ -68,26 +95,42 @@ test('deployment: a second database has doors, a map and a limit of its own [LD-
   assert.deepEqual(lines('pg_ident.conf', files), [
     'pooler pgbouncer rcm_application',
     'pooler pgbouncer rcm_emergency',
+    'pooler pgbouncer rcm_queue',
+    'pooler pgbouncer rcm_job_interactive',
+    'pooler pgbouncer rcm_job_normal',
+    'pooler pgbouncer rcm_job_bulk',
     'release rcm_release rcm_migration',
     'pooler pgbouncer other_application',
     'pooler pgbouncer other_emergency',
+    'pooler pgbouncer other_queue',
+    'pooler pgbouncer other_job_interactive',
+    'pooler pgbouncer other_job_normal',
+    'pooler pgbouncer other_job_bulk',
     'otherrelease other_release other_migration',
   ]);
   assert.deepEqual(lines('pgbouncer_hba.conf', files), [
     'hostssl rcm rcm_application 0.0.0.0/0 cert',
     'hostssl rcm rcm_emergency 0.0.0.0/0 cert',
+    'hostssl rcm rcm_queue 0.0.0.0/0 cert',
+    'hostssl rcm rcm_job_interactive 0.0.0.0/0 cert',
+    'hostssl rcm rcm_job_normal 0.0.0.0/0 cert',
+    'hostssl rcm rcm_job_bulk 0.0.0.0/0 cert',
     'hostssl rcm_other other_application 0.0.0.0/0 cert',
     'hostssl rcm_other other_emergency 0.0.0.0/0 cert',
+    'hostssl rcm_other other_queue 0.0.0.0/0 cert',
+    'hostssl rcm_other other_job_interactive 0.0.0.0/0 cert',
+    'hostssl rcm_other other_job_normal 0.0.0.0/0 cert',
+    'hostssl rcm_other other_job_bulk 0.0.0.0/0 cert',
     'local all all reject',
     'host all all 0.0.0.0/0 reject',
     'host all all ::/0 reject',
   ]);
-  // Every login of both, and six: 64 of the first, 67 of the second.
-  assert.ok(lines('postgresql.conf', files).includes('max_connections = 137'));
+  // Every login of both, and six: 81 of the first, 88 of the second.
+  assert.ok(lines('postgresql.conf', files).includes('max_connections = 175'));
   const doors = lines('pgbouncer.ini', files).filter((line) => line.includes(' = host='));
   assert.deepEqual(doors, [
-    'rcm = host=/run/rcm/socket port=5432 max_db_connections=62',
-    'rcm_other = host=/run/rcm/socket port=5432 max_db_connections=64',
+    'rcm = host=/run/rcm/socket port=5432 max_db_connections=79',
+    'rcm_other = host=/run/rcm/socket port=5432 max_db_connections=85',
   ]);
 });
 
@@ -103,7 +146,7 @@ test('deployment: a login that is added appears by itself, and one nobody decide
   assert.ok(lines('pg_ident.conf', files).includes('pooler pgbouncer rcm_added'));
   assert.ok(lines('pgbouncer_hba.conf', files).includes('hostssl rcm rcm_added 0.0.0.0/0 cert'));
   assert.ok(lines('pgbouncer_users.txt', files).includes('"rcm_added" ""'));
-  assert.ok(lines('postgresql.conf', files).includes('max_connections = 75'));
+  assert.ok(lines('postgresql.conf', files).includes('max_connections = 92'));
 
   const refused: [string, Login, RegExp][] = [
     // Who may be a role that is neither pooled nor the migration's is not guessed.
@@ -187,7 +230,7 @@ test('deployment: the settings open no address and log no statement and no value
     `hba_file = '/etc/rcm/pg_hba.conf'`,
     `ident_file = '/etc/rcm/pg_ident.conf'`,
     'password_encryption = scram-sha-256',
-    'max_connections = 70',
+    'max_connections = 87',
     'superuser_reserved_connections = 3',
     'shared_buffers = 256MB',
     'work_mem = 4MB',
@@ -221,13 +264,13 @@ test('deployment: the pooler is the one of the tests in another place [ADR-031]'
       '* = host=127.0.0.1 port=5432',
       'logfile = /tmp/pooler/log',
       'pidfile = /tmp/pooler/pid',
-      'max_db_connections = 62',
+      'max_db_connections = 79',
     ],
   );
   assert.deepEqual(
     deployed.filter((line) => !inTests.includes(line)),
     [
-      'rcm = host=/run/rcm/socket port=5432 max_db_connections=62',
+      'rcm = host=/run/rcm/socket port=5432 max_db_connections=79',
       'auth_type = hba',
       'auth_hba_file = /etc/rcm/pgbouncer_hba.conf',
       'auth_file = /etc/rcm/pgbouncer_users.txt',

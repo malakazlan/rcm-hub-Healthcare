@@ -1,0 +1,36 @@
+import type { KeyObject } from 'node:crypto';
+import type { Logger } from '@rcm/logger';
+import type { FileServicePorts } from './file-service.ts';
+
+/** The hash keys of a firm, for the hash by which the firm knows bytes it holds already. */
+export interface FirmHashKeys {
+  hashKeys: (firm: string) => Promise<
+    | {
+        ok: true;
+        newest: number;
+        /** The key of a version, 32 bytes, or `undefined` when there is none. */
+        keyOf: (version: number) => Uint8Array | KeyObject | undefined;
+      }
+    | { ok: false; reason: 'not_found' | 'unavailable' }
+  >;
+}
+
+/** Where the bytes of an upload stand until it is complete. Nothing serves what is in it. */
+export interface Quarantine {
+  /** The absolute path of a directory of its own, apart from that of the store. */
+  directory: string;
+  /** How large its disk is and how much of that is free, in bytes. */
+  space: () => Promise<{ free: number; size: number }>;
+}
+
+/** What the operations of an upload work with. */
+export interface UploadPorts extends FileServicePorts {
+  hashKeys: FirmHashKeys;
+  quarantine: Quarantine;
+  /**
+   * The files that may be received, by the SHA-256 of their bytes in small hexadecimal
+   * letters: every other one is refused. Null receives whatever comes.
+   */
+  acceptedHashes: ReadonlySet<string> | null;
+  logger: Logger;
+}

@@ -16,6 +16,15 @@ RUN set -eu; \
     rm /usr/bin/newgrp /usr/bin/gpasswd /usr/bin/chage /usr/bin/expiry /usr/sbin/unix_chkpwd; \
     rm -r /var/local /var/mail
 
+# The folder of the socket of each runner, at the runner's place and at the taker's. A new
+# volume takes owner and rights from the place it is mounted at, so both have the same: the
+# number of the runner, and the group of the taker, which the set-group bit gives the socket.
+RUN set -eu; \
+    install --directory --mode=0755 /run/rcm /run/rcm/work; \
+    install --directory --owner=1107 --group=1106 --mode=2750 /run/rcm/work-fast /run/rcm/work/fast; \
+    install --directory --owner=1108 --group=1106 --mode=2750 /run/rcm/work-normal /run/rcm/work/normal; \
+    install --directory --owner=1109 --group=1106 --mode=2750 /run/rcm/work-bulk /run/rcm/work/bulk
+
 COPY --chmod=0444 rcm-health.mjs /usr/local/lib/
 # All of it is root's, and `node` may read it.
 WORKDIR /app

@@ -252,15 +252,15 @@ test('kinds: the columns that may be changed are apart from those that may be st
     `GRANT INSERT (id) ${on}`,
     `GRANT UPDATE (note) ${on}`,
   ]);
-  // Without the field nothing is another than it was, and no table of the product has it.
+  // Without the field nothing is another than it was, and two tables of the product have it.
   assert.deepEqual(grantsOf(partly({ writableColumns: ['note'] })), [
     `GRANT SELECT ${on}`,
     `GRANT INSERT (note) ${on}`,
     `GRANT UPDATE (note) ${on}`,
   ]);
   assert.deepEqual(
-    tables.filter((table) => 'updatableColumns' in table),
-    [],
+    tables.filter((table) => 'updatableColumns' in table).map(({ name }) => name),
+    ['files.stored_object', 'files.upload'],
   );
 
   const reads: Table['rights'] = { rcm_application: ['SELECT', 'INSERT'] };
@@ -302,9 +302,12 @@ test('kinds: the columns that may be changed are apart from those that may be st
   }
 });
 
+/** The last condition of every policy of a role that logs in: whose request opened the scope. */
+const ofStaff = '(select platform.scope_is_of_staff())';
+
 test('policies: each shape gives its generated text; a reader stands only inside a sub-select [ADR-002]', () => {
   const firm = 'firm_id = (select platform.scope_firm())';
-  const practice = `${firm} and ((select platform.scope_all()) or practice_id = any((select platform.scope_practices())::uuid[]))`;
+  const practice = `${firm} and ((select platform.scope_all()) or practice_id = any((select platform.scope_practices())::uuid[])) and ${ofStaff}`;
   // The roles come in the order of their names, whatever the order of the declaration.
   assert.deepEqual(generate(sample('claim_event')).policies, [
     {
@@ -330,12 +333,12 @@ test('policies: each shape gives its generated text; a reader stands only inside
     },
   ]);
   const [, , update] = generate(sample('firm_setting')).policies;
-  const byPermission = `${firm} and (select platform.scope_has('settings.manage'))`;
+  const byPermission = `${firm} and (select platform.scope_has('settings.manage')) and ${ofStaff}`;
   assert.deepEqual([update?.using, update?.check], [byPermission, byPermission]);
   assert.deepEqual(generate(sample('signing_key')), { isForced: true, grants: [], policies: [] });
 
   // The statements themselves, word for word: the catalogue check trusts them on both sides.
-  const own = `${firm} and account_id = (select platform.scope_account())`;
+  const own = `${firm} and account_id = (select platform.scope_account()) and ${ofStaff}`;
   assert.equal(
     render(sample('preference')),
     [
@@ -359,7 +362,7 @@ test('policies: each shape gives its generated text; a reader stands only inside
     for (const { using, check } of generate(table).policies) {
       const text = `${using ?? ''} ${check ?? ''}`;
       const readers = text.match(/platform\.scope_/g)?.length ?? 0;
-      const inSubSelect = text.match(/\(select platform\.scope_[a-z]+\([^()]*\)\)/g)?.length ?? 0;
+      const inSubSelect = text.match(/\(select platform\.scope_[a-z_]+\([^()]*\)\)/g)?.length ?? 0;
       assert.ok(readers > 0 && readers === inSubSelect, `${table.name}: ${text}`);
     }
   }
@@ -379,18 +382,18 @@ test('policies: the firm’s own row, a named column and an owner’s reading gi
     render(core('firm', { shape: { by: 'tenant' } })),
     [
       'ALTER TABLE sample.firm ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;',
-      'CREATE POLICY rcm_application_select ON sample.firm FOR SELECT TO rcm_application USING (id = (select platform.scope_firm()));',
+      `CREATE POLICY rcm_application_select ON sample.firm FOR SELECT TO rcm_application USING (id = (select platform.scope_firm()) and ${ofStaff});`,
       'GRANT SELECT ON sample.firm TO rcm_application;',
     ].join('\n'),
   );
   // The practice itself is read by its id.
   assert.equal(
     generate(core('practice', { shape: { by: 'practice', column: 'id' } })).policies[0]?.using,
-    `${firm} and ((select platform.scope_all()) or id = any((select platform.scope_practices())::uuid[]))`,
+    `${firm} and ((select platform.scope_all()) or id = any((select platform.scope_practices())::uuid[])) and ${ofStaff}`,
   );
   // Rows of the firm beside those of its practices: an empty practice is of the whole firm,
   // to read and to write, and a practice is of whoever holds it as in the shape without them.
-  const ofFirmToo = `${firm} and (practice_id is null or (select platform.scope_all()) or practice_id = any((select platform.scope_practices())::uuid[]))`;
+  const ofFirmToo = `${firm} and (practice_id is null or (select platform.scope_all()) or practice_id = any((select platform.scope_practices())::uuid[])) and ${ofStaff}`;
   assert.deepEqual(
     generate(
       core('notice', {
@@ -428,7 +431,7 @@ test('policies: the firm’s own row, a named column and an owner’s reading gi
     ownerReads: [{ owner: 'rcm_owner_scope', columns: 'all' }],
   });
   assert.deepEqual(render(both).split('\n').slice(1), [
-    `CREATE POLICY rcm_application_select ON sample.grant FOR SELECT TO rcm_application USING (${firm} and (select platform.scope_has('user.role.assign')));`,
+    `CREATE POLICY rcm_application_select ON sample.grant FOR SELECT TO rcm_application USING (${firm} and (select platform.scope_has('user.role.assign')) and ${ofStaff});`,
     'CREATE POLICY rcm_owner_scope_select ON sample.grant FOR SELECT TO rcm_owner_scope USING (true);',
     'GRANT SELECT ON sample.grant TO rcm_application;',
     'GRANT SELECT ON sample.grant TO rcm_owner_scope;',
@@ -559,7 +562,7 @@ test('policies: an owner that writes gets the right to insert and a wall at the 
       .split('\n')
       .slice(1),
     [
-      `CREATE POLICY rcm_application_select ON sample.trail FOR SELECT TO rcm_application USING (${firm} and (select platform.scope_has('audit.view')));`,
+      `CREATE POLICY rcm_application_select ON sample.trail FOR SELECT TO rcm_application USING (${firm} and (select platform.scope_has('audit.view')) and ${ofStaff});`,
       'CREATE POLICY rcm_owner_audit_select ON sample.trail FOR SELECT TO rcm_owner_audit USING (true);',
       `CREATE POLICY rcm_owner_audit_insert ON sample.trail FOR INSERT TO rcm_owner_audit WITH CHECK (${firm});`,
       'GRANT SELECT ON sample.trail TO rcm_application;',
