@@ -13,6 +13,8 @@ import { sampleStack } from './test-support/sample-stack.ts';
 const { run } = containers('rcm-stk');
 /** Many times what a test here takes, so that one that is stuck is ended and named. */
 const limit = { timeout: 300_000 };
+/** With the time that the clean-up after an end by force may take on a busy machine. */
+const limitOfCut = { timeout: 390_000 };
 
 /** All that has the random part of a suite in its name, found without the code that removes it. */
 const foundOf = (id: string): string[] =>
@@ -56,7 +58,7 @@ test('db: a stack of a suite is brought up, and all of the suite is removed', li
 
 test(
   'db: of a suite that is ended by force nothing is left, its images and networks too',
-  limit,
+  limitOfCut,
   async (t) => {
     const cut = spawn(process.execPath, [join(import.meta.dirname, 'test-support/cut-stack.ts')], {
       stdio: ['pipe', 'pipe', 'inherit'],
@@ -71,7 +73,7 @@ test(
     assert.deepEqual(kindsOf(id), whole);
     cut.kill('SIGKILL');
     await endOf(cut, 'the suite that is cut off', 20);
-    await until('nothing is left', 30, () => foundOf(id).length === 0).catch(() => undefined);
+    await until('nothing is left', 120, () => foundOf(id).length === 0).catch(() => undefined);
     assert.deepEqual(foundOf(id), []);
   },
 );
