@@ -34,4 +34,16 @@ export const fileActions: readonly Action[] = [
     detailKeys: ['reason'],
     writtenBy: 'function',
   }),
+  // The documents (SR-P4-043). `part` names a document of the firm, whose event has no record.
+  defineAction({
+    code: 'document.opened',
+    class: 'view',
+    detailKeys: ['part', 'kind', 'restricted_kind'],
+  }),
+  defineAction({ code: 'document.listed', class: 'list', detailKeys: ['parts', 'count'] }),
+  defineAction({
+    code: 'document.kind.decided',
+    class: 'change',
+    detailKeys: ['kind', 'state', 'was', 'restricted', 'replay'],
+  }),
 ];

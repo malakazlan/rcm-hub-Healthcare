@@ -1219,6 +1219,8 @@ test('upload: every operation refuses a firm that is suspended, a person without
 
 test('upload: the catalogue takes the operations with their actions [SR-P4-021, ADR-006]', () => {
   const registry = registryOf({ store, keys, hashKeys, quarantine, acceptedHashes: null, logger });
+  const opensSome =
+    '{"anyOf":["file.view","feeschedule.view","coverage.answer.open","playbook.view"]}';
   assert.deepEqual(
     Object.values(registry.operations).map(
       ({ name: of, kind, permission, callers, runsIn, idempotency, audit }) =>
@@ -1239,6 +1241,9 @@ test('upload: the catalogue takes the operations with their actions [SR-P4-021, 
       'file.upload.complete change "file.upload" session active client_key file.received',
       'file.upload.cancel change "file.upload" session active client_key file.upload.cancelled',
       'file.check change "file.upload" job active step_key file.checked',
+      `document.open read ${opensSome} session active none document.opened`,
+      `document.list read ${opensSome} session active none document.listed`,
+      'document.kind.decide change "file.classify.confirm" session active client_key document.kind.decided',
     ],
   );
   assert.deepEqual(
@@ -1252,6 +1257,9 @@ test('upload: the catalogue takes the operations with their actions [SR-P4-021, 
       ['file.refused', 'change', 'reason,size'],
       ['file.check_failed', 'other', 'reason,attempt'],
       ['file.check_waiting', 'other', 'reason'],
+      ['document.opened', 'view', 'part,kind,restricted_kind'],
+      ['document.listed', 'list', 'parts,count'],
+      ['document.kind.decided', 'change', 'kind,state,was,restricted,replay'],
     ],
   );
 });

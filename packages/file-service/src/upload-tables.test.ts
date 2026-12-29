@@ -200,7 +200,7 @@ test('receipt: no login role reads or writes files.received_file; the function a
     server.sql(
       name,
       `SELECT string_agg(proname || ' ' || pg_get_userbyid(proowner) || ' ' || prosecdef::text || ' '
-                || array_to_string(proconfig, ',') || ' '
+                || coalesce(array_to_string(proconfig, ','), '-') || ' '
                 || (SELECT string_agg(grantee::regrole::text, ',' ORDER BY grantee::regrole::text)
                       FROM aclexplode(proacl) WHERE privilege_type = 'EXECUTE'), E'\\n' ORDER BY proname)
          FROM pg_proc WHERE pronamespace = 'files'::regnamespace`,
@@ -210,7 +210,21 @@ test('receipt: no login role reads or writes files.received_file; the function a
       'check_held rcm_owner_files false search_path=pg_catalog, pg_temp rcm_owner_files',
       'check_practice rcm_owner_files false search_path=pg_catalog, pg_temp rcm_owner_files',
       ...['refuse', 'seal', 'wait'].map(ofTheCheck),
+      'kind_decide rcm_owner_files true search_path=pg_catalog, pg_temp rcm_application,rcm_owner_files',
+      'kind_guard rcm_owner_tables false search_path=pg_catalog, pg_temp rcm_owner_tables',
+      'kind_held rcm_owner_files false search_path=pg_catalog, pg_temp rcm_owner_files',
+      'kind_move rcm_owner_files false search_path=pg_catalog, pg_temp rcm_owner_files',
+      'kind_propose rcm_owner_files true search_path=pg_catalog, pg_temp rcm_job_normal,rcm_owner_files',
+      // The gate and its two parts are parsed when they are made, and find no name later.
+      'part_in_scope rcm_owner_files false - rcm_owner_files',
+      'part_open rcm_owner_files true search_path=pg_catalog, pg_temp rcm_application,rcm_owner_files',
+      'part_visible rcm_owner_files false - rcm_owner_files',
+      ...['count', 'list'].map(
+        (does) =>
+          `parts_${does} rcm_owner_files true search_path=pg_catalog, pg_temp rcm_application,rcm_owner_files`,
+      ),
       'receive_file rcm_owner_files true search_path=pg_catalog, pg_temp rcm_application,rcm_owner_files',
+      'restricted_permission rcm_owner_files false - rcm_owner_files',
       'upload_bytes_awaited rcm_owner_files true search_path=pg_catalog, pg_temp rcm_application,rcm_owner_files',
     ].join('\n'),
   );
@@ -453,7 +467,9 @@ test('upload tables: their declarations are the ones written here [SR-P4-022, SR
     erase: { with: 'firm' },
   };
   assert.deepEqual(
-    tables.filter((table) => /^files\.(?:upload|received|part|refused)/.test(table.name)),
+    tables.filter((table) =>
+      /^files\.(?:upload|received|part|classification|refused)/.test(table.name),
+    ),
     [
       {
         name: 'files.upload',
@@ -491,14 +507,8 @@ test('upload tables: their declarations are the ones written here [SR-P4-022, SR
         lockPlace: { place: 5, within: 2 },
       },
       {
+        ...door,
         name: 'files.part',
-        kind: 'editable',
-        shape: { by: 'practice', firmRows: true },
-        rights: { rcm_application: ['SELECT'] },
-        ownerReads: [{ owner: 'rcm_owner_files', columns: 'all' }],
-        ownerWrites: ['rcm_owner_files'],
-        dataClass: 'C4',
-        erase: { with: 'firm' },
         export: true,
         text: {
           file_name: 'patient',
@@ -514,6 +524,17 @@ test('upload tables: their declarations are the ones written here [SR-P4-022, SR
           page_range: 'code',
         },
         lockPlace: { place: 5, within: 3 },
+        triggers: {
+          kind_guard:
+            'CREATE TRIGGER kind_guard BEFORE UPDATE OF document_kind, restricted_kind ON files.part FOR EACH ROW EXECUTE FUNCTION files.kind_guard()',
+        },
+      },
+      {
+        ...door,
+        name: 'files.classification_and_link',
+        export: true,
+        text: { subject: 'code', document_kind: 'code', state: 'code' },
+        lockPlace: { place: 5, within: 4 },
       },
       {
         name: 'files.refused_file_record',
