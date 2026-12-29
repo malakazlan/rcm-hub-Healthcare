@@ -285,6 +285,11 @@
     "reason": "The take, the sweep and the two settlings of jobs, each replaced with the same arguments, owner, settings and rights, and two refusals more: that of an open scope and that of a transaction that has written (record 002 point 4, record 014 points 3 and 7). No role that logs in may call one yet, and no code does. Each is declared in functions.ts and its definition is pinned."
   },
   {
+    "file": "20261229040050_scope_begin_step_of_its_login.sql",
+    "rule": "definer",
+    "reason": "The opener of a firm's step, replaced with the same arguments, owner, settings and rights, and one refusal more: that of a login that the kind of the step is not registered to, which it reads from the session (records 003 and 014, LD 203). The file after it grants it to the logins of the jobs. It is declared in functions.ts and its definition is pinned."
+  },
+  {
     "file": "20261229050200_upload_and_receipt.sql",
     "rule": "rows",
     "reason": "The two kinds of record that the events of an upload name are new rows of a list that ships with a release (audit.record_type): no old row is changed."

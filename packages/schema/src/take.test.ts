@@ -1250,14 +1250,24 @@ const calls = [
   "SELECT queue.steps_used_up('{}', '{}')",
 ];
 
-test('take, extend, sweep: no login and no other owner may call them, and they say nothing of a firm [ADR-014, ADR-003, SR-P2-014]', async () => {
+test('take, extend, sweep: the taker takes and sweeps, a job extends, no other login or owner may call them, and they say nothing of a firm [ADR-014, ADR-003, SR-P2-014]', async () => {
   const database = await madeQueue(server);
+  // Which of the calls each may make. Each is a transaction of its own, as the take asks.
+  const may: Record<string, number[]> = {
+    rcm_queue: [0, 2],
+    rcm_job_interactive: [1],
+    rcm_job_normal: [1],
+    rcm_job_bulk: [1],
+  };
   for (const { name } of logins) {
-    await connected(server.url(database, name), (client) =>
-      inTransaction(client, async () => {
-        for (const call of calls) assert.equal(await attempt(client, call), notPermitted, name);
-      }),
-    );
+    await connected(server.url(database, name), async (client) => {
+      for (const [index, call] of calls.entries()) {
+        const told = await inTransaction(client, () => attempt(client, call));
+        const isMade = may[name]?.includes(index) ?? false;
+        assert.equal(told === notPermitted, !isMade, `${name}: ${call}: ${String(told)}`);
+        if (isMade) assert.equal(typeof told, 'number', `${name}: ${call}`);
+      }
+    });
   }
   await connected(server.url(database), async (client) => {
     for (const { name } of owners.filter((owner) => owner.name !== queueOwner)) {
@@ -1275,9 +1285,9 @@ test('take, extend, sweep: no login and no other owner may call them, and they s
         ORDER BY p.proname`,
     ),
     [
-      `extend: TABLE(id uuid, answer text) {${queueOwner}=X/${queueOwner}} true`,
-      `sweep: integer {${queueOwner}=X/${queueOwner}} true`,
-      `take: TABLE(id uuid, side text, job uuid, class text, kind text, token bytea) {${queueOwner}=X/${queueOwner}} true`,
+      `extend: TABLE(id uuid, answer text) {${queueOwner}=X/${queueOwner},rcm_job_interactive=X/${queueOwner},rcm_job_normal=X/${queueOwner},rcm_job_bulk=X/${queueOwner}} true`,
+      `sweep: integer {${queueOwner}=X/${queueOwner},rcm_queue=X/${queueOwner}} true`,
+      `take: TABLE(id uuid, side text, job uuid, class text, kind text, token bytea) {${queueOwner}=X/${queueOwner},rcm_queue=X/${queueOwner}} true`,
     ].join('\n'),
   );
   // Of the locks that no table holds the owner of the queue has the one it needs.

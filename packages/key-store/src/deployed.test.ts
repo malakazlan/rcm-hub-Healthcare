@@ -36,7 +36,15 @@ const {
 const root = resolve(import.meta.dirname, '../../..');
 
 /** The numbers that hold the certificates of the pooled roles. */
-const numbers = { rcm_application: 2001, rcm_emergency: 2002, rcm_key_service: 2003 };
+const numbers = {
+  rcm_application: 2001,
+  rcm_emergency: 2002,
+  rcm_queue: 2004,
+  rcm_job_interactive: 2005,
+  rcm_job_normal: 2006,
+  rcm_job_bulk: 2007,
+  rcm_key_service: 2003,
+};
 type Role = keyof typeof numbers;
 const service = 'rcm_key_service';
 
@@ -346,6 +354,10 @@ test('key door: a certificate opens its own database, and the pooler says why an
   const holders: [Role, string][] = [
     ['rcm_application', 'rcm'],
     ['rcm_emergency', 'rcm'],
+    ['rcm_queue', 'rcm'],
+    ['rcm_job_interactive', 'rcm'],
+    ['rcm_job_normal', 'rcm'],
+    ['rcm_job_bulk', 'rcm'],
     [service, 'rcm_keys'],
   ];
   // It is there, so that a rule which took a part of the name would let a caller into it.
@@ -395,7 +407,17 @@ test('key door: a certificate opens its own database, and the pooler says why an
 test('key door: on the socket each user is its own logins in their own database, and nobody else [LD-181]', () => {
   const roles = [...logins, ...keyLogins].map(({ name }) => name).concat('postgres');
   const mayBe: Record<string, Record<string, string[]>> = {
-    pgbouncer: { rcm: ['rcm_application', 'rcm_emergency'], rcm_keys: [service] },
+    pgbouncer: {
+      rcm: [
+        'rcm_application',
+        'rcm_emergency',
+        'rcm_queue',
+        'rcm_job_interactive',
+        'rcm_job_normal',
+        'rcm_job_bulk',
+      ],
+      rcm_keys: [service],
+    },
     rcm_release: { rcm: ['rcm_migration'] },
     rcm_keys_release: { rcm_keys: ['rcm_keys_migration'] },
     postgres: { rcm: ['postgres'], rcm_keys: ['postgres'], postgres: ['postgres'] },
@@ -428,11 +450,13 @@ test('key door: on the socket each user is its own logins in their own database,
   assert.equal(
     sql(`SELECT string_agg(rolname || ' ' || datname, ', ' ORDER BY rolname, datname)
            FROM pg_roles, pg_database
-          WHERE rolname IN ('rcm_application', 'rcm_emergency', 'rcm_migration',
+          WHERE rolname IN ('rcm_application', 'rcm_emergency', 'rcm_migration', 'rcm_queue',
+                            'rcm_job_interactive', 'rcm_job_normal', 'rcm_job_bulk',
                             'rcm_key_service', 'rcm_keys_migration')
             AND datname LIKE 'rcm%' AND has_database_privilege(rolname, datname, 'CONNECT')`),
-    'rcm_application rcm, rcm_emergency rcm, rcm_key_service rcm_keys, ' +
-      'rcm_keys_migration rcm_keys, rcm_migration rcm',
+    'rcm_application rcm, rcm_emergency rcm, rcm_job_bulk rcm, rcm_job_interactive rcm, ' +
+      'rcm_job_normal rcm, rcm_key_service rcm_keys, rcm_keys_migration rcm_keys, ' +
+      'rcm_migration rcm, rcm_queue rcm',
   );
 });
 
@@ -446,7 +470,8 @@ const atWork = (role: string, name: string): number =>
 const heldIn = (name: string): number =>
   Number(
     sql(`SELECT count(*) FROM pg_stat_activity WHERE datname = '${name}'
-          AND usename IN ('rcm_application', 'rcm_emergency', 'rcm_key_service')`),
+          AND usename IN ('rcm_application', 'rcm_emergency', 'rcm_queue', 'rcm_job_interactive',
+                          'rcm_job_normal', 'rcm_job_bulk', 'rcm_key_service')`),
   );
 /** As many callers as this, each with one statement that lasts so long; and how each ended. */
 const crowd = (role: Role, name: string, count: number, seconds: number, door = pooler) =>
@@ -503,7 +528,7 @@ test('key door: a crowd at one database takes no place of the other, and neither
   });
   assert.equal(await entry(at(service, pairs[service], 'rcm_keys')), 'rcm_key_service in rcm_keys');
   assert.equal(atWork('rcm_application', 'rcm'), 60, 'the crowd was there all the time');
-  assert.ok(heldIn('rcm') <= 62, String(heldIn('rcm')));
+  assert.ok(heldIn('rcm') <= 79, String(heldIn('rcm')));
   assert.deepEqual(tally(await application), { answered: 60, query_wait_timeout: 20 });
 
   const keysCrowd = crowd(service, 'rcm_keys', 40, 4);
@@ -521,6 +546,10 @@ test('key door: the server has a place for every login of both databases and the
   const callers = [
     crowd('rcm_application', 'rcm', 60, 5),
     crowd('rcm_emergency', 'rcm', 2, 5),
+    crowd('rcm_queue', 'rcm', 3, 5),
+    crowd('rcm_job_interactive', 'rcm', 6, 5),
+    crowd('rcm_job_normal', 'rcm', 4, 5),
+    crowd('rcm_job_bulk', 'rcm', 4, 5),
     crowd(service, 'rcm_keys', 20, 4),
   ];
   for (const [user, role, name] of [
@@ -537,8 +566,8 @@ test('key door: the server has a place for every login of both databases and the
   }
   const everybody = `SELECT count(*) FROM pg_stat_activity
     WHERE state = 'active' AND query LIKE 'SELECT pg_sleep(%'`;
-  await until('all 86 are at work', 20, () => sql(everybody) === '86');
-  assert.deepEqual(tally((await Promise.all(callers)).flat()), { answered: 82 });
+  await until('all 103 are at work', 20, () => sql(everybody) === '103');
+  assert.deepEqual(tally((await Promise.all(callers)).flat()), { answered: 99 });
 });
 
 test('key door: after a restart of the server both databases are there, and the store works again [LD-181]', async () => {

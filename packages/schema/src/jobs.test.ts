@@ -211,7 +211,15 @@ test('jobs: the migration goes on an empty database and on one of the release be
 test('jobs: no login reads or writes any of the six, by a query or in the catalogue [ADR-014, SR-P2-021]', async () => {
   assert.deepEqual(
     logins.map(({ name }) => name),
-    ['rcm_migration', 'rcm_application', 'rcm_emergency'],
+    [
+      'rcm_migration',
+      'rcm_application',
+      'rcm_emergency',
+      'rcm_queue',
+      'rcm_job_interactive',
+      'rcm_job_normal',
+      'rcm_job_bulk',
+    ],
   );
   for (const { name: login } of logins) {
     await connected(server.url(shared, login), async (client) => {
@@ -281,7 +289,17 @@ test('jobs: no login reads or writes any of the six, by a query or in the catalo
          FROM pg_namespace n, aclexplode(n.nspacl) a
         WHERE n.nspname = 'queue' AND a.grantee <> n.nspowner`,
     ),
-    `rcm_application USAGE, ${queueOwner} USAGE, rcm_owner_scope USAGE`,
+    [
+      'rcm_application',
+      'rcm_job_bulk',
+      'rcm_job_interactive',
+      'rcm_job_normal',
+      queueOwner,
+      'rcm_owner_scope',
+      'rcm_queue',
+    ]
+      .map((name) => `${name} USAGE`)
+      .join(', '),
   );
 });
 
@@ -312,7 +330,7 @@ test('jobs: the owner of the queue cannot log in, is in no role, and only the mi
 test('jobs: the login files of the deployment do not know the owner of the queue [ADR-003]', () => {
   const product = { name: 'rcm', logins, release: { map: 'release', user: 'rcm_release' } };
   for (const [name, text] of Object.entries(renderDeployment([product]))) {
-    assert.doesNotMatch(text, /queue/, name);
+    assert.doesNotMatch(text, /owner/, name);
   }
 });
 

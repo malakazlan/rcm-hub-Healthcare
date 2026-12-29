@@ -8,24 +8,21 @@ import { noteList, noteRead } from './samples.ts';
 /** What is asked of the server of a test. */
 interface Server {
   sql: (database: string, text: string) => string;
+  script: (database: string, role: string, text: string) => string;
 }
 
+/** The login that runs the steps here: the one that their kind is registered to. */
+export const jobLogin = 'rcm_job_normal';
+
 /**
- * No login may execute the functions of a step yet. A test database gives them to the role of
- * its tests, here and nowhere else, until the logins of the jobs come with rights of their own.
+ * The login of a job has no right on a table of the product until a module adds an operation for
+ * jobs (LD 202 point 4). A test database gives it the one table that the samples of a job touch,
+ * with a policy that asks for the kind of its scope, as those will.
  */
 export const stepFixture = `
-GRANT EXECUTE ON FUNCTION platform.scope_begin_step, queue.extend, queue.step_finish,
-  queue.step_retry, queue.step_fail, queue.job_stop TO rcm_application;
--- The policies of the logins of the jobs come with the modules that add operations for jobs. Until
--- then the role of these tests has one of its own for the one table that the samples of a job
--- touch, and its other policy serves people alone, as those of the product do.
-ALTER POLICY rcm_application_all ON sample.note
-  USING ((SELECT platform.scope_kind()) = 'staff'
-         AND firm_id = (SELECT platform.scope_firm())
-         AND ((SELECT platform.scope_all())
-              OR practice_id = ANY ((SELECT platform.scope_practices())::uuid[])));
-CREATE POLICY of_a_job ON sample.note TO rcm_application
+GRANT USAGE ON SCHEMA sample TO ${jobLogin};
+GRANT SELECT, INSERT, UPDATE ON sample.note TO ${jobLogin};
+CREATE POLICY of_a_job ON sample.note TO ${jobLogin}
   USING ((SELECT platform.scope_kind()) = 'job'
          AND firm_id = (SELECT platform.scope_firm())
          AND ((SELECT platform.scope_all())
@@ -129,13 +126,14 @@ export function leased(
   return taken(server, database, job);
 }
 
-/** Takes what waits of a job, and gives back the lease of the first step of it. */
+/** The login of the taker takes what waits, and gives back the lease of the first step of a job. */
 export function taken(server: Server, database: string, job: string): Taken {
-  const row = server.sql(
+  const row = server.script(
     database,
+    'rcm_queue',
     `SELECT t.id || ' ' || encode(t.token, 'hex')
        FROM queue.take('normal', 'none', '{sample.kind}', 100, 1000) AS t
-      WHERE t.job = '${job}' ORDER BY t.id LIMIT 1`,
+      WHERE t.job = '${job}' ORDER BY t.id LIMIT 1;`,
   );
   const [step, token] = row.split(' ');
   assert.ok(step && token, 'the step was not taken');

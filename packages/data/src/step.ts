@@ -79,8 +79,8 @@ export type LeaseAnswer = 'extended' | 'held' | 'ended' | 'gone';
 export type StopAnswer = 'stopped' | 'removed' | 'not_stopped' | 'gone';
 
 /**
- * A database with what a worker does beside it. No login may execute the functions behind
- * the three until the logins of the jobs exist: to any other they are "denied".
+ * A database with what a worker does beside it. The logins of the jobs alone may execute the
+ * functions behind the three: to any other they are "denied".
  *
  * A step is named as the database writes its identifier, and in any other form is a
  * "defect" before anything is sent. The opener, `extendLeases` and `stopJob` have no limit

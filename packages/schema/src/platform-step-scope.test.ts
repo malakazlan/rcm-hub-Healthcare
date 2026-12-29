@@ -484,7 +484,9 @@ async function withTestOpener(): Promise<string> {
   const database = await madeQueue(server);
   server.sql(
     database,
-    `${openerSql} GRANT EXECUTE ON FUNCTION platform.scope_open_for_test TO ${logins.map(({ name }) => name).join(', ')}`,
+    `${openerSql} GRANT EXECUTE ON FUNCTION platform.scope_open_for_test TO ${logins.map(({ name }) => name).join(', ')};
+     -- The taker has nothing to call in this schema, and is asked under a scope here as the others.
+     GRANT USAGE ON SCHEMA platform TO rcm_queue`,
   );
   return database;
 }
@@ -532,7 +534,15 @@ test('platform step scope: for each login, the policies that would let it throug
     });
   }
   // Every policy of a login asks whether the scope is of a member of the staff.
-  assert.deepEqual(through, { rcm_migration: [], rcm_application: [], rcm_emergency: [] });
+  assert.deepEqual(through, {
+    rcm_migration: [],
+    rcm_application: [],
+    rcm_emergency: [],
+    rcm_queue: [],
+    rcm_job_interactive: [],
+    rcm_job_normal: [],
+    rcm_job_bulk: [],
+  });
 
   // The same with rows: none, of its own firm neither.
   const seen = async (on: Client, column: string, table: string): Promise<string[]> =>
@@ -660,6 +670,14 @@ const judged: Record<
     none: '0',
     run: alreadyUnderWay,
   },
+  // Under a scope it opens no other: it is the first of its transaction.
+  'platform.scope_begin_step(uuid,bytea)': {
+    verdict: 'refuses',
+    as: 'rcm_job_normal',
+    call: `(SELECT answer FROM platform.scope_begin_step('${uuid(1)}', sha256('invented')))`,
+    none: 'gone',
+    run: alreadyUnderWay,
+  },
   'platform.scope_firm()': {
     verdict: 'passes',
     call: 'platform.scope_firm()',
@@ -722,6 +740,72 @@ const judged: Record<
     call: `(SELECT answer FROM queue.job_open('sample.run', true, '{}', 'sample.kind', 'sample', '${uuid(1)}', now(), 5::smallint))`,
     none: 'not_allowed',
     run: 'not_allowed',
+  },
+  // It goes by the tokens alone: a step's worker keeps its lease under a scope and without.
+  'queue.extend(uuid[],bytea[])': {
+    verdict: 'asks no scope',
+    as: 'rcm_job_normal',
+    call: `(SELECT count(*) FROM queue.extend('{}', '{}'))`,
+    none: '0',
+    run: '0',
+  },
+  // Those of the taker, and the stop of a job, run where no scope is open.
+  'queue.job_settle(integer)': {
+    verdict: 'refuses',
+    as: 'rcm_queue',
+    call: `queue.job_settle(1)`,
+    none: '0',
+    run: alreadyUnderWay,
+  },
+  'queue.job_stop(uuid,bytea)': {
+    verdict: 'refuses',
+    as: 'rcm_job_normal',
+    call: `queue.job_stop('${uuid(1)}', sha256('invented'))`,
+    none: 'gone',
+    run: alreadyUnderWay,
+  },
+  'queue.platform_job_settle(integer)': {
+    verdict: 'refuses',
+    as: 'rcm_queue',
+    call: `queue.platform_job_settle(1)`,
+    none: '0',
+    run: alreadyUnderWay,
+  },
+  // The ends of a firm's step ask for the scope of a job.
+  'queue.step_fail(uuid,bytea)': {
+    verdict: 'refuses',
+    as: 'rcm_job_normal',
+    call: `queue.step_fail('${uuid(1)}', sha256('invented'))`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'queue.step_finish(uuid,bytea)': {
+    verdict: 'refuses',
+    as: 'rcm_job_normal',
+    call: `queue.step_finish('${uuid(1)}', sha256('invented'))`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'queue.step_retry(uuid,bytea,integer,boolean)': {
+    verdict: 'refuses',
+    as: 'rcm_job_normal',
+    call: `queue.step_retry('${uuid(1)}', sha256('invented'), 0, true)`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'queue.sweep(integer)': {
+    verdict: 'refuses',
+    as: 'rcm_queue',
+    call: `queue.sweep(1)`,
+    none: '0',
+    run: alreadyUnderWay,
+  },
+  'queue.take(text,text,text[],integer,integer)': {
+    verdict: 'refuses',
+    as: 'rcm_queue',
+    call: `(SELECT count(*) FROM queue.take('bulk', 'node', '{sample.kind}', 1, 1))`,
+    none: '0',
+    run: alreadyUnderWay,
   },
 };
 

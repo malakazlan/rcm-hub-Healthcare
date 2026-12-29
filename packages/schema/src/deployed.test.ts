@@ -43,7 +43,15 @@ interface Pair {
 }
 
 /** The numbers that the programs of the pooled roles run as, that of the keys among them. */
-const numbers = { rcm_application: 2001, rcm_emergency: 2002, rcm_key_service: 2003 };
+const numbers = {
+  rcm_application: 2001,
+  rcm_emergency: 2002,
+  rcm_queue: 2004,
+  rcm_job_interactive: 2005,
+  rcm_job_normal: 2006,
+  rcm_job_bulk: 2007,
+  rcm_key_service: 2003,
+};
 const makes = [
   'rcm-certificates',
   '/certificates',
@@ -223,7 +231,7 @@ before(async () => {
   assert.deepEqual(inKeeper(makes), {
     status: 0,
     stdout:
-      'made in /certificates, for 90 days: authority.crt pooler rcm_application rcm_emergency rcm_key_service\n',
+      'made in /certificates, for 90 days: authority.crt pooler rcm_application rcm_emergency rcm_queue rcm_job_interactive rcm_job_normal rcm_job_bulk rcm_key_service\n',
     stderr: '',
   });
   const invented = inKeeper(['sh'], inventedAuthority);
@@ -443,7 +451,16 @@ test('deployed: a certificate opens the role it names and no other [ADR-031]', a
     'nobody_we_know',
   ];
   assert.ok(names.includes('rcm_migration') && names.includes('rcm_owner_tables'));
-  const held = { rcm_application: application, rcm_emergency: emergency };
+  const held = {
+    rcm_application: application,
+    rcm_emergency: emergency,
+    ...Object.fromEntries(
+      ['rcm_queue', 'rcm_job_interactive', 'rcm_job_normal', 'rcm_job_bulk'].map((name) => [
+        name,
+        pairIn(`/certificates/${name}`),
+      ]),
+    ),
+  };
   for (const [holder, pair] of Object.entries(held)) {
     for (const name of names) {
       const found = await entry(at(pooler, name, pair));
@@ -546,7 +563,14 @@ test('deployed: the database listens on no address, and its socket lets in only 
   // From the container of the pooler, whose users have the same numbers.
   const roles = [...logins, ...owners].map(({ name }) => name).concat(neighbours, 'postgres');
   const mayBe: Record<string, string[]> = {
-    pgbouncer: ['rcm_application', 'rcm_emergency'],
+    pgbouncer: [
+      'rcm_application',
+      'rcm_emergency',
+      'rcm_queue',
+      'rcm_job_interactive',
+      'rcm_job_normal',
+      'rcm_job_bulk',
+    ],
     rcm_release: ['rcm_migration'],
     // It has a database of its own, and no door into this one.
     rcm_keys_release: [],
@@ -586,6 +610,10 @@ test('deployed: the database listens on no address, and its socket lets in only 
     [
       'local {rcm} {rcm_application} peer {map=pooler}',
       'local {rcm} {rcm_emergency} peer {map=pooler}',
+      'local {rcm} {rcm_queue} peer {map=pooler}',
+      'local {rcm} {rcm_job_interactive} peer {map=pooler}',
+      'local {rcm} {rcm_job_normal} peer {map=pooler}',
+      'local {rcm} {rcm_job_bulk} peer {map=pooler}',
       'local {rcm} {rcm_migration} peer {map=release}',
       'local {rcm_keys} {rcm_key_service} peer {map=pooler}',
       'local {rcm_keys} {rcm_keys_migration} peer {map=keyrelease}',
@@ -661,7 +689,8 @@ test('deployed: nothing has a password and none is asked for [ADR-003]', async (
   // The files of the image hold names and no secret.
   assert.equal(
     run(['exec', pooler, 'cat', '/etc/rcm/pgbouncer_users.txt']),
-    '"rcm_application" ""\n"rcm_emergency" ""\n"rcm_key_service" ""\n',
+    '"rcm_application" ""\n"rcm_emergency" ""\n"rcm_queue" ""\n"rcm_job_interactive" ""\n' +
+      '"rcm_job_normal" ""\n"rcm_job_bulk" ""\n"rcm_key_service" ""\n',
   );
   assert.doesNotMatch(
     run(['inspect', '--format={{json .Config.Env}}', database, pooler]),
@@ -797,7 +826,7 @@ test('deployed: each stops when told, and what was there is there again [ADR-001
   };
   const setup = at(pooler, 'rcm_application', application);
   const server = sql('SELECT system_identifier FROM pg_control_system()');
-  assert.equal(sql('SHOW max_connections'), '92');
+  assert.equal(sql('SHOW max_connections'), '109');
   assert.equal(sql('SHOW data_checksums'), 'on');
 
   // A second server on the same data would destroy it: it does not start.
@@ -1002,7 +1031,11 @@ test("deployed: the certificates are made once, last 90 days, and the authority'
     ...ofOne('pooler', '1101', 'server'),
     ...ofOne('rcm_application', '2001', 'client'),
     ...ofOne('rcm_emergency', '2002', 'client'),
+    ...ofOne('rcm_job_bulk', '2007', 'client'),
+    ...ofOne('rcm_job_interactive', '2005', 'client'),
+    ...ofOne('rcm_job_normal', '2006', 'client'),
     ...ofOne('rcm_key_service', '2003', 'client'),
+    ...ofOne('rcm_queue', '2004', 'client'),
   ]);
 
   /** Every private key of the container and its volumes, by the public half it belongs to. */
@@ -1033,7 +1066,7 @@ test("deployed: the certificates are made once, last 90 days, and the authority'
   const setsLeft = (): string =>
     inKeeper(['sh', '-c', 'ls -A /certificates | grep -Ec "^(set|[.])"']).stdout;
   const was = sums();
-  assert.equal(was.length, 13);
+  assert.equal(was.length, 25);
   assert.deepEqual(inKeeper(makes), {
     status: 1,
     stdout: '',
@@ -1190,7 +1223,7 @@ test("deployed: the certificates are made once, last 90 days, and the authority'
   const ends = (folder: string): Ended => inKeeper(['rcm-certificates', '--ends', folder]);
   const fresh = ends('/certificates');
   assert.equal(fresh.status, 0);
-  assert.match(fresh.stdout, /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ [a-z_/]+\.crt\n){5}$/);
+  assert.match(fresh.stdout, /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ [a-z_/]+\.crt\n){9}$/);
   const [first = ''] = fresh.stdout.split(' ');
   assert.equal(Date.parse(first), Date.parse(newAuthority.validTo));
   for (const [days, status] of [
@@ -1209,7 +1242,7 @@ test("deployed: the certificates are made once, last 90 days, and the authority'
   };
   const ended = endsWith('cp /invented/ended/client.crt rcm_emergency/client.crt');
   assert.deepEqual([ended.status, ended.stderr], [2, ''], 'one of them has ended');
-  assert.match(ended.stdout, /^([^\n]+\n){5}$/);
+  assert.match(ended.stdout, /^([^\n]+\n){9}$/);
   assert.equal(ends('/etc').status, 2, 'a folder without certificates');
   // One of before a role was added. The pooler lets the role in, and nobody could knock as it.
   for (const role of Object.keys(numbers)) {
@@ -1291,7 +1324,7 @@ test('deployed: the door of the keys and an identity get certificates of the sam
     status: 0,
     stdout:
       `made in ${folder}, for 90 days: authority.crt pooler` +
-      ` rcm_application rcm_emergency rcm_key_service keys id_api id_${longest}\n`,
+      ` rcm_application rcm_emergency rcm_queue rcm_job_interactive rcm_job_normal rcm_job_bulk rcm_key_service keys id_api id_${longest}\n`,
     stderr: '',
   });
   const whole = ends(...more, '--identity', `${longest}=1007`);
@@ -1301,7 +1334,7 @@ test('deployed: the door of the keys and an identity get certificates of the sam
     /rcm_key_service\/client\.crt\n\S+ keys\/server\.crt\n\S+ id_api\/client\.crt\n\S+ id_a+\/client\.crt\n$/,
   );
   // Those of before are asked for as before.
-  assert.match(ends().stdout, /^([^\n]+\n){5}$/);
+  assert.match(ends().stdout, /^([^\n]+\n){9}$/);
 
   const listing =
     `cd ${folder}/keys/ && find . -printf 'keys/%P %m %U\\n' | LC_ALL=C sort; ` +
@@ -1348,7 +1381,7 @@ test('deployed: the door of the keys and an identity get certificates of the sam
     'authority.crt',
     'current',
     'pooler',
-    ...Object.keys(numbers),
+    ...Object.keys(numbers).sort(),
     inKeeper(['readlink', `${folder}/current`]).stdout.trim(),
   ]);
 

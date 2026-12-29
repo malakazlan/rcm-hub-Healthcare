@@ -1160,7 +1160,11 @@ BEGIN
   FOR reading IN 1..2 LOOP
     -- One statement, so that every row is of one moment. The rights are read as the staff
     -- opener reads them; its conditions stand here a second time.
-    SELECT j.state IN ('queued', 'running') AS is_open,
+    SELECT (SELECT CASE k.role WHEN 'job_interactive' THEN 'rcm_job_interactive'
+                               WHEN 'job_normal' THEN 'rcm_job_normal'
+                               WHEN 'job_bulk' THEN 'rcm_job_bulk' END
+              FROM queue.step_kind AS k WHERE k.code = opener.envelope.step_kind) = session_user AS is_its_login,
+           j.state IN ('queued', 'running') AS is_open,
            f.id AS firm_id, f.state AS firm_state, f.restricted_administration,
            a.id AS account_id, a.kind = 'firm_user' AND a.state = 'active' AS works,
            j.all_practices,
@@ -1220,6 +1224,9 @@ BEGIN
     -- A step without its job, or a job without its person, is one the references refuse.
     answer := CASE
       WHEN NOT FOUND THEN 'gone'
+      -- Before anything that says how the job stands. The same as for a step that is not the
+      -- caller's: the caller lets go of it, and ends, counts and stops nothing.
+      WHEN found_now.is_its_login IS NOT TRUE THEN 'gone'
       WHEN found_now.is_open IS NOT TRUE THEN 'ended'
       WHEN found_now.firm_state = 'closed' THEN 'firm_closed'
       WHEN found_now.works IS NOT TRUE THEN 'person_stopped'
@@ -5776,6 +5783,9 @@ GRANT ALL ON SCHEMA platform TO rcm_owner_files;
 GRANT USAGE ON SCHEMA platform TO rcm_migration;
 GRANT USAGE ON SCHEMA platform TO rcm_application;
 GRANT USAGE ON SCHEMA platform TO rcm_emergency;
+GRANT USAGE ON SCHEMA platform TO rcm_job_interactive;
+GRANT USAGE ON SCHEMA platform TO rcm_job_normal;
+GRANT USAGE ON SCHEMA platform TO rcm_job_bulk;
 
 
 --
@@ -5792,6 +5802,10 @@ REVOKE USAGE ON SCHEMA public FROM PUBLIC;
 GRANT USAGE ON SCHEMA queue TO rcm_owner_queue;
 GRANT USAGE ON SCHEMA queue TO rcm_application;
 GRANT USAGE ON SCHEMA queue TO rcm_owner_scope;
+GRANT USAGE ON SCHEMA queue TO rcm_queue;
+GRANT USAGE ON SCHEMA queue TO rcm_job_interactive;
+GRANT USAGE ON SCHEMA queue TO rcm_job_normal;
+GRANT USAGE ON SCHEMA queue TO rcm_job_bulk;
 
 
 --
@@ -6150,6 +6164,9 @@ REVOKE ALL ON FUNCTION platform.audit_action_kept() FROM PUBLIC;
 
 REVOKE ALL ON FUNCTION platform.audit_append(action text, outcome text, practice uuid, record_type text, record uuid, patient uuid, page_number integer, records jsonb, version_before integer, version_after integer, content_hash bytea, second_person uuid, reason_code text, record_count integer, detail jsonb, session uuid, job uuid, source_address inet, country text) FROM PUBLIC;
 GRANT ALL ON FUNCTION platform.audit_append(action text, outcome text, practice uuid, record_type text, record uuid, patient uuid, page_number integer, records jsonb, version_before integer, version_after integer, content_hash bytea, second_person uuid, reason_code text, record_count integer, detail jsonb, session uuid, job uuid, source_address inet, country text) TO rcm_application;
+GRANT ALL ON FUNCTION platform.audit_append(action text, outcome text, practice uuid, record_type text, record uuid, patient uuid, page_number integer, records jsonb, version_before integer, version_after integer, content_hash bytea, second_person uuid, reason_code text, record_count integer, detail jsonb, session uuid, job uuid, source_address inet, country text) TO rcm_job_interactive;
+GRANT ALL ON FUNCTION platform.audit_append(action text, outcome text, practice uuid, record_type text, record uuid, patient uuid, page_number integer, records jsonb, version_before integer, version_after integer, content_hash bytea, second_person uuid, reason_code text, record_count integer, detail jsonb, session uuid, job uuid, source_address inet, country text) TO rcm_job_normal;
+GRANT ALL ON FUNCTION platform.audit_append(action text, outcome text, practice uuid, record_type text, record uuid, patient uuid, page_number integer, records jsonb, version_before integer, version_after integer, content_hash bytea, second_person uuid, reason_code text, record_count integer, detail jsonb, session uuid, job uuid, source_address inet, country text) TO rcm_job_bulk;
 
 
 --
@@ -6261,6 +6278,9 @@ GRANT ALL ON FUNCTION platform.scope_account() TO rcm_application;
 GRANT ALL ON FUNCTION platform.scope_account() TO rcm_emergency;
 GRANT ALL ON FUNCTION platform.scope_account() TO rcm_owner_audit;
 GRANT ALL ON FUNCTION platform.scope_account() TO rcm_owner_queue;
+GRANT ALL ON FUNCTION platform.scope_account() TO rcm_job_interactive;
+GRANT ALL ON FUNCTION platform.scope_account() TO rcm_job_normal;
+GRANT ALL ON FUNCTION platform.scope_account() TO rcm_job_bulk;
 GRANT ALL ON FUNCTION platform.scope_account() TO rcm_owner_files;
 
 
@@ -6273,6 +6293,9 @@ GRANT ALL ON FUNCTION platform.scope_all() TO rcm_application;
 GRANT ALL ON FUNCTION platform.scope_all() TO rcm_emergency;
 GRANT ALL ON FUNCTION platform.scope_all() TO rcm_owner_audit;
 GRANT ALL ON FUNCTION platform.scope_all() TO rcm_owner_queue;
+GRANT ALL ON FUNCTION platform.scope_all() TO rcm_job_interactive;
+GRANT ALL ON FUNCTION platform.scope_all() TO rcm_job_normal;
+GRANT ALL ON FUNCTION platform.scope_all() TO rcm_job_bulk;
 
 
 --
@@ -6295,6 +6318,9 @@ REVOKE ALL ON FUNCTION platform.scope_begin_platform_step(step uuid, token bytea
 --
 
 REVOKE ALL ON FUNCTION platform.scope_begin_step(step uuid, token bytea) FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.scope_begin_step(step uuid, token bytea) TO rcm_job_interactive;
+GRANT ALL ON FUNCTION platform.scope_begin_step(step uuid, token bytea) TO rcm_job_normal;
+GRANT ALL ON FUNCTION platform.scope_begin_step(step uuid, token bytea) TO rcm_job_bulk;
 
 
 --
@@ -6306,6 +6332,9 @@ GRANT ALL ON FUNCTION platform.scope_firm() TO rcm_application;
 GRANT ALL ON FUNCTION platform.scope_firm() TO rcm_emergency;
 GRANT ALL ON FUNCTION platform.scope_firm() TO rcm_owner_audit;
 GRANT ALL ON FUNCTION platform.scope_firm() TO rcm_owner_queue;
+GRANT ALL ON FUNCTION platform.scope_firm() TO rcm_job_interactive;
+GRANT ALL ON FUNCTION platform.scope_firm() TO rcm_job_normal;
+GRANT ALL ON FUNCTION platform.scope_firm() TO rcm_job_bulk;
 GRANT ALL ON FUNCTION platform.scope_firm() TO rcm_owner_files;
 
 
@@ -6317,6 +6346,9 @@ REVOKE ALL ON FUNCTION platform.scope_has(code text) FROM PUBLIC;
 GRANT ALL ON FUNCTION platform.scope_has(code text) TO rcm_application;
 GRANT ALL ON FUNCTION platform.scope_has(code text) TO rcm_emergency;
 GRANT ALL ON FUNCTION platform.scope_has(code text) TO rcm_owner_queue;
+GRANT ALL ON FUNCTION platform.scope_has(code text) TO rcm_job_interactive;
+GRANT ALL ON FUNCTION platform.scope_has(code text) TO rcm_job_normal;
+GRANT ALL ON FUNCTION platform.scope_has(code text) TO rcm_job_bulk;
 
 
 --
@@ -6328,6 +6360,9 @@ GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_application;
 GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_emergency;
 GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_owner_queue;
 GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_owner_audit;
+GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_job_interactive;
+GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_job_normal;
+GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_job_bulk;
 
 
 --
@@ -6337,6 +6372,9 @@ GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_owner_audit;
 REVOKE ALL ON FUNCTION platform.scope_is_of_staff() FROM PUBLIC;
 GRANT ALL ON FUNCTION platform.scope_is_of_staff() TO rcm_application;
 GRANT ALL ON FUNCTION platform.scope_is_of_staff() TO rcm_emergency;
+GRANT ALL ON FUNCTION platform.scope_is_of_staff() TO rcm_job_interactive;
+GRANT ALL ON FUNCTION platform.scope_is_of_staff() TO rcm_job_normal;
+GRANT ALL ON FUNCTION platform.scope_is_of_staff() TO rcm_job_bulk;
 GRANT ALL ON FUNCTION platform.scope_is_of_staff() TO rcm_owner_files;
 
 
@@ -6364,6 +6402,9 @@ GRANT ALL ON FUNCTION platform.scope_origin() TO rcm_application;
 GRANT ALL ON FUNCTION platform.scope_origin() TO rcm_emergency;
 GRANT ALL ON FUNCTION platform.scope_origin() TO rcm_owner_audit;
 GRANT ALL ON FUNCTION platform.scope_origin() TO rcm_owner_queue;
+GRANT ALL ON FUNCTION platform.scope_origin() TO rcm_job_interactive;
+GRANT ALL ON FUNCTION platform.scope_origin() TO rcm_job_normal;
+GRANT ALL ON FUNCTION platform.scope_origin() TO rcm_job_bulk;
 
 
 --
@@ -6375,6 +6416,9 @@ GRANT ALL ON FUNCTION platform.scope_practices() TO rcm_application;
 GRANT ALL ON FUNCTION platform.scope_practices() TO rcm_emergency;
 GRANT ALL ON FUNCTION platform.scope_practices() TO rcm_owner_audit;
 GRANT ALL ON FUNCTION platform.scope_practices() TO rcm_owner_queue;
+GRANT ALL ON FUNCTION platform.scope_practices() TO rcm_job_interactive;
+GRANT ALL ON FUNCTION platform.scope_practices() TO rcm_job_normal;
+GRANT ALL ON FUNCTION platform.scope_practices() TO rcm_job_bulk;
 
 
 --
@@ -6384,6 +6428,9 @@ GRANT ALL ON FUNCTION platform.scope_practices() TO rcm_owner_queue;
 REVOKE ALL ON FUNCTION platform.scope_purpose() FROM PUBLIC;
 GRANT ALL ON FUNCTION platform.scope_purpose() TO rcm_application;
 GRANT ALL ON FUNCTION platform.scope_purpose() TO rcm_emergency;
+GRANT ALL ON FUNCTION platform.scope_purpose() TO rcm_job_interactive;
+GRANT ALL ON FUNCTION platform.scope_purpose() TO rcm_job_normal;
+GRANT ALL ON FUNCTION platform.scope_purpose() TO rcm_job_bulk;
 
 
 --
@@ -6421,6 +6468,9 @@ REVOKE ALL ON FUNCTION platform.uuid7_floor(instant timestamp with time zone) FR
 
 REVOKE ALL ON FUNCTION queue.enqueue(job uuid, step_kind text, subject_kind text, subject_id uuid, due_at timestamp with time zone, priority smallint) FROM PUBLIC;
 GRANT ALL ON FUNCTION queue.enqueue(job uuid, step_kind text, subject_kind text, subject_id uuid, due_at timestamp with time zone, priority smallint) TO rcm_application;
+GRANT ALL ON FUNCTION queue.enqueue(job uuid, step_kind text, subject_kind text, subject_id uuid, due_at timestamp with time zone, priority smallint) TO rcm_job_interactive;
+GRANT ALL ON FUNCTION queue.enqueue(job uuid, step_kind text, subject_kind text, subject_id uuid, due_at timestamp with time zone, priority smallint) TO rcm_job_normal;
+GRANT ALL ON FUNCTION queue.enqueue(job uuid, step_kind text, subject_kind text, subject_id uuid, due_at timestamp with time zone, priority smallint) TO rcm_job_bulk;
 
 
 --
@@ -6435,6 +6485,9 @@ REVOKE ALL ON FUNCTION queue.enqueue_platform(purpose text, run text, concerned_
 --
 
 REVOKE ALL ON FUNCTION queue.extend(ids uuid[], tokens bytea[]) FROM PUBLIC;
+GRANT ALL ON FUNCTION queue.extend(ids uuid[], tokens bytea[]) TO rcm_job_interactive;
+GRANT ALL ON FUNCTION queue.extend(ids uuid[], tokens bytea[]) TO rcm_job_normal;
+GRANT ALL ON FUNCTION queue.extend(ids uuid[], tokens bytea[]) TO rcm_job_bulk;
 
 
 --
@@ -6450,6 +6503,7 @@ GRANT ALL ON FUNCTION queue.job_open(purpose text, all_practices boolean, practi
 --
 
 REVOKE ALL ON FUNCTION queue.job_settle(n integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION queue.job_settle(n integer) TO rcm_queue;
 
 
 --
@@ -6457,6 +6511,9 @@ REVOKE ALL ON FUNCTION queue.job_settle(n integer) FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION queue.job_stop(step uuid, token bytea) FROM PUBLIC;
+GRANT ALL ON FUNCTION queue.job_stop(step uuid, token bytea) TO rcm_job_interactive;
+GRANT ALL ON FUNCTION queue.job_stop(step uuid, token bytea) TO rcm_job_normal;
+GRANT ALL ON FUNCTION queue.job_stop(step uuid, token bytea) TO rcm_job_bulk;
 
 
 --
@@ -6478,6 +6535,7 @@ REVOKE ALL ON FUNCTION queue.platform_job_drop(step uuid, token bytea) FROM PUBL
 --
 
 REVOKE ALL ON FUNCTION queue.platform_job_settle(n integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION queue.platform_job_settle(n integer) TO rcm_queue;
 
 
 --
@@ -6521,6 +6579,9 @@ REVOKE ALL ON FUNCTION queue.step_add(firm uuid, job uuid, step_kind text, subje
 --
 
 REVOKE ALL ON FUNCTION queue.step_fail(step uuid, token bytea) FROM PUBLIC;
+GRANT ALL ON FUNCTION queue.step_fail(step uuid, token bytea) TO rcm_job_interactive;
+GRANT ALL ON FUNCTION queue.step_fail(step uuid, token bytea) TO rcm_job_normal;
+GRANT ALL ON FUNCTION queue.step_fail(step uuid, token bytea) TO rcm_job_bulk;
 
 
 --
@@ -6528,6 +6589,9 @@ REVOKE ALL ON FUNCTION queue.step_fail(step uuid, token bytea) FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION queue.step_finish(step uuid, token bytea) FROM PUBLIC;
+GRANT ALL ON FUNCTION queue.step_finish(step uuid, token bytea) TO rcm_job_interactive;
+GRANT ALL ON FUNCTION queue.step_finish(step uuid, token bytea) TO rcm_job_normal;
+GRANT ALL ON FUNCTION queue.step_finish(step uuid, token bytea) TO rcm_job_bulk;
 
 
 --
@@ -6550,6 +6614,13 @@ GRANT SELECT ON TABLE queue.step_kind TO rcm_owner_queue;
 --
 
 GRANT SELECT(code) ON TABLE queue.step_kind TO rcm_owner_scope;
+
+
+--
+-- Name: COLUMN step_kind.role; Type: ACL; Schema: queue; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(role) ON TABLE queue.step_kind TO rcm_owner_scope;
 
 
 --
@@ -6578,6 +6649,9 @@ REVOKE ALL ON FUNCTION queue.step_key(step_kind text, subject_kind text, subject
 --
 
 REVOKE ALL ON FUNCTION queue.step_retry(step uuid, token bytea, wait_seconds integer, counted boolean) FROM PUBLIC;
+GRANT ALL ON FUNCTION queue.step_retry(step uuid, token bytea, wait_seconds integer, counted boolean) TO rcm_job_interactive;
+GRANT ALL ON FUNCTION queue.step_retry(step uuid, token bytea, wait_seconds integer, counted boolean) TO rcm_job_normal;
+GRANT ALL ON FUNCTION queue.step_retry(step uuid, token bytea, wait_seconds integer, counted boolean) TO rcm_job_bulk;
 
 
 --
@@ -6592,6 +6666,7 @@ REVOKE ALL ON FUNCTION queue.steps_used_up(firm_steps uuid[], platform_steps uui
 --
 
 REVOKE ALL ON FUNCTION queue.sweep(n integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION queue.sweep(n integer) TO rcm_queue;
 
 
 --
@@ -6599,6 +6674,7 @@ REVOKE ALL ON FUNCTION queue.sweep(n integer) FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION queue.take(of_class text, of_runtime text, kinds text[], n integer, firm_cap integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION queue.take(of_class text, of_runtime text, kinds text[], n integer, firm_cap integer) TO rcm_queue;
 
 
 --
