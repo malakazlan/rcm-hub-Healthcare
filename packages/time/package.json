@@ -1,0 +1,12 @@
+{
+  "name": "@rcm/time",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Plain dates without a zone: read, counted and compared; an instant is converted by the database alone",
+  "license": "UNLICENSED",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "rcm": {
+    "kind": "core"
+  }
+}
