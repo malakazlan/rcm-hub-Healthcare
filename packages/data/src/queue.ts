@@ -4,6 +4,7 @@
  * that writes, and no scope is open. No handle reaches further, and nothing is tried again.
  */
 import { Pool, type PoolClient } from 'pg';
+import { sendOn } from './database.ts';
 import { DatabaseError, mapped } from './errors.ts';
 
 /** What is asked for: at most `n` steps of these kinds, and of one firm so many running. */
@@ -82,14 +83,9 @@ export function openQueue(
     }, callLimit);
     let hasAnswered = false;
     try {
-      // The driver's own type does not name the mode.
-      const statement = { text, values: [...values], queryMode: 'extended' };
-      const { rows } = await Promise.race([
-        client.query<Row & Record<string, unknown>>(statement),
-        limit.promise,
-      ]);
+      const { rows } = await Promise.race([sendOn(client, text, values), limit.promise]);
       hasAnswered = true;
-      return rows;
+      return rows as Row[];
     } catch (error) {
       throw mapped(error);
     } finally {
