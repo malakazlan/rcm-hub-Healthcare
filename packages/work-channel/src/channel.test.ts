@@ -84,30 +84,52 @@ test(
   },
 );
 
+const end = `{"t":"end","id":"0193a000-0000-7000-8000-0000000000a1","outcome":"finished","free":1}\n`;
+
 test(
-  'channel: more than 200 lines in a second close it, and 200 do not [LD-204]',
+  'channel: steps that end quickly are let through: 3,000 at 500 a second [LD-204]',
+  patience,
+  async (t) => {
+    const quick = await pair(t);
+    const begun = performance.now();
+    for (let sent = 0; sent < 3000; sent += 50) {
+      quick.peer.write(end.repeat(50));
+      // By the clock, so that a slow timer does not make it fewer a second.
+      const next = begun + ((sent + 50) / 500) * 1000;
+      await new Promise((resolve) => setTimeout(resolve, Math.max(next - performance.now(), 0)));
+    }
+    quick.peer.end();
+    assert.equal(await quick.closed, 'lost');
+    assert.equal(quick.messages.length, 3000);
+  },
+);
+
+test(
+  'channel: more than 2,000 lines in a second close it, and 2,000 do not [LD-204]',
   patience,
   async (t) => {
     const few = await pair(t);
-    few.peer.end(`${beat(1)}\n`.repeat(200));
+    few.peer.end(end.repeat(2000));
     assert.equal(await few.closed, 'lost');
-    assert.equal(few.messages.length, 200);
+    assert.equal(few.messages.length, 2000);
 
     const many = await pair(t);
     many.peer.on('error', () => undefined);
-    many.peer.write(`${beat(1)}\n`.repeat(500));
+    many.peer.write(end.repeat(2001));
     assert.equal(await many.closed, 'too_many');
-    assert.equal(many.messages.length, 200);
-
-    // It is of a second, and not of the connection.
-    const slow = await pair(t);
-    slow.peer.write(`${beat(1)}\n`.repeat(150));
-    await new Promise((resolve) => setTimeout(resolve, 1100));
-    slow.peer.end(`${beat(1)}\n`.repeat(150));
-    assert.equal(await slow.closed, 'lost');
-    assert.equal(slow.messages.length, 300);
+    assert.equal(many.messages.length, 2000);
   },
 );
+
+test('channel: a peer that does not read is given up, once [LD-204]', patience, async (t) => {
+  const { channel, closed, closings } = await pair(t);
+  // The peer never reads: what the system does not take stays with us.
+  for (let at = 0; at < 100_000 && closings() === 0; at += 1) channel.send({ t: 'beat', free: 1 });
+  assert.equal(closings(), 1);
+  assert.equal(await closed, 'not_read');
+  channel.send({ t: 'beat', free: 1 });
+  assert.equal(closings(), 1);
+});
 
 test(
   'channel: what is said is sent before the end, and nothing after it [LD-204]',

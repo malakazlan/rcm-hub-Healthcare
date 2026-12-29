@@ -10,8 +10,8 @@ import {
   type Side,
 } from './messages.ts';
 
-/** Why a connection is over: this side ended it, the other did, or what the other sent. */
-export type Closed = 'ended' | 'lost' | 'too_long' | 'too_many' | 'no_message';
+/** Why a connection is over: this side ended it, the other did, or what the other sent or left unread. */
+export type Closed = 'ended' | 'lost' | 'too_long' | 'too_many' | 'no_message' | 'not_read';
 
 export interface Channel {
   /** Sends one line, or nothing when the connection is over. */
@@ -23,8 +23,10 @@ export interface Channel {
 }
 
 /** More lines than these in a second are no work, but a peer that is out of order. */
-const mostLines = 200;
+const mostLines = 2000;
 const ofTime = 1000;
+/** The most bytes that wait for a peer that does not read them. */
+const mostUnread = 65_536;
 const lineEnd = 0x0a;
 
 /**
@@ -100,7 +102,9 @@ export function channelOn<From extends Side>(
 
   return {
     send: (message) => {
-      if (!isOver) socket.write(encoded(message));
+      if (isOver) return;
+      socket.write(encoded(message));
+      if (socket.writableLength > mostUnread) close('not_read');
     },
     end: () => {
       close('ended');
