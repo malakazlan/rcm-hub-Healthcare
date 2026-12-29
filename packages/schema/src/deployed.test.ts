@@ -1381,7 +1381,7 @@ test('deployed: the door of the keys and an identity get certificates of the sam
     'authority.crt',
     'current',
     'pooler',
-    ...Object.keys(numbers),
+    ...Object.keys(numbers).sort(),
     inKeeper(['readlink', `${folder}/current`]).stdout.trim(),
   ]);
 
