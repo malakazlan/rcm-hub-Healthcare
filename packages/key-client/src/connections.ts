@@ -6,10 +6,9 @@ import { NoAnswer, silent, silentBy } from './no-answer.ts';
 /** How many connections there are at once: the door ends others when a process has more. */
 const mostConnections = 16;
 const mostWaiting = 64;
-/** In milliseconds: a call in all, its connection, and the rest of one between two calls. */
+/** In milliseconds: a call in all, and its connection. */
 const callLimit = 2000;
 const connectLimit = 1000;
-const idleLimit = 5000;
 
 export interface ConnectionOptions {
   host: string;
@@ -23,8 +22,9 @@ export interface ConnectionOptions {
 
 export interface Connections {
   /**
-   * Sends one request and gives what `read` makes of the body of its answer, or throws a
-   * `NoAnswer`. One that may be repeated is sent a second time when its connection was gone.
+   * Sends one request over a connection of its own, and gives what `read` makes of the body of
+   * its answer or throws a `NoAnswer`. One that may be repeated is sent a second time, over
+   * another connection, when its own was gone.
    */
   call: <Answer>(
     request: string,
@@ -35,20 +35,12 @@ export interface Connections {
   close: () => void;
 }
 
-interface Line {
-  socket: TLSSocket;
-  /** Where its answers are gathered. */
-  bytes: Buffer;
-}
-/** Takes a connection that is free, or the place to make one. */
-type Waiter = (line: Line | undefined) => void;
-
 export function connectionsTo(options: ConnectionOptions): Connections {
   const { host, port, serverName } = options;
   /** One for each socket that is not closed, and for each that is about to be made. */
   let places = 0;
-  const waiting: Waiter[] = [];
-  const idle = new Map<Line, NodeJS.Timeout>();
+  /** Each takes the place that it is given. */
+  const waiting: (() => void)[] = [];
   const sockets = new Set<TLSSocket>();
   const running = new Set<AbortController>();
 
@@ -56,45 +48,19 @@ export function connectionsTo(options: ConnectionOptions): Connections {
   const leave = (): void => {
     const next = waiting.shift();
     if (next === undefined) places -= 1;
-    else next(undefined);
+    else next();
   };
-  /** Gives a connection that did its call to whoever waits, or keeps it for a while. */
-  const rest = (line: Line): void => {
-    if (line.socket.destroyed) return;
-    const next = waiting.shift();
-    if (next !== undefined) {
-      next(line);
-      return;
-    }
-    const end = (): void => {
-      line.socket.destroy();
-    };
-    // What comes unasked would pass for the answer to the next call.
-    line.socket.once('data', end);
-    idle.set(line, setTimeout(end, idleLimit));
-  };
-  const wake = (line: Line): void => {
-    clearTimeout(idle.get(line));
-    idle.delete(line);
-    line.socket.removeAllListeners('data');
-  };
-
-  /** A connection that is free, or the place to make one. */
-  function free(signal: AbortSignal): Promise<Line | undefined> {
-    const [line] = [...idle.keys()].slice(-1);
-    if (line !== undefined) {
-      wake(line);
-      return Promise.resolve(line);
-    }
+  /** Settles when there is a place for one connection more. */
+  function place(signal: AbortSignal): Promise<void> {
     if (places < mostConnections) {
       places += 1;
-      return Promise.resolve(undefined);
+      return Promise.resolve();
     }
     if (waiting.length >= mostWaiting) return Promise.reject(silent('busy'));
-    const { promise, resolve, reject } = Promise.withResolvers<Line | undefined>();
-    const take: Waiter = (given) => {
+    const { promise, resolve, reject } = Promise.withResolvers<undefined>();
+    const take = (): void => {
       signal.removeEventListener('abort', giveUp);
-      resolve(given);
+      resolve(undefined);
     };
     const giveUp = (): void => {
       waiting.splice(waiting.indexOf(take), 1);
@@ -122,7 +88,7 @@ export function connectionsTo(options: ConnectionOptions): Connections {
   }
 
   /** Makes a connection on a place that was given. */
-  async function made(signal: AbortSignal): Promise<Line> {
+  async function made(signal: AbortSignal): Promise<TLSSocket> {
     if (signal.aborted) {
       leave();
       throw silent('late');
@@ -140,12 +106,10 @@ export function connectionsTo(options: ConnectionOptions): Connections {
       // Said here, so that no variable of the environment can say otherwise.
       rejectUnauthorized: true,
     });
-    const line = { socket, bytes: Buffer.alloc(longestHead + longestBody) };
     sockets.add(socket);
     socket.on('error', () => undefined);
     socket.once('close', () => {
       sockets.delete(socket);
-      wake(line);
       leave();
     });
     const { promise, resolve, reject } = Promise.withResolvers<undefined>();
@@ -165,7 +129,7 @@ export function connectionsTo(options: ConnectionOptions): Connections {
     });
     try {
       await promise;
-      return line;
+      return socket;
     } catch (error) {
       socket.destroy();
       throw error;
@@ -180,15 +144,14 @@ export function connectionsTo(options: ConnectionOptions): Connections {
     read: (body: Buffer) => Answer,
     signal: AbortSignal,
   ): Promise<Answer> {
-    const line = (await free(signal)) ?? (await made(signal));
+    await place(signal);
+    const socket = await made(signal);
     try {
-      const { answer, isKept } = await exchange(line.socket, line.bytes, request, signal, read);
-      if (isKept) rest(line);
-      else line.socket.destroy();
-      return answer;
-    } catch (error) {
-      line.socket.destroy();
-      throw error;
+      const bytes = Buffer.alloc(longestHead + longestBody);
+      return await exchange(socket, bytes, request, signal, read);
+    } finally {
+      // Never a second call: what comes late would pass for its answer.
+      socket.destroy();
     }
   }
 

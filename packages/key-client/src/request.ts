@@ -22,7 +22,7 @@ export function messageOf(serverName: string, request: Request): string {
   const length = Buffer.byteLength(body);
   if (length > longest) throw new TypeError(`request: more than ${String(longest)} bytes`);
   return (
-    `POST /v1 HTTP/1.1\r\nHost: ${serverName}\r\nContent-Type: application/json\r\n` +
+    `POST /v1 HTTP/1.1\r\nHost: ${serverName}\r\nConnection: close\r\nContent-Type: application/json\r\n` +
     `Content-Length: ${String(length)}\r\n\r\n${body}`
   );
 }

@@ -35,6 +35,7 @@ test('key client: the bytes of an answer are all overwritten when the call ends 
     read = found;
     return 'read';
   });
+  await new Promise(setImmediate);
   // In pieces: within the head, within its end, and within the body.
   const whole = Buffer.concat([Buffer.from(head(300, 'Connection: keep-alive')), body]);
   const end = whole.indexOf('\r\n\r\n');
@@ -44,7 +45,7 @@ test('key client: the bytes of an answer are all overwritten when the call ends 
     say(chunk);
     await new Promise(setImmediate);
   }
-  assert.deepEqual(await asked, { answer: 'read', isKept: true });
+  assert.equal(await asked, 'read');
   assert.equal(sent(), 'request');
   assert.equal(read?.length, 300);
   for (const one of [bytes, ...chunks]) assert.ok(isNought(one));
@@ -74,6 +75,7 @@ test('key client: they are overwritten however the call ends [NFR-KEY-09]', asyn
     const chunk = Buffer.from(part);
     const asked = exchange(socket, bytes, 'request', over.signal, () => assert.fail('read'));
     const ended = assert.rejects(asked, Error, what);
+    await new Promise(setImmediate);
     say(chunk);
     await new Promise(setImmediate);
     assert.ok(!isNought(bytes), what);
@@ -103,6 +105,7 @@ test('key client: only a connection that ends before the first byte was not answ
       assert.deepEqual([thrown.code, thrown.isUnanswered], ['key_client.silent', isUnanswered]);
       return true;
     });
+    await new Promise(setImmediate);
     if (said !== '') say(Buffer.from(said));
     await new Promise(setImmediate);
     socket.destroy(error);
@@ -110,18 +113,68 @@ test('key client: only a connection that ends before the first byte was not answ
   }
 });
 
-test('key client: what comes in the same turn after an answer ends its connection [ADR-021]', async () => {
-  for (const [more, isEnded] of [
-    ['', false],
-    ['x', true],
+/** A call that has to fail as a mistake of the door. */
+const isDefect = (asked: Promise<unknown>, reason: string): Promise<void> =>
+  assert.rejects(asked, (thrown) => {
+    assert.ok(thrown instanceof NoAnswer);
+    assert.deepEqual([thrown.code, thrown.fields], ['key_client.defect', { reason }]);
+    return true;
+  });
+
+test('key client: what comes in the same turn after an answer spoils it, and is overwritten [ADR-021, NFR-KEY-09]', async () => {
+  const { socket } = wire();
+  const bytes = newBytes();
+  const never = new AbortController().signal;
+  const asked = exchange(socket, bytes, 'request', never, () => assert.fail('read'));
+  const ended = isDefect(asked, 'length');
+  await new Promise(setImmediate);
+  const more = randomBytes(100);
+  socket.emit('data', Buffer.from(`${head(4)}read`));
+  // A turn has more than one piece, and each may be followed by the work of a promise.
+  await Promise.resolve();
+  socket.emit('data', more);
+  await ended;
+  for (const one of [bytes, more]) assert.ok(isNought(one));
+});
+
+test('key client: an answer that begins before the request was sent whole is none [ADR-021]', async () => {
+  let written = (): void => undefined;
+  const socket = new Duplex({
+    read: () => undefined,
+    write: (_chunk, _encoding, done) => {
+      written = done;
+    },
+  });
+  const never = new AbortController().signal;
+  const early = exchange(socket, newBytes(), 'request', never, () => assert.fail('read'));
+  const ended = isDefect(early, 'early');
+  const chunk = Buffer.from(`${head(4)}read`);
+  socket.push(chunk);
+  await new Promise(setImmediate);
+  written();
+  await ended;
+  assert.ok(isNought(chunk));
+});
+
+test('key client: no text is made of what does not begin as an answer [NFR-KEY-09]', async (t) => {
+  for (const [said, reason] of [
+    [`${'x'.repeat(50)}\r\n\r\n`, 'head'],
+    [' HTTP/1.1 200 OK\r\n\r\n', 'head'],
+    ['HTTP/1.0 200 OK\r\n\r\n', 'head'],
+    // Not even its end is waited for.
+    ['HTTX', 'head'],
   ] as const) {
-    const { socket } = wire();
+    const { socket, say } = wire();
+    const bytes = newBytes();
+    const toText = t.mock.method(bytes, 'toString');
     const never = new AbortController().signal;
-    const asked = exchange(socket, newBytes(), 'request', never, (body) => body.toString());
+    const ended = isDefect(
+      exchange(socket, bytes, 'request', never, () => assert.fail('read')),
+      reason,
+    );
     await new Promise(setImmediate);
-    socket.emit('data', Buffer.from(`${head(4)}read`));
-    if (more !== '') socket.emit('data', Buffer.from(more));
-    assert.deepEqual(await asked, { answer: 'read', isKept: true });
-    assert.equal(socket.destroyed, isEnded);
+    say(Buffer.from(said));
+    await ended;
+    assert.equal(toText.mock.callCount(), 0);
   }
 });
