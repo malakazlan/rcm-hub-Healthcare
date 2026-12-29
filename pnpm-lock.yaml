@@ -82,6 +82,9 @@ importers:
         specifier: workspace:*
         version: link:../../packages/logger
     devDependencies:
+      '@rcm/key-client':
+        specifier: workspace:*
+        version: link:../../packages/key-client
       '@rcm/keyed-hash':
         specifier: workspace:*
         version: link:../../packages/keyed-hash
@@ -285,6 +288,12 @@ importers:
       '@rcm/test-product':
         specifier: workspace:*
         version: link:../test-product
+
+  packages/key-client:
+    dependencies:
+      '@rcm/logger':
+        specifier: workspace:*
+        version: link:../logger
 
   packages/key-store:
     dependencies:

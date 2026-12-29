@@ -22,6 +22,8 @@ export const codes = [
   'keys.no_root',
   'keys.no_platform',
   'keys.ready',
+  'key_client.silent',
+  'key_client.defect',
   'channel.lost',
   'channel.back',
   'channel.refused',
