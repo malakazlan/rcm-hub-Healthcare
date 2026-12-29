@@ -618,6 +618,42 @@ const judged: Record<
     run: string | null;
   }
 > = {
+  // A file is checked by a step of a job of its firm, and here is none.
+  'files.check_begin(uuid)': {
+    verdict: 'refuses',
+    as: 'rcm_job_normal',
+    call: `(SELECT outcome FROM files.check_begin('${uuid(1)}'))`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'files.check_fail(uuid,text)': {
+    verdict: 'refuses',
+    as: 'rcm_job_normal',
+    call: `(SELECT outcome FROM files.check_fail('${uuid(1)}', 'worker_failed'))`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'files.check_refuse(uuid,text,bytea)': {
+    verdict: 'refuses',
+    as: 'rcm_job_normal',
+    call: `(SELECT outcome FROM files.check_refuse('${uuid(1)}', 'failed_scan', ''))`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'files.check_seal(uuid,text,jsonb)': {
+    verdict: 'refuses',
+    as: 'rcm_job_normal',
+    call: `(SELECT outcome FROM files.check_seal('${uuid(1)}', 'pdf', '[]'))`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'files.check_wait(uuid,text)': {
+    verdict: 'refuses',
+    as: 'rcm_job_normal',
+    call: `files.check_wait('${uuid(1)}', 'scanner_down')`,
+    none: notPermitted,
+    run: notPermitted,
+  },
   // A file is received from a person, and here is none.
   'files.receive_file(uuid,uuid,uuid,bytea,bytea,bigint,text)': {
     verdict: 'refuses',

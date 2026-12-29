@@ -1,4 +1,11 @@
 {
+  "files.check_begin(uuid)": "8dcdf635f8600ab080f3b48b5335e65ba373e3f196ac4d698e3d965a2fa7ca50",
+  "files.check_fail(uuid,text)": "705d60998887487db90c0f82f71529887b68ece9dc230f72313ce83cb6b28bcf",
+  "files.check_held(uuid,boolean)": "0fd929c8a6421c805b9b8a8c4b3ea7ab5759edb3eb12735987fff64464c40ff0",
+  "files.check_practice(files.received_file)": "0d560d2f661e690f37aaddf3c024dde2ddf75cca0776194e53d1ddffba333b1d",
+  "files.check_refuse(uuid,text,bytea)": "ca5ce0fc954d06a7022f5165e38c3b7cbc98bacc1bc3184506d9a68d89f38c66",
+  "files.check_seal(uuid,text,jsonb)": "5b74380d61d2231ab650b8eeb8712da3dd6a73c1071f979ae1d913409c57ab5c",
+  "files.check_wait(uuid,text)": "ff0ec9e60eb6b9ec369c3b12d89bcf8fe50819391b073ff7d5e0919781c1d6ef",
   "files.receive_file(uuid,uuid,uuid,bytea,bytea,bigint,text)": "b1bb3bd16c8d1eff5d37cdaf5c5e62928a1403820ce25da648058af1ebba17b4",
   "files.upload_bytes_awaited()": "c925c0a58f69265a909f9fb26be225a9e9d6065f4c5613c17c75cbe5f55b53ed",
   "platform.answering_version(text,date,date)": "9248936d2a8eb5ed71ade2d47a88eddcf5faeae8b6e4713c1e351223f4d6288b",

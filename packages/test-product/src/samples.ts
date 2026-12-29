@@ -74,6 +74,20 @@ export const samples: Samples = {
     // The place of its version, then 32 bytes.
     content_hash: (n) => `\\x01${n.toString(16).padStart(64, '0')}`,
   },
+  'files.part': {
+    received_file_hash: (n) => `\\x01${n.toString(16).padStart(64, '0')}`,
+    // Several parts can come of one file, each with its own number and its own object.
+    number: (n) => String(n + 1),
+    object: () => null,
+    // It was taken from bytes of its file, and not from pages.
+    byte_ranges: () => '{"method": "stored", "ranges": [[0, 100]]}',
+    page_range: () => null,
+    // The share of no transfer.
+    transfer_trace_number: () => null,
+  },
+  'files.refused_file_record': {
+    content_hash: (n) => `\\x01${n.toString(16).padStart(64, '0')}`,
+  },
   'identity.location_setting': {
     // A row that names a practice is of the level of practices.
     level: () => 'practice',

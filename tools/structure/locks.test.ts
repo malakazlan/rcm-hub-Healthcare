@@ -48,6 +48,8 @@ const allowed: Record<string, string[]> = {
   ],
   // One begin of an upload of a firm at a time, while the room on the disk is counted.
   'packages/schema/migrations/20261229050450_upload_bytes_awaited.sql': ['pg_advisory'],
+  // A step holds the key of a received file and then the file, before it changes its state.
+  'packages/schema/migrations/20261229070800_file_check.sql': ['FOR NO KEY UPDATE'],
   'packages/schema/schema.sql': ['FOR NO KEY UPDATE', 'FOR SHARE', 'pg_advisory'],
   'packages/key-store/bootstrap.sql': ['pg_advisory'],
   // The scanner names what it looks for.

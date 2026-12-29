@@ -61,6 +61,14 @@ const ofAJob = [
   'queue.step_finish(uuid,bytea)',
   'queue.step_retry(uuid,bytea,integer,boolean)',
 ];
+/** The check of a received file, whose step kind is registered to one of the logins. */
+const ofTheCheck = [
+  'files.check_begin(uuid)',
+  'files.check_fail(uuid,text)',
+  'files.check_refuse(uuid,text,bytea)',
+  'files.check_seal(uuid,text,jsonb)',
+  'files.check_wait(uuid,text)',
+];
 const asked = [
   'platform.answering_version(text,date,date)',
   'platform.holiday_day(text,date[],date)',
@@ -81,7 +89,7 @@ const mayExecute: Record<string, string[]> = {
   rcm_emergency: [...dates, ...readers, ...asked],
   rcm_queue: ofTheTaker,
   rcm_job_interactive: ofAJob,
-  rcm_job_normal: ofAJob,
+  rcm_job_normal: [...ofTheCheck, ...ofAJob],
   rcm_job_bulk: ofAJob,
 };
 
@@ -243,7 +251,9 @@ test('job logins: the taker and the jobs hold the use of their schemas and their
       .sort();
   assert.deepEqual(holds('rcm_queue'), ['schema queue']);
   for (const login of jobLogins) {
-    assert.deepEqual(holds(login), ['schema platform', 'schema queue'], login);
+    // The one that checks received files calls functions of a third schema.
+    const files = login === 'rcm_job_normal' ? ['schema files'] : [];
+    assert.deepEqual(holds(login), [...files, 'schema platform', 'schema queue'], login);
   }
   for (const login of newLogins) {
     const { stated } = JSON.parse(
@@ -395,7 +405,7 @@ test('job logins: a job calls what is on its list, and every other function is r
     await as(login, database, async (client) => {
       for (const { name, call } of functions) {
         const wasDenied = (await denied(client, call)) !== null;
-        assert.equal(wasDenied, !ofAJob.includes(name), `${login}: ${name}`);
+        assert.equal(wasDenied, mayExecute[login]?.includes(name) !== true, `${login}: ${name}`);
       }
     });
   }
