@@ -183,10 +183,16 @@ test(
   { skip: process.getuid?.() === 0 && 'root writes everywhere' },
   () => {
     const [store, closed] = [folder('closed', 'a'), folder('closed', 'b')];
-    chmodSync(closed, 0o500);
-    const [code, message] = toldOf({ RCM_FILE_STORE_DIR: store, RCM_UPLOAD_DIR: closed });
-    assert.equal(code, 'setting.file_dirs');
-    assert.match(message, /RCM_UPLOAD_DIR/);
+    // Neither one that takes no new name, nor one whose names cannot be reached.
+    for (const mode of [0o500, 0o200]) {
+      chmodSync(closed, mode);
+      const [code, message] = toldOf({ RCM_FILE_STORE_DIR: store, RCM_UPLOAD_DIR: closed });
+      assert.equal(code, 'setting.file_dirs');
+      assert.match(message, /RCM_UPLOAD_DIR/);
+    }
+    chmodSync(closed, 0o300);
+    const env = { RCM_FILE_STORE_DIR: store, RCM_UPLOAD_DIR: closed };
+    assert.equal(settingsOf(env).files?.quarantine, closed);
   },
 );
 

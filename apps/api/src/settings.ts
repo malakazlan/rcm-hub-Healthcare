@@ -113,7 +113,7 @@ function filesOf({
 function writableDirectory(path: string): string | null {
   if (!isAbsolute(path)) return null;
   try {
-    accessSync(path, constants.W_OK);
+    accessSync(path, constants.W_OK | constants.X_OK);
     return statSync(path).isDirectory() ? realpathSync(path) : null;
   } catch {
     return null;
