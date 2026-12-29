@@ -235,6 +235,20 @@ test('image: it starts and loads every package [ADR-001]', async () => {
     packages.map((folder) => folder.replace('packages/', '')),
   );
 
+  // And the operations of the server, whose files need what only the server depends on.
+  const listed = once(confined, image, [
+    'node',
+    '--input-type=module',
+    '--eval',
+    `const { operations } = await import('/app/apps/api/src/operations.ts');
+     console.log(operations.map(({ name }) => name).join(' '));`,
+  ]);
+  assert.deepEqual([listed.status, listed.stderr], [0, '']);
+  const names = listed.stdout.trim().split(' ');
+  for (const name of ['session.list_own', 'session.sign_out', 'user.sessions.end', 'file.check']) {
+    assert.ok(names.includes(name), name);
+  }
+
   // Its health is a 200 of the server, and nothing else is.
   assert.notEqual(once(confined, image, health).status, 0, 'nobody listens');
   const strange = start(

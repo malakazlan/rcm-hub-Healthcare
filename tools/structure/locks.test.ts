@@ -52,6 +52,8 @@ const allowed: Record<string, string[]> = {
   'packages/schema/migrations/20261229070800_file_check.sql': ['FOR NO KEY UPDATE'],
   // A document is held while its kind is proposed or decided, before the row of the kind.
   'packages/schema/migrations/20261229080400_document_gate.sql': ['FOR NO KEY UPDATE'],
+  // The end of a session, or of those of a user by their key: rows of this table alone.
+  'packages/schema/migrations/20261229110600_session_functions.sql': ['FOR NO KEY UPDATE'],
   // A hold, a split and an erasure of one practice, or of the firm, one at a time: no login may
   // lock the row of either. `files.hold_lock` says how the two keys come from the uuid.
   'packages/schema/migrations/20261229120300_retention_and_holds.sql': ['pg_advisory'],

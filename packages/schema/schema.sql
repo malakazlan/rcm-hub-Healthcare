@@ -2518,6 +2518,156 @@ $_$;
 ALTER FUNCTION platform.scope_write(firm uuid, account uuid, kind text, origin text, every_practice boolean, practices uuid[], permissions text[], marks text[], purpose text) OWNER TO rcm_owner_scope;
 
 --
+-- Name: session_end(uuid, text); Type: FUNCTION; Schema: platform; Owner: rcm_owner_session
+--
+
+CREATE FUNCTION platform.session_end(which uuid, cause text) RETURNS text
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+#variable_conflict use_column
+DECLARE
+  held record;
+  passed text;
+BEGIN
+  PERFORM platform.session_scope_checked();
+  IF session_end.which IS NULL THEN
+    RAISE EXCEPTION 'the session to end is named' USING ERRCODE = 'null_value_not_allowed';
+  END IF;
+  IF (session_end.cause IN ('signed_out', 'ended_by_self')) IS NOT TRUE THEN
+    RAISE EXCEPTION 'a person signs out or ends a session of their own'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  SELECT s.state, s.started_at, s.last_activity_at INTO held
+    FROM identity.session AS s
+   WHERE s.id = session_end.which AND s.firm_id = (SELECT platform.scope_firm())
+     AND s.account_id = (SELECT platform.scope_account())
+     FOR NO KEY UPDATE;
+  IF NOT FOUND THEN
+    RETURN 'not_found';
+  END IF;
+  IF held.state = 'ended' THEN
+    RETURN 'already';
+  END IF;
+  passed := platform.session_limit(held.started_at, held.last_activity_at, clock_timestamp());
+  UPDATE identity.session AS s
+     SET state = 'ended', ended_at = transaction_timestamp(),
+         end_cause = coalesce(passed, session_end.cause)
+   WHERE s.id = session_end.which;
+  RETURN CASE WHEN passed IS NULL THEN 'ended' ELSE 'already' END;
+END
+$$;
+
+
+ALTER FUNCTION platform.session_end(which uuid, cause text) OWNER TO rcm_owner_session;
+
+--
+-- Name: session_limit(timestamp with time zone, timestamp with time zone, timestamp with time zone); Type: FUNCTION; Schema: platform; Owner: rcm_owner_session
+--
+
+CREATE FUNCTION platform.session_limit(started_at timestamp with time zone, last_activity_at timestamp with time zone, moment timestamp with time zone) RETURNS text
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT CASE
+    WHEN moment < least(last_activity_at + interval '15 minutes', started_at + interval '12 hours') THEN NULL
+    WHEN last_activity_at + interval '15 minutes' <= started_at + interval '12 hours' THEN 'idle_limit'
+    ELSE 'absolute_limit'
+  END
+$$;
+
+
+ALTER FUNCTION platform.session_limit(started_at timestamp with time zone, last_activity_at timestamp with time zone, moment timestamp with time zone) OWNER TO rcm_owner_session;
+
+--
+-- Name: session_scope_checked(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_session
+--
+
+CREATE FUNCTION platform.session_scope_checked() RETURNS void
+    LANGUAGE plpgsql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF (platform.scope_kind() = 'staff' AND platform.scope_origin() = 'person') IS NOT TRUE THEN
+    RAISE EXCEPTION 'sessions are listed and ended by a person of the staff'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+END
+$$;
+
+
+ALTER FUNCTION platform.session_scope_checked() OWNER TO rcm_owner_session;
+
+--
+-- Name: sessions_end_of(uuid); Type: FUNCTION; Schema: platform; Owner: rcm_owner_session
+--
+
+CREATE FUNCTION platform.sessions_end_of(account uuid) RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  ended integer;
+BEGIN
+  PERFORM platform.session_scope_checked();
+  IF sessions_end_of.account IS NULL THEN
+    RAISE EXCEPTION 'the user whose sessions end is named' USING ERRCODE = 'null_value_not_allowed';
+  END IF;
+  WITH held AS (
+    SELECT s.id FROM identity.session AS s
+     WHERE s.firm_id = (SELECT platform.scope_firm()) AND s.account_id = sessions_end_of.account
+       AND s.state = 'active'
+     ORDER BY s.id
+       FOR NO KEY UPDATE
+  ), done AS (
+    UPDATE identity.session AS s
+       SET state = 'ended', ended_at = transaction_timestamp(), end_cause = 'ended_by_administrator'
+      FROM held WHERE s.id = held.id
+    RETURNING s.id
+  )
+  SELECT (SELECT count(*) FROM done) INTO ended
+    FROM identity.account AS a
+   WHERE a.firm_id = (SELECT platform.scope_firm()) AND a.id = sessions_end_of.account;
+  RETURN ended;
+END
+$$;
+
+
+ALTER FUNCTION platform.sessions_end_of(account uuid) OWNER TO rcm_owner_session;
+
+--
+-- Name: sessions_of_self(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_session
+--
+
+CREATE FUNCTION platform.sessions_of_self() RETURNS TABLE(id uuid, started_at timestamp with time zone, last_activity_at timestamp with time zone, last_authenticated_at timestamp with time zone, sign_in_method text, device_type text, approximate_location text)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+-- The names of what is returned are names of columns too: a name without its owner is the column's.
+#variable_conflict use_column
+<<listing>>
+DECLARE
+  moment constant timestamp with time zone := clock_timestamp();
+BEGIN
+  PERFORM platform.session_scope_checked();
+  RETURN QUERY
+    SELECT s.id, s.started_at, s.last_activity_at, s.last_authenticated_at, s.sign_in_method,
+           s.device_type, s.approximate_location
+      FROM identity.session AS s
+     WHERE s.firm_id = (SELECT platform.scope_firm()) AND s.account_id = (SELECT platform.scope_account())
+       AND s.state = 'active'
+       AND platform.session_limit(s.started_at, s.last_activity_at, listing.moment) IS NULL
+       -- As the opener: a time that has not come yet, but for a clock that was set back.
+       AND s.last_activity_at < listing.moment + interval '1 minute'
+     ORDER BY s.last_activity_at DESC, s.id DESC
+     LIMIT 50;
+END
+$$;
+
+
+ALTER FUNCTION platform.sessions_of_self() OWNER TO rcm_owner_session;
+
+--
 -- Name: step_cause(uuid, bytea); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
 --
 
@@ -4600,9 +4750,21 @@ CREATE TABLE identity.session (
     last_authenticated_at timestamp with time zone NOT NULL,
     state text NOT NULL,
     ended_at timestamp with time zone,
+    sign_in_method text,
+    source_address inet,
+    device_type text,
+    device_hash bytea,
+    approximate_location text,
+    end_cause text,
+    CONSTRAINT session_approximate_location CHECK ((length(approximate_location) <= 120)),
+    CONSTRAINT session_cause_of_its_end CHECK (((state = 'ended'::text) = (end_cause IS NOT NULL))),
     CONSTRAINT session_check CHECK (((state = 'ended'::text) = (ended_at IS NOT NULL))),
     CONSTRAINT session_check1 CHECK ((isfinite(started_at) AND isfinite(last_activity_at) AND (last_activity_at >= started_at))),
+    CONSTRAINT session_device_hash CHECK ((length(device_hash) = 32)),
+    CONSTRAINT session_device_type CHECK ((device_type = ANY (ARRAY['desktop'::text, 'phone'::text, 'tablet'::text, 'unknown'::text]))),
+    CONSTRAINT session_end_cause CHECK ((end_cause = ANY (ARRAY['signed_out'::text, 'ended_by_self'::text, 'ended_by_administrator'::text, 'idle_limit'::text, 'absolute_limit'::text, 'credential_change'::text, 'account_suspended'::text, 'account_deactivated'::text, 'operator_end'::text, 'before_causes'::text]))),
     CONSTRAINT session_identifier_hash_check CHECK ((length(identifier_hash) = 32)),
+    CONSTRAINT session_sign_in_method CHECK ((sign_in_method = ANY (ARRAY['passkey'::text, 'password_and_factor'::text, 'recovery'::text]))),
     CONSTRAINT session_state_check CHECK ((state = ANY (ARRAY['active'::text, 'ended'::text])))
 );
 
@@ -7231,6 +7393,27 @@ CREATE POLICY rcm_owner_scope_select ON identity.session FOR SELECT TO rcm_owner
 
 
 --
+-- Name: account rcm_owner_session_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_session_select ON identity.account FOR SELECT TO rcm_owner_session USING ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
+
+
+--
+-- Name: session rcm_owner_session_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_session_select ON identity.session FOR SELECT TO rcm_owner_session USING (true);
+
+
+--
+-- Name: session rcm_owner_session_update; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_session_update ON identity.session FOR UPDATE TO rcm_owner_session USING ((firm_id = ( SELECT platform.scope_firm() AS scope_firm))) WITH CHECK ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
+
+
+--
 -- Name: role_grant; Type: ROW SECURITY; Schema: identity; Owner: rcm_owner_tables
 --
 
@@ -7450,6 +7633,7 @@ GRANT USAGE ON SCHEMA identity TO rcm_application;
 GRANT USAGE ON SCHEMA identity TO rcm_owner_scope;
 GRANT USAGE ON SCHEMA identity TO rcm_owner_audit;
 GRANT USAGE ON SCHEMA identity TO rcm_owner_queue;
+GRANT USAGE ON SCHEMA identity TO rcm_owner_session;
 
 
 --
@@ -7460,6 +7644,7 @@ GRANT ALL ON SCHEMA platform TO rcm_owner_scope;
 GRANT ALL ON SCHEMA platform TO rcm_owner_audit;
 GRANT ALL ON SCHEMA platform TO rcm_owner_queue;
 GRANT ALL ON SCHEMA platform TO rcm_owner_files;
+GRANT ALL ON SCHEMA platform TO rcm_owner_session;
 GRANT USAGE ON SCHEMA platform TO rcm_migration;
 GRANT USAGE ON SCHEMA platform TO rcm_application;
 GRANT USAGE ON SCHEMA platform TO rcm_emergency;
@@ -7506,6 +7691,7 @@ GRANT ALL ON LANGUAGE plpgsql TO rcm_owner_scope;
 GRANT ALL ON LANGUAGE plpgsql TO rcm_owner_audit;
 GRANT ALL ON LANGUAGE plpgsql TO rcm_owner_queue;
 GRANT ALL ON LANGUAGE plpgsql TO rcm_owner_files;
+GRANT ALL ON LANGUAGE plpgsql TO rcm_owner_session;
 
 
 --
@@ -7693,6 +7879,7 @@ GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_job_interactive;
 GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_job_normal;
 GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_job_bulk;
 GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_owner_files;
+GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_owner_session;
 
 
 --
@@ -8302,6 +8489,7 @@ GRANT ALL ON FUNCTION platform.scope_account() TO rcm_job_interactive;
 GRANT ALL ON FUNCTION platform.scope_account() TO rcm_job_normal;
 GRANT ALL ON FUNCTION platform.scope_account() TO rcm_job_bulk;
 GRANT ALL ON FUNCTION platform.scope_account() TO rcm_owner_files;
+GRANT ALL ON FUNCTION platform.scope_account() TO rcm_owner_session;
 
 
 --
@@ -8342,6 +8530,7 @@ GRANT ALL ON FUNCTION platform.scope_firm() TO rcm_job_interactive;
 GRANT ALL ON FUNCTION platform.scope_firm() TO rcm_job_normal;
 GRANT ALL ON FUNCTION platform.scope_firm() TO rcm_job_bulk;
 GRANT ALL ON FUNCTION platform.scope_firm() TO rcm_owner_files;
+GRANT ALL ON FUNCTION platform.scope_firm() TO rcm_owner_session;
 
 
 --
@@ -8398,6 +8587,7 @@ GRANT ALL ON FUNCTION platform.scope_origin() TO rcm_owner_queue;
 GRANT ALL ON FUNCTION platform.scope_origin() TO rcm_job_interactive;
 GRANT ALL ON FUNCTION platform.scope_origin() TO rcm_job_normal;
 GRANT ALL ON FUNCTION platform.scope_origin() TO rcm_job_bulk;
+GRANT ALL ON FUNCTION platform.scope_origin() TO rcm_owner_session;
 
 
 --
@@ -8417,6 +8607,47 @@ GRANT ALL ON FUNCTION platform.scope_purpose() TO rcm_job_bulk;
 --
 
 REVOKE ALL ON FUNCTION platform.scope_write(firm uuid, account uuid, kind text, origin text, every_practice boolean, practices uuid[], permissions text[], marks text[], purpose text) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION session_end(which uuid, cause text); Type: ACL; Schema: platform; Owner: rcm_owner_session
+--
+
+REVOKE ALL ON FUNCTION platform.session_end(which uuid, cause text) FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.session_end(which uuid, cause text) TO rcm_application;
+GRANT ALL ON FUNCTION platform.session_end(which uuid, cause text) TO rcm_emergency;
+
+
+--
+-- Name: FUNCTION session_limit(started_at timestamp with time zone, last_activity_at timestamp with time zone, moment timestamp with time zone); Type: ACL; Schema: platform; Owner: rcm_owner_session
+--
+
+REVOKE ALL ON FUNCTION platform.session_limit(started_at timestamp with time zone, last_activity_at timestamp with time zone, moment timestamp with time zone) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION session_scope_checked(); Type: ACL; Schema: platform; Owner: rcm_owner_session
+--
+
+REVOKE ALL ON FUNCTION platform.session_scope_checked() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION sessions_end_of(account uuid); Type: ACL; Schema: platform; Owner: rcm_owner_session
+--
+
+REVOKE ALL ON FUNCTION platform.sessions_end_of(account uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.sessions_end_of(account uuid) TO rcm_application;
+GRANT ALL ON FUNCTION platform.sessions_end_of(account uuid) TO rcm_emergency;
+
+
+--
+-- Name: FUNCTION sessions_of_self(); Type: ACL; Schema: platform; Owner: rcm_owner_session
+--
+
+REVOKE ALL ON FUNCTION platform.sessions_of_self() FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.sessions_of_self() TO rcm_application;
+GRANT ALL ON FUNCTION platform.sessions_of_self() TO rcm_emergency;
 
 
 --
@@ -8935,6 +9166,7 @@ GRANT SELECT ON TABLE identity.account TO rcm_application;
 --
 
 GRANT SELECT(id) ON TABLE identity.account TO rcm_owner_scope;
+GRANT SELECT(id) ON TABLE identity.account TO rcm_owner_session;
 
 
 --
@@ -8942,6 +9174,7 @@ GRANT SELECT(id) ON TABLE identity.account TO rcm_owner_scope;
 --
 
 GRANT SELECT(firm_id) ON TABLE identity.account TO rcm_owner_scope;
+GRANT SELECT(firm_id) ON TABLE identity.account TO rcm_owner_session;
 
 
 --
@@ -9275,6 +9508,7 @@ GRANT SELECT ON TABLE identity.role_permission TO rcm_owner_scope;
 --
 
 GRANT SELECT(id) ON TABLE identity.session TO rcm_owner_scope;
+GRANT SELECT(id) ON TABLE identity.session TO rcm_owner_session;
 
 
 --
@@ -9282,6 +9516,7 @@ GRANT SELECT(id) ON TABLE identity.session TO rcm_owner_scope;
 --
 
 GRANT SELECT(firm_id) ON TABLE identity.session TO rcm_owner_scope;
+GRANT SELECT(firm_id) ON TABLE identity.session TO rcm_owner_session;
 
 
 --
@@ -9289,6 +9524,7 @@ GRANT SELECT(firm_id) ON TABLE identity.session TO rcm_owner_scope;
 --
 
 GRANT SELECT(account_id) ON TABLE identity.session TO rcm_owner_scope;
+GRANT SELECT(account_id) ON TABLE identity.session TO rcm_owner_session;
 
 
 --
@@ -9303,6 +9539,7 @@ GRANT SELECT(identifier_hash) ON TABLE identity.session TO rcm_owner_scope;
 --
 
 GRANT SELECT(started_at) ON TABLE identity.session TO rcm_owner_scope;
+GRANT SELECT(started_at) ON TABLE identity.session TO rcm_owner_session;
 
 
 --
@@ -9310,6 +9547,7 @@ GRANT SELECT(started_at) ON TABLE identity.session TO rcm_owner_scope;
 --
 
 GRANT SELECT(last_activity_at) ON TABLE identity.session TO rcm_owner_scope;
+GRANT SELECT(last_activity_at) ON TABLE identity.session TO rcm_owner_session;
 
 
 --
@@ -9317,6 +9555,7 @@ GRANT SELECT(last_activity_at) ON TABLE identity.session TO rcm_owner_scope;
 --
 
 GRANT SELECT(last_authenticated_at) ON TABLE identity.session TO rcm_owner_scope;
+GRANT SELECT(last_authenticated_at) ON TABLE identity.session TO rcm_owner_session;
 
 
 --
@@ -9324,6 +9563,42 @@ GRANT SELECT(last_authenticated_at) ON TABLE identity.session TO rcm_owner_scope
 --
 
 GRANT SELECT(state) ON TABLE identity.session TO rcm_owner_scope;
+GRANT SELECT(state),UPDATE(state) ON TABLE identity.session TO rcm_owner_session;
+
+
+--
+-- Name: COLUMN session.ended_at; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT UPDATE(ended_at) ON TABLE identity.session TO rcm_owner_session;
+
+
+--
+-- Name: COLUMN session.sign_in_method; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(sign_in_method) ON TABLE identity.session TO rcm_owner_session;
+
+
+--
+-- Name: COLUMN session.device_type; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(device_type) ON TABLE identity.session TO rcm_owner_session;
+
+
+--
+-- Name: COLUMN session.approximate_location; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(approximate_location) ON TABLE identity.session TO rcm_owner_session;
+
+
+--
+-- Name: COLUMN session.end_cause; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT UPDATE(end_cause) ON TABLE identity.session TO rcm_owner_session;
 
 
 --
@@ -9690,6 +9965,13 @@ ALTER DEFAULT PRIVILEGES FOR ROLE rcm_owner_queue REVOKE ALL ON FUNCTIONS FROM P
 --
 
 ALTER DEFAULT PRIVILEGES FOR ROLE rcm_owner_scope REVOKE ALL ON FUNCTIONS FROM PUBLIC;
+
+
+--
+-- Name: DEFAULT PRIVILEGES FOR FUNCTIONS; Type: DEFAULT ACL; Schema: -; Owner: rcm_owner_session
+--
+
+ALTER DEFAULT PRIVILEGES FOR ROLE rcm_owner_session REVOKE ALL ON FUNCTIONS FROM PUBLIC;
 
 
 --
