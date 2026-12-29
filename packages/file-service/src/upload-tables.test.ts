@@ -306,6 +306,22 @@ test('receipt: an object of another firm makes no received file [FR-P4-050, NFR-
   );
 });
 
+test('receipt: one upload makes one receipt, also when the function is called twice [FR-P4-006, SR-P4-029]', async () => {
+  server.sql(name, `${addUpload()}; ${addObject()}; ${addObject(nowhere)};`);
+  const twice = inside('biller', async (tx) => {
+    const ask = (file: string, object: string, hash: string) =>
+      tx.query('SELECT * FROM files.receive_file($1, $2, $3, $4, $5, 3, $6)', [
+        ...[uploadId, file, object, hash, plain, 'x'],
+      ]);
+    await ask(fileId, objectId, keyed);
+    // The upload is still open, and the bytes are said to be others.
+    await ask(a1, nowhere, `\\x01${'ef'.repeat(32)}`);
+  });
+  assert.equal(await codeOf(twice), '23505 received_file_upload_once');
+  await receive('biller');
+  assert.equal(server.sql(name, 'SELECT upload_id FROM files.received_file'), uploadId);
+});
+
 test('receipt: a duplicate is told of the firm of the scope alone [FR-P4-039, NFR-ISO]', async () => {
   const more = { firm_id: firmB, account_id: people.elsewhere.account, practice_id: b1 };
   const [ofB, objectOfB, fileOfB] = [nowhere, a2, b1];

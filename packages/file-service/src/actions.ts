@@ -11,7 +11,7 @@ export const fileActions: readonly Action[] = [
   defineAction({
     code: 'file.received',
     class: 'change',
-    detailKeys: ['size', 'outcome', 'replay'],
+    detailKeys: ['size', 'outcome', 'hash_key_version', 'replay'],
   }),
   defineAction({ code: 'file.upload.cancelled', class: 'change', detailKeys: ['replay'] }),
 ];

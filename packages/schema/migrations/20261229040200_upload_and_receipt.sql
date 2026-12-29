@@ -79,6 +79,8 @@ CREATE TABLE files.received_file (
   id uuid PRIMARY KEY DEFAULT pg_catalog.uuidv7(),
   firm_id uuid NOT NULL REFERENCES identity.firm (id),
   receipt_id uuid NOT NULL,
+  -- The upload that brought it, of a file that came so.
+  upload_id uuid,
   -- The SHA-256 of the bytes as they arrived.
   content_hash bytea NOT NULL CONSTRAINT received_file_content_hash CHECK (
     pg_catalog.octet_length(content_hash) = 32),
@@ -111,6 +113,9 @@ CREATE TABLE files.received_file (
   CONSTRAINT received_file_receipt_once UNIQUE (firm_id, receipt_id),
   CONSTRAINT received_file_object_once UNIQUE (firm_id, object)
 );
+-- One upload makes one receipt, whatever is said of its bytes.
+CREATE UNIQUE INDEX received_file_upload_once ON files.received_file (firm_id, upload_id)
+  WHERE upload_id IS NOT NULL;
 ALTER TABLE files.received_file ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 CREATE POLICY rcm_owner_files_select ON files.received_file FOR SELECT TO rcm_owner_files USING (true);
 CREATE POLICY rcm_owner_files_insert ON files.received_file FOR INSERT TO rcm_owner_files WITH CHECK (true);

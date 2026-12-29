@@ -292,11 +292,16 @@
   {
     "file": "20261229040300_receive_file_begin.sql",
     "rule": "grant",
-    "reason": "The right to make things in the schema of files, for the owner of the functions of received files and for the one file that makes them (20261229040400): the file after it takes the right away, and the check of the catalogue reports it where it is still held."
+    "reason": "The right to make things in the schema of files, for the owner of the functions of received files and for the two files that make them (20261229040400 and 20261229040450): the file after them takes the right away, and the check of the catalogue reports it where it is still held."
   },
   {
     "file": "20261229040400_receive_file.sql",
     "rule": "definer",
-    "reason": "The function that makes a received file, whose tables no role that logs in holds a right on (SR-P4-029), and the one that counts what all open uploads of the firm still bring, of which a person sees their own alone (ST-P4-006). Both take the firm from the scope. Each is declared in functions.ts and its definition is pinned."
+    "reason": "The function that makes a received file, whose tables no role that logs in holds a right on (SR-P4-029). It takes the firm and the person from the scope, is declared in functions.ts, and its definition is pinned."
+  },
+  {
+    "file": "20261229040450_upload_bytes_awaited.sql",
+    "rule": "definer",
+    "reason": "The function that counts what all open uploads of the firm still bring, of which a person sees their own alone, and lets one begin of a firm in at a time (ST-P4-006). It takes the firm from the scope, is declared in functions.ts, and its definition is pinned."
   }
 ]

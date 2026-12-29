@@ -44,15 +44,15 @@ BEGIN
       INTO earlier_received_at, earlier_account, earlier_practice
       FROM files.received_file_live_key AS k
       JOIN files.received_file AS f ON f.firm_id = k.firm_id AND f.receipt_id = k.id
-      LEFT JOIN files.upload AS u ON u.firm_id = f.firm_id AND u.received_file_id = f.id
+      LEFT JOIN files.upload AS u ON u.firm_id = f.firm_id AND u.id = f.upload_id
      WHERE k.firm_id = firm AND k.content_hash = receive_file.keyed_hash AND k.is_live;
     RETURN NEXT;
     RETURN;
   END IF;
 
-  INSERT INTO files.received_file (id, firm_id, receipt_id, content_hash, size, file_name, origin,
+  INSERT INTO files.received_file (id, firm_id, receipt_id, upload_id, content_hash, size, file_name, origin,
                                    origin_account_id, earlier_receipt_id, object, state)
-  VALUES (receive_file.received_file, firm, receipt, receive_file.content_hash, receive_file.size,
+  VALUES (receive_file.received_file, firm, receipt, receive_file.upload, receive_file.content_hash, receive_file.size,
           receive_file.file_name, 'upload', person,
           (SELECT k.id FROM files.received_file_live_key AS k
             WHERE k.firm_id = firm AND k.content_hash = receive_file.keyed_hash AND NOT k.is_live
@@ -63,16 +63,6 @@ BEGIN
 END
 $$;
 
--- How many bytes the open uploads of the firm still bring. A person sees their own uploads
--- alone, and the disk has to hold those of everybody.
-CREATE FUNCTION files.upload_bytes_awaited() RETURNS bigint
-  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
-  RETURN (SELECT coalesce(sum(u.declared_size - u.bytes_stored), 0)::bigint
-            FROM files.upload AS u
-           WHERE u.firm_id = platform.scope_firm() AND platform.scope_is_of_staff() AND u.state = 'open'
-             AND u.expires_at > clock_timestamp());
-
-GRANT EXECUTE ON FUNCTION
-  files.receive_file(uuid, uuid, uuid, bytea, bytea, bigint, text), files.upload_bytes_awaited()
+GRANT EXECUTE ON FUNCTION files.receive_file(uuid, uuid, uuid, bytea, bytea, bigint, text)
   TO rcm_application;
 -- migrate:down

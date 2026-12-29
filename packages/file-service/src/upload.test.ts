@@ -17,7 +17,7 @@ import { catalogue, rows, type Registry } from '@rcm/catalogue';
 import { openDatabase, type Database } from '@rcm/data';
 import { dispatcher, unrecordedTo, type Dispatcher, type Result } from '@rcm/dispatcher';
 import { createLogger } from '@rcm/logger';
-import { directoryStore, type ObjectStore } from '@rcm/object-store';
+import { directoryStore, ObjectStoreError, type ObjectStore } from '@rcm/object-store';
 import { startServer } from '@rcm/test-db';
 import { bringRows, productDatabase, productPooler, tables } from '@rcm/test-product';
 import { fileActions, fileOperations, fileService, type UploadPorts } from './index.ts';
@@ -178,6 +178,9 @@ const stateOf = (id: string): unknown[] => {
   const { state, ended_at, bytes_stored } = uploadRow(id);
   return [state, ended_at !== null, bytes_stored];
 };
+/** How many transactions wait for a lock. */
+const waitingForALock = (): number =>
+  Number(server.sql(name, `SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'`));
 /** The names of the files in the quarantine. */
 const waiting = (): string[] => readdirSync(quarantine.directory);
 const chunkFile = (upload: string): string => join(quarantine.directory, `${upload}.chunks`);
@@ -276,8 +279,9 @@ test('upload: a holder of file.upload begins, sends and completes an upload for 
       practice: a1,
       type: 'received_file',
       record: file,
-      detail: { size: bytes.length, outcome: 'received' },
-      hash: sha256(bytes),
+      detail: { size: bytes.length, outcome: 'received', hash_key_version: 1 },
+      // Of the content under the key of the firm, as the live key has it after its version.
+      hash: String(rowsOf('received_file_live_key')[0]?.content_hash).slice('\\x01'.length),
     },
   ]);
   assert.deepEqual(said(), []);
@@ -295,6 +299,7 @@ test('receipt: an arrival is one received file in the state received, with its s
     id: file,
     firm_id: firmA,
     receipt_id: key.id,
+    upload_id: rowsOf('upload')[0]?.id,
     content_hash: `\\x${sha256(bytes)}`,
     size: bytes.length,
     file_name: 'invented.pdf',
@@ -435,10 +440,7 @@ test('upload: a chunk writes nothing while another act holds the upload, and the
     await tx.takeLocks([{ table: 'files.upload', ids: [upload] }]);
     second = sent('biller', upload, 2, Buffer.from('xx'));
     const until = Date.now() + 4000;
-    while (
-      server.sql(name, `SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'`) !==
-      '1'
-    ) {
+    while (waitingForALock() !== 1) {
       assert.ok(Date.now() < until, 'the second chunk does not wait');
       await setTimeout(20);
     }
@@ -655,6 +657,13 @@ test('receipt: the same bytes give two firms two live keys that differ [SR-P4-04
   );
   assert.match(String(byFirm[firmB]), /^\\x01[0-9a-f]{64}$/);
   assert.notEqual(byFirm[firmB], byFirm[firmA]);
+  // The trail outlives the file: it holds the same keyed hash, without its version.
+  const inTrail = events().flatMap(({ hash }) => (hash === undefined ? [] : [hash]));
+  assert.deepEqual(inTrail, [
+    'e570205dd9a64e28d4bdd5b0578c37483d6ac8d9837cd6ebdb6512e06603333a',
+    String(byFirm[firmB]).slice('\\x01'.length),
+  ]);
+  assert.ok(!inTrail.includes(sha256(bytes)));
   // The hash without a key stands on the file, where nobody compares it.
   assert.ok(!String(byFirm[firmA]).includes(sha256(bytes)));
 });
@@ -769,6 +778,153 @@ test('upload: a file that is gone from the quarantine is told in the log, and th
   assert.equal(readFileSync(elsewhere, 'latin1'), 'ab');
   writeFileSync(chunkFile(upload), 'abc');
   assert.deepEqual(await completed('biller', upload), no('busy'));
+});
+
+/** Runs with a rule that refuses the commit of each upload that has come to this state. */
+async function uncommitted<T>(state: string, work: () => Promise<T>): Promise<T> {
+  server.sql(
+    name,
+    `CREATE FUNCTION public.refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'invented'; END $$;
+     CREATE CONSTRAINT TRIGGER refuse AFTER UPDATE ON files.upload DEFERRABLE INITIALLY DEFERRED
+       FOR EACH ROW WHEN (NEW.state = '${state}') EXECUTE FUNCTION public.refuse();`,
+  );
+  try {
+    return await work();
+  } finally {
+    server.sql(name, 'DROP TRIGGER refuse ON files.upload; DROP FUNCTION public.refuse();');
+  }
+}
+/** The lines but those of the dispatcher. */
+const saidOfUploads = (): Record<string, unknown>[] =>
+  said().filter(({ code }) => !String(code).startsWith('operation.'));
+
+test('upload: a commit that fails leaves the chunks, and the same act sent again is done [FR-P4-030]', async () => {
+  const bytes = randomBytes(100);
+  const upload = await brought('biller', bytes);
+  const failed = no('failed');
+  assert.deepEqual(await uncommitted('complete', () => completed('biller', upload)), failed);
+  assert.deepEqual(stateOf(upload), ['open', false, 100]);
+  assert.ok(readFileSync(chunkFile(upload)).equals(bytes));
+  assert.equal((await completed('biller', upload)).output?.outcome, 'received');
+  assert.deepEqual(waiting(), []);
+
+  // The same for each other end of an upload: a duplicate, a cancel and one too long.
+  const again = await brought('biller', bytes);
+  const cancel = () => call('biller', 'cancel', { practice: a1, upload: again });
+  for (const ends of [() => completed('biller', again), cancel]) {
+    assert.deepEqual(await uncommitted('cancelled', ends), failed);
+    assert.deepEqual([stateOf(again)[0], waiting()], ['open', [`${again}.chunks`]]);
+  }
+  assert.equal((await completed('biller', again)).output?.outcome, 'duplicate');
+  const long = await begun('biller', 3);
+  await sent('biller', long, 0, Buffer.from('ab'));
+  const tooMuch = () => sent('biller', long, 2, Buffer.from('cd'));
+  assert.deepEqual(await uncommitted('cancelled', tooMuch), failed);
+  assert.deepEqual(waiting(), [`${long}.chunks`]);
+  assert.equal((await tooMuch()).output?.outcome, 'cancelled');
+  assert.deepEqual(waiting(), []);
+});
+
+test('upload: a chunk file that cannot be removed changes no answer, and the log says so [SR-P4-020]', async () => {
+  const upload = await brought('biller', randomBytes(100));
+  // Its place is taken by a directory, once its bytes are in the store.
+  dispatch = dispatchWith({
+    store: {
+      ...store,
+      put: async (location, source) => {
+        const put = await store.put(location, source);
+        rmSync(chunkFile(upload));
+        mkdirSync(chunkFile(upload));
+        return put;
+      },
+    },
+  });
+  assert.equal((await completed('biller', upload)).output?.outcome, 'received');
+  assert.equal(stateOf(upload)[0], 'complete');
+  assert.deepEqual(said(), [
+    { level: 'error', code: 'upload.chunk_file_not_removed', op: 'file.upload.complete' },
+  ]);
+});
+
+test('receipt: a file that the database refuses leaves no sealed object in the store [FR-P4-050]', async () => {
+  const bytes = randomBytes(100);
+  const upload = await brought('biller', bytes);
+  // The function has a rule of its table against it, and then the change after it has one.
+  for (const [table, event] of [
+    ['received_file', 'INSERT'],
+    ['upload', 'UPDATE'],
+  ] as const) {
+    server.sql(
+      name,
+      `CREATE FUNCTION public.refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'invented'; END $$;
+       CREATE TRIGGER refuse BEFORE ${event} ON files.${table} FOR EACH ROW EXECUTE FUNCTION public.refuse();`,
+    );
+    try {
+      assert.deepEqual(await completed('biller', upload), no('failed'));
+      assert.deepEqual(await store.list(), [], table);
+      dispatch = dispatchWith({
+        store: { ...store, delete: () => Promise.reject(new Error('invented')) },
+      });
+      assert.deepEqual(await completed('biller', upload), no('failed'));
+    } finally {
+      server.sql(name, `DROP TRIGGER refuse ON files.${table}; DROP FUNCTION public.refuse();`);
+    }
+    // One that stays is told, and the act fails for what went wrong first.
+    assert.deepEqual(saidOfUploads(), [
+      { level: 'error', code: 'upload.object_not_removed', op: 'file.upload.complete' },
+    ]);
+    for (const location of await store.list()) await store.delete(location);
+    dispatch = dispatchWith();
+    lines.length = 0;
+  }
+  assert.equal((await completed('biller', upload)).output?.outcome, 'received');
+});
+
+test('upload: two begins at once that fit only singly: one of the two is refused [ST-P4-006]', async () => {
+  quarantine.says = { free: 1000, size: 1000 };
+  // Both have asked for the room before either may write its row.
+  const begin = (who: Person) => call(who, 'begin', { practice: a1, declared_size: 600 });
+  const answers = await db.inScope(tokenOf('lead'), async (tx) => {
+    await tx.query('SELECT files.upload_bytes_awaited()');
+    const both = [begin('biller'), begin('colleague')];
+    const until = Date.now() + 4000;
+    while (waitingForALock() !== 2) {
+      assert.ok(Date.now() < until, 'the two do not wait');
+      await setTimeout(20);
+    }
+    return both;
+  });
+  assert.ok(answers.opened);
+  const outcomes = (await Promise.all(answers.value)).map(({ output }) => output?.outcome);
+  assert.deepEqual(outcomes.sort(), ['begun', 'refused']);
+  assert.equal(rowsOf('upload').length, 1);
+  // Without a wait before them too.
+  server.sql(name, 'DELETE FROM files.upload');
+  const free = await Promise.all([begin('biller'), begin('colleague')]);
+  assert.deepEqual(free.map(({ output }) => output?.outcome).sort(), ['begun', 'refused']);
+});
+
+test('upload: a store and a disk that fail for now are told as busy [ST-P4-023]', async () => {
+  const upload = await brought('biller', randomBytes(100));
+  const ofSystem = (code: string) => Object.assign(new Error('invented'), { code });
+  for (const error of [
+    new ObjectStoreError('io'),
+    ofSystem('ENOSPC'),
+    ofSystem('EDQUOT'),
+    ofSystem('EIO'),
+  ]) {
+    lines.length = 0;
+    dispatch = dispatchWith({ store: { ...store, put: () => Promise.reject(error) } });
+    assert.deepEqual(await completed('biller', upload), no('busy'));
+    assert.deepEqual(saidOfUploads(), [{ level: 'warn', code: 'upload.storage_unavailable' }]);
+  }
+  // Another error of the system is not one that waiting mends.
+  dispatch = dispatchWith({
+    store: { ...store, put: () => Promise.reject(ofSystem('EACCES')) },
+  });
+  assert.deepEqual(await completed('biller', upload), no('failed'));
+  dispatch = dispatchWith();
+  assert.equal((await completed('biller', upload)).output?.outcome, 'received');
 });
 
 const seeded = 'Smith John EOB ../../x.pdf';
@@ -965,7 +1121,7 @@ test('upload: the catalogue takes the operations with their actions [SR-P4-021, 
     [
       ['file.upload.begun', 'change', 'declared_size,outcome,replay'],
       ['file.upload.viewed', 'view', ''],
-      ['file.received', 'change', 'size,outcome,replay'],
+      ['file.received', 'change', 'size,outcome,hash_key_version,replay'],
       ['file.upload.cancelled', 'change', 'replay'],
     ],
   );

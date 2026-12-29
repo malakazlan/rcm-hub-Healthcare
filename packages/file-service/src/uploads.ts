@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { RefusedWith, type HandlerContext } from '@rcm/dispatcher';
-import { hashOf, purpose, type HashKeys } from '@rcm/keyed-hash';
+import { hashOf, purpose, versionOf, type HashKeys } from '@rcm/keyed-hash';
 import { chunkFile, ChunksMissing, type ChunkFile } from './chunk-file.ts';
 import { FileServiceError } from './error.ts';
 import { fileService } from './file-service.ts';
@@ -44,14 +44,12 @@ interface Receipt {
   earlier_practice: string | null;
 }
 
-/** A sealed object that no received file will name. Thrown, it takes the row of it back. */
+/** Thrown for a file that is not received: it takes the row of its sealed object back. */
 class NotReceived extends Error {
-  readonly location: string;
   /** What the firm has already, or null when this file may not come in. */
   readonly earlier: Receipt | null;
-  constructor(location: string, earlier: Receipt | null) {
+  constructor(earlier: Receipt | null) {
     super('the file is not received');
-    this.location = location;
     this.earlier = earlier;
   }
 }
@@ -86,13 +84,35 @@ const end = (
     state,
   ]);
 
+/** What the system says when a disk is full, or fails. Another try later can go well. */
+const ofDisk = ['ENOSPC', 'EDQUOT', 'EIO'];
+const isOfStorage = (error: unknown): boolean =>
+  error instanceof FileServiceError
+    ? error.reason === 'store_unavailable'
+    : error instanceof Error && 'code' in error && ofDisk.includes(String(error.code));
+
 /** The work of the operations of an upload. Each runs in the transaction of its act. */
 export function uploads(ports: UploadPorts) {
   const { store, hashKeys, quarantine, acceptedHashes, logger } = ports;
   const files = fileService(ports);
   const fileOf = (upload: string): ChunkFile => chunkFile(quarantine.directory, upload);
 
-  /** Work on the bytes. What fails for now, and not for what was sent, is told as busy. */
+  /** Leaves the removal of the chunks for after the commit: until then they may be needed. */
+  function removeLater({ afterCommit }: HandlerContext, upload: string, op: string): void {
+    afterCommit(async () => {
+      try {
+        await fileOf(upload).remove();
+      } catch (error) {
+        logger.error('upload.chunk_file_not_removed', error, { op });
+      }
+    });
+  }
+
+  /**
+   * Work on the bytes. Four things that another try later can mend are told as busy: chunks
+   * that are not in the quarantine, which the log names, a disk or a store that is full or
+   * fails, which it names too, and keys that cannot be had. All else is thrown on.
+   */
   async function onBytes<T>(op: string, work: () => Promise<T>): Promise<T> {
     try {
       return await work();
@@ -102,6 +122,10 @@ export function uploads(ports: UploadPorts) {
         throw new RefusedWith('busy');
       }
       if (error instanceof FileServiceError && error.reason === 'keys_unavailable') {
+        throw new RefusedWith('busy');
+      }
+      if (isOfStorage(error)) {
+        logger.warn('upload.storage_unavailable');
         throw new RefusedWith('busy');
       }
       throw error;
@@ -116,10 +140,12 @@ export function uploads(ports: UploadPorts) {
   }
 
   async function hasRoom({ query }: HandlerContext, size: number): Promise<boolean> {
+    // First the sum, which lets one begin of the firm in at a time, and then the disk: bytes
+    // that arrive in between are counted twice, and never not at all.
+    const [row] = await query<{ bytes: string }>('SELECT files.upload_bytes_awaited() AS bytes');
     const space = await quarantine.space().catch(() => {
       throw new RefusedWith('busy');
     });
-    const [row] = await query<{ bytes: string }>('SELECT files.upload_bytes_awaited() AS bytes');
     // Written so that a number that is none leaves no room.
     return space.free >= leastFree * space.size && Number(row?.bytes) + size <= space.free;
   }
@@ -164,7 +190,7 @@ export function uploads(ports: UploadPorts) {
       const bytes_stored = offset + bytes.length;
       if (bytes_stored > declared) {
         await end(context, upload, 'cancelled');
-        await fileOf(upload).remove();
+        removeLater(context, upload, 'file.upload.chunk');
         const answer = { outcome: 'cancelled', reason: 'over_declared_size' } as const;
         context.made(answer);
         return answer;
@@ -212,7 +238,8 @@ export function uploads(ports: UploadPorts) {
 
       const keyOf = await hashKeysOf(firmId, op);
       const file = randomUUID();
-      const receive = async (inner: HandlerContext): Promise<Uint8Array> => {
+      /** All that makes the file a received one. What fails in it takes the whole of it back. */
+      const receive = async (inner: HandlerContext): Promise<void> => {
         const { id, location, contentHash } = await files.storeObject(
           inner,
           {
@@ -222,32 +249,51 @@ export function uploads(ports: UploadPorts) {
           },
           fileOf(upload).read(size),
         );
-        if (acceptedHashes?.has(Buffer.from(contentHash).toString('hex')) === false) {
-          throw new NotReceived(location, null);
+        try {
+          if (acceptedHashes?.has(Buffer.from(contentHash).toString('hex')) === false) {
+            throw new NotReceived(null);
+          }
+          const keyed = hashOf(purpose('file_content'), keyOf, { sha256: contentHash });
+          const [receipt] = await inner.query<Receipt>(
+            `SELECT outcome, earlier_received_at, earlier_account, earlier_practice
+               FROM files.receive_file($1, $2, $3, $4, $5, $6, $7)`,
+            [upload, file, id, keyed, contentHash, size, file_name],
+          );
+          if (receipt?.outcome !== 'received') throw new NotReceived(receipt ?? null);
+          await inner.query(
+            `UPDATE ${table}
+                SET state = 'complete', ended_at = clock_timestamp(), received_file_id = $2
+              WHERE id = $1`,
+            [upload, file],
+          );
+          await inner.audit({
+            practice,
+            record: { type: 'received_file', id: file },
+            // The trail outlives the file, so its hash is the keyed one (SR-P4-047). The first
+            // byte is the version of the key, which stands beside it.
+            contentHash: keyed.subarray(1),
+            detail: { size, outcome: 'received', hash_key_version: versionOf(keyed) },
+          });
+        } catch (error) {
+          // The row of the object goes with this attempt, and so do its bytes. The error that
+          // is on its way is the one to tell.
+          await store.delete(location).catch((failure: unknown) => {
+            logger.error('upload.object_not_removed', failure, { op });
+          });
+          throw error;
         }
-        const keyed = hashOf(purpose('file_content'), keyOf, { sha256: contentHash });
-        const [receipt] = await inner.query<Receipt>(
-          `SELECT outcome, earlier_received_at, earlier_account, earlier_practice
-             FROM files.receive_file($1, $2, $3, $4, $5, $6, $7)`,
-          [upload, file, id, keyed, contentHash, size, file_name],
-        );
-        if (receipt?.outcome !== 'received') throw new NotReceived(location, receipt ?? null);
-        return contentHash;
       };
 
-      let contentHash: Uint8Array;
       try {
-        contentHash = await onBytes(op, () => context.attempt(receive));
+        await onBytes(op, () => context.attempt(receive));
       } catch (error) {
         if (!(error instanceof NotReceived)) throw error;
-        const { earlier, location } = error;
+        const { earlier } = error;
         const outcome = earlier === null ? ('not_accepted' as const) : ('duplicate' as const);
         await end(context, upload, 'cancelled');
         await context.audit({ practice, record, detail: { size, outcome } });
         context.made({ outcome });
-        // An object that stays has no row, and the comparison of the store finds it.
-        await store.delete(location).catch(() => undefined);
-        await fileOf(upload).remove();
+        removeLater(context, upload, op);
         if (earlier === null) return { outcome, reason: 'not_demonstration_file' as const };
         const { earlier_practice: of, earlier_received_at: at, earlier_account: by } = earlier;
         // When it came and from whom is for one who works for the practice it came for.
@@ -257,21 +303,9 @@ export function uploads(ports: UploadPorts) {
           : { outcome };
       }
 
-      await context.query(
-        `UPDATE ${table} SET state = 'complete', ended_at = clock_timestamp(), received_file_id = $2
-          WHERE id = $1`,
-        [upload, file],
-      );
-      await context.audit({
-        practice,
-        record: { type: 'received_file', id: file },
-        contentHash,
-        detail: { size, outcome: 'received' },
-      });
       const answer = { outcome: 'received', received_file: file } as const;
       context.made(answer);
-      // Last, because it cannot be taken back.
-      await fileOf(upload).remove();
+      removeLater(context, upload, op);
       return answer;
     },
 
@@ -282,7 +316,7 @@ export function uploads(ports: UploadPorts) {
       await context.audit({ practice, record: { type: 'upload', id: upload } });
       const answer = { outcome: 'cancelled' } as const;
       context.made(answer);
-      await fileOf(upload).remove();
+      removeLater(context, upload, 'file.upload.cancel');
       return answer;
     },
   };
