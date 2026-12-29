@@ -700,6 +700,31 @@ const judged: Record<
     none: '0',
     run: '0',
   },
+  // A document is taken out of use and brought back by a person, and here is none.
+  'files.part_remove(uuid,integer,text)': {
+    verdict: 'refuses',
+    call: `(SELECT removal_id FROM files.part_remove('${uuid(1)}', 1, 'wrong_patient'))`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'files.part_restore(uuid)': {
+    verdict: 'refuses',
+    call: `(SELECT state_now FROM files.part_restore('${uuid(1)}'))`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'files.file_give_up(uuid,uuid,text)': {
+    verdict: 'refuses',
+    call: `files.file_give_up('${uuid(1)}', '${uuid(2)}', 'failed_file_given_up')`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'files.removals_of(uuid,integer)': {
+    verdict: 'refuses',
+    call: '(SELECT count(*) FROM files.removals_of(NULL, 10))',
+    none: notPermitted,
+    run: notPermitted,
+  },
   // A file is received from a person, and here is none.
   'files.receive_file(uuid,uuid,uuid,bytea,bytea,bigint,text)': {
     verdict: 'refuses',
