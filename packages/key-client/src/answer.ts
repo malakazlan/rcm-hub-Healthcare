@@ -69,7 +69,7 @@ function versionsOf(value: unknown, keyOf: KeyOf): Versions | undefined {
  * has the keys dropped that are held.
  */
 function withoutName(value: unknown, id: string): unknown {
-  const isNameless = hasOnly(value, 'ok', 'reason') && !value.ok && value.reason === 'not_allowed';
+  const isNameless = hasOnly(value, 'ok', 'reason') && value.reason === 'not_allowed';
   if (isNameless || !isObject(value)) return value;
   const { id: said, ...rest } = value;
   if (said !== id) throw new NoAnswer('key_client.wrong_id', {});
