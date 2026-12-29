@@ -85,7 +85,7 @@ const copied = (from: string, to: string[], firm = firmA): string =>
     name,
     `BEGIN;
      DO $$ BEGIN PERFORM platform.scope_write('${firm}', '${readers.reviewer.account}', 'staff', 'person',
-       true, '{}', '{file.view}', 'file.check'); END $$;
+       true, '{}', '{file.view}', '{firm}', 'file.check'); END $$;
      SET LOCAL ROLE rcm_owner_files;
      DO $$ BEGIN PERFORM files.holds_copy('${from}', '{${to.join(',')}}'); END $$;
      COMMIT;`,
@@ -414,6 +414,43 @@ test('hold.set: the function takes a person who may, in a practice of the scope 
     { ...may, kind: 'job' },
   ]) {
     assert.throws(() => desk.under(login, stated, ask(a1)), /a hold is set by a person who may/);
+  }
+});
+
+test('holds: a permission that reaches the assigned practices holds and lists theirs alone, and any other mark nothing [FR-P4-105, FR-P2-061, SR-P2-057]', () => {
+  const [note, manual] = [
+    ended(),
+    desk.placed({ practice: null, kind: 'insurer_reference_document' }),
+  ];
+  server.sql(
+    name,
+    `${holdOf()}; ${holdOf({ scope_kind: 'practice', practice_id: a1 })};
+     ${holdOf({ scope_kind: 'practice', practice_id: a2 })}`,
+  );
+  const set = (scope: string, practice: string | null, part: string | null): string =>
+    `SELECT files.hold_set('${scope}', ${practice === null ? 'NULL' : `'${practice}'`},
+                           ${part === null ? 'NULL' : `'${part}'`}, 'invented') IS NOT NULL`;
+  const list = (practice: string | null): string =>
+    `SELECT count(*) FROM files.holds_of(${practice === null ? 'NULL' : `'${practice}'`}, NULL, 10)`;
+  const permissions = ['file.hold.manage', 'file.view', 'playbook.view'];
+  const login = 'rcm_application';
+  const refusal = /a hold is set by a person who may/;
+  // Whether every practice is in the scope or one: the firm as a whole is never reached.
+  for (const all of [false, true]) {
+    const assigned = { all, permissions, marks: ['assigned', 'firm', 'firm'] };
+    assert.equal(desk.under(login, assigned, set('practice', a1, null)), 't');
+    assert.equal(desk.under(login, assigned, set('document', a1, note)), 't');
+    assert.throws(() => desk.under(login, assigned, set('firm', null, null)), refusal);
+    assert.throws(() => desk.under(login, assigned, set('document', null, manual)), refusal);
+    assert.equal(desk.under(login, assigned, list(null)), '0');
+    // That of the practice and that of the firm, which covers it.
+    assert.equal(desk.under(login, assigned, list(a1)), '2');
+    assert.equal(desk.under(login, assigned, list(a2)), all ? '2' : '0');
+  }
+  for (const mark of ['team', 'own']) {
+    const stated = { all: true, permissions, marks: [mark, 'firm', 'firm'] };
+    assert.throws(() => desk.under(login, stated, set('practice', a1, null)), refusal, mark);
+    assert.equal(desk.under(login, stated, list(a1)), '0', mark);
   }
 });
 

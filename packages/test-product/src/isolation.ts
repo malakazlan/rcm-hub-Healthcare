@@ -55,7 +55,11 @@ const application = 'rcm_application';
 
 const firmColumn = (shape: Shape): string => (shape.by === 'tenant' ? 'id' : 'firm_id');
 const practiceColumn = (shape: Shape): string | null =>
-  shape.by === 'practice' ? (shape.column ?? 'practice_id') : null;
+  shape.by === 'practice'
+    ? (shape.column ?? 'practice_id')
+    : shape.by === 'firm'
+      ? (shape.practice ?? null)
+      : null;
 const accountColumn = (shape: Shape): string | null =>
   shape.by === 'account' ? shape.column : null;
 const scopeColumns = (shape: Shape): string[] =>
@@ -81,7 +85,18 @@ export function isOwn(shape: Shape, row: Stand, who: Principal): boolean {
           (row.practice === null ? shape.firmRows === true : who.practices.includes(row.practice)))
       );
     case 'firm':
-      return row.firm === who.firmId && who.permissions.some((p) => p.name === shape.permission);
+      // By its mark: the firm reaches every row, assigned practices those rows that are of one.
+      return (
+        row.firm === who.firmId &&
+        who.permissions.some(
+          ({ name, mark }) =>
+            name === shape.permission &&
+            (mark === 'firm' ||
+              (mark === 'assigned' &&
+                row.practice !== null &&
+                (who.everyPractice || who.practices.includes(row.practice)))),
+        )
+      );
     case 'account':
       return row.account === who.accountId;
     case 'none':

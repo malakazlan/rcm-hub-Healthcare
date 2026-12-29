@@ -11,6 +11,8 @@ interface One {
   /** Whether the permissions reach the firm as a whole, or the assigned practices alone. */
   mark: 'firm' | 'assigned';
   permissions: string[];
+  /** What the role gives beside it, each with a mark of its own. */
+  also?: Record<string, 'assigned' | 'team' | 'own'>;
 }
 /** People by what they may open. Each has a role of their own. */
 export const readers = {
@@ -91,6 +93,33 @@ export const readers = {
     mark: 'firm',
     permissions: ['file.upload'],
   },
+  /** Views files for the whole firm, and what is restricted for one practice alone. */
+  bounded: {
+    account: uuid('f1'),
+    firm: firmA,
+    practice: a1,
+    mark: 'firm',
+    permissions: ['file.view'],
+    also: { 'feeschedule.view': 'assigned', 'playbook.view': 'assigned' },
+  },
+  /** Works for every practice, and may open the playbook of practices and not that of the firm. */
+  steward: {
+    account: uuid('f3'),
+    firm: firmA,
+    practice: null,
+    mark: 'firm',
+    permissions: ['file.view'],
+    also: { 'playbook.view': 'assigned' },
+  },
+  /** Views the files of one practice, and what is restricted for its team or itself alone. */
+  apprentice: {
+    account: uuid('f2'),
+    firm: firmA,
+    practice: a1,
+    mark: 'assigned',
+    permissions: ['file.view'],
+    also: { 'feeschedule.view': 'team', 'coverage.answer.open': 'own' },
+  },
   neighbour: {
     account: uuid('e8'),
     firm: firmA,
@@ -100,7 +129,7 @@ export const readers = {
   },
   /** Sets the periods of the firm, and nothing beside it. */
   keeper: {
-    account: uuid('f1'),
+    account: uuid('f6'),
     firm: firmA,
     practice: null,
     mark: 'firm',
@@ -108,7 +137,7 @@ export const readers = {
   },
   /** Reviews what the firm does: sets holds, and sees the ordinary documents. */
   reviewer: {
-    account: uuid('f2'),
+    account: uuid('f7'),
     firm: firmA,
     practice: null,
     mark: 'firm',
@@ -116,7 +145,7 @@ export const readers = {
   },
   /** Sets holds, and may open no document. */
   holder: {
-    account: uuid('f3'),
+    account: uuid('f8'),
     firm: firmA,
     practice: null,
     mark: 'firm',
@@ -124,7 +153,7 @@ export const readers = {
   },
   /** Sets holds in the one practice assigned. */
   leader: {
-    account: uuid('f4'),
+    account: uuid('f9'),
     firm: firmA,
     practice: a1,
     mark: 'assigned',
@@ -132,7 +161,7 @@ export const readers = {
   },
   /** The keeper and the reviewer of another firm. */
   stranger: {
-    account: uuid('f5'),
+    account: uuid('fa'),
     firm: firmB,
     practice: null,
     mark: 'firm',
@@ -167,15 +196,18 @@ INSERT INTO identity.permission
   (name, allows, permission_group, data_class, grantable, widest_scope, agent, release, state)
 VALUES ${permissions.map((name) => `('${name}', 'invented', 'work', 'C4', 'yes', 'firm', false, 'r1', 'in_force')`).join(', ')};
 ${everyone
-  .map(([who, { account, firm, practice, mark, permissions: held }]) => {
+  .map(([who, { account, firm, practice, mark, permissions: held, also = {} }]) => {
+    const pairs = [...held.map((name) => [name, mark]), ...Object.entries(also)];
     const hash = createHash('sha256').update(readerToken(who)).digest('hex');
     return `
 INSERT INTO identity.account (id, firm_id, kind, state) VALUES ('${account}', '${firm}', 'firm_user', 'active');
 INSERT INTO identity.role_key (code, side) VALUES ('${who}', 'firm');
 INSERT INTO identity.role (code, name, version, release, state) VALUES ('${who}', '${who}', 1, 'r1', 'in_force');
 INSERT INTO identity.role_permission (role_id, permission_id, scope_mark, second_person)
-SELECT r.id, p.id, '${mark}', false FROM identity.role r, identity.permission p
- WHERE r.code = '${who}' AND p.name IN (${held.map((name) => `'${name}'`).join(', ')});
+SELECT r.id, p.id, pair.mark, false
+  FROM (VALUES ${pairs.map(([name = '', of = '']) => `('${name}', '${of}')`).join(', ')}) AS pair (name, mark)
+  JOIN identity.role r ON r.code = '${who}'
+  JOIN identity.permission p ON p.name = pair.name;
 INSERT INTO identity.role_grant (firm_id, account_id, account_kind, role_code, role_side, state)
 VALUES ('${firm}', '${account}', 'firm_user', '${who}', 'firm', 'in_force');
 INSERT INTO identity.practice_assignment (firm_id, account_id, all_practices, practice_id, state)

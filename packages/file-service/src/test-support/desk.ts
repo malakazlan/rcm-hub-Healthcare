@@ -37,6 +37,8 @@ export interface Stated {
   all?: boolean;
   practices?: string[];
   permissions?: string[];
+  /** How far each of them reaches: the whole firm, where nothing is said. */
+  marks?: string[];
   firm?: string;
 }
 
@@ -167,13 +169,14 @@ export function openDesk({ name, sql, url, tables }: Place): Desk {
         all = false,
         practices = [a1],
         permissions = [],
+        marks = permissions.map(() => 'firm'),
         firm = firmA,
       } = stated;
       return sql(
         name,
         `BEGIN;
          DO $$ BEGIN PERFORM platform.scope_write('${firm}', '${people.biller.account}', '${kind}', 'person',
-           ${String(all)}, '{${practices.join(',')}}', '{${permissions.join(',')}}', 'file.check'); END $$;
+           ${String(all)}, '{${practices.join(',')}}', '{${permissions.join(',')}}', '{${marks.join(',')}}', 'file.check'); END $$;
          SET LOCAL ROLE ${role};
          ${ask};
          ROLLBACK;`,

@@ -116,8 +116,8 @@ async function inStep<T>(
 const writeScope = (client: Client, kind: string, of = 1) =>
   client.query(
     kind === 'platform'
-      ? `SELECT platform.scope_write('${firm(of)}', NULL, 'platform', 'platform', true, '{}', '{}', 'metering')`
-      : `SELECT platform.scope_write('${firm(of)}', '${firm(of)}', '${kind}', 'person', false, '{}', '{}', 'sample.run')`,
+      ? `SELECT platform.scope_write('${firm(of)}', NULL, 'platform', 'platform', true, '{}', '{}', '{}', 'metering')`
+      : `SELECT platform.scope_write('${firm(of)}', '${firm(of)}', '${kind}', 'person', false, '{}', '{}', '{}', 'sample.run')`,
   );
 /** A transaction with the scope that a step of this sort ends in, and without its envelope. */
 const beginUnheld = async (client: Client, of: number, level = 'READ COMMITTED'): Promise<void> => {

@@ -2,7 +2,8 @@
 -- migrate:up
 -- How long documents are kept, what is held back from erasure and what is due for it (FR-P4-024,
 -- FR-P4-104, FR-P4-105, FR-P4-107). The owner sees the rows of every firm: the conditions below
--- are the wall. Nothing here erases, shortens or clears.
+-- are the wall. A permission is asked for as far as it reaches: a period, the count of what is due and
+-- a hold on the firm are of the whole firm. Nothing here erases, shortens or clears.
 
 -- The years for which a firm keeps a kind of document: those in force, or the seven that the
 -- product ships.
@@ -30,7 +31,7 @@ DECLARE
   firm constant uuid := platform.scope_firm();
   request uuid;
 BEGIN
-  IF (platform.scope_is_of_staff() AND platform.scope_has('file.retention.manage')) IS NOT TRUE THEN
+  IF (platform.scope_is_of_staff() AND platform.scope_reaches('file.retention.manage', NULL)) IS NOT TRUE THEN
     RAISE EXCEPTION 'a period is made longer by a person who may' USING ERRCODE = 'insufficient_privilege';
   END IF;
   -- What is replaced is read as it is replaced: another person can have changed it just now. Its
@@ -65,7 +66,7 @@ AS $$
          r.in_force_from, r.state
     FROM files.retention_rule AS r
    WHERE r.firm_id = platform.scope_firm() AND platform.scope_is_of_staff()
-     AND platform.scope_has('file.retention.manage')
+     AND platform.scope_reaches('file.retention.manage', NULL)
      AND (retention_versions.kind IS NULL OR r.document_kind = retention_versions.kind)
    ORDER BY r.document_kind, r.version_number
 $$;
@@ -93,7 +94,7 @@ AS $$
 DECLARE
   made uuid;
 BEGIN
-  IF (platform.scope_is_of_staff() AND platform.scope_has('file.hold.manage')) IS NOT TRUE THEN
+  IF (platform.scope_is_of_staff() AND platform.scope_reaches('file.hold.manage', practice)) IS NOT TRUE THEN
     RAISE EXCEPTION 'a hold is set by a person who may' USING ERRCODE = 'insufficient_privilege';
   END IF;
   PERFORM files.hold_lock(practice);
@@ -116,7 +117,8 @@ $$;
 
 -- The active holds that the caller may see, newest first, from the one after `after`: those on
 -- the firm, on a practice of the scope and on a document that the gate shows. With a practice
--- they are the ones that cover something of it.
+-- they are the ones that cover something of it. The permission has to reach that practice, or the
+-- firm where none is named.
 CREATE FUNCTION files.holds_of(practice uuid, after uuid, "limit" integer) RETURNS TABLE (
   id uuid, scope_kind text, practice_id uuid, part_id uuid, copied_from_id uuid, reason text,
   set_by uuid, set_at timestamp with time zone
@@ -134,7 +136,7 @@ BEGIN
     FROM files.legal_hold AS h
     LEFT JOIN files.part AS p ON p.firm_id = h.firm_id AND p.id = h.part_id
    WHERE h.firm_id = platform.scope_firm() AND platform.scope_is_of_staff()
-     AND platform.scope_has('file.hold.manage') AND h.state = 'active'
+     AND platform.scope_reaches('file.hold.manage', holds_of.practice) AND h.state = 'active'
      AND CASE h.scope_kind
            WHEN 'firm' THEN true
            WHEN 'practice' THEN platform.scope_all() OR h.practice_id = ANY (platform.scope_practices())
@@ -187,7 +189,7 @@ AS $$
       LEFT JOIN files.retention_rule AS r
         ON r.firm_id = platform.scope_firm() AND r.document_kind = k.kind AND r.state = 'in_force'
      WHERE platform.scope_is_of_staff()
-       AND (platform.scope_has('file.retention.manage') OR platform.scope_has('file.hold.manage'))
+       AND (platform.scope_reaches('file.retention.manage', NULL) OR platform.scope_reaches('file.hold.manage', NULL))
      ORDER BY k.place
   ), ended AS (
     SELECT d.kind, d.ends,

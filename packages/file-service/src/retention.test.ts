@@ -398,7 +398,7 @@ test('retention.due: who may set the periods sees it, and so does one who may se
   assert.deepEqual(await desk.call('leader', 'retention.due', {}), no('not_found'));
 });
 
-test('retention: the functions answer the staff who may, of the firm of the scope alone [FR-P4-104, SR-P4-029]', () => {
+test('retention: the functions answer the staff who may, of the firm of the scope alone [FR-P4-104, SR-P4-029, SR-P2-057]', () => {
   server.sql(name, ruleOf());
   desk.placed({ kind: 'other', start: desk.back(8) });
   const [manage, hold] = ['file.retention.manage', 'file.hold.manage'];
@@ -420,6 +420,12 @@ test('retention: the functions answer the staff who may, of the firm of the scop
   ]) {
     for (const [of, ask] of Object.entries(asks))
       assert.equal(desk.under(login, stated, ask), '0', of);
+    assert.throws(() => desk.under(login, stated, longest), /made longer by a person who may/);
+  }
+  // A period and the count of what is due are those of the whole firm.
+  for (const mark of ['assigned', 'team', 'own']) {
+    const stated = { all: true, permissions: [manage, hold], marks: [mark, mark] };
+    for (const ask of Object.values(asks)) assert.equal(desk.under(login, stated, ask), '0', mark);
     assert.throws(() => desk.under(login, stated, longest), /made longer by a person who may/);
   }
   const elsewhere = { permissions: [manage], firm: firmB };
