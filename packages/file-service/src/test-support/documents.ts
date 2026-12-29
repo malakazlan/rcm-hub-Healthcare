@@ -151,6 +151,24 @@ export const readers = {
     permissions: ['file.view'],
     also: { 'feeschedule.view': 'team', 'coverage.answer.open': 'own' },
   },
+  /** Opens everything of the firm, and removes for the practices they are assigned to, which is all. */
+  keeper: {
+    account: uuid('f4'),
+    firm: firmA,
+    practice: null,
+    mark: 'firm',
+    permissions: ['file.view', 'playbook.view'],
+    also: { 'file.remove': 'assigned' },
+  },
+  /** Views the files of one practice, and removes no more than what is their own. */
+  helper: {
+    account: uuid('f5'),
+    firm: firmA,
+    practice: a1,
+    mark: 'assigned',
+    permissions: ['file.view'],
+    also: { 'file.remove': 'own' },
+  },
   neighbour: {
     account: uuid('e8'),
     firm: firmA,

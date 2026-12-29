@@ -231,6 +231,7 @@ test('receipt: no login role reads or writes files.received_file; the function a
       ),
       'receipt_held rcm_owner_files false search_path=pg_catalog, pg_temp rcm_owner_files',
       'receive_file rcm_owner_files true search_path=pg_catalog, pg_temp rcm_application,rcm_owner_files',
+      'removal_allowed rcm_owner_files false search_path=pg_catalog, pg_temp rcm_owner_files',
       'removal_firm rcm_owner_files false search_path=pg_catalog, pg_temp rcm_owner_files',
       'removals_of rcm_owner_files true search_path=pg_catalog, pg_temp rcm_application,rcm_owner_files',
       'restricted_permission rcm_owner_files false - rcm_owner_files',

@@ -5,15 +5,27 @@
 -- conditions below are the wall. A document that its caller may not see has one answer with
 -- one that is not there.
 
--- The firm of the scope, for one who may remove files.
+-- The firm of the scope, for a member of the staff.
 CREATE FUNCTION files.removal_firm() RETURNS uuid
   LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp
 AS $$
 BEGIN
-  IF (platform.scope_is_of_staff() AND platform.scope_has('file.remove')) IS NOT TRUE THEN
+  IF platform.scope_is_of_staff() IS NOT TRUE THEN
     RAISE EXCEPTION 'files are removed by a person who may' USING ERRCODE = 'insufficient_privilege';
   END IF;
   RETURN platform.scope_firm();
+END
+$$;
+
+-- Refuses one whose right to remove files does not reach the practice, or the firm where there
+-- is none. It is asked of what its caller may see: of the rest nothing is said before.
+CREATE FUNCTION files.removal_allowed(practice uuid) RETURNS void
+  LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF platform.scope_reaches('file.remove', practice) IS NOT TRUE THEN
+    RAISE EXCEPTION 'files are removed by a person who may' USING ERRCODE = 'insufficient_privilege';
+  END IF;
 END
 $$;
 
@@ -61,6 +73,7 @@ BEGIN
                         held.practice_id) IS NOT TRUE THEN
     RAISE EXCEPTION 'not_found' USING ERRCODE = 'check_violation', CONSTRAINT = 'not_found';
   END IF;
+  PERFORM files.removal_allowed(held.practice_id);
   PERFORM files.receipt_held(held.receipt_id);
   held := files.kind_held(part);
   -- What another act did to it in between.
@@ -107,6 +120,7 @@ BEGIN
                         held.practice_id) IS NOT TRUE THEN
     RAISE EXCEPTION 'not_found' USING ERRCODE = 'check_violation', CONSTRAINT = 'not_found';
   END IF;
+  PERFORM files.removal_allowed(held.practice_id);
   PERFORM files.receipt_held(held.receipt_id);
   held := files.kind_held(held.id);
   SELECT r.* INTO gone FROM files.removal AS r WHERE r.firm_id = firm AND r.id = gone.id;
@@ -158,6 +172,7 @@ BEGIN
      OR files.part_in_scope('failed', true, NULL, practice) IS NOT TRUE THEN
     RAISE EXCEPTION 'not_found' USING ERRCODE = 'check_violation', CONSTRAINT = 'not_found';
   END IF;
+  PERFORM files.removal_allowed(practice);
   IF held.state <> 'failed' OR held.given_up_at IS NOT NULL THEN
     RAISE EXCEPTION 'conflict' USING ERRCODE = 'check_violation', CONSTRAINT = 'conflict';
   END IF;
@@ -184,6 +199,7 @@ AS $$
 DECLARE
   firm constant uuid := files.removal_firm();
 BEGIN
+  PERFORM files.removal_allowed(removals_of.practice);
   IF (removals_of."limit" BETWEEN 1 AND 100) IS NOT TRUE THEN
     RAISE EXCEPTION 'a list holds 1 to 100 removals' USING ERRCODE = 'check_violation';
   END IF;

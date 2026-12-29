@@ -425,15 +425,20 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     definer: true,
     execute: ['rcm_application'],
   })),
-  ...([['removal_firm'], ['receipt_held', 'uuid'], ['end_live_key', 'uuid']] as const).map(
-    ([name, ...types]) => ({
-      name: `files.${name}`,
-      arguments: [...types],
-      owner: files,
-      definer: false,
-      execute: [],
-    }),
-  ),
+  ...(
+    [
+      ['removal_firm'],
+      ['removal_allowed', 'uuid'],
+      ['receipt_held', 'uuid'],
+      ['end_live_key', 'uuid'],
+    ] as const
+  ).map(([name, ...types]) => ({
+    name: `files.${name}`,
+    arguments: [...types],
+    owner: files,
+    definer: false,
+    execute: [],
+  })),
   // The trigger that closes the way out of a restricted kind (FR-P4-133).
   {
     name: 'files.kind_guard',

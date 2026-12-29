@@ -646,7 +646,7 @@ test('removal.list: shows the removed parts of the practice with the reason to a
   // No permission, no practice of theirs, another firm.
   assert.deepEqual(await removals('ordinary'), no('refused'));
   assert.deepEqual(await removals('partner'), no('not_found'));
-  assert.deepEqual(await direct('partner', 'SELECT id FROM files.removals_of($1, 10)', [a1]), []);
+  assert.equal(await direct('partner', 'SELECT id FROM files.removals_of($1, 10)', [a1]), 'denied');
   assert.notEqual((await removals('stranger')).answer, 'ok');
   assert.deepEqual(await direct('stranger', 'SELECT id FROM files.removals_of($1, 10)', [a1]), []);
 
@@ -730,13 +730,17 @@ test('remove and restore: only one who holds file.remove, for a practice of thei
   assert.notEqual((await remove(part, { who: 'stranger' })).answer, 'ok');
   // The functions ask the same, whatever asked before them.
   const file = newFile(server, name, { state: 'failed' });
+  const gone = await removed(placed().part);
   for (const [sql, values] of [
     [removeSql, [part, 1, 'wrong_patient']],
-    [restoreSql, [randomUUID()]],
+    [restoreSql, [gone]],
     [giveUpSql, [a1, file.file, 'failed_file_given_up']],
     ['SELECT * FROM files.removals_of($1, 10)', [a1]],
   ] as const) {
-    assert.equal(await direct('manager', sql, [...values]), 'denied', sql);
+    // One who holds no such permission, and one who holds it for what is their own.
+    for (const who of ['manager', 'helper'] as const) {
+      assert.equal(await direct(who, sql, [...values]), 'denied', `${who} ${sql}`);
+    }
   }
   for (const who of ['partner', 'stranger'] as const) {
     assert.equal(await direct(who, removeSql, [part, 1, 'wrong_patient']), 'check not_found', who);
@@ -775,6 +779,40 @@ test('remove: a document of a restricted kind stays closed to one who may not se
   for (const who of ['remover', 'head'] as const) {
     assert.deepEqual(await restore(removal, { who }), no('not_found'), who);
     assert.deepEqual((await removals(who)).output, { removals: [] }, who);
+  }
+});
+
+test('removal: file.remove for assigned practices, all of them, reaches no document of the firm, whatever else is held for the firm [FR-P4-025, FR-P4-153, FR-P2-022, SR-P2-057]', async () => {
+  const reference = { practice: null, kind: 'insurer_reference_document' };
+  const [manual, other] = [placed(reference).part, placed(reference).part];
+  const gone = await removed(other, { who: 'head', practice: null });
+  assert.notEqual((await remove(manual, { who: 'keeper', practice: null })).answer, 'ok');
+  assert.notEqual((await restore(gone, { who: 'keeper', practice: null })).answer, 'ok');
+  assert.notEqual((await removals('keeper', null)).answer, 'ok');
+  // The functions ask how far the permission reaches, whatever asked before them.
+  for (const [sql, values] of [
+    [removeSql, [manual, 1, 'wrong_patient']],
+    [restoreSql, [gone]],
+    ['SELECT * FROM files.removals_of($1, 10)', [null]],
+  ] as const) {
+    assert.equal(await direct('keeper', sql, [...values]), 'denied', sql);
+  }
+  assert.deepEqual(
+    [partRow(manual), partRow(other)],
+    [
+      ['ready', 1],
+      ['removed', 2],
+    ],
+  );
+  // They see the manual, and remove, list and restore what is of a practice.
+  for (const practice of [a1, a2]) {
+    const removal = await removed(placed({ practice }).part, { who: 'keeper', practice });
+    const list = (await removals('keeper', practice)).output?.removals as Row[];
+    assert.deepEqual(
+      list.map(({ id }) => id),
+      [removal],
+    );
+    assert.equal((await restore(removal, { who: 'keeper', practice })).answer, 'ok');
   }
 });
 
@@ -1075,7 +1113,7 @@ test('removal: the functions serve the scope of the staff, and no other [SR-P4-0
       name,
       `BEGIN;
        DO $$ BEGIN PERFORM platform.scope_write('${firmA}', '${readers.head.account}', '${kind}', 'person', true, '{}',
-         '{file.remove,file.view}', 'file.check'); END $$;
+         '{file.remove,file.view}', '{firm,firm}', 'file.check'); END $$;
        SET LOCAL ROLE rcm_application;
        SELECT count(*) FROM ${asks};
        ROLLBACK;`,

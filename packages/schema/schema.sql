@@ -383,6 +383,7 @@ BEGIN
      OR files.part_in_scope('failed', true, NULL, practice) IS NOT TRUE THEN
     RAISE EXCEPTION 'not_found' USING ERRCODE = 'check_violation', CONSTRAINT = 'not_found';
   END IF;
+  PERFORM files.removal_allowed(practice);
   IF held.state <> 'failed' OR held.given_up_at IS NOT NULL THEN
     RAISE EXCEPTION 'conflict' USING ERRCODE = 'check_violation', CONSTRAINT = 'conflict';
   END IF;
@@ -802,6 +803,7 @@ BEGIN
                         held.practice_id) IS NOT TRUE THEN
     RAISE EXCEPTION 'not_found' USING ERRCODE = 'check_violation', CONSTRAINT = 'not_found';
   END IF;
+  PERFORM files.removal_allowed(held.practice_id);
   PERFORM files.receipt_held(held.receipt_id);
   held := files.kind_held(part);
   -- What another act did to it in between.
@@ -853,6 +855,7 @@ BEGIN
                         held.practice_id) IS NOT TRUE THEN
     RAISE EXCEPTION 'not_found' USING ERRCODE = 'check_violation', CONSTRAINT = 'not_found';
   END IF;
+  PERFORM files.removal_allowed(held.practice_id);
   PERFORM files.receipt_held(held.receipt_id);
   held := files.kind_held(held.id);
   SELECT r.* INTO gone FROM files.removal AS r WHERE r.firm_id = firm AND r.id = gone.id;
@@ -1063,6 +1066,24 @@ $$;
 ALTER FUNCTION files.receive_file(upload uuid, received_file uuid, object uuid, keyed_hash bytea, content_hash bytea, size bigint, file_name text) OWNER TO rcm_owner_files;
 
 --
+-- Name: removal_allowed(uuid); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.removal_allowed(practice uuid) RETURNS void
+    LANGUAGE plpgsql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF platform.scope_reaches('file.remove', practice) IS NOT TRUE THEN
+    RAISE EXCEPTION 'files are removed by a person who may' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+END
+$$;
+
+
+ALTER FUNCTION files.removal_allowed(practice uuid) OWNER TO rcm_owner_files;
+
+--
 -- Name: removal_firm(); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
 --
 
@@ -1071,7 +1092,7 @@ CREATE FUNCTION files.removal_firm() RETURNS uuid
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
 BEGIN
-  IF (platform.scope_is_of_staff() AND platform.scope_has('file.remove')) IS NOT TRUE THEN
+  IF platform.scope_is_of_staff() IS NOT TRUE THEN
     RAISE EXCEPTION 'files are removed by a person who may' USING ERRCODE = 'insufficient_privilege';
   END IF;
   RETURN platform.scope_firm();
@@ -1093,6 +1114,7 @@ CREATE FUNCTION files.removals_of(practice uuid, "limit" integer) RETURNS TABLE(
 DECLARE
   firm constant uuid := files.removal_firm();
 BEGIN
+  PERFORM files.removal_allowed(removals_of.practice);
   IF (removals_of."limit" BETWEEN 1 AND 100) IS NOT TRUE THEN
     RAISE EXCEPTION 'a list holds 1 to 100 removals' USING ERRCODE = 'check_violation';
   END IF;
@@ -7562,6 +7584,13 @@ REVOKE ALL ON FUNCTION files.receipt_held(receipt uuid) FROM PUBLIC;
 
 REVOKE ALL ON FUNCTION files.receive_file(upload uuid, received_file uuid, object uuid, keyed_hash bytea, content_hash bytea, size bigint, file_name text) FROM PUBLIC;
 GRANT ALL ON FUNCTION files.receive_file(upload uuid, received_file uuid, object uuid, keyed_hash bytea, content_hash bytea, size bigint, file_name text) TO rcm_application;
+
+
+--
+-- Name: FUNCTION removal_allowed(practice uuid); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.removal_allowed(practice uuid) FROM PUBLIC;
 
 
 --
