@@ -1353,8 +1353,8 @@ test('stack: the taker and the three runners are the services that the plan name
     healthcheck: {
       test: [
         'CMD-SHELL',
-        "find /tmp/state -newermt '15 seconds ago' ! -newermt '1 second'" +
-          " -exec grep -qxE 'ready [0-9]{1,20}' {} ';' -print | grep -q .",
+        'find /tmp/state -newermt "15 seconds ago" ! -newermt "1 second"' +
+          ' -exec grep -qxE "ready [0-9]{1,20}" {} ";" -print | grep -q .',
       ],
       interval: '10s',
       timeout: '5s',

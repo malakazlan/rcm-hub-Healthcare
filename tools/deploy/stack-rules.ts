@@ -272,8 +272,8 @@ const keepsInMemory: Record<string, Partial<Service>> = {
 const healthOfWorker = {
   test: [
     'CMD-SHELL',
-    "find /tmp/state -newermt '15 seconds ago' ! -newermt '1 second'" +
-      " -exec grep -qxE 'ready [0-9]{1,20}' {} ';' -print | grep -q .",
+    'find /tmp/state -newermt "15 seconds ago" ! -newermt "1 second"' +
+      ' -exec grep -qxE "ready [0-9]{1,20}" {} ";" -print | grep -q .',
   ],
   interval: '10s',
   timeout: '5s',

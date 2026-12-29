@@ -257,8 +257,8 @@ const worker = {
   healthcheck: {
     test: [
       'CMD-SHELL',
-      `find ${stateFile} -newermt '15 seconds ago' ! -newermt '1 second'` +
-        ` -exec grep -qxE 'ready [0-9]{1,20}' {} ';' -print | grep -q .`,
+      `find ${stateFile} -newermt "15 seconds ago" ! -newermt "1 second"` +
+        ' -exec grep -qxE "ready [0-9]{1,20}" {} ";" -print | grep -q .',
     ],
     interval: '10s',
     timeout: '5s',
