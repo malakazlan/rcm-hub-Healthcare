@@ -31,5 +31,9 @@ export const fixed = (table: Identities): Identities =>
 
 /** Who may ask, by the name of the process, and for what. Any other name is refused. */
 export const identities = fixed({
-  api: { operations: ['firm.create', 'practice.create', 'leaf.fetch'], leaf: ['data', 'hash'] },
+  // The file service runs within it, and asks for the keys of the objects.
+  api: {
+    operations: ['firm.create', 'practice.create', 'leaf.fetch', 'object.new', 'object.open'],
+    leaf: ['data', 'hash'],
+  },
 });

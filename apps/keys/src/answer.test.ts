@@ -49,6 +49,14 @@ test('key service: an answer is the JSON of the core, with each key as base64 [L
     bytesOf({ ok: false, reason: 'exists', reference }).toString(),
     `{"ok":false,"reason":"exists","reference":"${reference}"}`,
   );
+  // With the name of its request, when that has one.
+  const id = 'a-call-of-the-tests-00';
+  const e = randomBytes(32);
+  const te = e.toString('base64');
+  assert.equal(
+    bytesOf({ ok: true, key: e }, id).toString(),
+    `{"ok":true,"key":"${te}","id":"${id}"}`,
+  );
 });
 
 test('key service: an answer with a key of another length is none, and nothing of it is left [NFR-KEY-09]', (t) => {

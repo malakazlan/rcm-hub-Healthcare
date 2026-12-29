@@ -1,4 +1,4 @@
-import type { KeyObject } from 'node:crypto';
+import { randomBytes, type KeyObject } from 'node:crypto';
 import type { Logger } from '@rcm/logger';
 import {
   readLeafKeys,
@@ -12,7 +12,7 @@ import {
   type Refusal,
   type Versions,
 } from './answer.ts';
-import { connectionsTo } from './connections.ts';
+import { connectionsTo, type Try } from './connections.ts';
 import { heldKeys } from './leaf-keys.ts';
 import { NoAnswer } from './no-answer.ts';
 import { id, messageOf, type Request } from './request.ts';
@@ -128,12 +128,19 @@ export function openKeyClient(options: KeyClientOptions): KeyClient {
 
   async function ask<Answer>(
     request: Request,
-    read: (body: Buffer) => Answer,
+    read: (body: Buffer, name: string) => Answer,
   ): Promise<Answer | Refusal> {
-    const message = messageOf(serverName, request);
     if (isClosed) return { ok: false, reason: 'unavailable' };
+    /** Each try has a name of its own, so that no late answer to the first passes for its own. */
+    const next = (): Try<Answer> => {
+      const name = randomBytes(16).toString('base64url');
+      return {
+        request: messageOf(serverName, { ...request, id: name }),
+        read: (body) => read(body, name),
+      };
+    };
     try {
-      return await connections.call(message, read, repeatable.includes(request.operation));
+      return await connections.call(next, repeatable.includes(request.operation));
     } catch (error) {
       if (!(error instanceof NoAnswer)) throw error;
       tell(request, error);

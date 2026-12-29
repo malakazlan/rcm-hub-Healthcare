@@ -1,7 +1,7 @@
 import type { KeyObject } from 'node:crypto';
 import { isId } from './id.ts';
 import { takeKeys } from './key-bytes.ts';
-import { defect } from './no-answer.ts';
+import { defect, NoAnswer } from './no-answer.ts';
 
 /** The words of the door for a refusal, when the request itself was a good one. */
 export interface Refusal {
@@ -26,12 +26,11 @@ type Members = Record<string, unknown>;
 type KeyOf = ReturnType<typeof takeKeys>;
 const reasons = ['not_allowed', 'not_found', 'exists', 'destroyed', 'unavailable'] as const;
 
+const isObject = (value: unknown): value is Members =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
 /** Whether a value is an object with these members and no other. */
 const hasOnly = (value: unknown, ...names: string[]): value is Members =>
-  typeof value === 'object' &&
-  value !== null &&
-  !Array.isArray(value) &&
-  Object.keys(value).sort().join() === names.sort().join();
+  isObject(value) && Object.keys(value).sort().join() === names.sort().join();
 
 function refusalOf(value: unknown): Refusal | undefined {
   const isWithReference = hasOnly(value, 'ok', 'reason', 'reference');
@@ -64,12 +63,26 @@ function versionsOf(value: unknown, keyOf: KeyOf): Versions | undefined {
 }
 
 /**
- * Reads the body of an answer, which has to be one of the door's to the letter. The keys are
- * taken out and overwritten first.
+ * An answer without the name of its request, which has to be this one: another is the answer
+ * to another request, or was sent before this one was read. The door reads no request of a
+ * caller that its table does not know, so one refusal has no name. It can be believed: it only
+ * has the keys dropped that are held.
+ */
+function withoutName(value: unknown, id: string): unknown {
+  const isNameless = hasOnly(value, 'ok', 'reason') && value.reason === 'not_allowed';
+  if (isNameless || !isObject(value)) return value;
+  const { id: said, ...rest } = value;
+  if (said !== id) throw new NoAnswer('key_client.wrong_id', {});
+  return rest;
+}
+
+/**
+ * Reads the body of an answer to the request of this name, which has to be one of the door's
+ * to the letter. The keys are taken out and overwritten first.
  */
 const reading =
   <Good>(goodOf: (value: unknown, keyOf: KeyOf) => Good | undefined) =>
-  (body: Buffer): Good | Refusal => {
+  (body: Buffer, id: string): Good | Refusal => {
     const keyOf = takeKeys(body);
     const text = body.toString('latin1');
     let value: unknown;
@@ -80,7 +93,8 @@ const reading =
     }
     // A member that comes twice, or a space, is lost on the way there and back.
     if (JSON.stringify(value) !== text) throw defect('body');
-    const answer = goodOf(value, keyOf) ?? refusalOf(value);
+    const rest = withoutName(value, id);
+    const answer = goodOf(rest, keyOf) ?? refusalOf(rest);
     if (answer === undefined) throw defect('body');
     return answer;
   };

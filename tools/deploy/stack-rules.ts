@@ -168,6 +168,8 @@ const settingsOfKeys = {
   RCM_KEYS_DATABASE_URL: throughPooler('rcm_key_service', 'rcm_keys'),
   RCM_KEYS_ROOT_FILE: '/run/rcm/root/root.key',
 };
+/** The one address that is of no database: where the server asks for keys. */
+const keyDoor = { service: 'rcm-api', variable: 'RCM_KEYS_URL', address: 'https://rcm-keys:4200' };
 /** Every setting of a runner. */
 const settingsOfRunner = (word: string, folder: string): Record<string, string> => ({
   RCM_RUNNER_WORD: word,
@@ -176,6 +178,15 @@ const settingsOfRunner = (word: string, folder: string): Record<string, string> 
   RCM_RUNNER_STATE_FILE: '/tmp/state',
 });
 const environmentOf: Record<string, Record<string, string>> = {
+  'rcm-api': {
+    BUILD: build,
+    RCM_DATABASE_CONNECTIONS: '10',
+    RCM_DATABASE_URL: throughPooler('rcm_application', 'rcm'),
+    [keyDoor.variable]: keyDoor.address,
+    RCM_KEYS_CERTIFICATE: '/run/rcm/identity/client.crt',
+    RCM_KEYS_KEY: '/run/rcm/identity/client.key',
+    RCM_KEYS_AUTHORITY: '/run/rcm/identity/authority.crt',
+  },
   'rcm-keys': {
     ...settingsOfKeys,
     BUILD: build,
@@ -280,12 +291,11 @@ const healthOfWorker = {
   retries: 3,
   start_period: '30s',
 };
-/** The one setting whose name ends as that of a key does, and which holds a path. */
-const pathOfKey = {
-  service: 'rcm-keys',
-  variable: 'RCM_KEYS_SERVER_KEY',
-  path: '/run/rcm/keys/server.key',
-};
+/** The settings whose names end as that of a key does, and which hold a path. */
+const pathsOfKeys = [
+  { service: 'rcm-keys', variable: 'RCM_KEYS_SERVER_KEY', path: '/run/rcm/keys/server.key' },
+  { service: 'rcm-api', variable: 'RCM_KEYS_KEY', path: '/run/rcm/identity/client.key' },
+];
 /** The longest that each program takes to stop by itself, in seconds. */
 const stopsIn: Record<string, number> = {
   'rcm-database': 30,
@@ -510,7 +520,7 @@ function* faultsOfWords(name: string, service: Service): Generator<string> {
   }
   const secret = /pass|secret|token|credential/i;
   const isPath = (variable: string, value: string): boolean =>
-    isDeepStrictEqual({ service: name, variable, path: value }, pathOfKey);
+    pathsOfKeys.some((one) => isDeepStrictEqual({ service: name, variable, path: value }, one));
   const isPlain = ([variable, value]: [string, unknown]): boolean =>
     typeof value === 'string' &&
     !secret.test(variable) &&
@@ -543,7 +553,9 @@ function* faultsOfProgram(name: string, { command, entrypoint }: Service): Gener
 
 function* faultsOfAddresses(name: string, { environment = {} }: Service): Generator<string> {
   const addresses = Object.entries(environment).filter(
-    ([variable, value]) => variable.endsWith('_URL') || /^postgres(?:ql)?:/i.test(value),
+    ([variable, value]) =>
+      (variable.endsWith('_URL') || /^postgres(?:ql)?:/i.test(value)) &&
+      !isDeepStrictEqual({ service: name, variable, address: value }, keyDoor),
   );
   const own = addressOf[name];
   if (!isDeepStrictEqual(addresses, own === undefined ? [] : [own])) {
