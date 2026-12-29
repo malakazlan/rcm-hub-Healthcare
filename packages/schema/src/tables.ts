@@ -235,7 +235,7 @@ const keptBy = (
 /** The owner of the functions of received files (SR-P4-029). */
 const filesOwner = 'rcm_owner_files';
 
-/** A table of received files: the functions of one owner are the only door. */
+/** A table of files: the functions of one owner are the only door. */
 const ofReceivedFiles = {
   kind: 'editable',
   shape: { by: 'none' },
@@ -740,17 +740,12 @@ export const tables: Table[] = [
     },
     lockPlace: { place: 5, within: 2 },
   },
-  // A document of a practice, taken from a received file. The owner of received files adds
-  // it. Its policy shows a member of the staff every state of it.
+  // A document of a practice, taken from a received file. No role that logs in holds a right
+  // on it: which rows a caller sees is what `files.part_visible` says.
   {
-    ...ofAFirm,
+    ...ofReceivedFiles,
     name: 'files.part',
-    kind: 'editable',
-    shape: { by: 'practice', firmRows: true },
-    rights: { rcm_application: ['SELECT'] },
-    ownerReads: [{ owner: filesOwner, columns: 'all' }],
-    ownerWrites: [filesOwner],
-    dataClass: 'C4',
+    export: true,
     text: {
       file_name: 'patient',
       transfer_trace_number: 'patient',
@@ -765,6 +760,18 @@ export const tables: Table[] = [
       page_range: 'code',
     },
     lockPlace: { place: 5, within: 3 },
+    triggers: {
+      kind_guard:
+        'CREATE TRIGGER kind_guard BEFORE UPDATE OF document_kind, restricted_kind ON files.part FOR EACH ROW EXECUTE FUNCTION files.kind_guard()',
+    },
+  },
+  // What a document is and what it concerns, as code proposed it and a person decided it.
+  {
+    ...ofReceivedFiles,
+    name: 'files.classification_and_link',
+    export: true,
+    text: { subject: 'code', document_kind: 'code', state: 'code' },
+    lockPlace: { place: 5, within: 4 },
   },
   // What is left of a file that was refused: who sent it, how long it was and a keyed hash.
   {

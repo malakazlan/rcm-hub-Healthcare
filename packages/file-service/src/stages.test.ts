@@ -682,7 +682,7 @@ test('stages: no login role writes files.part or files.refused_file_record; the 
                OR CASE WHEN p.kind IN ('SELECT', 'INSERT', 'UPDATE', 'REFERENCES')
                        THEN has_any_column_privilege(r.oid, '${table}', p.kind) ELSE false END)`,
     );
-  assert.equal(held('files.part'), 'rcm_application SELECT');
+  assert.equal(held('files.part'), 'nobody');
   assert.equal(held('files.refused_file_record'), 'nobody');
   assert.equal(held('files.received_file'), 'nobody');
   // The words of the rights, tried: a superuser takes on the role.
