@@ -1,20 +1,20 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import type { Database } from '@rcm/data';
 import { fileService, type UploadPorts } from '@rcm/file-service';
 import { a1, firmA, tokenOf } from './samples.ts';
 import { memoryKeys as fresh, uploadsFixture } from './uploads.ts';
 
-/** Keys of nobody, as those of the uploads, which open again what they closed. */
+/** Keys of nobody: those of the uploads for hashes, and for objects ones that open again. */
 export function openingKeys(): Pick<UploadPorts, 'keys' | 'hashKeys'> {
   const held = new Map<string, Uint8Array>();
   return {
     ...fresh,
     keys: {
-      newKey: async (named) => {
-        const made = await fresh.keys.newKey(named);
-        if (made.ok) held.set(made.reference, Uint8Array.from(made.key));
-        return made;
+      newKey: () => {
+        const [reference, key] = [randomUUID(), Uint8Array.from(randomBytes(32))];
+        held.set(reference, key);
+        return Promise.resolve({ ok: true, reference, key: Uint8Array.from(key) });
       },
       openKey: ({ reference }) => {
         const key = held.get(reference);

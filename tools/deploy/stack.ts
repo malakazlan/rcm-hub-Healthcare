@@ -89,6 +89,7 @@ export const proxyNetwork = given(
 const poolerName = 'rcm-pooler';
 /** The key service in the certificate of its door, by the name of its service again. */
 const keyDoorName = 'rcm-keys';
+const doorAddress = `https://${keyDoorName}:4200`;
 /**
  * The number of the process that holds the certificate of each role. The first is `node` of
  * the application image. Nothing runs as the second yet. The four after it hand out and run
@@ -332,6 +333,10 @@ export const stack: Stack = {
         BUILD: build,
         RCM_DATABASE_CONNECTIONS: '10',
         RCM_DATABASE_URL: throughPooler('rcm_application', 'rcm'),
+        RCM_KEYS_URL: doorAddress,
+        RCM_KEYS_CERTIFICATE: `${place.identity}/client.crt`,
+        RCM_KEYS_KEY: `${place.identity}/client.key`,
+        RCM_KEYS_AUTHORITY: `${place.identity}/authority.crt`,
       },
       volumes: [certificatesOf('rcm_application'), certificatesOf('id_api', place.identity)],
       tmpfs: ['/tmp:size=16m'],

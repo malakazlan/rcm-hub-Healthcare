@@ -271,6 +271,7 @@ test('logger: the codes are these, and no others [ADR-044]', () => {
     'keys.ready',
     'key_client.silent',
     'key_client.defect',
+    'key_client.wrong_id',
     'channel.lost',
     'channel.back',
     'channel.refused',

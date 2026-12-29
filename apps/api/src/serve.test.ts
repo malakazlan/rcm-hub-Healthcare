@@ -7,16 +7,25 @@ import { createServer, type AddressInfo } from 'node:net';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test, type TestContext } from 'node:test';
+import { openDatabase } from '@rcm/data';
+import { fileService } from '@rcm/file-service';
+import { hashOf, purpose } from '@rcm/keyed-hash';
 import { createLogger } from '@rcm/logger';
 import { directoryStore } from '@rcm/object-store';
-import { startServer } from '@rcm/test-db';
-import { productDatabase, productPooler } from '@rcm/test-product';
+import { startProgram, startServer, waitFor, type Program } from '@rcm/test-db';
+import { productDatabase, productPooler, tables } from '@rcm/test-product';
 import { createApp } from './app.ts';
+import { keyPorts } from './key-ports.ts';
 import { runRelease } from './release-run.ts';
 import { listen } from './serve.ts';
+import { settingsOf } from './settings.ts';
+import { keyDoorOn, type KeyDoor } from './test-support/key-door.ts';
 import { freePort, runServer, type RunningServer } from './test-support/run-server.ts';
-import { a1, tokenOf } from './test-support/samples.ts';
 import { downloadsFixture } from './test-support/downloads.ts';
+import { a1, firmA, tokenOf } from './test-support/samples.ts';
+
+// The computer of a developer may have it, for its own network. The key client refuses it.
+delete process.env.NODE_EXTRA_CA_CERTS;
 
 const main = join(import.meta.dirname, 'main.ts');
 
@@ -133,10 +142,12 @@ test('api: a stop signal is heard all the time, and by one listener [NFR-AVL]', 
 
 const server = startServer();
 let databaseUrl: string;
+let name: string;
+let door: KeyDoor;
 /** Holds the store, the quarantine and the lists of the tests below. */
 const folder = mkdtempSync(join(tmpdir(), 'rcm-serve-'));
 before(async () => {
-  const name = await productDatabase(server);
+  name = await productDatabase(server);
   server.sql(name, downloadsFixture);
   // As a deployment does: what the release brings is what the operations find.
   let said = '';
@@ -148,8 +159,10 @@ before(async () => {
   const code = await runRelease(['apply'], environment, { stdout: output, stderr: output });
   assert.equal(code, 0, said);
   databaseUrl = (await productPooler(server)).url(name, 'rcm_application');
+  door = await keyDoorOn(server, join(folder, 'keys'));
 });
-after(() => {
+after(async () => {
+  await door.end();
   server.stop();
   rmSync(folder, { recursive: true, force: true });
 });
@@ -338,5 +351,186 @@ test('settings: under RCM_PROFILE=start the accepted list is read, a hash off it
     const { error } = JSON.parse(line ?? '') as { error: { code: string } };
     assert.equal(error.code, code);
     assert.equal(stdout.includes(folder) || stdout.includes(sha256(off)), false);
+  }
+});
+
+const busy = {
+  status: 503,
+  retry: '1',
+  body: { answer: 'busy', words: 'This could not be done just now, please try again.' },
+};
+/** Starts the key service, always at the same port, and waits until its door is open. */
+async function openDoor(t: TestContext): Promise<Program> {
+  const service = startProgram(t, door.program.file, door.program.env);
+  await waitFor('the key door', () => service.isOver() || service.output().includes('keys.ready'));
+  assert.ok(!service.isOver(), service.output());
+  return service;
+}
+const completeAgain = (one: RunningServer, upload: string) =>
+  operation(one, 'complete', { practice: a1, upload, file_name: 'invented.pdf' });
+const outcomeOf = ({ body }: { body: Record<string, unknown> }): unknown =>
+  (body.output as { outcome: string } | undefined)?.outcome;
+const stateOf = async (one: RunningServer, upload: string): Promise<unknown> => {
+  const { body } = await operation(one, 'view', { practice: a1, upload });
+  return (body.output as { state: string }).state;
+};
+const readyz = async ({ address }: RunningServer): Promise<number> =>
+  (await fetch(`${address}/readyz`)).status;
+const codesOf = (output: string): string[] =>
+  output
+    .trimEnd()
+    .split('\n')
+    .map((line) => (JSON.parse(line) as { code: string }).code)
+    .filter((code) => /^(?:key|upload|error)/.test(code));
+
+test('serve: through the key service an upload completes and opens again, and an outage of it is waited out [LD-208, FR-P4-001, ST-P4-023]', async (t) => {
+  const service = await openDoor(t);
+  const directories = newDirectories();
+  const one = await running(t, 'product', { ...directories, ...door.settings });
+  const bytes = Uint8Array.from(randomBytes(3000));
+
+  // The firm has no keys yet: as the upload answers that, and once more when they are made.
+  const { upload, completed } = await brought(one, bytes);
+  assert.deepEqual(completed, busy);
+  assert.equal(await stateOf(one, upload), 'open');
+  assert.ok((await door.store.createFirm(firmA)).ok);
+  assert.equal(outcomeOf(await completeAgain(one, upload)), 'received');
+  assert.equal(await stateOf(one, upload), 'complete');
+
+  // The hash by which the firm knows the bytes is made with the key of the store.
+  const leaf = await door.store.leafKeys(firmA);
+  assert.ok(leaf.ok);
+  const sha = createHash('sha256').update(bytes).digest();
+  const hash = Buffer.from(hashOf(purpose('file_content'), leaf.hash.keys, { sha256: sha }));
+  const of = `FROM files.received_file WHERE upload_id = '${upload}'`;
+  assert.equal(
+    server.sql(
+      name,
+      `SELECT count(*) FROM files.received_file_live_key
+        WHERE content_hash = '\\x${hash.toString('hex')}'`,
+    ),
+    '1',
+  );
+
+  // The object opens with the key that the service kept, for another process.
+  const settings = settingsOf(door.settings).keys;
+  const ports = keyPorts(settings, () => assert.fail('a line of the key client'));
+  const store = directoryStore(directories.RCM_FILE_STORE_DIR);
+  const database = openDatabase({
+    ...{ connectionString: databaseUrl, tables, connections: 1 },
+    onUnrecorded: () => undefined,
+  });
+  try {
+    const object = server.sql(name, `SELECT object ${of}`);
+    const found = await database.inScope(tokenOf('worker'), async (tx) => {
+      const actor = { user: tx.principal.accountId };
+      const parts: Uint8Array[] = [];
+      const clear = await fileService({ store, keys: ports.keys }).openObject(tx, object, actor);
+      for await (const part of clear) parts.push(part);
+      return Buffer.concat(parts);
+    });
+    assert.ok(found.opened && found.value.equals(bytes));
+  } finally {
+    ports.close();
+    await database.end();
+  }
+
+  // The door goes away: the server serves on, and an upload waits.
+  service.signal('SIGTERM');
+  assert.equal(await service.ended, 0);
+  const late = await brought(one, Uint8Array.from(randomBytes(500)));
+  assert.deepEqual(late.completed, busy);
+  assert.equal(await stateOf(one, late.upload), 'open');
+  assert.equal(await readyz(one), 200);
+  const back = await openDoor(t);
+  assert.equal(outcomeOf(await completeAgain(one, late.upload)), 'received');
+
+  const { status, output } = await one.stop();
+  assert.equal(status, 0, output);
+  assert.deepEqual(codesOf(output), ['upload.firm_without_keys', 'key_client.silent']);
+  // Nobody wrote a key down, nor a file, nor a path.
+  const all = output + service.output() + back.output();
+  for (const kind of ['data', 'hash'] as const) {
+    const key = leaf[kind].keys(1)?.export() ?? assert.fail();
+    for (const form of ['hex', 'base64', 'base64url'] as const) {
+      assert.ok(!all.includes(key.toString(form).slice(0, 20)), kind);
+    }
+  }
+  assert.ok(!output.includes(folder));
+});
+
+test('serve: without the files of the key service, or without the service, the server starts and is ready [LD-208, LD-190]', async (t) => {
+  const nowhere = join(folder, 'nowhere');
+  for (const more of [
+    { RCM_KEYS_CERTIFICATE: nowhere, RCM_KEYS_KEY: nowhere, RCM_KEYS_AUTHORITY: nowhere },
+    { RCM_KEYS_URL: `https://localhost:${String(await freePort())}` },
+  ]) {
+    const one = await running(t, 'product', { ...newDirectories(), ...door.settings, ...more });
+    assert.equal(await readyz(one), 200);
+    const { upload, completed } = await brought(one, Uint8Array.from(randomBytes(100)));
+    assert.deepEqual(completed, busy);
+    assert.equal(await stateOf(one, upload), 'open');
+    const { status, output } = await one.stop();
+    assert.equal(status, 0);
+    assert.deepEqual(codesOf(output), ['key_client.silent']);
+    assert.ok(!output.includes(folder));
+  }
+});
+
+test('serve: a wrong setting of the key service ends the server with one line that names it [LD-208]', () => {
+  const { RCM_KEYS_KEY, ...three } = door.settings;
+  const inClear = 'http://localhost:4200';
+  for (const [env, code] of [
+    [three, 'setting.rcm_keys_key'],
+    [{ RCM_KEYS_KEY }, 'setting.rcm_keys_url'],
+    [{ ...door.settings, RCM_KEYS_URL: inClear }, 'setting.rcm_keys_url'],
+    [{ ...door.settings, NODE_EXTRA_CA_CERTS: '' }, 'setting.node_extra_ca_certs'],
+    [
+      { ...door.settings, NODE_TLS_REJECT_UNAUTHORIZED: '1' },
+      'setting.node_tls_reject_unauthorized',
+    ],
+  ] as const) {
+    const { status, stdout, stderr } = spawnSync(process.execPath, [main], {
+      env: { ...process.env, PORT: '1', ...env },
+      encoding: 'utf8',
+      timeout: 20_000,
+    });
+    assert.deepEqual([status, stderr], [1, ''], code);
+    const [line = '', ...others] = stdout.trimEnd().split('\n');
+    assert.deepEqual(others, []);
+    assert.equal((JSON.parse(line) as { error: { code: string } }).error.code, code);
+  }
+});
+
+test('serve: a stop lets the request that waits for a key have it, and cuts it at the limit [LD-208, NFR-AVL]', async (t) => {
+  // The first test above made its keys; alone, this one makes them.
+  await door.store.createFirm(firmA);
+  const service = await openDoor(t);
+  for (const isCut of [false, true]) {
+    const one = await running(t, 'product', {
+      ...{ ...newDirectories(), ...door.settings },
+      ...(isCut ? { TEST_STOP_LIMIT: '100' } : {}),
+    });
+    // It has the key for the hash from the first, and asks the door for that of the object.
+    assert.equal(
+      outcomeOf((await brought(one, Uint8Array.from(randomBytes(100)))).completed),
+      'received',
+    );
+    const input = { practice: a1, declared_size: 10 };
+    const begun = await operation(one, 'begin', input);
+    const { upload } = begun.body.output as { upload: string };
+    const path = `/api/upload/${a1}/${upload}/0`;
+    await ask(one, 'PUT', path, 'application/octet-stream', Uint8Array.from(randomBytes(10)));
+    service.signal('SIGSTOP');
+    const completing = completeAgain(one, upload).then(outcomeOf, () => 'cut');
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    one.signal();
+    if (!isCut) await new Promise((resolve) => setTimeout(resolve, 200));
+    if (!isCut) service.signal('SIGCONT');
+    assert.equal(await completing, isCut ? 'cut' : 'received');
+    assert.equal(await one.ended, 0, one.output());
+    if (isCut) service.signal('SIGCONT');
+    // Cut, it was not left to end at a limit of its own, which would have been told.
+    assert.deepEqual(codesOf(one.output()), []);
   }
 });
