@@ -83,9 +83,18 @@ const poolerName = 'rcm-pooler';
 const keyDoorName = 'rcm-keys';
 /**
  * The number of the process that holds the certificate of each role. The first is `node` of
- * the application image. Nothing runs as the second yet, and the third is the key service.
+ * the application image. Nothing runs as the second yet, nor as the four after it, which hand
+ * out and run the steps of the queue. The last is the key service.
  */
-const owners = { rcm_application: 1000, rcm_emergency: 1103, rcm_key_service: 1105 };
+const owners = {
+  rcm_application: 1000,
+  rcm_emergency: 1103,
+  rcm_queue: 1106,
+  rcm_job_interactive: 1107,
+  rcm_job_normal: 1108,
+  rcm_job_bulk: 1109,
+  rcm_key_service: 1105,
+};
 /** Who may ask the key service, by the name in its certificate, and the number that holds it. */
 const identities = { api: owners.rcm_application };
 

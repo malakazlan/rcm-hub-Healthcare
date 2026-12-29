@@ -193,15 +193,22 @@ export const oneMoreJob = (
      RETURNING id`,
   );
 
-/** What the opener of a step answers: the first statement of each transaction of a step. */
+/** The login that the kinds above of a firm are registered to. */
+export const jobLogin = 'rcm_job_bulk';
+/**
+ * What the opener of a step answers: the first statement of each transaction of a step. It asks
+ * for the login of the session, so the superuser of these tests is that login for the one call.
+ */
 export async function openStep(
   client: Client,
   { id, token }: { id: string; token: Buffer },
 ): Promise<string> {
+  await client.query(`SET SESSION AUTHORIZATION ${jobLogin}`);
   const { rows } = await client.query<{ answer: string }>(
     'SELECT answer FROM platform.scope_begin_step($1, $2)',
     [id, token],
   );
+  await client.query('RESET SESSION AUTHORIZATION');
   return rows[0]?.answer ?? '';
 }
 

@@ -33,6 +33,9 @@ export const bodiesFile = resolve(import.meta.dirname, '../function-bodies.json'
 
 const scope = 'rcm_owner_scope';
 const runtime = ['rcm_application', 'rcm_emergency'];
+/** The logins that run the steps of firms' jobs, and the one that hands steps out (record 014). */
+const jobs = ['rcm_job_interactive', 'rcm_job_normal', 'rcm_job_bulk'];
+const taker = 'rcm_queue';
 const audit = 'rcm_owner_audit';
 const queue = 'rcm_owner_queue';
 const opening = ['uuid', 'uuid', 'text', 'text', 'boolean', 'uuid[]', 'text[]', 'text'];
@@ -49,7 +52,7 @@ const reader = (
   arguments: types,
   owner: scope,
   definer: true,
-  execute: [...runtime, ...more],
+  execute: [...runtime, ...jobs, ...more],
   reader: true,
 });
 /** Called by the functions of its owner only. */
@@ -145,14 +148,14 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     definer: true,
     execute: ['rcm_application'],
   },
-  // The opener of a firm's step: it takes the raw token of a lease. Nobody may call it until
-  // the logins of the jobs exist (record 014).
+  // The opener of a firm's step: it takes the raw token of a lease, and opens a step for the one
+  // login that its kind is registered to (record 014).
   {
     name: 'platform.scope_begin_step',
     arguments: ['uuid', 'bytea'],
     owner: scope,
     definer: true,
-    execute: [],
+    execute: jobs,
   },
   // What that opener would answer, for the owner of the queue, who stops a job by it.
   {
@@ -162,7 +165,8 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     definer: true,
     execute: [queue],
   },
-  // And the one of a platform step, by the same proof, for nobody yet too.
+  // And the one of a platform step, by the same proof, for nobody yet: the login of the
+  // platform's jobs is not there.
   {
     name: 'platform.scope_begin_platform_step',
     arguments: ['uuid', 'bytea'],
@@ -203,14 +207,14 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     ],
     owner: audit,
     definer: true,
-    execute: ['rcm_application'],
+    execute: ['rcm_application', ...jobs],
   },
   // The only ways by which a job or a step comes to be, and what they share. The platform's
   // is for the process that finds what is due, which is not there yet.
   ...(
     [
       ['job_open', ['rcm_application'], 'text', 'boolean', 'uuid[]', 'text', ...ofAStep],
-      ['enqueue', ['rcm_application'], 'uuid', 'text', ...ofAStep],
+      ['enqueue', ['rcm_application', ...jobs], 'uuid', 'text', ...ofAStep],
       ['enqueue_platform', [], 'text', 'text', 'uuid', 'boolean', 'text', ...ofAStep],
     ] as const
   ).map(([name, execute, ...types]) => ({
@@ -233,20 +237,20 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     definer: false,
     execute: [],
   })),
-  // How steps are handed out, kept and swept, and what these share. Each is for a process
-  // that is not there yet, and so for nobody.
+  // How steps are handed out, kept and swept, and what these share. The taker hands out and
+  // sweeps, and never keeps; a job keeps what it was handed, and never takes.
   ...(
     [
-      ['take', 'text', 'text', 'text[]', 'integer', 'integer'],
-      ['extend', 'uuid[]', 'bytea[]'],
-      ['sweep', 'integer'],
+      ['take', [taker], 'text', 'text', 'text[]', 'integer', 'integer'],
+      ['extend', jobs, 'uuid[]', 'bytea[]'],
+      ['sweep', [taker], 'integer'],
     ] as const
-  ).map(([name, ...types]) => ({
+  ).map(([name, execute, ...types]) => ({
     name: `queue.${name}`,
     arguments: types,
     owner: queue,
     definer: true,
-    execute: [],
+    execute: [...execute],
   })),
   ...([['lease_time'], ['steps_used_up', 'uuid[]', 'uuid[]']] as const).map(([name, ...types]) => ({
     name: `queue.${name}`,
@@ -263,8 +267,7 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     definer: true,
     execute: [scope],
   })),
-  // How a step of a firm's job ends, in the scope of the job. Each is for the workers, whose
-  // logins are not there yet, and so for nobody.
+  // How a step of a firm's job ends, in the scope of the job.
   ...(
     [
       ['step_finish', 'uuid', 'bytea'],
@@ -276,38 +279,38 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     arguments: [...types],
     owner: queue,
     definer: true,
-    execute: [],
+    execute: jobs,
   })),
-  // How a job ends that none of its steps can end. For the workers and the process that
-  // sweeps, and so for nobody yet.
+  // How a job ends that none of its steps can end: by a step of it that opens no more, or by
+  // the process that sweeps.
   ...(
     [
-      ['job_stop', 'uuid', 'bytea'],
-      ['job_settle', 'integer'],
+      ['job_stop', jobs, 'uuid', 'bytea'],
+      ['job_settle', [taker], 'integer'],
     ] as const
-  ).map(([name, ...types]) => ({
+  ).map(([name, execute, ...types]) => ({
     name: `queue.${name}`,
     arguments: [...types],
     owner: queue,
     definer: true,
-    execute: [],
+    execute: [...execute],
   })),
   // How a step of a platform job ends, and how such a job ends that none of its steps can end.
-  // For the same, and so for nobody yet too.
+  // The taker settles; the others are for the login of the platform's jobs, which is not there.
   ...(
     [
-      ['platform_step_finish', 'uuid', 'bytea'],
-      ['platform_step_retry', 'uuid', 'bytea', 'integer', 'boolean'],
-      ['platform_step_fail', 'uuid', 'bytea'],
-      ['platform_job_drop', 'uuid', 'bytea'],
-      ['platform_job_settle', 'integer'],
+      ['platform_step_finish', [], 'uuid', 'bytea'],
+      ['platform_step_retry', [], 'uuid', 'bytea', 'integer', 'boolean'],
+      ['platform_step_fail', [], 'uuid', 'bytea'],
+      ['platform_job_drop', [], 'uuid', 'bytea'],
+      ['platform_job_settle', [taker], 'integer'],
     ] as const
-  ).map(([name, ...types]) => ({
+  ).map(([name, execute, ...types]) => ({
     name: `queue.${name}`,
     arguments: [...types],
     owner: queue,
     definer: true,
-    execute: [],
+    execute: [...execute],
   })),
   {
     name: 'platform.scope_key_renew',

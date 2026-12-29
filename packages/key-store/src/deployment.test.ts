@@ -36,6 +36,10 @@ test('deployment: each login has a door into its own database and no other [ADR-
   assert.deepEqual(lines('pg_hba.conf'), [
     'local rcm rcm_application peer map=pooler',
     'local rcm rcm_emergency peer map=pooler',
+    'local rcm rcm_queue peer map=pooler',
+    'local rcm rcm_job_interactive peer map=pooler',
+    'local rcm rcm_job_normal peer map=pooler',
+    'local rcm rcm_job_bulk peer map=pooler',
     'local rcm rcm_migration peer map=release',
     'local rcm_keys rcm_key_service peer map=pooler',
     'local rcm_keys rcm_keys_migration peer map=keyrelease',
@@ -46,6 +50,10 @@ test('deployment: each login has a door into its own database and no other [ADR-
   assert.deepEqual(lines('pg_ident.conf'), [
     'pooler pgbouncer rcm_application',
     'pooler pgbouncer rcm_emergency',
+    'pooler pgbouncer rcm_queue',
+    'pooler pgbouncer rcm_job_interactive',
+    'pooler pgbouncer rcm_job_normal',
+    'pooler pgbouncer rcm_job_bulk',
     'release rcm_release rcm_migration',
     'pooler pgbouncer rcm_key_service',
     'keyrelease rcm_keys_release rcm_keys_migration',
@@ -53,6 +61,10 @@ test('deployment: each login has a door into its own database and no other [ADR-
   assert.deepEqual(lines('pgbouncer_hba.conf'), [
     'hostssl rcm rcm_application 0.0.0.0/0 cert',
     'hostssl rcm rcm_emergency 0.0.0.0/0 cert',
+    'hostssl rcm rcm_queue 0.0.0.0/0 cert',
+    'hostssl rcm rcm_job_interactive 0.0.0.0/0 cert',
+    'hostssl rcm rcm_job_normal 0.0.0.0/0 cert',
+    'hostssl rcm rcm_job_bulk 0.0.0.0/0 cert',
     'hostssl rcm_keys rcm_key_service 0.0.0.0/0 cert',
     'local all all reject',
     'host all all 0.0.0.0/0 reject',
@@ -61,20 +73,24 @@ test('deployment: each login has a door into its own database and no other [ADR-
   assert.deepEqual(lines('pgbouncer_users.txt'), [
     '"rcm_application" ""',
     '"rcm_emergency" ""',
+    '"rcm_queue" ""',
+    '"rcm_job_interactive" ""',
+    '"rcm_job_normal" ""',
+    '"rcm_job_bulk" ""',
     '"rcm_key_service" ""',
   ]);
 });
 
 test('deployment: the limits leave room for every login of both databases [ADR-031, LD-181]', () => {
-  assert.ok(lines('postgresql.conf').includes('max_connections = 92'));
+  assert.ok(lines('postgresql.conf').includes('max_connections = 109'));
   const pooler = lines('pgbouncer.ini');
   assert.deepEqual(pooler.slice(0, 4), [
     '[databases]',
-    'rcm = host=/run/rcm/socket port=5432 max_db_connections=62',
+    'rcm = host=/run/rcm/socket port=5432 max_db_connections=79',
     'rcm_keys = host=/run/rcm/socket port=5432 max_db_connections=20',
     '[pgbouncer]',
   ]);
-  assert.ok(pooler.includes('max_client_conn = 364'));
+  assert.ok(pooler.includes('max_client_conn = 398'));
   assert.ok(pooler.includes('pool_mode = transaction'));
   assert.deepEqual(
     pooler.filter((line) => line.startsWith('max_db_connections')),
