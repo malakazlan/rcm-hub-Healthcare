@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createSecretKey, randomBytes } from 'node:crypto';
+import crypto, { createSecretKey, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
@@ -736,6 +736,31 @@ test('key client: a second try has a name of its own, and an answer to the first
   isLate = false;
   assert.ok((await client.openKey(wanted)).ok);
   assert.equal(new Set(door.requests.map(idIn)).size, 4);
+});
+
+test("key client: the name of a request is 16 bytes of the system's generator, and tells nothing of another [LD-208]", async (t) => {
+  const door = await standIn(t, () => saying({ ok: true }));
+  const clients = [opened(t, door.port).client, opened(t, door.port).client];
+  const random = t.mock.method(crypto, 'randomBytes');
+  // The names that others imported from the module follow the mock only so.
+  syncBuiltinESMExports();
+  t.after(syncBuiltinESMExports);
+  for (const client of clients) {
+    for (let count = 0; count < 3; count += 1) await client.createFirm(firmA);
+  }
+  const made = random.mock.calls.map(({ result }) =>
+    (result as unknown as Buffer).toString('base64url'),
+  );
+  random.mock.restore();
+  const ids = door.requests.map(idIn);
+  assert.equal(ids.length, 6);
+  assert.deepEqual(
+    ids,
+    made.filter((one) => ids.includes(one)),
+  );
+  // A counter would begin alike in both, and change little from one to the next.
+  const runs = ids.map((one) => Array.from({ length: 15 }, (_, at) => one.slice(at, at + 8)));
+  assert.equal(new Set(runs.flat()).size, 6 * 15);
 });
 
 test('key client: without its name an answer can only refuse, and gives no key [LD-208, ADR-021]', async (t) => {
