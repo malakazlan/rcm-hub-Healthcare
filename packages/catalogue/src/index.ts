@@ -19,8 +19,10 @@ export {
 } from './operation.ts';
 export {
   noAuditReasons,
+  noChangeAuditReasons,
   noPermissionReasons,
   type NoAuditReason,
+  type NoChangeAuditReason,
   type NoPermissionReason,
 } from './reasons.ts';
 export { rows, stepKindRows, type Rows, type StepKindRow } from './rows.ts';

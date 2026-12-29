@@ -192,7 +192,7 @@ test('jobs: the migration goes on an empty database and on one of the release be
     );
     const database = server.createDatabase();
     const withoutTheQueue = owners.filter(({ name }) => name !== queueOwner);
-    assert.equal(withoutTheQueue.length, 3);
+    assert.equal(withoutTheQueue.length, 4);
     server.sql(database, renderBootstrap(withoutTheQueue, logins));
     const url = server.url(database, 'rcm_migration');
     const earlier = tables.filter(({ name }) => !(six as readonly string[]).includes(name));
@@ -1463,6 +1463,9 @@ test('locks: the envelope of a step comes first, the rows of a firm keep their o
       '1/0 identity.firm',
       '1/2 identity.practice',
       '1/3 identity.account',
+      '5/0 files.upload',
+      '5/1 files.received_file_live_key',
+      '5/2 files.received_file',
       '5/9 files.stored_object',
       '8/0 identity.job',
       '8/1 identity.platform_job',

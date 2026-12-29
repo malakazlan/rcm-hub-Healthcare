@@ -35,6 +35,11 @@ export interface Stored {
   keyReference: string;
 }
 
+/** What the writing of an object needs of a transaction: that of a person or of a step alike. */
+export interface ObjectWriting extends Pick<Transaction, 'query'> {
+  principal: Pick<Transaction['principal'], 'firmId'>;
+}
+
 /** The one way to put bytes away as an object and to have them back. */
 export interface FileService {
   /**
@@ -45,7 +50,7 @@ export interface FileService {
    * and never a stream from the network.
    */
   storeObject: (
-    tx: Transaction,
+    tx: ObjectWriting,
     named: ObjectToStore,
     source: AsyncIterable<Uint8Array>,
   ) => Promise<Stored>;
@@ -151,7 +156,7 @@ interface Row {
 
 export function fileService({ store, keys }: FileServicePorts): FileService {
   async function storeObject(
-    tx: Transaction,
+    tx: ObjectWriting,
     { owner, practice, actor }: ObjectToStore,
     source: AsyncIterable<Uint8Array>,
   ): Promise<Stored> {

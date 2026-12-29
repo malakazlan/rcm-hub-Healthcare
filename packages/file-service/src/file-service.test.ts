@@ -214,7 +214,12 @@ test("sealed object: a scan of the store finds no clear byte, and the location i
       [null, 'firm_key'],
     ],
   );
-  assert.deepEqual(Object.keys(exported).sort(), ['FileServiceError', 'fileService']);
+  assert.deepEqual(Object.keys(exported).sort(), [
+    'FileServiceError',
+    'fileActions',
+    'fileOperations',
+    'fileService',
+  ]);
 });
 
 test('sealed object: two objects of one practice have different keys and references [SR-P4-024]', async () => {

@@ -8,9 +8,13 @@ export const revokedFunctions =
 
 /**
  * What is given of these all the same, by role. The take of the queue holds one lock for each
- * class to the end of its transaction, and no lock of a session (record 014 point 3).
+ * class to the end of its transaction, and no lock of a session (record 014 point 3). The
+ * begin of an upload holds one for its firm in the same way (ST-P4-006).
  */
-const ownersExecute = new Map([['rcm_owner_queue', ['pg_advisory_xact_lock(integer,integer)']]]);
+const ownersExecute = new Map([
+  ['rcm_owner_queue', ['pg_advisory_xact_lock(integer,integer)']],
+  ['rcm_owner_files', ['pg_advisory_xact_lock(integer,integer)']],
+]);
 /** A login that acts as the owners lets one migration run at a time. */
 const actorsExecute = ['pg_advisory_lock(bigint)', 'pg_advisory_unlock(bigint)'];
 
