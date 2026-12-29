@@ -359,6 +359,8 @@ test('check: an answer holds no path and nothing of the file but the names of it
   assert.equal(
     text,
     '{"version":1,"outcome":"accepted","size":112,"kind":"zip",' +
-      '"entries":[{"number":1,"name":"n.csv","size":4,"kind":"csv"}]}',
+      // After the 30 bytes of its header and the 5 of its name.
+      '"entries":[{"number":1,"name":"n.csv","size":4,"kind":"csv",' +
+      '"method":"stored","start":35,"packedSize":4}]}',
   );
 });
