@@ -95,7 +95,7 @@ const copied = (from: string, to: string[], firm = firmA): string =>
     name,
     `BEGIN;
      DO $$ BEGIN PERFORM platform.scope_write('${firm}', '${readers.reviewer.account}', 'staff', 'person',
-       true, '{}', '{file.view}', '{firm}', 'file.check'); END $$;
+       true, '{}', '{file.view}', '{firm}', gen_random_uuid(), 'file.check'); END $$;
      SET LOCAL ROLE rcm_owner_files;
      DO $$ BEGIN PERFORM files.holds_copy('${from}', '{${to.join(',')}}'); END $$;
      COMMIT;`,
