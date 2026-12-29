@@ -10,6 +10,7 @@
     "@rcm/logger": "workspace:*"
   },
   "devDependencies": {
+    "@rcm/key-client": "workspace:*",
     "@rcm/keyed-hash": "workspace:*",
     "@rcm/protected-field": "workspace:*",
     "@rcm/schema": "workspace:*",
