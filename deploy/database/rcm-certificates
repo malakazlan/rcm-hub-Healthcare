@@ -3,12 +3,15 @@
 #
 #   rcm-certificates <folder> --pooler-names <name,...> --owner <role>=<number> ...
 #                    [--key-door-names <name,...>] [--identity <name>=<number>] ...
-#                    [--days <1 to 90>] [--replace]
+#                    [--proof-secret <name of an identity>] [--days <1 to 90>] [--replace]
 #   rcm-certificates --ends <folder> [--key-door-names <name,...>] [--identity <name>=<number>] ...
 #
 # With `--key-door-names` the door of the key service gets one too, in the folder `keys`, which
 # is that service's. With `--identity` a process gets one that names it to that door, as
 # `id.<name>`, in the folder `id_<name>`: no role has such a name, so neither is the other.
+#
+# With `--proof-secret` the folder of that identity holds `proof.secret` too: 32 bytes, made when
+# there are none and from then on kept, by every new set as well.
 #
 # Every process gets a folder of its own, and with it no key but its own. The folders are
 # links into one set, so that a new set takes the place of the old one in a single step.
@@ -122,6 +125,7 @@ names=
 owners=
 days=90
 replace=
+proof=
 while [ $# -gt 0 ]; do
   case $1 in
     --replace)
@@ -129,7 +133,7 @@ while [ $# -gt 0 ]; do
       shift
       continue
       ;;
-    --pooler-names | --owner | --days | --key-door-names | --identity)
+    --pooler-names | --owner | --days | --proof-secret | --key-door-names | --identity)
       [ $# -ge 2 ] || misused "$1 needs a value"
       ;;
     *) misused "$1 is not known" ;;
@@ -138,6 +142,10 @@ while [ $# -gt 0 ]; do
     --pooler-names) names=$2 ;;
     --owner) owners="$owners $2" ;;
     --days) days=$2 ;;
+    --proof-secret)
+      matches "$2" '[a-z_]+' || misused '--proof-secret takes the name of an --identity'
+      proof=id_$2
+      ;;
     *) family "$1" "$2" ;;
   esac
   shift 2
@@ -177,6 +185,10 @@ for identity in $identities; do
   esac
   taken="$taken${identity#*=} "
 done
+case " $identities" in
+  *" ${proof#id_}="*) ;;
+  *) [ -z "$proof" ] || misused '--proof-secret takes the name of an --identity' ;;
+esac
 if [ -n "$key_names" ]; then
   echo "$roles" | grep -Fqx rcm_key_service ||
     misused 'rcm_key_service is not a role of the pooler, and its process holds the door of the keys'
@@ -202,7 +214,25 @@ if ! flock --nonblock 8; then
   exit 1
 fi
 rm -rf /dev/shm/authority.*
+# 32 bytes from the system, under their name only when they are whole: <folder> <owner>
+make_secret() {
+  rm -f "$1/.new" &&
+    openssl rand -out "$1/.new" 32 &&
+    chmod 0400 "$1/.new" &&
+    chown "$2" "$1/.new" &&
+    sync "$1/.new" &&
+    mv "$1/.new" "$1/proof.secret"
+}
 if [ -e "$folder/current" ] && [ -z "$replace" ]; then
+  there=$folder/current/$proof
+  if [ -n "$proof" ] && [ -d "$there" ] && [ ! -e "$there/proof.secret" ]; then
+    make_secret "$there" "$(stat --format=%u "$there")" || {
+      say 'the secret of the proofs could not be made'
+      exit 3
+    }
+    echo "made the secret of the proofs in $folder/$proof"
+    exit 0
+  fi
   say "$folder already holds certificates: --replace makes all of them again"
   exit 1
 fi
@@ -291,6 +321,11 @@ for identity in $identities; do
   part=id_${identity%%=*}
   mkdir "$folder/$new/$part"
   issue "$folder/$new/$part/client" "id.${identity%%=*}" 'extendedKeyUsage = clientAuth'
+  if [ -e "$folder/current/$part/proof.secret" ]; then
+    cp "$folder/current/$part/proof.secret" "$folder/$new/$part/proof.secret"
+  elif [ "$part" = "$proof" ]; then
+    make_secret "$folder/$new/$part" 0
+  fi
   close "$part" "${identity#*=}"
   parts="$parts $part"
 done
