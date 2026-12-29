@@ -627,9 +627,15 @@ test('image: with our origin and the secret of the certificates it lets a page o
   for (const kept of [token, proof]) assert.equal(logOf(gated).includes(kept), false);
   await stopped(gated);
 
-  const plain = start('plain', [...connectedAs('rcm_application'), published], image);
+  // Nor does a word of the tests in its environment open another way: their header is nothing.
+  const plain = start(
+    'plain',
+    [...connectedAs('rcm_application'), '--env=TEST_OPERATIONS=product', published],
+    image,
+  );
   await until('the server is ready', 30, async () => (await isReady(plain)) === 200);
   assert.deepEqual(await call(plain, whole), [401, 'signed_out']);
+  assert.deepEqual(await call(plain, { 'x-sample-token': token }), [401, 'signed_out']);
   await stopped(plain);
 });
 

@@ -47,14 +47,14 @@ type Headers = Record<string, string | string[] | null>;
 
 /**
  * One request over a socket, each header as often as it is given and none that is null. With a
- * `length` it says that a body of so many bytes comes, and sends none of it: whoever waits for
- * the body does not answer.
+ * `length` it says that a body of so many bytes comes, and sends none of it but `first`: whoever
+ * waits for the body does not answer.
  */
 async function ask(
   port: number,
   { method, path }: { method: string; path: string },
   headers: Headers,
-  body: string | { length: number } = '',
+  body: string | { length: number; first?: string } = '',
 ): Promise<Answered> {
   const all: Headers = {
     host: `127.0.0.1:${String(port)}`,
@@ -67,7 +67,8 @@ async function ask(
   const asked = request({ host: '127.0.0.1', port, method, path, headers: lines });
   asked.on('error', () => undefined);
   if (typeof body === 'string') asked.end(body);
-  else asked.flushHeaders();
+  else if (body.first === undefined) asked.flushHeaders();
+  else asked.write(body.first);
   const [answer] = (await once(asked, 'response')) as [
     AsyncIterable<Buffer> & { statusCode?: number; headers: Record<string, unknown> },
   ];
@@ -145,14 +146,13 @@ test('gate: a request from our own page with its cookie and its proof reaches th
 test('gate: another site is refused on every route before the body is read [SR-P1-002]', async (t) => {
   const { port, calls } = await listening(t);
   const away: Headers[] = [
-    ...['cross-site', 'same-site', 'none', 'SAME-ORIGIN', 'same-origin, same-origin', ''].map(
-      (site) => ({ 'sec-fetch-site': site }),
-    ),
-    // With our origin beside it: where a browser says the site, that counts.
-    { 'sec-fetch-site': 'cross-site', origin: ours },
-    { 'sec-fetch-site': ['same-origin', 'same-origin'] },
-    { 'sec-fetch-site': ['same-origin', 'cross-site'] },
-    { 'sec-fetch-site': ['cross-site', 'same-origin'] },
+    // Alone, and with our origin beside it: where a browser says the site, that alone counts.
+    ...[
+      ...['cross-site', 'same-site', 'none', 'SAME-ORIGIN', 'same-origin, same-origin', ''],
+      ['same-origin', 'same-origin'],
+      ['same-origin', 'cross-site'],
+      ['cross-site', 'same-origin'],
+    ].flatMap((site) => [{ 'sec-fetch-site': site }, { 'sec-fetch-site': site, origin: ours }]),
     ...[
       ...['https://hub.other.example', 'null', '', 'https://hub.invented.example.other.example'],
       ...[`${ours}/`, `${ours}:8443`, 'http://hub.invented.example', 'https://invented.example'],
@@ -382,6 +382,72 @@ test('gate: an answer under /api/ that no route gave has the two headers too, an
     assert.equal(answered.status, status, path);
     assert.equal(answered.headers['cross-origin-resource-policy'], undefined);
   }
+});
+
+/** Bodies that a route would refuse or wait for: no JSON, too large, and one that stays away. */
+const unwanted = {
+  malformed: '{',
+  large: { length: 9_000_000 },
+  'all but one byte away': { length: 500_000, first: '{' },
+};
+
+test('gate: where no route is under /api/, the answer is there before the body is read [SR-P1-002]', async (t) => {
+  // Whoever waits for a body here waits for as long as a request may last.
+  const { port, calls } = await listening(t, { timeLimit: 2000 });
+  for (const path of ['/api/none', '/api/op/', '/api/session/proof/more']) {
+    for (const method of ['POST', 'PUT']) {
+      for (const [what, body] of Object.entries(unwanted)) {
+        const headers = { 'sec-fetch-site': 'cross-site', 'content-type': 'application/json' };
+        const answered = await ask(port, { method, path }, headers, body);
+        assert.deepEqual(marked(answered), [404, { error: 'not_found' }], `${method} ${what}`);
+      }
+    }
+  }
+  assert.equal(calls.length, 0);
+});
+
+test('app: where no route is elsewhere, or there are no sessions, a body is read before the answer [LD-215]', async (t) => {
+  const { port: gated } = await listening(t, { timeLimit: 1000 });
+  const { port: plain } = await listening(t, { timeLimit: 1000, sessions: null });
+  for (const [port, path] of [
+    [gated, '/none'],
+    [plain, '/none'],
+    [plain, '/api/none'],
+  ] as const) {
+    const post = (body: Parameters<typeof ask>[3]): Promise<Answered> =>
+      ask(port, { method: 'POST', path }, { 'content-type': 'application/json' }, body);
+    const bad = { error: 'bad_request' };
+    for (const [body, status, said] of [
+      ['{}', 404, { error: 'not_found' }],
+      [unwanted.malformed, 400, bad],
+      [unwanted.large, 413, bad],
+    ] as const) {
+      const answered = await post(body);
+      assert.deepEqual([answered.status, answered.said], [status, said], path);
+      assert.equal(answered.headers['cross-origin-resource-policy'], undefined);
+      assert.equal(answered.headers['cache-control'], undefined);
+    }
+    assert.equal((await post(unwanted['all but one byte away'])).status, 408, path);
+  }
+});
+
+test('gate: a failure under /api/ has the two headers, wherever its route stands [SR-P1-002]', async (t) => {
+  const { app, lines } = made();
+  for (const path of ['/api/careless', '/careless']) {
+    app.get(path, () => {
+      throw new Error('invented');
+    });
+  }
+  await app.listen({ host: '127.0.0.1', port: 0 });
+  t.after(() => app.close());
+  const { port } = app.server.address() as AddressInfo;
+  const under = await ask(port, { method: 'GET', path: '/api/careless' }, {});
+  const [status, said] = marked(under);
+  assert.deepEqual([status, (said as { error: string }).error], [500, 'internal']);
+  const elsewhere = await ask(port, { method: 'GET', path: '/careless' }, {});
+  assert.equal(elsewhere.status, 500);
+  assert.equal(elsewhere.headers['cross-origin-resource-policy'], undefined);
+  assert.equal(lines.filter((line) => line.includes('error.unhandled')).length, 2);
 });
 
 test('gate: a sign-out that was done clears the cookie, and nothing else touches it [FR-P1-024]', async (t) => {

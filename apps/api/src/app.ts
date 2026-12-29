@@ -66,7 +66,7 @@ export function createApp(
       // Its type is that of a route not yet known.
       const answer = reply as FastifyReply;
       if (isUnread(request)) answer.header('connection', 'close');
-      markIfOurs(request, answer);
+      if (isGated(request)) markAnswer(answer);
       answer.code(404).send(notFound);
       logRequest(request, answer);
     },
@@ -96,11 +96,16 @@ export function createApp(
     logRequest(request, reply);
     done();
   });
-  app.setNotFoundHandler((request, reply) => {
-    markIfOurs(request, reply);
-    return reply.code(404).send(notFound);
+  app.addHook('onRequest', (request, reply, next) => {
+    // Before its body: no gate stands where no route is, and nobody is to be read there.
+    if (request.is404 && isGated(request)) {
+      markAnswer(reply);
+      reply.code(404).send(notFound);
+    } else next();
   });
+  app.setNotFoundHandler((_request, reply) => reply.code(404).send(notFound));
   app.setErrorHandler((error, request, reply) => {
+    if (isGated(request)) markAnswer(reply);
     const status = callersMistake(error, request);
     if (status !== null) return reply.code(status).send({ error: 'bad_request' });
     log.error('error.unhandled', error, { op: nameOf(request), request: request.id });
@@ -131,9 +136,9 @@ export function createApp(
   }
   return app;
 
-  /** For an answer under the path of the interface that none of its routes gives. */
-  function markIfOurs(request: FastifyRequest, reply: FastifyReply): void {
-    if (sessions !== null && request.url.startsWith('/api/')) markAnswer(reply);
+  /** Whether it is under the path of the interface, whichever route it finds there, or none. */
+  function isGated(request: FastifyRequest): boolean {
+    return sessions !== null && request.url.startsWith('/api/');
   }
 
   function logRequest(request: FastifyRequest, reply: FastifyReply): void {
