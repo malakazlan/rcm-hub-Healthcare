@@ -478,8 +478,8 @@ test(
 );
 
 test('server: a stop signal during the start is a stop [NFR-AVL]', patience, async (t) => {
-  const stopped = ['files.off', 'service.stop'];
-  const started = ['files.off', 'service.start', 'service.stop'];
+  const stopped = ['service.stop'];
+  const started = ['service.start', 'files.off', ...stopped];
   for (const [at, codes] of [
     // Before it listens, nothing is started; after that, its start is told before its stop.
     ['routes', stopped],

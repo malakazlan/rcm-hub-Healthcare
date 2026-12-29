@@ -131,11 +131,6 @@ export async function serve(
           uploads: files !== null,
         },
   );
-  // Without a database there is no operation at all, and nothing to say of these.
-  if (database !== null) {
-    if (files === null) log.info('files.off');
-    else log.info('files.on', { profile });
-  }
 
   /** One stop, whoever asks for it and how often. It ends the process and never rejects. */
   const stop = async (): Promise<void> => {
@@ -174,6 +169,11 @@ export async function serve(
   state.listening = listen(app, settings.port, settings.host);
   await state.listening;
   log.info('service.start');
+  // Without a database there is no operation at all, and nothing to say of these.
+  if (database !== null) {
+    if (files === null) log.info('files.off');
+    else log.info('files.on', { profile });
+  }
 }
 
 /** On this computer only, unless another address is given. */
