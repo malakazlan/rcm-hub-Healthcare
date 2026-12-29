@@ -40,8 +40,8 @@ const hashOf = (token: Buffer): Buffer => createHash('sha256').update(token).dig
 const hexOf = (token: Buffer): string => hashOf(token).toString('hex');
 
 const people = `
-INSERT INTO identity.firm (id, state, restricted_administration)
-VALUES ('${firmA}', 'active', false), ('${firmB}', 'active', false);
+INSERT INTO identity.firm (id, state, restricted_administration, time_zone)
+VALUES ('${firmA}', 'active', false, 'America/New_York'), ('${firmB}', 'active', false, 'America/New_York');
 INSERT INTO identity.practice (id, firm_id, state)
 VALUES ('${a1}', '${firmA}', 'active'), ('${a2}', '${firmA}', 'active'), ('${a3}', '${firmA}', 'setup'),
        ('${a4}', '${firmA}', 'active'), ('${b1}', '${firmB}', 'active');

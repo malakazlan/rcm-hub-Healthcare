@@ -43,8 +43,15 @@ const readers = [
   'platform.scope_practices()',
   'platform.scope_purpose()',
 ];
+const dates = [
+  'platform.firm_midnight(date)',
+  'platform.firm_today()',
+  'platform.local_date(text,timestamp with time zone)',
+  'platform.local_instant(text,date,time without time zone)',
+];
 const ofAJob = [
   appends,
+  ...dates,
   ...readers,
   'platform.scope_begin_step(uuid,bytea)',
   enqueues,
@@ -64,13 +71,14 @@ const mayExecute: Record<string, string[]> = {
     'files.receive_file(uuid,uuid,uuid,bytea,bytea,bigint,text)',
     'files.upload_bytes_awaited()',
     appends,
+    ...dates,
     ...readers,
     ...asked,
     'platform.scope_begin(text)',
     enqueues,
     'queue.job_open(text,boolean,uuid[],text,text,uuid,timestamp with time zone,smallint)',
   ],
-  rcm_emergency: [...readers, ...asked],
+  rcm_emergency: [...dates, ...readers, ...asked],
   rcm_queue: ofTheTaker,
   rcm_job_interactive: ofAJob,
   rcm_job_normal: ofAJob,
@@ -96,7 +104,7 @@ before(async () => {
   });
   server.sql(
     database,
-    `INSERT INTO identity.firm (id, state, restricted_administration) VALUES ('${firm}', 'active', false);
+    `INSERT INTO identity.firm (id, state, restricted_administration, time_zone) VALUES ('${firm}', 'active', false, 'America/New_York');
      INSERT INTO identity.practice (id, firm_id, state) VALUES ('${practice}', '${firm}', 'active');
      INSERT INTO identity.account (id, firm_id, kind, state) VALUES ('${person}', '${firm}', 'firm_user', 'active');
      INSERT INTO identity.practice_assignment (firm_id, account_id, all_practices, practice_id, state)

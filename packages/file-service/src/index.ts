@@ -8,6 +8,8 @@ export {
   type ObjectWriting,
   type Stored,
 } from './file-service.ts';
+export { keysNotConnected } from './keys-not-connected.ts';
 export type { KeyName, KeyRefusal, ObjectKeys, Why } from './keys.ts';
 export { fileOperations } from './operations.ts';
 export type { FirmHashKeys, Quarantine, UploadPorts } from './ports.ts';
+export { directoryQuarantine } from './quarantine.ts';

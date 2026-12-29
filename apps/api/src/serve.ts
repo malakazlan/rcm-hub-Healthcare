@@ -1,13 +1,15 @@
 import { catalogue } from '@rcm/catalogue';
 import { openDatabase, type Database } from '@rcm/data';
 import { dispatcher, unrecordedTo } from '@rcm/dispatcher';
+import { directoryQuarantine, keysNotConnected, type UploadPorts } from '@rcm/file-service';
 import { createLogger, processOutput } from '@rcm/logger';
+import { directoryStore } from '@rcm/object-store';
 import { tables } from '@rcm/schema';
 import type { FastifyInstance } from 'fastify';
-import { actions as productActions } from './actions.ts';
+import { actionsWith } from './actions.ts';
 import { createApp } from './app.ts';
 import type { Operations } from './operation-route.ts';
-import { operations as productOperations } from './operations.ts';
+import { operationsWith } from './operations.ts';
 import { readiness } from './readiness.ts';
 import { localAddress, settingsOf, withCode, type Settings } from './settings.ts';
 
@@ -37,6 +39,8 @@ export interface ServeOptions {
   actions?: readonly unknown[];
   /** Without it, whoever calls an operation is signed out. */
   tokenOf?: Operations['tokenOf'];
+  /** In place of the keys of the files. */
+  filePorts?: Pick<UploadPorts, 'keys' | 'hashKeys'>;
 }
 
 /** Runs the server until a stop signal. A setting that is wrong ends it before it starts. */
@@ -45,9 +49,11 @@ export async function serve(
   {
     addRoutes = () => undefined,
     stopLimit = defaultStopLimit,
-    operations = productOperations,
-    actions = productActions,
+    operations,
+    actions,
     tokenOf,
+    // The key client of the server is to stand here, at these two ports and nowhere else.
+    filePorts = { keys: keysNotConnected, hashKeys: keysNotConnected },
   }: ServeOptions = {},
 ): Promise<void> {
   const state: {
@@ -74,7 +80,18 @@ export async function serve(
     process.exitCode = 1;
     return;
   }
-  const registry = catalogue(operations, actions);
+  const { files, profile, acceptedHashes } = settings;
+  const ports = files && {
+    ...filePorts,
+    store: directoryStore(files.store),
+    quarantine: directoryQuarantine(files.quarantine),
+    acceptedHashes,
+    logger: log,
+  };
+  const registry = catalogue(
+    operations ?? operationsWith(ports),
+    actions ?? actionsWith(ports !== null),
+  );
   if (!registry.ok) {
     // A problem quotes its entry, so the log is told how many there are and no more.
     const error = withCode('catalogue.refused', 'an operation is not declared as it has to be');
@@ -100,6 +117,7 @@ export async function serve(
       : {
           isReady: readiness(log, () => database.reach(readyLimit)),
           operations: { ...dispatcher({ registry, database, logger: log }), tokenOf },
+          uploads: files !== null,
         },
   );
 
@@ -140,6 +158,9 @@ export async function serve(
   state.listening = listen(app, settings.port, settings.host);
   await state.listening;
   log.info('service.start');
+  // Without a database no operation runs, those of the files neither.
+  if (files === null || database === null) log.info('files.off');
+  else log.info('files.on', { profile });
 }
 
 /** On this computer only, unless another address is given. */

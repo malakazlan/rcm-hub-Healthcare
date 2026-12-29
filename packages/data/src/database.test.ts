@@ -70,8 +70,8 @@ const hashOf = (token: string): string => createHash('sha256').update(token).dig
 
 /** Two firms, their people and sessions; and two tables the application may write and lock. */
 const fixture = `
-INSERT INTO identity.firm (id, state, restricted_administration)
-VALUES ('${firmA}', 'active', false), ('${firmB}', 'active', true);
+INSERT INTO identity.firm (id, state, restricted_administration, time_zone)
+VALUES ('${firmA}', 'active', false, 'America/New_York'), ('${firmB}', 'active', true, 'America/New_York');
 INSERT INTO identity.practice (id, firm_id, state)
 VALUES ('${a1}', '${firmA}', 'active'), ('${a2}', '${firmA}', 'active'), ('${b1}', '${firmB}', 'active');
 INSERT INTO identity.account (id, firm_id, kind, state) VALUES

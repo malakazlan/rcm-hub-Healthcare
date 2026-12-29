@@ -50,8 +50,8 @@ const customerTables = [
 const lists = ['permission_key', 'permission', 'role_key', 'role', 'role_permission'];
 
 const fixture = `
-INSERT INTO identity.firm (id, state, restricted_administration)
-VALUES ('${firmA}', 'active', false), ('${firmB}', 'active', false);
+INSERT INTO identity.firm (id, state, restricted_administration, time_zone)
+VALUES ('${firmA}', 'active', false, 'America/New_York'), ('${firmB}', 'active', false, 'America/New_York');
 INSERT INTO identity.practice (id, firm_id, state)
 VALUES ('${a1}', '${firmA}', 'active'), ('${a2}', '${firmA}', 'active'),
        ('${b1}', '${firmB}', 'active'), ('${b2}', '${firmB}', 'active');
@@ -691,7 +691,7 @@ test('tables: the scope owner reads the opener’s columns and no other [ADR-002
     // Every row of what its line names, before any scope exists.
     assert.equal(await attempt(client, 'SELECT id, identifier_hash FROM identity.session'), 6);
     assert.equal(await attempt(client, 'SELECT id, kind, state FROM identity.account'), 6);
-    assert.equal(await attempt(client, 'SELECT id, state FROM identity.firm'), 2);
+    assert.equal(await attempt(client, 'SELECT id, state, time_zone FROM identity.firm'), 2);
     assert.equal(await attempt(client, 'SELECT role_code FROM identity.role_grant'), 5);
     for (const statement of [
       'SELECT ended_at FROM identity.session',
@@ -719,7 +719,7 @@ test('tables: the scope owner reads the opener’s columns and no other [ADR-002
         ownerReads.map(({ owner, columns }) => `${table} ${owner} ${String(columns)}`),
       ),
     [
-      'identity.firm rcm_owner_scope id,state,restricted_administration',
+      'identity.firm rcm_owner_scope id,state,restricted_administration,time_zone',
       'identity.practice rcm_owner_scope id,firm_id,state',
       'identity.practice rcm_owner_audit id,firm_id',
       'identity.practice rcm_owner_queue id,firm_id',

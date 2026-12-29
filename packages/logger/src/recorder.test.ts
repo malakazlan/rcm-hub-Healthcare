@@ -31,6 +31,7 @@ const every: Required<Fields> = {
   status: 1,
   answer: 'ok',
   reason: 'read',
+  profile: 'start',
   why: 'ECONNREFUSED',
 };
 
@@ -46,7 +47,7 @@ test('logger: the line of a key names who asked, for what and why, in a fixed or
       `"firm":"${uuid('01')}","practice":"${uuid('02')}","object":"${uuid('03')}",` +
       `"request":"${uuid('04')}","identity":"api","actor":"${uuid('05')}","job":"${uuid('06')}",` +
       '"component":"file_service","count":5,"ms":4.5,"bytes":3,"length":2,"status":1,' +
-      '"answer":"ok","reason":"read","why":"ECONNREFUSED"}',
+      '"answer":"ok","reason":"read","profile":"start","why":"ECONNREFUSED"}',
   );
 });
 

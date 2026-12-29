@@ -13,7 +13,7 @@ import type { FastifyRequest } from 'fastify';
 import * as z from 'zod';
 
 const uuid = (tail: string): string => `0193b000-0000-7000-8000-0000000000${tail}`;
-const [firmA, firmB] = [uuid('0a'), uuid('0b')];
+export const [firmA, firmB] = [uuid('0a'), uuid('0b')];
 /** Two practices of the first firm, and one of the second. */
 export const [a1, a2, b1] = [uuid('a1'), uuid('a2'), uuid('b1')] as const;
 /** A note of each practice, and the id of none. */
@@ -49,8 +49,8 @@ export const sampleTokenOf = ({ headers }: FastifyRequest): string | undefined =
 const listOf = (rowOf: (person: (typeof everyone)[number]) => string): string =>
   everyone.map(rowOf).join(', ');
 export const fixture = `
-INSERT INTO identity.firm (id, state, restricted_administration) VALUES
-  ('${firmA}', 'active', false), ('${firmB}', 'active', false);
+INSERT INTO identity.firm (id, state, restricted_administration, time_zone) VALUES
+  ('${firmA}', 'active', false, 'America/New_York'), ('${firmB}', 'active', false, 'America/New_York');
 INSERT INTO identity.practice (id, firm_id, state) VALUES
   ('${a1}', '${firmA}', 'active'), ('${a2}', '${firmA}', 'active'), ('${b1}', '${firmB}', 'active');
 INSERT INTO identity.account (id, firm_id, kind, state) VALUES
