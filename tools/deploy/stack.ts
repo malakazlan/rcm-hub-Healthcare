@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 /** A volume of the stack in a container: all of it, or one folder. */
 export interface Mount {
   type: 'volume';
-  source: 'data' | 'socket' | 'certificates' | 'root';
+  source: 'data' | 'socket' | 'certificates' | 'root' | 'workfast' | 'work' | 'workbulk';
   target: string;
   read_only?: true;
   volume?: { subpath: string };
@@ -39,6 +39,14 @@ export interface Service {
   security_opt: ['no-new-privileges:true'];
   ipc: 'private';
   stop_grace_period?: string;
+  /** In place of the one of the image. What it leaves out is still that of the image. */
+  healthcheck?: {
+    test: [how: 'CMD-SHELL', command: string];
+    interval: string;
+    timeout: string;
+    retries: number;
+    start_period: string;
+  };
   logging: { options: Record<string, string> };
 }
 
@@ -83,8 +91,8 @@ const poolerName = 'rcm-pooler';
 const keyDoorName = 'rcm-keys';
 /**
  * The number of the process that holds the certificate of each role. The first is `node` of
- * the application image. Nothing runs as the second yet, nor as the four after it, which hand
- * out and run the steps of the queue. The last is the key service.
+ * the application image. Nothing runs as the second yet. The four after it hand out and run
+ * the steps of the queue. The last is the key service.
  */
 const owners = {
   rcm_application: 1000,
@@ -202,8 +210,8 @@ const asKeyService = {
   user: `${String(owners.rcm_key_service)}:${String(owners.rcm_key_service)}`,
 } satisfies Partial<Service>;
 /**
- * A program that holds the root in memory: nothing of that reaches a disk, as it could by swap
- * or by a file of the memory when it breaks off.
+ * A program that holds the root in memory, or what a step works on: nothing of that reaches a
+ * disk, as it could by swap or by a file of the memory when it breaks off.
  */
 const heldInMemory = (limit: string) =>
   ({ mem_limit: limit, memswap_limit: limit, ulimits: { core: 0 } }) satisfies Partial<Service>;
@@ -217,6 +225,66 @@ const rootFile = (): Mount => ({
   target: place.root,
   read_only: true,
 });
+
+/**
+ * The three runners, by the word whose steps each runs. The folder of its socket is a volume of
+ * its own: it writes there, and the taker sees it at another place, closed. The image has both
+ * places with the owner and the rights that a new volume takes from them.
+ */
+const runners = {
+  job_interactive: { source: 'workfast', own: '/run/rcm/work-fast', seen: '/run/rcm/work/fast' },
+  job_normal: { source: 'work', own: '/run/rcm/work-normal', seen: '/run/rcm/work/normal' },
+  job_bulk: { source: 'workbulk', own: '/run/rcm/work-bulk', seen: '/run/rcm/work/bulk' },
+} as const;
+const socketFile = 's';
+const stateFile = '/tmp/state';
+/**
+ * What the taker and the runners have alike. Each says in a file every few seconds whether it
+ * works, and its health is that word, not older than 15 seconds. The shell of the image reads
+ * it: another Node beside the program would take the memory that the program has left. `find`
+ * says nothing of a file that is too old, that is of a time to come, or that says another word.
+ */
+const worker = {
+  image: applicationImage,
+  restart: 'unless-stopped',
+  depends_on: { 'rcm-pooler': { condition: 'service_healthy' } },
+  networks: { door: {} },
+  tmpfs: ['/tmp:size=1m'],
+  shm_size: smallShared,
+  read_only: true,
+  pids_limit: 100,
+  ...held,
+  healthcheck: {
+    test: [
+      'CMD-SHELL',
+      `find ${stateFile} -newermt "15 seconds ago" ! -newermt "1 second"` +
+        ' -exec grep -qxE "ready [0-9]{1,20}" {} ";" -print | grep -q .',
+    ],
+    interval: '10s',
+    timeout: '5s',
+    retries: 3,
+    start_period: '30s',
+  },
+} satisfies Partial<Service>;
+const runner = (word: keyof typeof runners, limit: string): Service => {
+  const login = `rcm_${word}` as const;
+  const { source, own } = runners[word];
+  return {
+    ...worker,
+    command: ['node', 'apps/runner/src/main.ts'],
+    user: `${String(owners[login])}:${String(owners[login])}`,
+    environment: {
+      RCM_RUNNER_WORD: word,
+      RCM_RUNNER_DATABASE_URL: throughPooler(login, 'rcm'),
+      RCM_RUNNER_SOCKET: `${own}/${socketFile}`,
+      RCM_RUNNER_STATE_FILE: stateFile,
+    },
+    volumes: [certificatesOf(login), { type: 'volume', source, target: own }],
+    ...heldInMemory(limit),
+    cpus: 0.5,
+    stop_grace_period: '30s',
+  };
+};
 
 export const stack: Stack = {
   services: {
@@ -300,6 +368,34 @@ export const stack: Stack = {
       ...held,
       stop_grace_period: '10s',
     },
+    // It takes the steps of the queue and hands each to the runner of its word.
+    'rcm-taker': {
+      ...worker,
+      command: ['node', 'apps/taker/src/main.ts'],
+      user: `${String(owners.rcm_queue)}:${String(owners.rcm_queue)}`,
+      environment: {
+        RCM_TAKER_DATABASE_URL: throughPooler('rcm_queue', 'rcm'),
+        RCM_TAKER_RUNNERS: Object.entries(runners)
+          .map(([word, { seen }]) => `${word}=${seen}/${socketFile}`)
+          .join(','),
+        RCM_TAKER_STATE_FILE: stateFile,
+      },
+      volumes: [
+        certificatesOf('rcm_queue'),
+        ...Object.values(runners).map(({ source, seen }): Mount => ({
+          type: 'volume',
+          source,
+          target: seen,
+          read_only: true,
+        })),
+      ],
+      ...heldInMemory('96m'),
+      cpus: 0.25,
+      stop_grace_period: '10s',
+    },
+    'rcm-jobsfast': runner('job_interactive', '128m'),
+    'rcm-jobs': runner('job_normal', '160m'),
+    'rcm-jobsbulk': runner('job_bulk', '128m'),
     'rcm-certificates': {
       image: databaseImage,
       command: [
@@ -366,6 +462,14 @@ export const stack: Stack = {
       ...atDoorOnce,
     },
   },
-  volumes: { data: {}, socket: {}, certificates: {}, root: {} },
+  volumes: {
+    data: {},
+    socket: {},
+    certificates: {},
+    root: {},
+    workfast: {},
+    work: {},
+    workbulk: {},
+  },
   networks: { door: { internal: true }, proxy: { external: true, name: proxyNetwork } },
 };

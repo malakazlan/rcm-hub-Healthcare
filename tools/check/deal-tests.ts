@@ -12,8 +12,8 @@ export const shardName = ({ index, total }: Shard): string => `${String(index)}/
  * list only keeps the shards even.
  */
 export const heavy: readonly (readonly [path: string, seconds: number])[] = [
+  ['packages/test-db/src/stack.test.ts', 396],
   ['packages/test-db/src/deployed.test.ts', 299],
-  ['packages/test-db/src/stack.test.ts', 230],
   ['packages/schema/src/deployed.test.ts', 206],
   ['apps/keys/src/stack.test.ts', 185],
   ['apps/api/src/publish.test.ts', 177],

@@ -321,10 +321,52 @@ test('image: it runs as nobody special and writes nowhere [NFR-SEC]', () => {
     assert.match(stderr, /Permission denied/, path);
   }
   // No program lends the rights of its owner or its group to who runs it.
-  const lends = once(['--user=root'], image, ['find', '/', '-xdev', '-perm', '/6000']);
+  const lends = once(['--user=root'], image, [
+    'find',
+    '/',
+    '-xdev',
+    '-not',
+    '-type',
+    'd',
+    '-perm',
+    '/6000',
+  ]);
   assert.deepEqual(lends, { status: 0, stdout: '', stderr: '' });
   const notRoots = once([], image, ['find', '/app', '-not', '-user', 'root']);
   assert.deepEqual(notRoots, { status: 0, stdout: '', stderr: '' });
+});
+
+test('image: the folders of the runners are theirs and of the group of the taker, and nothing else is of another owner [ADR-014, LD-205]', () => {
+  const listed = once(['--user=root', '--network=none'], image, [
+    ...['find', '/', '-xdev', '(', '-not', '-user', 'root', '-o', '-not', '-group', 'root'],
+    ...['-o', '-perm', '/6000', '-o', '-path', '/run/rcm*', ')'],
+    ...['-printf', '%m %U:%G %y %p\\n'],
+  ]);
+  assert.deepEqual([listed.status, listed.stderr], [0, '']);
+  assert.deepEqual(listed.stdout.trim().split('\n').sort(), [
+    // The set-group bit gives the socket file the group of the taker.
+    '2750 1107:1106 d /run/rcm/work-fast',
+    '2750 1107:1106 d /run/rcm/work/fast',
+    '2750 1108:1106 d /run/rcm/work-normal',
+    '2750 1108:1106 d /run/rcm/work/normal',
+    '2750 1109:1106 d /run/rcm/work-bulk',
+    '2750 1109:1106 d /run/rcm/work/bulk',
+    // As the base has them.
+    '640 0:4 f /var/log/apt/term.log',
+    '640 0:42 f /etc/gshadow',
+    '640 0:42 f /etc/gshadow-',
+    '640 0:42 f /etc/shadow',
+    '640 0:42 f /etc/shadow-',
+    '660 0:43 f /var/log/btmp',
+    '664 0:43 f /var/log/lastlog',
+    '664 0:43 f /var/log/wtmp',
+    '700 42:0 d /var/cache/apt/archives/partial',
+    '755 0:0 d /run/rcm',
+    '755 0:0 d /run/rcm/work',
+    '755 42:0 d /var/lib/apt/lists/auxfiles',
+  ]);
+  const inside = once(['--user=root'], image, ['find', '/run/rcm', '-mindepth', '3']);
+  assert.deepEqual(inside, { status: 0, stdout: '', stderr: '' });
 });
 
 test('image: it holds what runs and nothing else [NFR-SEC-03]', () => {
@@ -805,6 +847,8 @@ function needed(): Needed {
   const folders = new Set([
     'apps/api',
     'apps/keys',
+    'apps/taker',
+    'apps/runner',
     'packages/schema',
     'packages/shipped-tables',
     'packages/key-store',

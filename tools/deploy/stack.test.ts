@@ -55,7 +55,7 @@ test('stack: the file is what the data gives, and says nothing that the data doe
   assert.doesNotMatch(text, /latest|password|secret|token|ports|privileged|docker\.sock/i);
   // An image is named once a service, and only by a value that is given.
   const images = text.match(/^ {4}image: .*$/gm) ?? [];
-  assert.equal(images.length, 15);
+  assert.equal(images.length, 19);
   for (const image of images) {
     assert.match(
       image,
@@ -178,13 +178,17 @@ test('stack: Compose reads in the file what the data says, and nothing more [LD-
     proxy: { name: right.RCM_PROXY_NETWORK, ipam: {}, external: true },
   });
 
-  // Without the profile, the four that stay and nothing else.
+  // Without the profile, the eight that stay and nothing else.
   const plain = compose(right, 'config', '--services');
   assert.deepEqual(plain.stdout.trim().split('\n').sort(), [
     'rcm-api',
     'rcm-database',
+    'rcm-jobs',
+    'rcm-jobsbulk',
+    'rcm-jobsfast',
     'rcm-keys',
     'rcm-pooler',
+    'rcm-taker',
   ]);
 });
 

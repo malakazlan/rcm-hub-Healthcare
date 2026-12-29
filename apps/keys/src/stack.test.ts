@@ -16,6 +16,9 @@ let shared: string;
 let project: Project;
 let compose: Project['compose'];
 
+/** All that stays but the workers, which cannot be well before a release has made their roles. */
+const served = ['rcm-database', 'rcm-pooler', 'rcm-api', 'rcm-keys'];
+
 /** Many times what a test here takes, so that one that is stuck is ended and named. */
 const limit = { timeout: 300_000 };
 before(() => {
@@ -165,7 +168,7 @@ test(
     );
 
     // The start says that one is missing, and leaves the others at work.
-    assert.notEqual(compose('up', '--detach', '--wait').status, 0);
+    assert.notEqual(compose('up', '--detach', '--wait', ...served).status, 0);
     for (const service of ['rcm-database', 'rcm-pooler', 'rcm-api']) {
       await until(`${service} is healthy`, 60, () => isHealthy(project.of(service)));
       assert.equal(restartsOf(service), 0);
@@ -187,7 +190,7 @@ test(
     keepLogs();
     // The start waits until each is alive. The key service is, and says that it is not ready.
     works(compose('rm', '--stop', '--force', 'rcm-keys'));
-    works(compose('up', '--detach', '--wait'));
+    works(compose('up', '--detach', '--wait', ...served));
     assert.ok(isHealthy(project.of('rcm-keys')));
     assert.deepEqual(
       ['/healthz', '/readyz'].map((path) => answered('rcm-keys', path)),
@@ -475,7 +478,7 @@ test(
       run(sql('postgres', `ALTER DATABASE ${from} RENAME TO ${to}`));
     run(sql('postgres', endConnections));
     rename('rcm_keys', 'rcm_elsewhere');
-    works(compose('up', '--detach', '--wait'));
+    works(compose('up', '--detach', '--wait', ...served));
     assert.equal(answered('rcm-keys', '/readyz'), '503');
     assert.ok(isReady('rcm-api') && isHealthy(project.of('rcm-api')));
     rename('rcm_elsewhere', 'rcm_keys');
@@ -523,7 +526,7 @@ test(
     assert.equal(run(['exec', project.of('rcm-api'), 'cat', '/tmp/answer']), 'true');
     assert.match(logOf(project.of('rcm-keys')), /"code":"service\.stop"/);
     patience(2000);
-    works(compose('up', '--detach', '--wait'));
+    works(compose('up', '--detach', '--wait', ...served));
     await keysAreReady();
   },
 );
@@ -543,7 +546,7 @@ test(
 
     keepLogs();
     works(compose('down'));
-    works(compose('up', '--detach', '--wait'));
+    works(compose('up', '--detach', '--wait', ...served));
     await keysAreReady();
     assert.equal(sumOfRoot(), root);
     assert.deepEqual(serverAsks([fetching]), [leaves]);
