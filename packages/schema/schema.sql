@@ -77,6 +77,93 @@ CREATE SCHEMA settings;
 
 ALTER SCHEMA settings OWNER TO rcm_owner_tables;
 
+--
+-- Name: receive_file(uuid, uuid, uuid, bytea, bytea, bigint, text); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.receive_file(upload uuid, received_file uuid, object uuid, keyed_hash bytea, content_hash bytea, size bigint, file_name text) RETURNS TABLE(outcome text, receipt uuid, earlier_received_at timestamp with time zone, earlier_account uuid, earlier_practice uuid)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+-- A name without its owner is the column's: every argument is written with the function's.
+#variable_conflict use_column
+DECLARE
+  firm constant uuid := platform.scope_firm();
+  person constant uuid := platform.scope_account();
+BEGIN
+  -- The owner passes by the policies that ask this of a login, so it is asked here.
+  IF platform.scope_is_of_staff() IS NOT TRUE OR firm IS NULL OR person IS NULL THEN
+    RAISE EXCEPTION 'a file is received under the scope of a person'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  -- Another person's upload, another firm's and one that is not there have one answer.
+  IF NOT EXISTS (
+       SELECT FROM files.upload AS u
+        WHERE u.firm_id = firm AND u.account_id = person AND u.id = receive_file.upload
+          AND u.state = 'open' AND u.bytes_stored = u.declared_size
+          AND u.declared_size = receive_file.size) THEN
+    RAISE EXCEPTION 'the upload is not one that can be completed'
+      USING ERRCODE = 'object_not_in_prerequisite_state';
+  END IF;
+
+  -- Another transaction that receives the same bytes is waited for: one of the two is first.
+  INSERT INTO files.received_file_live_key AS k (firm_id, content_hash)
+  VALUES (firm, receive_file.keyed_hash)
+  ON CONFLICT (firm_id, content_hash) WHERE is_live DO NOTHING
+  RETURNING k.id INTO receipt;
+  IF NOT FOUND THEN
+    outcome := 'duplicate';
+    SELECT f.received_at, f.origin_account_id, u.practice_id
+      INTO earlier_received_at, earlier_account, earlier_practice
+      FROM files.received_file_live_key AS k
+      JOIN files.received_file AS f ON f.firm_id = k.firm_id AND f.receipt_id = k.id
+      LEFT JOIN files.upload AS u ON u.firm_id = f.firm_id AND u.id = f.upload_id
+     WHERE k.firm_id = firm AND k.content_hash = receive_file.keyed_hash AND k.is_live;
+    RETURN NEXT;
+    RETURN;
+  END IF;
+
+  INSERT INTO files.received_file (id, firm_id, receipt_id, upload_id, content_hash, size, file_name, origin,
+                                   origin_account_id, earlier_receipt_id, object, state)
+  VALUES (receive_file.received_file, firm, receipt, receive_file.upload, receive_file.content_hash, receive_file.size,
+          receive_file.file_name, 'upload', person,
+          (SELECT k.id FROM files.received_file_live_key AS k
+            WHERE k.firm_id = firm AND k.content_hash = receive_file.keyed_hash AND NOT k.is_live
+            ORDER BY k.id DESC LIMIT 1),
+          receive_file.object, 'received');
+  outcome := 'received';
+  RETURN NEXT;
+END
+$$;
+
+
+ALTER FUNCTION files.receive_file(upload uuid, received_file uuid, object uuid, keyed_hash bytea, content_hash bytea, size bigint, file_name text) OWNER TO rcm_owner_files;
+
+--
+-- Name: upload_bytes_awaited(); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.upload_bytes_awaited() RETURNS bigint
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  firm constant uuid := CASE WHEN platform.scope_is_of_staff() THEN platform.scope_firm() END;
+BEGIN
+  IF firm IS NULL THEN
+    RETURN 0;
+  END IF;
+  PERFORM pg_advisory_xact_lock(substr(uuid_send(firm), 9, 4)::integer, substr(uuid_send(firm), 13, 4)::integer);
+  -- A statement of its own, which sees what was committed while the lock was waited for.
+  RETURN (SELECT coalesce(sum(u.declared_size - u.bytes_stored), 0)::bigint
+            FROM files.upload AS u
+           WHERE u.firm_id = firm AND u.state = 'open' AND u.expires_at > clock_timestamp());
+END
+$$;
+
+
+ALTER FUNCTION files.upload_bytes_awaited() OWNER TO rcm_owner_files;
+
 SET default_tablespace = '';
 
 SET default_table_access_method = heap;
@@ -2907,6 +2994,57 @@ CREATE TABLE audit.record_type (
 ALTER TABLE audit.record_type OWNER TO rcm_owner_tables;
 
 --
+-- Name: received_file; Type: TABLE; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE TABLE files.received_file (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    firm_id uuid NOT NULL,
+    receipt_id uuid NOT NULL,
+    upload_id uuid,
+    content_hash bytea NOT NULL,
+    size bigint NOT NULL,
+    file_name text,
+    origin text NOT NULL,
+    origin_account_id uuid,
+    received_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
+    earlier_receipt_id uuid,
+    erase_when_unheld boolean DEFAULT false NOT NULL,
+    object uuid NOT NULL,
+    state text NOT NULL,
+    version integer DEFAULT 1 NOT NULL,
+    CONSTRAINT received_file_content_hash CHECK ((octet_length(content_hash) = 32)),
+    CONSTRAINT received_file_file_name CHECK (((length(file_name) >= 1) AND (length(file_name) <= 255))),
+    CONSTRAINT received_file_origin CHECK ((origin = ANY (ARRAY['upload'::text, 'clearinghouse'::text, 'client_user'::text, 'platform'::text]))),
+    CONSTRAINT received_file_origin_account CHECK (((origin = ANY (ARRAY['upload'::text, 'client_user'::text])) = (origin_account_id IS NOT NULL))),
+    CONSTRAINT received_file_size CHECK (((size >= 1) AND (size <= 209715200))),
+    CONSTRAINT received_file_state CHECK ((state = ANY (ARRAY['received'::text, 'waiting'::text, 'checking'::text, 'failed'::text, 'held_unread'::text, 'to_be_sorted'::text, 'sealed'::text, 'quarantined'::text, 'being_erased'::text]))),
+    CONSTRAINT received_file_version CHECK ((version > 0))
+);
+
+ALTER TABLE ONLY files.received_file FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE files.received_file OWNER TO rcm_owner_tables;
+
+--
+-- Name: received_file_live_key; Type: TABLE; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE TABLE files.received_file_live_key (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    firm_id uuid NOT NULL,
+    content_hash bytea NOT NULL,
+    is_live boolean DEFAULT true NOT NULL,
+    CONSTRAINT received_file_live_key_content_hash CHECK ((octet_length(content_hash) = 33))
+);
+
+ALTER TABLE ONLY files.received_file_live_key FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE files.received_file_live_key OWNER TO rcm_owner_tables;
+
+--
 -- Name: stored_object; Type: TABLE; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -2940,6 +3078,34 @@ ALTER TABLE ONLY files.stored_object FORCE ROW LEVEL SECURITY;
 
 
 ALTER TABLE files.stored_object OWNER TO rcm_owner_tables;
+
+--
+-- Name: upload; Type: TABLE; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE TABLE files.upload (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    firm_id uuid DEFAULT platform.scope_firm() NOT NULL,
+    account_id uuid DEFAULT platform.scope_account() NOT NULL,
+    practice_id uuid NOT NULL,
+    declared_size bigint NOT NULL,
+    bytes_stored bigint DEFAULT 0 NOT NULL,
+    started_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
+    expires_at timestamp with time zone GENERATED ALWAYS AS ((((started_at AT TIME ZONE 'UTC'::text) + '24:00:00'::interval) AT TIME ZONE 'UTC'::text)) STORED NOT NULL,
+    received_file_id uuid,
+    state text DEFAULT 'open'::text NOT NULL,
+    ended_at timestamp with time zone,
+    CONSTRAINT upload_bytes_stored CHECK (((bytes_stored >= 0) AND (bytes_stored <= declared_size))),
+    CONSTRAINT upload_declared_size CHECK (((declared_size >= 1) AND (declared_size <= 209715200))),
+    CONSTRAINT upload_ended_at CHECK (((state = 'open'::text) = (ended_at IS NULL))),
+    CONSTRAINT upload_received_file CHECK (((state = 'complete'::text) = (received_file_id IS NOT NULL))),
+    CONSTRAINT upload_state CHECK ((state = ANY (ARRAY['open'::text, 'complete'::text, 'expired'::text, 'cancelled'::text])))
+);
+
+ALTER TABLE ONLY files.upload FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE files.upload OWNER TO rcm_owner_tables;
 
 --
 -- Name: account; Type: TABLE; Schema: identity; Owner: rcm_owner_tables
@@ -3667,6 +3833,46 @@ ALTER TABLE ONLY audit.record_type
 
 
 --
+-- Name: received_file_live_key received_file_live_key_of_firm; Type: CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.received_file_live_key
+    ADD CONSTRAINT received_file_live_key_of_firm UNIQUE (firm_id, id);
+
+
+--
+-- Name: received_file_live_key received_file_live_key_pkey; Type: CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.received_file_live_key
+    ADD CONSTRAINT received_file_live_key_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: received_file received_file_object_once; Type: CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.received_file
+    ADD CONSTRAINT received_file_object_once UNIQUE (firm_id, object);
+
+
+--
+-- Name: received_file received_file_pkey; Type: CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.received_file
+    ADD CONSTRAINT received_file_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: received_file received_file_receipt_once; Type: CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.received_file
+    ADD CONSTRAINT received_file_receipt_once UNIQUE (firm_id, receipt_id);
+
+
+--
 -- Name: stored_object stored_object_key_reference; Type: CONSTRAINT; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -3696,6 +3902,14 @@ ALTER TABLE ONLY files.stored_object
 
 ALTER TABLE ONLY files.stored_object
     ADD CONSTRAINT stored_object_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: upload upload_pkey; Type: CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.upload
+    ADD CONSTRAINT upload_pkey PRIMARY KEY (id);
 
 
 --
@@ -4091,6 +4305,48 @@ ALTER TABLE ONLY settings.setting
 
 
 --
+-- Name: received_file_live_key_ended; Type: INDEX; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE INDEX received_file_live_key_ended ON files.received_file_live_key USING btree (firm_id, content_hash) WHERE (NOT is_live);
+
+
+--
+-- Name: received_file_live_key_live; Type: INDEX; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE UNIQUE INDEX received_file_live_key_live ON files.received_file_live_key USING btree (firm_id, content_hash) WHERE is_live;
+
+
+--
+-- Name: received_file_upload_once; Type: INDEX; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE UNIQUE INDEX received_file_upload_once ON files.received_file USING btree (firm_id, upload_id) WHERE (upload_id IS NOT NULL);
+
+
+--
+-- Name: stored_object_of_firm; Type: INDEX; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE UNIQUE INDEX stored_object_of_firm ON files.stored_object USING btree (firm_id, id);
+
+
+--
+-- Name: upload_open; Type: INDEX; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE INDEX upload_open ON files.upload USING btree (firm_id) WHERE (state = 'open'::text);
+
+
+--
+-- Name: upload_received_file_once; Type: INDEX; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE UNIQUE INDEX upload_received_file_once ON files.upload USING btree (firm_id, received_file_id) WHERE (received_file_id IS NOT NULL);
+
+
+--
 -- Name: job_practice_of_practice; Type: INDEX; Schema: identity; Owner: rcm_owner_tables
 --
 
@@ -4443,6 +4699,54 @@ ALTER TABLE ONLY audit.identity_record
 
 
 --
+-- Name: received_file received_file_account; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.received_file
+    ADD CONSTRAINT received_file_account FOREIGN KEY (firm_id, origin_account_id) REFERENCES identity.account(firm_id, id);
+
+
+--
+-- Name: received_file received_file_earlier_receipt; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.received_file
+    ADD CONSTRAINT received_file_earlier_receipt FOREIGN KEY (firm_id, earlier_receipt_id) REFERENCES files.received_file_live_key(firm_id, id);
+
+
+--
+-- Name: received_file received_file_firm_id_fkey; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.received_file
+    ADD CONSTRAINT received_file_firm_id_fkey FOREIGN KEY (firm_id) REFERENCES identity.firm(id);
+
+
+--
+-- Name: received_file_live_key received_file_live_key_firm_id_fkey; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.received_file_live_key
+    ADD CONSTRAINT received_file_live_key_firm_id_fkey FOREIGN KEY (firm_id) REFERENCES identity.firm(id);
+
+
+--
+-- Name: received_file received_file_receipt; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.received_file
+    ADD CONSTRAINT received_file_receipt FOREIGN KEY (firm_id, receipt_id) REFERENCES files.received_file_live_key(firm_id, id);
+
+
+--
+-- Name: received_file received_file_stored_object; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.received_file
+    ADD CONSTRAINT received_file_stored_object FOREIGN KEY (firm_id, object) REFERENCES files.stored_object(firm_id, id);
+
+
+--
 -- Name: stored_object stored_object_firm_id_fkey; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -4456,6 +4760,30 @@ ALTER TABLE ONLY files.stored_object
 
 ALTER TABLE ONLY files.stored_object
     ADD CONSTRAINT stored_object_practice FOREIGN KEY (firm_id, practice_id) REFERENCES identity.practice(firm_id, id);
+
+
+--
+-- Name: upload upload_account; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.upload
+    ADD CONSTRAINT upload_account FOREIGN KEY (firm_id, account_id) REFERENCES identity.account(firm_id, id);
+
+
+--
+-- Name: upload upload_firm_id_fkey; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.upload
+    ADD CONSTRAINT upload_firm_id_fkey FOREIGN KEY (firm_id) REFERENCES identity.firm(id);
+
+
+--
+-- Name: upload upload_practice; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.upload
+    ADD CONSTRAINT upload_practice FOREIGN KEY (firm_id, practice_id) REFERENCES identity.practice(firm_id, id);
 
 
 --
@@ -4837,10 +5165,24 @@ CREATE POLICY rcm_application_insert ON files.stored_object FOR INSERT TO rcm_ap
 
 
 --
+-- Name: upload rcm_application_insert; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_application_insert ON files.upload FOR INSERT TO rcm_application WITH CHECK (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND (account_id = ( SELECT platform.scope_account() AS scope_account)) AND ( SELECT platform.scope_is_of_staff() AS scope_is_of_staff)));
+
+
+--
 -- Name: stored_object rcm_application_select; Type: POLICY; Schema: files; Owner: rcm_owner_tables
 --
 
 CREATE POLICY rcm_application_select ON files.stored_object FOR SELECT TO rcm_application USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND ((practice_id IS NULL) OR ( SELECT platform.scope_all() AS scope_all) OR (practice_id = ANY (( SELECT platform.scope_practices() AS scope_practices)::uuid[]))) AND ( SELECT platform.scope_is_of_staff() AS scope_is_of_staff)));
+
+
+--
+-- Name: upload rcm_application_select; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_application_select ON files.upload FOR SELECT TO rcm_application USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND (account_id = ( SELECT platform.scope_account() AS scope_account)) AND ( SELECT platform.scope_is_of_staff() AS scope_is_of_staff)));
 
 
 --
@@ -4851,10 +5193,98 @@ CREATE POLICY rcm_application_update ON files.stored_object FOR UPDATE TO rcm_ap
 
 
 --
+-- Name: upload rcm_application_update; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_application_update ON files.upload FOR UPDATE TO rcm_application USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND (account_id = ( SELECT platform.scope_account() AS scope_account)) AND ( SELECT platform.scope_is_of_staff() AS scope_is_of_staff))) WITH CHECK (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND (account_id = ( SELECT platform.scope_account() AS scope_account)) AND ( SELECT platform.scope_is_of_staff() AS scope_is_of_staff)));
+
+
+--
+-- Name: received_file rcm_owner_files_delete; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_delete ON files.received_file FOR DELETE TO rcm_owner_files USING (true);
+
+
+--
+-- Name: received_file_live_key rcm_owner_files_delete; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_delete ON files.received_file_live_key FOR DELETE TO rcm_owner_files USING (true);
+
+
+--
+-- Name: received_file rcm_owner_files_insert; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_insert ON files.received_file FOR INSERT TO rcm_owner_files WITH CHECK (true);
+
+
+--
+-- Name: received_file_live_key rcm_owner_files_insert; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_insert ON files.received_file_live_key FOR INSERT TO rcm_owner_files WITH CHECK (true);
+
+
+--
+-- Name: received_file rcm_owner_files_select; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_select ON files.received_file FOR SELECT TO rcm_owner_files USING (true);
+
+
+--
+-- Name: received_file_live_key rcm_owner_files_select; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_select ON files.received_file_live_key FOR SELECT TO rcm_owner_files USING (true);
+
+
+--
+-- Name: upload rcm_owner_files_select; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_select ON files.upload FOR SELECT TO rcm_owner_files USING (true);
+
+
+--
+-- Name: received_file rcm_owner_files_update; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_update ON files.received_file FOR UPDATE TO rcm_owner_files USING (true) WITH CHECK (true);
+
+
+--
+-- Name: received_file_live_key rcm_owner_files_update; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_update ON files.received_file_live_key FOR UPDATE TO rcm_owner_files USING (true) WITH CHECK (true);
+
+
+--
+-- Name: received_file; Type: ROW SECURITY; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE files.received_file ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: received_file_live_key; Type: ROW SECURITY; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE files.received_file_live_key ENABLE ROW LEVEL SECURITY;
+
+--
 -- Name: stored_object; Type: ROW SECURITY; Schema: files; Owner: rcm_owner_tables
 --
 
 ALTER TABLE files.stored_object ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: upload; Type: ROW SECURITY; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE files.upload ENABLE ROW LEVEL SECURITY;
 
 --
 -- Name: account; Type: ROW SECURITY; Schema: identity; Owner: rcm_owner_tables
@@ -5329,6 +5759,7 @@ GRANT USAGE ON SCHEMA audit TO rcm_owner_audit;
 --
 
 GRANT USAGE ON SCHEMA files TO rcm_application;
+GRANT USAGE ON SCHEMA files TO rcm_owner_files;
 
 
 --
@@ -5348,6 +5779,7 @@ GRANT USAGE ON SCHEMA identity TO rcm_owner_queue;
 GRANT ALL ON SCHEMA platform TO rcm_owner_scope;
 GRANT ALL ON SCHEMA platform TO rcm_owner_audit;
 GRANT ALL ON SCHEMA platform TO rcm_owner_queue;
+GRANT ALL ON SCHEMA platform TO rcm_owner_files;
 GRANT USAGE ON SCHEMA platform TO rcm_migration;
 GRANT USAGE ON SCHEMA platform TO rcm_application;
 GRANT USAGE ON SCHEMA platform TO rcm_emergency;
@@ -5393,6 +5825,23 @@ GRANT ALL ON LANGUAGE plpgsql TO rcm_owner_tables;
 GRANT ALL ON LANGUAGE plpgsql TO rcm_owner_scope;
 GRANT ALL ON LANGUAGE plpgsql TO rcm_owner_audit;
 GRANT ALL ON LANGUAGE plpgsql TO rcm_owner_queue;
+GRANT ALL ON LANGUAGE plpgsql TO rcm_owner_files;
+
+
+--
+-- Name: FUNCTION receive_file(upload uuid, received_file uuid, object uuid, keyed_hash bytea, content_hash bytea, size bigint, file_name text); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.receive_file(upload uuid, received_file uuid, object uuid, keyed_hash bytea, content_hash bytea, size bigint, file_name text) FROM PUBLIC;
+GRANT ALL ON FUNCTION files.receive_file(upload uuid, received_file uuid, object uuid, keyed_hash bytea, content_hash bytea, size bigint, file_name text) TO rcm_application;
+
+
+--
+-- Name: FUNCTION upload_bytes_awaited(); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.upload_bytes_awaited() FROM PUBLIC;
+GRANT ALL ON FUNCTION files.upload_bytes_awaited() TO rcm_application;
 
 
 --
@@ -5592,6 +6041,7 @@ REVOKE ALL ON FUNCTION pg_catalog.pg_advisory_xact_lock(bigint) FROM PUBLIC;
 
 REVOKE ALL ON FUNCTION pg_catalog.pg_advisory_xact_lock(integer, integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION pg_catalog.pg_advisory_xact_lock(integer, integer) TO rcm_owner_queue;
+GRANT ALL ON FUNCTION pg_catalog.pg_advisory_xact_lock(integer, integer) TO rcm_owner_files;
 
 
 --
@@ -5831,6 +6281,7 @@ GRANT ALL ON FUNCTION platform.scope_account() TO rcm_owner_queue;
 GRANT ALL ON FUNCTION platform.scope_account() TO rcm_job_interactive;
 GRANT ALL ON FUNCTION platform.scope_account() TO rcm_job_normal;
 GRANT ALL ON FUNCTION platform.scope_account() TO rcm_job_bulk;
+GRANT ALL ON FUNCTION platform.scope_account() TO rcm_owner_files;
 
 
 --
@@ -5884,6 +6335,7 @@ GRANT ALL ON FUNCTION platform.scope_firm() TO rcm_owner_queue;
 GRANT ALL ON FUNCTION platform.scope_firm() TO rcm_job_interactive;
 GRANT ALL ON FUNCTION platform.scope_firm() TO rcm_job_normal;
 GRANT ALL ON FUNCTION platform.scope_firm() TO rcm_job_bulk;
+GRANT ALL ON FUNCTION platform.scope_firm() TO rcm_owner_files;
 
 
 --
@@ -5923,6 +6375,7 @@ GRANT ALL ON FUNCTION platform.scope_is_of_staff() TO rcm_emergency;
 GRANT ALL ON FUNCTION platform.scope_is_of_staff() TO rcm_job_interactive;
 GRANT ALL ON FUNCTION platform.scope_is_of_staff() TO rcm_job_normal;
 GRANT ALL ON FUNCTION platform.scope_is_of_staff() TO rcm_job_bulk;
+GRANT ALL ON FUNCTION platform.scope_is_of_staff() TO rcm_owner_files;
 
 
 --
@@ -6305,6 +6758,20 @@ GRANT SELECT ON TABLE audit.record_type TO rcm_owner_audit;
 
 
 --
+-- Name: TABLE received_file; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE files.received_file TO rcm_owner_files;
+
+
+--
+-- Name: TABLE received_file_live_key; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE files.received_file_live_key TO rcm_owner_files;
+
+
+--
 -- Name: TABLE stored_object; Type: ACL; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -6379,6 +6846,70 @@ GRANT UPDATE(last_checked_at) ON TABLE files.stored_object TO rcm_application;
 --
 
 GRANT UPDATE(state) ON TABLE files.stored_object TO rcm_application;
+
+
+--
+-- Name: TABLE upload; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT SELECT ON TABLE files.upload TO rcm_application;
+GRANT SELECT ON TABLE files.upload TO rcm_owner_files;
+
+
+--
+-- Name: COLUMN upload.firm_id; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT INSERT(firm_id) ON TABLE files.upload TO rcm_application;
+
+
+--
+-- Name: COLUMN upload.account_id; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT INSERT(account_id) ON TABLE files.upload TO rcm_application;
+
+
+--
+-- Name: COLUMN upload.practice_id; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT INSERT(practice_id) ON TABLE files.upload TO rcm_application;
+
+
+--
+-- Name: COLUMN upload.declared_size; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT INSERT(declared_size) ON TABLE files.upload TO rcm_application;
+
+
+--
+-- Name: COLUMN upload.bytes_stored; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT UPDATE(bytes_stored) ON TABLE files.upload TO rcm_application;
+
+
+--
+-- Name: COLUMN upload.received_file_id; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT UPDATE(received_file_id) ON TABLE files.upload TO rcm_application;
+
+
+--
+-- Name: COLUMN upload.state; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT UPDATE(state) ON TABLE files.upload TO rcm_application;
+
+
+--
+-- Name: COLUMN upload.ended_at; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT UPDATE(ended_at) ON TABLE files.upload TO rcm_application;
 
 
 --
@@ -7120,6 +7651,13 @@ GRANT INSERT(reason) ON TABLE settings.setting TO rcm_application;
 --
 
 ALTER DEFAULT PRIVILEGES FOR ROLE rcm_owner_audit REVOKE ALL ON FUNCTIONS FROM PUBLIC;
+
+
+--
+-- Name: DEFAULT PRIVILEGES FOR FUNCTIONS; Type: DEFAULT ACL; Schema: -; Owner: rcm_owner_files
+--
+
+ALTER DEFAULT PRIVILEGES FOR ROLE rcm_owner_files REVOKE ALL ON FUNCTIONS FROM PUBLIC;
 
 
 --

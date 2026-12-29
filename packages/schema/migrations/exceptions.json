@@ -288,5 +288,25 @@
     "file": "20261229040050_scope_begin_step_of_its_login.sql",
     "rule": "definer",
     "reason": "The opener of a firm's step, replaced with the same arguments, owner, settings and rights, and one refusal more: that of a login that the kind of the step is not registered to, which it reads from the session (records 003 and 014, LD 203). The file after it grants it to the logins of the jobs. It is declared in functions.ts and its definition is pinned."
+  },
+  {
+    "file": "20261229050200_upload_and_receipt.sql",
+    "rule": "rows",
+    "reason": "The two kinds of record that the events of an upload name are new rows of a list that ships with a release (audit.record_type): no old row is changed."
+  },
+  {
+    "file": "20261229050300_receive_file_begin.sql",
+    "rule": "grant",
+    "reason": "The right to make things in the schema of files, for the owner of the functions of received files and for the two files that make them (20261229050400 and 20261229050450): the file after them takes the right away, and the check of the catalogue reports it where it is still held."
+  },
+  {
+    "file": "20261229050400_receive_file.sql",
+    "rule": "definer",
+    "reason": "The function that makes a received file, whose tables no role that logs in holds a right on (SR-P4-029). It takes the firm and the person from the scope, is declared in functions.ts, and its definition is pinned."
+  },
+  {
+    "file": "20261229050450_upload_bytes_awaited.sql",
+    "rule": "definer",
+    "reason": "The function that counts what all open uploads of the firm still bring, of which a person sees their own alone, and lets one begin of a firm in at a time (ST-P4-006). It takes the firm from the scope, is declared in functions.ts, and its definition is pinned."
   }
 ]

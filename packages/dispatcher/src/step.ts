@@ -17,7 +17,7 @@ import type {
 } from '@rcm/data';
 import type { Code, Fields } from '@rcm/logger';
 import { parse } from 'zod/v4/core';
-import { stepContextOf } from './context.ts';
+import { runAfter, stepContextOf, type AfterCommit } from './context.ts';
 import { copied, parsedBy, subjectOf, targetFrom } from './given.ts';
 import {
   endingOf,
@@ -146,7 +146,12 @@ export function stepsOf({
   });
 
   /** The work of a step: what its plan says, once it is authorized. */
-  async function workOf(plan: Plan, known: Known, tx: ActStepTransaction): Promise<Ended> {
+  async function workOf(
+    plan: Plan,
+    known: Known,
+    tx: ActStepTransaction,
+    after: AfterCommit[],
+  ): Promise<Ended> {
     if ('not' in plan) {
       const { not, ...fields } = plan;
       return failed(known, not, not === 'refused' ? 'refused' : 'failed', fields);
@@ -155,7 +160,7 @@ export function stepsOf({
     try {
       // An attempt, so that a refusal takes back an event and a failed statement too.
       await tx.attempt(async (inner) => {
-        const context = stepContextOf(inner, typeof known.action === 'string');
+        const context = stepContextOf(inner, typeof known.action === 'string', after);
         const subject = context.principal;
         const verdict = authorize({ registry, operation: run, caller: 'job', subject, target });
         if (!verdict.allowed) throw new NotAuthorized(verdict);
@@ -234,22 +239,34 @@ export function stepsOf({
   }
 
   /** The first transaction: opens the step, does its work and ends it. */
-  function worked({ step, token }: StepCall, known: Known): Promise<Result> {
+  async function worked({ step, token }: StepCall, known: Known): Promise<Result> {
     let plan: Plan;
-    return database.actStep(
-      step,
-      token,
-      (principal) => {
-        known.isOpened = true;
-        plan = planOf(principal, known);
-        return actOf(known);
-      },
-      async (tx) => {
-        const ended = await workOf(plan, known, tx);
-        known.isWorked = true;
-        return ended;
-      },
-    );
+    const after: AfterCommit[] = [];
+    let result: Result;
+    try {
+      result = await database.actStep(
+        step,
+        token,
+        (principal) => {
+          known.isOpened = true;
+          plan = planOf(principal, known);
+          return actOf(known);
+        },
+        async (tx) => {
+          const ended = await workOf(plan, known, tx, after);
+          known.isWorked = true;
+          return ended;
+        },
+      );
+    } finally {
+      Object.freeze(after);
+    }
+    if (result.answer === 'finished' || result.answer === 'job_done') {
+      await runAfter(after, (error) => {
+        told('operation.after_commit', known.fields, { error });
+      });
+    }
+    return result;
   }
 
   const failing = (known: Known, error: unknown): void => {

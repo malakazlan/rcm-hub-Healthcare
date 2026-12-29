@@ -88,6 +88,8 @@ export const owners: Owner[] = [
   { name: 'rcm_owner_audit' },
   // The functions of the queue, the only door to the jobs and their steps (record 014).
   { name: 'rcm_owner_queue' },
+  // The functions that write and read received files, which no login may do itself (SR-P4-029).
+  { name: 'rcm_owner_files' },
 ];
 
 /**

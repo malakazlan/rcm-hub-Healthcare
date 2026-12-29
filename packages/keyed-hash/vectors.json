@@ -6,7 +6,24 @@
     "Version 1 of the hash key is of 32 bytes: the numbers 1 to 32, in order. Version 2 is the numbers 33 to 64. They are no keys of the product.",
     "The info makes the sub-key of a purpose; the message is what is hashed with it; stored is the hash of 33 bytes; short is the form of 8 bytes."
   ],
-  "purposes": [],
+  "purposes": [
+    {
+      "name": "file_content",
+      "key": "firm",
+      "versions": [
+        {
+          "keyVersion": 1,
+          "fields": [
+            {
+              "name": "sha256",
+              "form": "bytes"
+            }
+          ],
+          "live": true
+        }
+      ]
+    }
+  ],
   "samples": [
     {
       "name": "sample_text",
@@ -375,6 +392,18 @@
       "message": "010000000d494e56454e5445442d30303034",
       "stored": "03a3ec9e1ad40ec30a1bae58443b8d38f0627227a289d62d533b6f4752d92bf9b8",
       "short": "03a3ec9e1ad40ec3"
+    },
+    {
+      "name": "the SHA-256 of a file",
+      "purpose": "file_content",
+      "version": 1,
+      "values": {
+        "sha256": "8a759fb29adc37d043709a6397140987cf5c7308cdd9d3ddf10df62e8b75e4bc"
+      },
+      "info": "72636d2e6b657965642d686173682e310066696c655f636f6e74656e740001",
+      "message": "01000000208a759fb29adc37d043709a6397140987cf5c7308cdd9d3ddf10df62e8b75e4bc",
+      "stored": "01e570205dd9a64e28d4bdd5b0578c37483d6ac8d9837cd6ebdb6512e06603333a",
+      "short": "01e570205dd9a64e"
     }
   ]
 }

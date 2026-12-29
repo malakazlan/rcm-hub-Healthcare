@@ -65,6 +65,14 @@ export const samples: Samples = {
     version: () => '1',
     replaced_version: () => '0',
   },
+  'files.upload': {
+    // It is open, so it made no file and has not ended.
+    received_file_id: () => null,
+  },
+  'files.received_file_live_key': {
+    // The place of its version, then 32 bytes.
+    content_hash: (n) => `\\x01${n.toString(16).padStart(64, '0')}`,
+  },
   'identity.location_setting': {
     // A row that names a practice is of the level of practices.
     level: () => 'practice',
