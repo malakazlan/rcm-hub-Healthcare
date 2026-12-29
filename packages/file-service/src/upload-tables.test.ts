@@ -208,6 +208,7 @@ test('receipt: no login role reads or writes files.received_file; the function a
     [
       ...['begin', 'fail'].map(ofTheCheck),
       'check_held rcm_owner_files false search_path=pg_catalog, pg_temp rcm_owner_files',
+      ofTheCheck('object'),
       'check_practice rcm_owner_files false search_path=pg_catalog, pg_temp rcm_owner_files',
       ...['refuse', 'seal', 'wait'].map(ofTheCheck),
       'kind_decide rcm_owner_files true search_path=pg_catalog, pg_temp rcm_application,rcm_owner_files',
@@ -215,6 +216,7 @@ test('receipt: no login role reads or writes files.received_file; the function a
       'kind_held rcm_owner_files false search_path=pg_catalog, pg_temp rcm_owner_files',
       'kind_move rcm_owner_files false search_path=pg_catalog, pg_temp rcm_owner_files',
       'kind_propose rcm_owner_files true search_path=pg_catalog, pg_temp rcm_job_normal,rcm_owner_files',
+      'object_record rcm_owner_files true search_path=pg_catalog, pg_temp rcm_job_normal,rcm_owner_files',
       'part_download rcm_owner_files true search_path=pg_catalog, pg_temp rcm_application,rcm_owner_files',
       // The gate and its two parts are parsed when they are made, and find no name later.
       'part_in_scope rcm_owner_files false - rcm_owner_files',

@@ -15,7 +15,10 @@ import {
 const accepts = (schema: { safeParse: (value: unknown) => { success: boolean } }, value: unknown) =>
   schema.safeParse(value).success;
 
-const entry = { number: 1, name: 'a.csv', size: 3, kind: 'csv' };
+const entry = {
+  ...{ number: 1, name: 'a.csv', size: 3, kind: 'csv' },
+  ...{ method: 'deflate', start: 35, packedSize: 5 },
+};
 const accepted = { version: 1, outcome: 'accepted', kind: 'csv', size: 3 };
 const zip = { ...accepted, kind: 'zip', entries: [entry] };
 const refused = { version: 1, outcome: 'refused', reason: 'broken' };
@@ -127,6 +130,16 @@ test('contract: an entry is held to its counts [SR-P4-009]', () => {
     { ...entry, name: 'n'.repeat(256) },
     { ...entry, size: 0 },
     { ...entry, size: 209_715_201 },
+    // Where it stands in the archive, and how it is packed (FR-P4-051).
+    { ...entry, method: 'other' },
+    { ...entry, method: undefined },
+    { ...entry, start: -1 },
+    { ...entry, start: 1.5 },
+    { ...entry, start: 209_715_201 },
+    { ...entry, start: undefined },
+    { ...entry, packedSize: 0 },
+    { ...entry, packedSize: 209_715_201 },
+    { ...entry, packedSize: undefined },
   ]) {
     assert.ok(!accepts(Entry, wrong), JSON.stringify(wrong).slice(0, 80));
   }

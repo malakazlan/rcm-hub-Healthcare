@@ -728,13 +728,17 @@ export const tables: Table[] = [
       'key_reference',
     ],
     updatableColumns: ['last_checked_at', 'state'],
-    // Whose an object is, for the seal of a file: not its token, its hash or its key.
+    // Whose an object is, for the seal of a file, and what opens it for its check.
     ownerReads: [
       {
-        owner: 'rcm_owner_files',
-        columns: ['id', 'firm_id', 'practice_id', 'owner_type', 'owner_id'],
+        owner: filesOwner,
+        columns: [
+          ...['id', 'firm_id', 'practice_id', 'owner_type', 'owner_id'],
+          ...['object_token', 'key_reference', 'content_hash', 'state'],
+        ],
       },
     ],
+    ownerWrites: [filesOwner],
     dataClass: 'C4',
     export: { not: 'the bytes leave with the record that owns them' },
     text: {

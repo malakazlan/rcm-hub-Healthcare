@@ -374,7 +374,7 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     execute: ['rcm_application'],
   },
   // The check of a received file (ST-P4-024): the login of its step moves it from one state to
-  // the next, and what the five share.
+  // the next, opens its object and writes those of its parts, and what the functions share.
   ...(
     [
       ['check_begin', 'uuid'],
@@ -382,6 +382,8 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
       ['check_fail', 'uuid', 'text'],
       ['check_refuse', 'uuid', 'text'],
       ['check_seal', 'uuid', 'text', 'jsonb'],
+      ['check_object', 'uuid'],
+      ['object_record', 'uuid', 'uuid', 'uuid', 'bigint', 'bytea', 'uuid'],
     ] as const
   ).map(([name, ...types]) => ({
     name: `files.${name}`,

@@ -19,7 +19,7 @@ export const fileActions: readonly Action[] = [
   defineAction({
     code: 'file.refused',
     class: 'change',
-    detailKeys: ['reason', 'size'],
+    detailKeys: ['reason', 'size', 'cause'],
     writtenBy: 'function',
   }),
   defineAction({

@@ -88,7 +88,7 @@ CREATE FUNCTION files.check_begin(received_file uuid) RETURNS TABLE(outcome text
 DECLARE
   held constant files.received_file := files.check_held(received_file, false);
 BEGIN
-  IF held.state NOT IN ('received', 'waiting', 'failed') THEN
+  IF held.state NOT IN ('received', 'waiting', 'failed', 'checking') THEN
     outcome := 'not_now';
   ELSIF held.state = 'failed' AND held.failed_attempts >= 3 THEN
     outcome := 'needs_person';
@@ -218,6 +218,29 @@ $$;
 
 
 ALTER FUNCTION files.check_held(received_file uuid, checking boolean) OWNER TO rcm_owner_files;
+
+--
+-- Name: check_object(uuid); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.check_object(received_file uuid) RETURNS TABLE(object_token uuid, key_reference uuid, content_hash bytea, state text, keyed_hash bytea)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+#variable_conflict use_column
+DECLARE
+  held constant files.received_file := files.check_held(received_file, true);
+BEGIN
+  RETURN QUERY
+  SELECT s.object_token, s.key_reference, s.content_hash, s.state, k.content_hash
+    FROM files.stored_object AS s
+    JOIN files.received_file_live_key AS k ON k.firm_id = s.firm_id AND k.id = held.receipt_id
+   WHERE s.firm_id = held.firm_id AND s.id = held.object;
+END
+$$;
+
+
+ALTER FUNCTION files.check_object(received_file uuid) OWNER TO rcm_owner_files;
 
 --
 -- Name: check_practice(files.received_file); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
@@ -591,6 +614,29 @@ $$;
 
 
 ALTER FUNCTION files.kind_propose(part uuid, kind text, confidence numeric) OWNER TO rcm_owner_files;
+
+--
+-- Name: object_record(uuid, uuid, uuid, bigint, bytea, uuid); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.object_record(received_file uuid, part uuid, object_token uuid, size bigint, content_hash bytea, key_reference uuid) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  held constant files.received_file := files.check_held(received_file, true);
+  made constant uuid := uuidv7();
+BEGIN
+  INSERT INTO files.stored_object
+         (id, firm_id, practice_id, owner_type, owner_id, object_token, size, content_hash, key_reference)
+  VALUES (made, held.firm_id, files.check_practice(held), 'part', object_record.part, object_record.object_token,
+          object_record.size, object_record.content_hash, object_record.key_reference);
+  RETURN made;
+END
+$$;
+
+
+ALTER FUNCTION files.object_record(received_file uuid, part uuid, object_token uuid, size bigint, content_hash bytea, key_reference uuid) OWNER TO rcm_owner_files;
 
 --
 -- Name: part_download(uuid); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
@@ -6658,6 +6704,13 @@ CREATE POLICY rcm_owner_files_insert ON files.refused_file_record FOR INSERT TO 
 
 
 --
+-- Name: stored_object rcm_owner_files_insert; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_insert ON files.stored_object FOR INSERT TO rcm_owner_files WITH CHECK ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
+
+
+--
 -- Name: ticket rcm_owner_files_insert; Type: POLICY; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -7389,6 +7442,14 @@ REVOKE ALL ON FUNCTION files.check_held(received_file uuid, checking boolean) FR
 
 
 --
+-- Name: FUNCTION check_object(received_file uuid); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.check_object(received_file uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION files.check_object(received_file uuid) TO rcm_job_normal;
+
+
+--
 -- Name: FUNCTION check_practice(held files.received_file); Type: ACL; Schema: files; Owner: rcm_owner_files
 --
 
@@ -7461,6 +7522,14 @@ REVOKE ALL ON FUNCTION files.kind_move(held files.part, kind text) FROM PUBLIC;
 
 REVOKE ALL ON FUNCTION files.kind_propose(part uuid, kind text, confidence numeric) FROM PUBLIC;
 GRANT ALL ON FUNCTION files.kind_propose(part uuid, kind text, confidence numeric) TO rcm_job_normal;
+
+
+--
+-- Name: FUNCTION object_record(received_file uuid, part uuid, object_token uuid, size bigint, content_hash bytea, key_reference uuid); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.object_record(received_file uuid, part uuid, object_token uuid, size bigint, content_hash bytea, key_reference uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION files.object_record(received_file uuid, part uuid, object_token uuid, size bigint, content_hash bytea, key_reference uuid) TO rcm_job_normal;
 
 
 --
@@ -8605,6 +8674,7 @@ GRANT SELECT,INSERT ON TABLE files.refused_file_record TO rcm_owner_files;
 --
 
 GRANT SELECT ON TABLE files.stored_object TO rcm_application;
+GRANT INSERT ON TABLE files.stored_object TO rcm_owner_files;
 
 
 --
@@ -8651,6 +8721,7 @@ GRANT SELECT(owner_id) ON TABLE files.stored_object TO rcm_owner_files;
 --
 
 GRANT INSERT(object_token) ON TABLE files.stored_object TO rcm_application;
+GRANT SELECT(object_token) ON TABLE files.stored_object TO rcm_owner_files;
 
 
 --
@@ -8665,6 +8736,7 @@ GRANT INSERT(size) ON TABLE files.stored_object TO rcm_application;
 --
 
 GRANT INSERT(content_hash) ON TABLE files.stored_object TO rcm_application;
+GRANT SELECT(content_hash) ON TABLE files.stored_object TO rcm_owner_files;
 
 
 --
@@ -8672,6 +8744,7 @@ GRANT INSERT(content_hash) ON TABLE files.stored_object TO rcm_application;
 --
 
 GRANT INSERT(key_reference) ON TABLE files.stored_object TO rcm_application;
+GRANT SELECT(key_reference) ON TABLE files.stored_object TO rcm_owner_files;
 
 
 --
@@ -8686,6 +8759,7 @@ GRANT UPDATE(last_checked_at) ON TABLE files.stored_object TO rcm_application;
 --
 
 GRANT UPDATE(state) ON TABLE files.stored_object TO rcm_application;
+GRANT SELECT(state) ON TABLE files.stored_object TO rcm_owner_files;
 
 
 --

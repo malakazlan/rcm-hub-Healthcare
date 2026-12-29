@@ -82,6 +82,10 @@ export const Entry = z.strictObject({
   name: z.string().min(1).max(limits.entryName),
   size: z.int().min(1).max(limits.file),
   kind: z.enum(fileKinds),
+  /** How it is packed, and where its data stands in the archive: a part is made of it again. */
+  method: z.enum(['stored', 'deflate']),
+  start: z.int().min(0).max(limits.file),
+  packedSize: z.int().min(1).max(limits.file),
 });
 export type Entry = z.infer<typeof Entry>;
 

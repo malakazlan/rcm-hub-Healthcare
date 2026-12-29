@@ -66,9 +66,11 @@ const ofAJob = [
 const ofTheCheck = [
   'files.check_begin(uuid)',
   'files.check_fail(uuid,text)',
+  'files.check_object(uuid)',
   'files.check_refuse(uuid,text)',
   'files.check_seal(uuid,text,jsonb)',
   'files.check_wait(uuid,text)',
+  'files.object_record(uuid,uuid,uuid,bigint,bytea,uuid)',
 ];
 /** The proposal of a document's kind, by the login of the steps that read documents. */
 const ofTheReader = ['files.kind_propose(uuid,text,numeric)'];
