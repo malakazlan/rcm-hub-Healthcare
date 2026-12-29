@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { after, before, beforeEach, test } from 'node:test';
 import { startServer, until } from '@rcm/test-db';
 import { bringRows, productDatabase, productPooler, tables } from '@rcm/test-product';
-import { openDesk, type Answer, type Desk, type Row } from './test-support/desk.ts';
+import { openDesk, somebodyWaits, type Answer, type Desk, type Row } from './test-support/desk.ts';
 import { readers, readerToken, type Reader } from './test-support/documents.ts';
 import { a1, a2, b1, firmA, firmB, nowhere } from './test-support/uploads.ts';
 
@@ -429,11 +429,6 @@ test('hold.set: a practice that is archived takes a hold, which outlives the wor
 });
 
 test('hold.set: a hold waits for an act that holds the key of its firm or practice, and then reads the document again [FR-P4-105, ADR-055]', async () => {
-  const waiting = (): string =>
-    server.sql(
-      name,
-      `SELECT count(*) FROM pg_stat_activity WHERE datname = '${name}' AND wait_event = 'advisory'`,
-    );
   /** The two keys of a place, written here by hand: the last eight bytes of its uuid. */
   const keyOf = (place: string): string => {
     const hex = place.replaceAll('-', '');
@@ -447,7 +442,7 @@ test('hold.set: a hold waits for an act that holds the key of its firm or practi
       WHERE r.code = 'reviewer' AND p.name = 'playbook.view'`,
   );
   /** Sets a hold while another act holds the key of a place and changes something. */
-  const whileHeld = async (place: string, input: Row, during: string): Promise<Answer> => {
+  const whileHeld = async (place: string, input: Row, during?: string): Promise<Answer> => {
     let hold: Promise<Answer> | undefined;
     const action = 'hold.set';
     const first = await desk.db.act(readerToken('reviewer'), { action }, async (tx) => {
@@ -457,15 +452,14 @@ test('hold.set: a hold waits for an act that holds the key of its firm or practi
                      WHERE locktype = 'advisory'`;
       assert.equal(server.sql(name, keys), `${keyOf(place)} 2`);
       hold = call(input);
-      await until(`the hold waits for ${place}`, 20, () => waiting() === '1');
-      server.sql(name, during);
+      await until(`the hold waits for ${place}`, 20, () => somebodyWaits(tx));
+      if (during !== undefined) server.sql(name, during);
       await tx.audit({});
     });
     assert.ok(first.opened);
     return hold ?? assert.fail('no hold');
   };
   const part = ended();
-  const none = 'SELECT 1';
   const document = { scope: 'document', practice: a1, part };
   for (const [place, input] of [
     [firmA, { scope: 'firm' }],
@@ -473,7 +467,7 @@ test('hold.set: a hold waits for an act that holds the key of its firm or practi
     [a2, { scope: 'practice', practice: a2 }],
     [a1, document],
   ] as [string, Row][]) {
-    assert.equal((await whileHeld(place, input, none)).answer, 'ok', JSON.stringify(input));
+    assert.equal((await whileHeld(place, input)).answer, 'ok', JSON.stringify(input));
   }
   // What was split meanwhile is not there any more: its new parts are.
   const split = `UPDATE files.part SET state = 'replaced_by_split' WHERE id = '${part}'`;
@@ -501,15 +495,7 @@ test('holds_copy: a split waits for a hold that is being set on its document, an
     copying = desk.db.inScope(readerToken('manager'), (other) =>
       other.query('SELECT sample.split($1, $2)', [part, [fresh]]),
     );
-    await until(
-      'the split waits for the hold',
-      20,
-      () =>
-        server.sql(
-          name,
-          `SELECT count(*) FROM pg_stat_activity WHERE datname = '${name}' AND wait_event = 'advisory'`,
-        ) === '1',
-    );
+    await until('the split waits for the hold', 20, () => somebodyWaits(tx));
     await tx.audit({});
   });
   assert.ok(answer.opened);

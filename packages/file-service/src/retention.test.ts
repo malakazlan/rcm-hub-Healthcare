@@ -4,7 +4,7 @@ import { after, before, beforeEach, test } from 'node:test';
 import { documentKinds } from '@rcm/catalogue';
 import { startServer, until } from '@rcm/test-db';
 import { bringRows, productDatabase, productPooler, tables } from '@rcm/test-product';
-import { openDesk, type Answer, type Desk, type Row } from './test-support/desk.ts';
+import { openDesk, somebodyWaits, type Answer, type Desk, type Row } from './test-support/desk.ts';
 import { readers, readerToken, type Reader } from './test-support/documents.ts';
 import { newFile, partOf, takenStep } from './test-support/stages.ts';
 import { a2, firmA, firmB } from './test-support/uploads.ts';
@@ -230,11 +230,6 @@ test('retention.lengthen: a confirmed period stays confirmed when it is made lon
 });
 
 test('retention.lengthen: of two at the same moment one is told conflict, and no period gets shorter [FR-P4-104]', async () => {
-  const waits = (): boolean =>
-    server.sql(
-      name,
-      `SELECT count(*) FROM pg_stat_activity WHERE datname = '${name}' AND wait_event_type = 'Lock'`,
-    ) === '1';
   // Of a kind that has no version yet, and of one that has.
   for (const [first, second] of [
     [8, 9],
@@ -245,7 +240,7 @@ test('retention.lengthen: of two at the same moment one is told conflict, and no
     const answer = await desk.db.act(readerToken('keeper'), { action }, async (tx) => {
       await tx.query(`SELECT files.retention_lengthen('clinical_note', $1)`, [first]);
       other = lengthened(second);
-      await until('the second waits for the first', 20, waits);
+      await until('the second waits for the first', 20, () => somebodyWaits(tx));
       await tx.audit({});
     });
     assert.ok(answer.opened);

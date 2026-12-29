@@ -11,7 +11,13 @@ import {
   stepKinds,
   type Registry,
 } from '@rcm/catalogue';
-import { openDatabase, type Database, type DatabaseOptions, type StepDatabase } from '@rcm/data';
+import {
+  openDatabase,
+  type Database,
+  type DatabaseOptions,
+  type StepDatabase,
+  type Transaction,
+} from '@rcm/data';
 import { dispatcher, unrecordedTo, type Result } from '@rcm/dispatcher';
 import { createLogger } from '@rcm/logger';
 import { directoryStore } from '@rcm/object-store';
@@ -33,6 +39,13 @@ export interface Stated {
   permissions?: string[];
   firm?: string;
 }
+
+/**
+ * Whether one session waits for a lock. The transaction that holds it asks, over its own
+ * connection: a login waits two seconds, and another program can take that long to answer.
+ */
+export const somebodyWaits = async ({ query }: Pick<Transaction, 'query'>): Promise<boolean> =>
+  (await query('SELECT pid FROM pg_locks WHERE NOT granted')).length === 1;
 
 export interface Desk {
   /** What a release brings into the database, which the test does once. */
