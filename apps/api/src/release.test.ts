@@ -14,11 +14,10 @@ import {
   stepKinds as productStepKinds,
   type StepKind,
 } from '@rcm/catalogue';
+import { actions as productActions, operations as productOperations } from '@rcm/product-lists';
 import { rowDifferences, tables } from '@rcm/schema';
 import { startServer } from '@rcm/test-db';
 import { productDatabase } from '@rcm/test-product';
-import { actions as productActions } from './actions.ts';
-import { operations as productOperations } from './operations.ts';
 import { runRelease, type Lists } from './release-run.ts';
 import { sampleActions, sampleOperations } from './test-support/samples.ts';
 

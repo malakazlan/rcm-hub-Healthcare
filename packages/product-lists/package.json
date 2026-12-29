@@ -1,0 +1,19 @@
+{
+  "name": "@rcm/product-lists",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The operations and the actions of the product, for every program that runs them",
+  "license": "UNLICENSED",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "rcm": {
+    "kind": "context"
+  },
+  "dependencies": {
+    "@rcm/catalogue": "workspace:*"
+  },
+  "devDependencies": {
+    "@rcm/test-db": "workspace:*",
+    "@rcm/test-product": "workspace:*"
+  }
+}

@@ -2,12 +2,11 @@ import { catalogue } from '@rcm/catalogue';
 import { openDatabase, type Database } from '@rcm/data';
 import { dispatcher, unrecordedTo } from '@rcm/dispatcher';
 import { createLogger, processOutput } from '@rcm/logger';
+import { actions as productActions, operations as productOperations } from '@rcm/product-lists';
 import { tables } from '@rcm/schema';
 import type { FastifyInstance } from 'fastify';
-import { actions as productActions } from './actions.ts';
 import { createApp } from './app.ts';
 import type { Operations } from './operation-route.ts';
-import { operations as productOperations } from './operations.ts';
 import { readiness } from './readiness.ts';
 import { localAddress, settingsOf, withCode, type Settings } from './settings.ts';
 

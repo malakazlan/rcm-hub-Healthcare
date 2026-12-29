@@ -47,6 +47,9 @@ importers:
       '@rcm/logger':
         specifier: workspace:*
         version: link:../../packages/logger
+      '@rcm/product-lists':
+        specifier: workspace:*
+        version: link:../../packages/product-lists
       '@rcm/schema':
         specifier: workspace:*
         version: link:../../packages/schema
@@ -244,6 +247,19 @@ importers:
   packages/logger: {}
 
   packages/object-store: {}
+
+  packages/product-lists:
+    dependencies:
+      '@rcm/catalogue':
+        specifier: workspace:*
+        version: link:../catalogue
+    devDependencies:
+      '@rcm/test-db':
+        specifier: workspace:*
+        version: link:../test-db
+      '@rcm/test-product':
+        specifier: workspace:*
+        version: link:../test-product
 
   packages/protected-field: {}
 

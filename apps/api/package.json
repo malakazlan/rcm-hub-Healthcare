@@ -11,6 +11,7 @@
     "@rcm/data": "workspace:*",
     "@rcm/dispatcher": "workspace:*",
     "@rcm/logger": "workspace:*",
+    "@rcm/product-lists": "workspace:*",
     "@rcm/schema": "workspace:*",
     "fastify": "5.12.10"
   },
