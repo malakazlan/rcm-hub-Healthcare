@@ -968,6 +968,8 @@ test(
       /^\w+ 1$/.test(inspected(other.of('rcm-jobs'), '{{.State.Status}} {{.State.ExitCode}}')),
     );
     works(other.compose('down', '--volumes'));
+    // Compose leaves a volume that it did not make.
+    run(['volume', 'rm', '--force', volume]);
   },
 );
 
@@ -1213,7 +1215,8 @@ test('stack: taken down, nothing of it is left [LD-169]', limit, () => {
     ].flatMap((list) =>
       run(list)
         .split('\n')
-        .filter((name) => name.startsWith(project.name)),
+        // Not that of another stack of this suite, whose number begins as this one's does.
+        .filter((name) => ['-', '_'].some((sign) => name.startsWith(project.name + sign))),
     );
   // Eight containers, seven volumes and the door.
   assert.equal(left().length, 16);
