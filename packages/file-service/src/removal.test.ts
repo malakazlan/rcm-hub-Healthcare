@@ -58,6 +58,9 @@ before(async () => {
   assert.ok(registry.ok, registry.ok ? '' : registry.problems.join('\n'));
   name = await productDatabase(server);
   server.sql(name, documentsSql);
+  // The tests of the locks look from outside at an act that waits, which takes longer than the
+  // 300 ms after which the login gives up.
+  server.sql(name, `ALTER ROLE rcm_application IN DATABASE ${name} SET lock_timeout = '10s'`);
   await bringRows(server, name, {
     ...rows(registry),
     stepKinds: stepKindRows(
@@ -347,12 +350,17 @@ test('restore: a removal is undone once, and one that is of a later removal stay
   assert.notEqual(second, first);
   assert.deepEqual(await restore(first), no('conflict'));
   assert.deepEqual(partRow(part), ['removed', 4]);
+  const listed = (await removals()).output?.removals as Row[];
+  assert.deepEqual(
+    listed.map(({ id }) => id),
+    [second],
+  );
   assert.equal((await restore(second)).answer, 'ok');
 });
 
 test('remove: with every part of the file removed the same bytes are received (new receipt linked to the earlier); with one part live → duplicate [FR-P4-040]', async () => {
-  const { parts, key, bytes, file } = sealed([{}, { practice: a2 }]);
-  const [one, other] = parts as [string, string];
+  const { parts, key, bytes, file } = sealed([{}, {}, { practice: a2 }]);
+  const [one, two, other] = parts as [string, string, string];
   await removed(one);
   assert.equal(isLive(key), true);
   assert.equal((await receivedAgain(bytes)).outcome, 'duplicate');
@@ -361,6 +369,8 @@ test('remove: with every part of the file removed the same bytes are received (n
     name,
     `UPDATE files.part SET received_file_id = NULL; DELETE FROM files.received_file WHERE id = '${file}'`,
   );
+  await removed(two);
+  assert.equal(isLive(key), true);
   assert.equal((await receivedAgain(bytes)).outcome, 'duplicate');
   await removed(other, { who: 'partner', practice: a2 });
   assert.equal(isLive(key), false);
@@ -387,10 +397,10 @@ test('remove: which states of the other documents keep the key live [FR-P4-040, 
     assert.equal(isLive(key), keeps, state);
   }
   // The document of another file says nothing of this one.
-  placed();
+  const another = placed();
   const { part, key } = placed();
   await removed(part);
-  assert.equal(isLive(key), false);
+  assert.deepEqual([isLive(key), isLive(another.key)], [false, true]);
 });
 
 test('restore: with another document of the file live the key stays as it is [FR-P4-124, FR-P4-040]', async () => {
@@ -954,6 +964,18 @@ test('restore: of two at once the second waits and is a conflict [FR-P4-124]', a
   });
   assert.equal(await second, 'check conflict');
   assert.equal(removalRow(removal).version, 2);
+
+  // Also when the document is out of use again by then, under another removal.
+  const { part } = placed();
+  const first = await removed(part);
+  await db.inScope(readerToken('remover'), async (tx) => {
+    await tx.query(restoreSql, [first]);
+    await tx.query(removeSql, [part, 3, 'wrong_patient']);
+    second = direct('head', restoreSql, [first]);
+    await until('the second waits', 20, waiting(1));
+  });
+  assert.equal(await second, 'check conflict');
+  assert.deepEqual(partRow(part), ['removed', 4]);
 });
 
 test('removal: the functions serve the scope of the staff, and no other [SR-P4-029, LD-202]', async () => {
