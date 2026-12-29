@@ -5445,14 +5445,6 @@ ALTER TABLE ONLY identity.location_setting
 
 
 --
--- Name: permission_key permission_key_name_permission_group_key; Type: CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
---
-
-ALTER TABLE ONLY identity.permission_key
-    ADD CONSTRAINT permission_key_name_permission_group_key UNIQUE (name, permission_group);
-
-
---
 -- Name: permission_key permission_key_pkey; Type: CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
 --
 

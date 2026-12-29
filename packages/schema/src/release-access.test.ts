@@ -164,6 +164,15 @@ const refusedWith =
 
 test('permission: the table takes 600 characters and versions, and the names of the product [FR-P2-020, FR-P2-131]', async () => {
   const database = await released();
+  // The key is found by its name alone: its group follows the version in force.
+  assert.deepEqual(
+    linesOf(
+      database,
+      `SELECT pg_get_constraintdef(oid) FROM pg_constraint
+        WHERE conrelid = 'identity.permission_key'::regclass AND contype IN ('p', 'u')`,
+    ),
+    ['PRIMARY KEY (name)'],
+  );
   await connected(server.url(database), async (client) => {
     await inTransaction(client, async () => {
       for (const name of [
