@@ -334,10 +334,11 @@ export function fileOperations(ports: UploadPorts): readonly unknown[] {
       name: 'file.give_up',
       kind: 'change',
       permission: 'file.remove',
-      // A file whose check failed has no document, and so it is of no practice.
-      target: () => ({ firm: true }),
+      // A file whose check failed has no document: it is of the practice that it came for.
+      target: ({ practice }) => ({ practices: [practice] }),
       idempotency: 'client_key',
       input: z.strictObject({
+        practice: z.uuid(),
         received_file: z.uuid(),
         reason: z.literal('failed_file_given_up'),
       }),

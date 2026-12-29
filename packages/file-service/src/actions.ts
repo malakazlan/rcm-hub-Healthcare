@@ -61,6 +61,6 @@ export const fileActions: readonly Action[] = [
   defineAction({
     code: 'file.given_up',
     class: 'change',
-    detailKeys: ['received_file', 'reason', 'replay'],
+    detailKeys: ['received_file', 'practice', 'reason', 'replay'],
   }),
 ];

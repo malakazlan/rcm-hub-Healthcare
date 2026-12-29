@@ -5,7 +5,7 @@
 CREATE TABLE files.removal (
   id uuid PRIMARY KEY DEFAULT pg_catalog.uuidv7(),
   firm_id uuid NOT NULL REFERENCES identity.firm (id),
-  -- Empty for a document of the firm and for a received file.
+  -- Of a received file that of its upload. Empty for a document of the firm.
   practice_id uuid,
   -- No foreign key: the row stays when the document or the file has been erased.
   part_id uuid,

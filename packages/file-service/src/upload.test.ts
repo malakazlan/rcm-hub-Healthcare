@@ -1268,7 +1268,7 @@ test('upload: the catalogue takes the operations with their actions [SR-P4-021, 
       ['part.removed', 'change', 'part,reason,state_before,file_unlive,replay'],
       ['part.restored', 'change', 'part,state,replay'],
       ['removal.listed', 'list', 'parts'],
-      ['file.given_up', 'change', 'received_file,reason,replay'],
+      ['file.given_up', 'change', 'received_file,practice,reason,replay'],
     ],
   );
 });

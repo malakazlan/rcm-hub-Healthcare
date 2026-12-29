@@ -413,7 +413,7 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     [
       ['part_remove', 'uuid', 'integer', 'text'],
       ['part_restore', 'uuid'],
-      ['file_give_up', 'uuid', 'text'],
+      ['file_give_up', 'uuid', 'uuid', 'text'],
       ['removals_of', 'uuid', 'integer'],
     ] as const
   ).map(([name, ...types]) => ({

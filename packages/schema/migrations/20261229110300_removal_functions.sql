@@ -140,8 +140,9 @@ END
 $$;
 
 -- Gives up a received file whose check failed, once: it stays failed, and the same bytes can be
--- received again. It is of the firm, because it has no document and so no practice.
-CREATE FUNCTION files.file_give_up(received_file uuid, reason text) RETURNS uuid
+-- received again. It has no document, and is of the practice that its upload came for. One of
+-- another practice than the caller names, or holds, has one answer with one that is not there.
+CREATE FUNCTION files.file_give_up(practice uuid, received_file uuid, reason text) RETURNS uuid
   LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
@@ -152,14 +153,16 @@ BEGIN
   -- The receipt of a file never changes, so it is the one that is read before the lock.
   held := files.receipt_held((SELECT f.receipt_id FROM files.received_file AS f
                                WHERE f.firm_id = firm AND f.id = file_give_up.received_file));
-  IF held.id IS NULL THEN
+  -- The practice is asked as of a document that failed: the gate without its kind.
+  IF held.id IS NULL OR files.check_practice(held) IS DISTINCT FROM practice
+     OR files.part_in_scope('failed', true, NULL, practice) IS NOT TRUE THEN
     RAISE EXCEPTION 'not_found' USING ERRCODE = 'check_violation', CONSTRAINT = 'not_found';
   END IF;
   IF held.state <> 'failed' OR held.given_up_at IS NOT NULL THEN
     RAISE EXCEPTION 'conflict' USING ERRCODE = 'check_violation', CONSTRAINT = 'conflict';
   END IF;
-  INSERT INTO files.removal AS r (firm_id, received_file_id, reason_code, state_before, removed_by, state)
-  VALUES (firm, held.id, file_give_up.reason, 'failed', platform.scope_account(), 'hidden')
+  INSERT INTO files.removal AS r (firm_id, practice_id, received_file_id, reason_code, state_before, removed_by, state)
+  VALUES (firm, practice, held.id, file_give_up.reason, 'failed', platform.scope_account(), 'hidden')
   RETURNING r.id INTO made;
   UPDATE files.received_file AS f SET given_up_at = clock_timestamp(), version = f.version + 1
    WHERE f.firm_id = firm AND f.id = held.id;
@@ -229,7 +232,7 @@ $$;
 GRANT EXECUTE ON FUNCTION
   files.part_remove(uuid, integer, text),
   files.part_restore(uuid),
-  files.file_give_up(uuid, text),
+  files.file_give_up(uuid, uuid, text),
   files.removals_of(uuid, integer)
   TO rcm_application;
 -- migrate:down

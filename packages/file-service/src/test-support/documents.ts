@@ -107,7 +107,7 @@ export const readers = {
     mark: 'assigned',
     permissions: ['file.view', 'file.remove', 'file.upload'],
   },
-  /** The same for the whole firm: every practice, its manuals and its failed files. */
+  /** The same for the whole firm: every practice and its manuals. */
   head: {
     account: uuid('ef'),
     firm: firmA,

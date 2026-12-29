@@ -78,7 +78,7 @@ const asked = [
 const mayExecute: Record<string, string[]> = {
   rcm_migration: ['platform.scope_key_renew()'],
   rcm_application: [
-    'files.file_give_up(uuid,text)',
+    'files.file_give_up(uuid,uuid,text)',
     'files.kind_decide(uuid,text,text)',
     'files.part_open(uuid)',
     'files.part_remove(uuid,integer,text)',

@@ -188,8 +188,11 @@ const restore = (
 ): Promise<Answer> => call(who, 'part.restore', { practice, removal });
 const opened = (part: string, who: Reader = 'remover', practice = a1): Promise<Answer> =>
   call(who, 'document.open', { practice, part });
-const giveUp = (received_file: string, who: Reader = 'head'): Promise<Answer> =>
-  call(who, 'file.give_up', { received_file, reason: 'failed_file_given_up' });
+const giveUp = (
+  received_file: string,
+  { who = 'remover', practice = a1 }: { who?: Reader; practice?: string } = {},
+): Promise<Answer> =>
+  call(who, 'file.give_up', { practice, received_file, reason: 'failed_file_given_up' });
 const removals = (
   who: Reader = 'remover',
   practice: string | null = a1,
@@ -225,7 +228,7 @@ const direct = (who: Reader, sql: string, values: unknown[]): Promise<unknown> =
   );
 const removeSql = 'SELECT * FROM files.part_remove($1, $2, $3)';
 const restoreSql = 'SELECT * FROM files.part_restore($1)';
-const giveUpSql = 'SELECT files.file_give_up($1, $2) AS removal';
+const giveUpSql = 'SELECT files.file_give_up($1, $2, $3) AS removal';
 
 /** The same bytes sent again, by the function through which every upload is received. */
 async function receivedAgain(
@@ -422,22 +425,39 @@ test('remove: reason wrong_practice; the second receipt under the other practice
   assert.deepEqual([second.outcome, second.earlier], ['received', key]);
   assert.equal(only(`SELECT practice_id FROM files.part WHERE id = '${part}'`).practice_id, a1);
 
-  // Every function of the schema, as it is in the database, and every column that it changes.
+  // Every function of the database, whatever its schema, without its comments and its quotes.
   const bodies = asked(
-    `SELECT oid::regprocedure::text AS name, coalesce(prosrc, '') AS body FROM pg_proc
-      WHERE pronamespace = 'files'::regnamespace AND prosrc LIKE '%UPDATE files.part %'`,
+    `SELECT p.oid::regprocedure::text AS name, coalesce(pg_get_function_sqlbody(p.oid), p.prosrc) AS body
+       FROM pg_proc p WHERE p.pronamespace::regnamespace::text NOT IN ('pg_catalog', 'information_schema')`,
+  ).map((one) => ({
+    name: String(one.name),
+    body: String(one.body).replaceAll(/--[^\n]*|\/\*.*?\*\/|"/gs, ' '),
+  }));
+  const changesParts = /UPDATE\s+(?:ONLY\s+)?files\.part\b/i;
+  // Alone, after others, and in a list of columns in brackets.
+  const givesPractice = /(?:\bSET|,)\s*practice_id\s*=|\bSET\s*\([^)]*\bpractice_id\b/i;
+  assert.deepEqual(
+    bodies
+      .filter(({ body }) => changesParts.test(body))
+      .map((one) => one.name)
+      .sort(),
+    [
+      'files.kind_move(files.part,text)',
+      'files.part_remove(uuid,integer,text)',
+      'files.part_restore(uuid)',
+    ],
   );
-  const changes = ({ body }: Row): string[] =>
-    [...String(body).matchAll(/UPDATE files\.part (?:AS \w+\s+)?SET (.*?)\s+WHERE/gs)].map(
-      ([, set]) => set ?? '',
-    );
-  assert.deepEqual(bodies.map((one) => [one.name, changes(one).length]).sort(), [
-    ['files.kind_move(files.part,text)', 1],
-    ['files.part_remove(uuid,integer,text)', 1],
-    ['files.part_restore(uuid)', 1],
-  ]);
-  for (const one of bodies) {
-    for (const set of changes(one)) assert.doesNotMatch(set, /practice_id/, String(one.name));
+  assert.deepEqual(
+    bodies.filter(({ body }) => givesPractice.test(body)).map((one) => one.name),
+    [],
+  );
+  for (const [table, set] of [
+    ['UPDATE files.part\n AS p', 'SET practice_id = other'],
+    ['update  only\tfiles.part', "set state = 'ready',\n practice_id=other"],
+    ['UPDATE files.part', 'SET (state, practice_id) = (a, b)'],
+  ] as const) {
+    assert.match(table, changesParts);
+    assert.match(`${table} ${set}`, givesPractice);
   }
 });
 
@@ -453,12 +473,12 @@ test('give_up: a failed received file gets a removal row, its live key ends, the
   const answer = await giveUp(file);
   assert.equal(answer.answer, 'ok');
   assert.deepEqual(removalRow(answer.output?.removal), {
-    practice_id: null,
+    practice_id: a1,
     part_id: null,
     received_file_id: file,
     reason_code: 'failed_file_given_up',
     state_before: 'failed',
-    removed_by: readers.head.account,
+    removed_by: readers.remover.account,
     restored_by: null,
     was_restored: false,
     state: 'hidden',
@@ -475,9 +495,24 @@ test('give_up: a failed received file gets a removal row, its live key ends, the
   // It is given up once, and the key of the second receipt is not touched.
   assert.deepEqual(await giveUp(file), no('conflict'));
   assert.equal(isLive(String(again.receipt)), true);
-  // It is no document: nothing restores it, and no list of documents has it.
-  assert.deepEqual(await restore(answer.output?.removal, { who: 'head' }), no('not_found'));
-  assert.deepEqual((await removals('head', null)).output, { removals: [] });
+});
+
+test('restore: a file that was given up is no document: nothing restores it, and no list has it [FR-P4-124, FR-P4-157]', async () => {
+  const { file, key } = newFile(server, name, { state: 'failed' });
+  const removal = (await giveUp(file)).output?.removal;
+  assert.ok(removal);
+  for (const [who, practice] of [
+    ['remover', a1],
+    ['head', a1],
+    ['head', null],
+  ] as const) {
+    assert.deepEqual(await restore(removal, { who, practice }), no('not_found'), who);
+    assert.equal(await direct(who, restoreSql, [removal]), 'check not_found', who);
+    assert.deepEqual((await removals(who, practice)).answer, 'ok');
+    assert.deepEqual((await removals(who, practice)).output, { removals: [] }, who);
+  }
+  assert.equal(removalRow(removal).state, 'hidden');
+  assert.equal(isLive(key), false);
 });
 
 test('give_up: a file that is not failed is a conflict, and one that is not of the firm is not found [FR-P4-157, NFR-ISO]', async () => {
@@ -490,19 +525,55 @@ test('give_up: a file that is not failed is a conflict, and one that is not of t
     assert.equal(isLive(key), true, state);
   }
   const { file, key } = newFile(server, name, { state: 'failed' });
-  assert.deepEqual(await giveUp(file, 'stranger'), no('not_found'));
+  assert.deepEqual(await giveUp(file, { who: 'stranger' }), no('not_found'));
   assert.deepEqual(await giveUp(randomUUID()), no('not_found'));
   assert.equal(isLive(key), true);
   assert.deepEqual(asked('SELECT id FROM files.removal'), []);
 });
 
-test('give_up: a failed file is of the firm: file.remove for assigned practices does not reach it, and for the firm it does [FR-P4-157, SR-P2-057]', async () => {
-  const { file } = newFile(server, name, { state: 'failed' });
-  for (const who of ['remover', 'partner', 'manager', 'ordinary'] as const) {
-    assert.notEqual((await giveUp(file, who)).answer, 'ok', who);
+test('give_up: by a holder of file.remove for assigned practices, of a file that came for one of them [FR-P4-157, SR-P2-057]', async () => {
+  // The mark that the matrix of the permissions gives to every role that holds this one.
+  const marks = asked(
+    `SELECT DISTINCT rp.scope_mark FROM identity.role_permission rp
+       JOIN identity.role r ON r.id = rp.role_id JOIN identity.permission p ON p.id = rp.permission_id
+      WHERE r.code IN ('remover', 'partner') AND p.name = 'file.remove'`,
+  );
+  assert.deepEqual(marks, [{ scope_mark: 'assigned' }]);
+  const { file, key } = newFile(server, name, { state: 'failed' });
+  const other = newFile(server, name, { state: 'failed', practice: a2, who: 'neighbour' });
+  assert.deepEqual(await giveUp(file, { who: 'ordinary' }), no('refused'));
+  for (const [who, practice] of [
+    // One of another practice, who names their own or that of the file.
+    ['partner', a2],
+    ['partner', a1],
+    // One who holds both names the wrong one.
+    ['head', a2],
+  ] as const) {
+    assert.deepEqual(await giveUp(file, { who, practice }), no('not_found'), `${who} ${practice}`);
   }
-  assert.equal(asked('SELECT id FROM files.removal').length, 0);
-  assert.equal((await giveUp(file, 'head')).answer, 'ok');
+  const values = (practice: string) => [practice, file, 'failed_file_given_up'];
+  for (const [who, practice] of [
+    ['partner', a2],
+    ['partner', a1],
+    ['stranger', a1],
+    ['head', a2],
+  ] as const) {
+    assert.equal(await direct(who, giveUpSql, values(practice)), 'check not_found', who);
+  }
+  assert.equal(isLive(key), true);
+  assert.deepEqual(asked('SELECT id FROM files.removal'), []);
+
+  assert.equal((await giveUp(file)).answer, 'ok');
+  const theirs = await giveUp(other.file, { who: 'partner', practice: a2 });
+  assert.equal(theirs.answer, 'ok');
+  assert.equal(removalRow(theirs.output?.removal).practice_id, a2);
+});
+
+test('give_up: a failed file whose practice is not known is given up by nobody [FR-P4-157]', async () => {
+  const { file, key, upload } = newFile(server, name, { state: 'failed' });
+  server.sql(name, `DELETE FROM files.upload WHERE id = '${upload}'`);
+  assert.deepEqual(await giveUp(file), no('conflict'));
+  assert.equal(isLive(key), true);
 });
 
 test('give_up: a file that was given up is not checked again [FR-P4-157, FR-P4-040, ST-P4-010]', async () => {
@@ -638,10 +709,11 @@ test('remove: a reason of the list for a document, and no other [FR-P4-025]', as
   assert.deepEqual(partRow(part), ['ready', 1]);
   const { file } = newFile(server, name, { state: 'failed' });
   assert.equal(
-    await direct('head', giveUpSql, [file, 'wrong_patient']),
+    await direct('head', giveUpSql, [a1, file, 'wrong_patient']),
     'check removal_reason_of_its_own',
   );
   const answer = await call('head', 'file.give_up', {
+    practice: a1,
     received_file: file,
     reason: 'wrong_patient',
   });
@@ -661,7 +733,7 @@ test('remove and restore: only one who holds file.remove, for a practice of thei
   for (const [sql, values] of [
     [removeSql, [part, 1, 'wrong_patient']],
     [restoreSql, [randomUUID()]],
-    [giveUpSql, [file.file, 'failed_file_given_up']],
+    [giveUpSql, [a1, file.file, 'failed_file_given_up']],
     ['SELECT * FROM files.removals_of($1, 10)', [a1]],
   ] as const) {
     assert.equal(await direct('manager', sql, [...values]), 'denied', sql);
@@ -682,6 +754,8 @@ test('remove and restore: only one who holds file.remove, for a practice of thei
   assert.deepEqual(partRow(part), ['removed', 2]);
   // Another holder brings it back as well as the one who removed it.
   assert.equal((await restore(removal, { who: 'head' })).answer, 'ok');
+  const { removed_by, restored_by } = removalRow(removal);
+  assert.deepEqual([removed_by, restored_by], [readers.remover.account, readers.head.account]);
 });
 
 test('remove: a document of a restricted kind stays closed to one who may not see it, before and after [FR-P4-130, FR-P4-131]', async () => {
@@ -709,12 +783,27 @@ test('remove: a document of the firm is removed, listed and restored by one who 
   assert.notEqual((await remove(manual.part, { practice: null })).answer, 'ok');
   const removal = await removed(manual.part, { who: 'head', practice: null });
   assert.equal(removalRow(removal).practice_id, null);
+  // Beside it, out of use too: one of several practices, one of a practice, and a failed file.
+  const several = placed();
+  await removed(several.part);
+  server.sql(
+    name,
+    `UPDATE files.part SET practice_id = NULL, practice_count = 2 WHERE id = '${several.part}';
+     UPDATE files.removal SET practice_id = NULL WHERE part_id = '${several.part}';`,
+  );
+  const ofPractice = await removed(placed().part);
+  await giveUp(newFile(server, name, { state: 'failed' }).file);
   const list = (await removals('head', null)).output?.removals as Row[];
   assert.deepEqual(
-    list.map(({ id, practice }) => [id, practice]),
-    [[removal, null]],
+    list.map(({ id, practice, kind }) => [id, practice, kind]),
+    [[removal, null, 'insurer_reference_document']],
   );
-  assert.deepEqual((await removals('head', a1)).output, { removals: [] });
+  assert.deepEqual(
+    ((await removals('head', a1)).output?.removals as Row[]).map(({ id }) => id),
+    [ofPractice],
+  );
+  // Those of the firm are for one who holds the permission for the firm.
+  assert.notEqual((await removals('remover', null)).answer, 'ok');
   assert.deepEqual(await restore(removal, { who: 'head', practice: null }), {
     answer: 'ok',
     output: { part: manual.part, state: 'ready' },
@@ -783,11 +872,10 @@ test('removal: the four events with their details, and none of them, no log line
     },
     {
       action: 'file.given_up',
-      outcome: 'done',
-      practice: null,
+      ...of,
       type: 'received_file',
       record: file,
-      detail: { received_file: file, reason: 'failed_file_given_up' },
+      detail: { received_file: file, practice: a1, reason: 'failed_file_given_up' },
     },
     {
       action: 'part.restored',
@@ -819,7 +907,7 @@ test('removal: an act that is sent again is done once and answers the same [SR-P
   assert.deepEqual(partRow(part), ['ready', 3]);
   const { file } = newFile(server, name, { state: 'failed' });
   const third = randomUUID();
-  const given = { received_file: file, reason: 'failed_file_given_up' };
+  const given = { practice: a1, received_file: file, reason: 'failed_file_given_up' };
   const up = await call('head', 'file.give_up', given, third);
   assert.equal(up.answer, 'ok');
   assert.deepEqual(await call('head', 'file.give_up', given, third), madeOf(up.output));
@@ -869,7 +957,7 @@ test('locks: a removal, a restore and a give-up hold the live key, then the file
     ],
     [
       giveUpSql,
-      [failed.file, 'failed_file_given_up'],
+      [a1, failed.file, 'failed_file_given_up'],
       { received_file_live_key: failed.key, received_file: failed.file },
     ],
   ];
@@ -995,7 +1083,7 @@ test('removal: the functions serve the scope of the staff, and no other [SR-P4-0
   for (const asks of [
     `files.part_remove('${part}', 1, 'wrong_patient')`,
     `files.part_restore('${String(gone)}')`,
-    `files.file_give_up('${file}', 'failed_file_given_up')`,
+    `files.file_give_up('${a1}', '${file}', 'failed_file_given_up')`,
     `files.removals_of('${a1}', 10)`,
   ]) {
     assert.match(under('staff', asks), /\b1\b/, asks);

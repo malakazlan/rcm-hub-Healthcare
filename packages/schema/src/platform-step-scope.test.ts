@@ -700,9 +700,9 @@ const judged: Record<
     none: notPermitted,
     run: notPermitted,
   },
-  'files.file_give_up(uuid,text)': {
+  'files.file_give_up(uuid,uuid,text)': {
     verdict: 'refuses',
-    call: `files.file_give_up('${uuid(1)}', 'failed_file_given_up')`,
+    call: `files.file_give_up('${uuid(1)}', '${uuid(2)}', 'failed_file_given_up')`,
     none: notPermitted,
     run: notPermitted,
   },

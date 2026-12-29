@@ -122,17 +122,18 @@ export async function listRemovals(
 
 /** Gives up a received file whose check failed: its bytes can be sent again. */
 export async function giveUpFile(
-  { received_file, reason }: { received_file: string; reason: string },
+  { practice, received_file, reason }: { practice: string; received_file: string; reason: string },
   context: HandlerContext,
 ) {
   const { removal } = await done<{ removal: string }>(
     context,
-    'SELECT files.file_give_up($1, $2) AS removal',
-    [received_file, reason],
+    'SELECT files.file_give_up($1, $2, $3) AS removal',
+    [practice, received_file, reason],
   );
   await context.audit({
+    practice,
     record: { type: 'received_file', id: received_file },
-    detail: { received_file, reason },
+    detail: { received_file, practice, reason },
   });
   context.made({ removal });
   return { removal };
