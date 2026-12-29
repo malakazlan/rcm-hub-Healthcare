@@ -185,3 +185,44 @@ test('secrets: the address that the stack writes is no secret, and any other is 
     }
   }
 });
+
+test('secrets: the address of the door of the keys is no secret, as a whole and no wider [LD-208]', () => {
+  const isFound = (value: string, end = ''): boolean =>
+    findSecrets('a.yaml', `      RCM_KEYS_URL: '${value}'${end}`).some(
+      ({ shape }) => shape === 'secret value',
+    );
+  const address = 'https://rcm-keys:4200';
+  assert.ok(!isFound(address));
+  assert.ok(!isFound(address, ','));
+
+  const word = mixed(12);
+  const at = (place: string): string => address.replace('rcm-keys', place);
+  for (const value of [
+    at('someone@rcm-keys'),
+    at(`someone:${word}@rcm-keys`),
+    at(`:${word}@rcm-keys`),
+    ...['/', '/v1', `/${word}`, '?a', `?a=${word}`, '#a', `#${word}`].map((more) => address + more),
+    at('RCM-KEYS'),
+    at('Rcm-keys'),
+    at('rcm-Keys'),
+    at(`rcm-${word}`),
+    at('rcm-keys.example.test'),
+    at('api-keys'),
+    at('xrcm-keys'),
+    at(`rcm-${'abcdefgh'.repeat(6)}`),
+    address.replace('https:', 'http:') + '0',
+    address.replace('https:', 'HTTPS:'),
+    address.replace('https:', 'postgres:'),
+    `${address}01`,
+    `${address}${'0123456789'.repeat(3)}`,
+    `${address}a`,
+    `${address},${address}`,
+    `${word}${address}`,
+  ]) {
+    assert.ok(isFound(value), value.replaceAll(word, 'a word'));
+  }
+  // What stands behind it on its line could be a part of it.
+  for (const end of [` + '${word}'`, ` '${word}'`, ` # ${word}`, ', x', '.concat(x)']) {
+    assert.ok(isFound(address, end), end.replaceAll(word, 'a word'));
+  }
+});
