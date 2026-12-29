@@ -87,7 +87,8 @@ export const stepRan = defineAction({ code: 'step.ran', class: 'change', detailK
 /** What the sample needs, and one firm of one practice with a person who starts its jobs. */
 export const firm = { id: randomUUID(), practice: randomUUID(), person: randomUUID() };
 export const fixture = `
-INSERT INTO identity.firm (id, state, restricted_administration) VALUES ('${firm.id}', 'active', false);
+INSERT INTO identity.firm (id, state, restricted_administration, time_zone)
+VALUES ('${firm.id}', 'active', false, 'America/New_York');
 INSERT INTO identity.practice (id, firm_id, state) VALUES ('${firm.practice}', '${firm.id}', 'active');
 INSERT INTO identity.account (id, firm_id, kind, state)
 VALUES ('${firm.person}', '${firm.id}', 'firm_user', 'active');

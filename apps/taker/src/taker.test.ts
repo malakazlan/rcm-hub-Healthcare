@@ -552,10 +552,13 @@ test('taker: a lock and a connection that are not had in time cost a round and n
   const signature = 'text, text, text[], integer, integer';
   server.sql(
     name,
-    `ALTER FUNCTION queue.take(${signature}) RENAME TO take_of_the_product;
+    // In one transaction: the taker asks meanwhile, and there always is a function.
+    `BEGIN;
+     ALTER FUNCTION queue.take(${signature}) RENAME TO take_of_the_product;
      CREATE FUNCTION queue.take(${signature})
      RETURNS TABLE(id uuid, side text, job uuid, class text, kind text, token bytea) LANGUAGE plpgsql
-     AS $$ BEGIN RAISE EXCEPTION 'busy' USING ERRCODE = 'lock_not_available'; END $$;`,
+     AS $$ BEGIN RAISE EXCEPTION 'busy' USING ERRCODE = 'lock_not_available'; END $$;
+     COMMIT;`,
   );
   const { steps } = queued(server, name, kinds.normal);
   // Longer than the longest wait between two rounds, so that several failed.
@@ -564,8 +567,10 @@ test('taker: a lock and a connection that are not had in time cost a round and n
   assert.deepEqual(told(), [{ ...locked, why: '55P03' }]);
   server.sql(
     name,
-    `DROP FUNCTION queue.take(${signature});
-     ALTER FUNCTION queue.take_of_the_product(${signature}) RENAME TO take;`,
+    `BEGIN;
+     DROP FUNCTION queue.take(${signature});
+     ALTER FUNCTION queue.take_of_the_product(${signature}) RENAME TO take;
+     COMMIT;`,
   );
   await waitFor('the step', () => last(runner).steps().length === 1);
   assert.equal(last(runner).steps()[0]?.id, steps[0]);
