@@ -260,6 +260,29 @@ importers:
 
   packages/object-store: {}
 
+  packages/page-child-contract:
+    dependencies:
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+
+  packages/page-child-test:
+    dependencies:
+      '@rcm/page-child-contract':
+        specifier: workspace:*
+        version: link:../page-child-contract
+      '@rcm/picture':
+        specifier: workspace:*
+        version: link:../picture
+      '@rcm/sandbox':
+        specifier: workspace:*
+        version: link:../sandbox
+      '@rcm/synthetic':
+        specifier: workspace:*
+        version: link:../synthetic
+
+  packages/picture: {}
+
   packages/protected-field: {}
 
   packages/request-keys:

@@ -5,9 +5,9 @@ const mebibyte = 1024 ** 2;
 
 interface Jail {
   nsjail: string;
-  /** The file of the walls, `deploy/sandbox/file-child.cfg`. */
+  /** The file of the walls, in `deploy/sandbox/`. */
   config: string;
-  /** The Node that the child runs, wherever this machine has it. */
+  /** The Node of a child whose program is `node`, wherever this machine has it. */
   node: string;
 }
 
@@ -35,7 +35,7 @@ export function jailCommand(
     ...['--rlimit_fsize', String(Math.ceil(limits.outputBytes / mebibyte))],
     ...['--rlimit_nproc', String(limits.processes)],
     ...['--bindmount_ro', mount(input, '/in'), '--bindmount', mount(output, '/out')],
-    ...['--bindmount_ro', mount(node, '/usr/bin/node')],
+    ...(name === 'node' ? ['--bindmount_ro', mount(node, '/usr/bin/node')] : []),
     ...code.flatMap((path) => ['--bindmount_ro', mount(path, path)]),
     ...['--', name === 'node' ? '/usr/bin/node' : name, ...words, '/in', '/out'],
   ];

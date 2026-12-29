@@ -7,8 +7,9 @@ export interface Shard {
 export const shardName = ({ index, total }: Shard): string => `${String(index)}/${String(total)}`;
 
 /**
- * The test files that take a minute or more, with the seconds each took alone, the slowest
- * first. A file that is not here is dealt all the same: the list only keeps the shards even.
+ * The test files that take a minute or more, and those that draw the largest pages, with the
+ * seconds each took alone, the slowest first. A file that is not here is dealt all the same: the
+ * list only keeps the shards even.
  */
 export const heavy: readonly (readonly [path: string, seconds: number])[] = [
   ['packages/test-db/src/deployed.test.ts', 299],
@@ -25,6 +26,9 @@ export const heavy: readonly (readonly [path: string, seconds: number])[] = [
   ['packages/test-db/src/stack-project.test.ts', 84],
   ['packages/test-product/src/rows.test.ts', 66],
   ['packages/data/src/audit.test.ts', 66],
+  ['packages/page-child-test/src/limits.test.ts', 29],
+  ['packages/page-child-test/src/draw.test.ts', 11],
+  ['packages/page-child-test/src/refusals.test.ts', 11],
 ];
 
 /** The seconds of the steps that shard 1 runs beside its tests. */
