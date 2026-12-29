@@ -5,7 +5,7 @@ import { logins, render, tables, type Table } from '@rcm/schema';
 import { startServer, type Pooler } from '@rcm/test-db';
 import { cast, type Caller } from './cast.ts';
 import { productDatabase, productPooler } from './index.ts';
-import { isolation, probes, type Line, type Setting } from './isolation.ts';
+import { isOwn, isolation, probes, type Line, type Setting } from './isolation.ts';
 import { dayOfRows, seedRows, type Place, type Seeded } from './rows.ts';
 import { samples } from './samples.ts';
 import { shapeSamples, shapeSql, shapeTables } from './test-support/shapes.ts';
@@ -473,6 +473,69 @@ test('isolation: a row of the firm is of everybody in it, a practice of who hold
   } finally {
     await db.end();
   }
+});
+
+test('isolation: a permission makes a row the caller’s as far as its mark reaches, and a policy that forgets the mark is found [FR-P2-022, SR-P2-057]', async () => {
+  const permission = 'sample.folder.manage';
+  const holder = (mark: string, everyPractice = false, name = permission): Principal =>
+    ({
+      firmId: 'A',
+      everyPractice,
+      practices: ['A1'],
+      permissions: [{ name, mark }],
+    }) as Partial<Principal> as Principal;
+  const row = (practice: string | null, firm = 'A') => ({ firm, practice, account: null });
+  // Each row: of the firm, of an assigned practice, of another practice, of another firm.
+  const rows = [row(null), row('A1'), row('A2'), row('A1', 'B')];
+  const shape = { by: 'firm', permission, practice: 'practice_id' } as const;
+  for (const [who, own] of [
+    [holder('firm'), [true, true, true, false]],
+    [holder('assigned'), [false, true, false, false]],
+    [holder('assigned', true), [false, true, true, false]],
+    [holder('team'), [false, false, false, false]],
+    [holder('own', true), [false, false, false, false]],
+    [holder('firm', true, 'sample.folder.view'), [false, false, false, false]],
+  ] as const) {
+    assert.deepEqual(
+      rows.map((one) => isOwn(shape, one, who)),
+      own,
+    );
+  }
+
+  // The suite itself, with the marks of the two administrators changed.
+  const markAll = (mark: string): string =>
+    server.sql(
+      database,
+      `UPDATE identity.role_permission SET scope_mark = '${mark}'
+        WHERE role_id = (SELECT id FROM identity.role WHERE code = 'cast_administrator')`,
+    );
+  const table = 'identity.practice_assignment';
+  const reads = (using: string): string =>
+    server.sql(database, `ALTER POLICY ${policy('select')} ON ${table} USING (${using})`);
+  const asMade = server.sql(
+    database,
+    `SELECT qual FROM pg_policies WHERE policyname = '${policy('select')}' AND schemaname || '.' || tablename = '${table}'`,
+  );
+  markAll('assigned');
+  try {
+    assert.deepEqual(await isolation(setting({ only: [table, 'identity.location_setting'] })), []);
+    reads(
+      `${firmOnly} and (select platform.scope_has('practice.assign')) and (select platform.scope_is_of_staff())`,
+    );
+    const findings = await isolation(setting({ only: [table] }));
+    for (const caller of ['adminA', 'adminB']) {
+      for (const probe of ['P1: reads', 'P8: copies']) {
+        assert.ok(
+          findings.some((finding) => finding.startsWith(`${table}: ${caller}: ${probe}`)),
+          `${caller} ${probe}: ${findings.join(' | ')}`,
+        );
+      }
+    }
+  } finally {
+    reads(asMade);
+    markAll('firm');
+  }
+  assert.deepEqual(await isolation(setting({ only: [table] })), []);
 });
 
 test('isolation: a wall that keeps a caller from its own rows is found too', async () => {
