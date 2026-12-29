@@ -14,6 +14,7 @@ test('structure: every pinned line has an end date; check warns within 6 months 
   const pinnedElsewhere: Record<string, string> = {
     pgbouncer: 'deploy/database/pins.json',
     postgres: 'deploy/database/pins.json',
+    python: 'workers/page-draw/pins.json',
   };
   assert.deepEqual(
     Object.keys(lines).sort(),
