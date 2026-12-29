@@ -1,0 +1,21 @@
+{
+  "python": { "version": "3.14.6" },
+  "tesserocr": { "version": "2.13.0" },
+  "tesseract": { "version": "5.5.4" },
+  "models": {
+    "eng": {
+      "file": "models/eng.traineddata",
+      "sha256": "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2",
+      "source": "tessdata_fast",
+      "commit": "87416418657359cb625c412a48b6e1d6d41c29bd",
+      "licence": "Apache-2.0"
+    },
+    "osd": {
+      "file": "models/osd.traineddata",
+      "sha256": "9cf5d576fcc47564f11265841e5ca839001e7e6f38ff7f7aacf46d15a96b00ff",
+      "source": "tessdata_fast",
+      "commit": "87416418657359cb625c412a48b6e1d6d41c29bd",
+      "licence": "Apache-2.0"
+    }
+  }
+}

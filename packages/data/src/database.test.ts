@@ -2207,11 +2207,11 @@ test('inScope: every statement goes by the extended protocol, unnamed [ADR-031]'
   // Stated where a statement is put together, and nowhere a second time.
   assert.equal((whole.match(/queryMode: 'extended' \}/g) ?? []).length, 1);
   assert.doesNotMatch(whole, /\bname:\s*['"`]/, 'a statement with a name');
-  // Nothing of the driver leaves the package: it is imported in one file, and the
+  // Nothing of the driver leaves the package: it is imported in two files, and the
   // entry of the package names nothing of it.
   assert.deepEqual(
     sources.filter(([, text]) => text.includes("from 'pg'")).map(([file]) => file),
-    ['database.ts'],
+    ['database.ts', 'queue.ts'],
   );
   assert.doesNotMatch(readFileSync(join(folder, 'index.ts'), 'utf8'), /'pg'|\bPool/);
 });

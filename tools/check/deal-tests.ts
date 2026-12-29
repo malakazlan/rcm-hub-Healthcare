@@ -22,13 +22,20 @@ export const heavy: readonly (readonly [path: string, seconds: number])[] = [
   ['packages/key-store/src/deployed.test.ts', 130],
   ['packages/test-product/src/isolation.test.ts', 118],
   ['packages/dispatcher/src/dispatcher.test.ts', 110],
+  ['apps/taker/src/taker.test.ts', 95],
   ['packages/test-db/src/publishing.test.ts', 89],
   ['packages/test-db/src/stack-project.test.ts', 84],
+  ['apps/runner/src/both.test.ts', 68],
+  ['apps/runner/src/runner.test.ts', 67],
   ['packages/test-product/src/rows.test.ts', 66],
   ['packages/data/src/audit.test.ts', 66],
+  ['packages/read-child-test/src/limits.test.ts', 35],
   ['packages/page-child-test/src/limits.test.ts', 29],
+  ['packages/read-child-test/src/read.test.ts', 21],
+  ['packages/read-child-test/src/detect.test.ts', 20],
   ['packages/page-child-test/src/draw.test.ts', 11],
   ['packages/page-child-test/src/refusals.test.ts', 11],
+  ['packages/read-child-test/src/refusals.test.ts', 10],
 ];
 
 /** The seconds of the steps that shard 1 runs beside its tests. */

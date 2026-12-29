@@ -22,6 +22,13 @@ export {
   type LockRecord,
   type LockRequest,
 } from './locks.ts';
+export {
+  openQueue,
+  type QueueDatabase,
+  type QueueOptions,
+  type TakenStep,
+  type Wanted,
+} from './queue.ts';
 export type {
   ActStepTransaction,
   Lease,

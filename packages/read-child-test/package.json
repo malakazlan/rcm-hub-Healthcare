@@ -1,0 +1,18 @@
+{
+  "name": "@rcm/read-child-test",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The pictures that the child of the reading is tried on, and the way to run it",
+  "license": "UNLICENSED",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "rcm": {
+    "kind": "support"
+  },
+  "dependencies": {
+    "@rcm/page-child-contract": "workspace:*",
+    "@rcm/page-child-test": "workspace:*",
+    "@rcm/read-child-contract": "workspace:*",
+    "@rcm/sandbox": "workspace:*"
+  }
+}

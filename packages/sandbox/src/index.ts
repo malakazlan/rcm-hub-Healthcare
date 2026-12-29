@@ -7,8 +7,11 @@ export { jailCommand, nsjailSandbox } from './nsjail.ts';
 export { plainSandbox } from './plain.ts';
 export type { Child, FailedRun, Limits, Outcome, Run, Sandbox } from './sandbox.ts';
 
-/** The walls are the same for both. What differs is the list of the calls that each makes. */
-const configs = { node: 'file-child.cfg', python: 'python-child.cfg' };
+/**
+ * The walls are the same for all. What differs is the list of the calls that each makes: `read`
+ * is the Python of the child that reads a picture, with the engine it brings.
+ */
+const configs = { node: 'file-child.cfg', python: 'python-child.cfg', read: 'read-child.cfg' };
 
 /**
  * The jail where `RCM_NSJAIL` names its program. Without it a developer gets the plain shape,

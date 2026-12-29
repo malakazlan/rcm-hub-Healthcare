@@ -1,0 +1,22 @@
+{
+  "name": "@rcm/taker",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The program that takes steps from the queue and hands them to the runners",
+  "license": "UNLICENSED",
+  "type": "module",
+  "dependencies": {
+    "@rcm/catalogue": "workspace:*",
+    "@rcm/data": "workspace:*",
+    "@rcm/logger": "workspace:*",
+    "@rcm/work-channel": "workspace:*"
+  },
+  "devDependencies": {
+    "@rcm/schema": "workspace:*",
+    "@rcm/test-db": "workspace:*",
+    "@rcm/test-product": "workspace:*"
+  },
+  "rcm": {
+    "kind": "server"
+  }
+}

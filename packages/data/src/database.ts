@@ -322,7 +322,7 @@ interface Statement {
 }
 
 /** The one place that sends: every statement by the extended protocol, unnamed. */
-function sendOn(
+export function sendOn(
   client: PoolClient,
   text: string,
   values: readonly unknown[] = [],
