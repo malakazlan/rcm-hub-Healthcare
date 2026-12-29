@@ -588,6 +588,26 @@ $$;
 ALTER FUNCTION files.kind_propose(part uuid, kind text, confidence numeric) OWNER TO rcm_owner_files;
 
 --
+-- Name: part_download(uuid); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.part_download(part uuid) RETURNS TABLE(practice_id uuid, object uuid, content_hash bytea, file_kind text, document_kind text, is_ready boolean)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT p.practice_id, p.object, p.content_hash, CASE WHEN f.file_kind <> 'zip' THEN f.file_kind END,
+         p.document_kind, p.state IN ('ready', 'needs_attention') AND p.object IS NOT NULL
+    FROM files.part AS p
+    LEFT JOIN files.received_file AS f ON f.firm_id = p.firm_id AND f.id = p.received_file_id
+   WHERE p.firm_id = platform.scope_firm() AND platform.scope_is_of_staff() AND p.id = part_download.part
+     AND platform.scope_has('file.download')
+     AND files.part_visible(p.state, p.file_state_ok, p.restricted_kind, p.document_kind, p.practice_id)
+$$;
+
+
+ALTER FUNCTION files.part_download(part uuid) OWNER TO rcm_owner_files;
+
+--
 -- Name: scope_checked(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
 --
 
@@ -871,6 +891,75 @@ $$;
 
 
 ALTER FUNCTION files.receive_file(upload uuid, received_file uuid, object uuid, keyed_hash bytea, content_hash bytea, size bigint, file_name text) OWNER TO rcm_owner_files;
+
+--
+-- Name: ticket_issue(uuid, bytea, bytea, interval); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.ticket_issue(part uuid, hash bytea, file_hash bytea, lasts interval) RETURNS TABLE(ticket uuid, expires_at timestamp with time zone)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+#variable_conflict use_column
+DECLARE
+  moment constant timestamp with time zone := clock_timestamp();
+  wanted record;
+BEGIN
+  SELECT d.practice_id, d.is_ready INTO wanted FROM files.part_download(ticket_issue.part) AS d;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'not_found' USING ERRCODE = 'check_violation', CONSTRAINT = 'not_found';
+  END IF;
+  IF wanted.is_ready IS NOT TRUE THEN
+    RAISE EXCEPTION 'conflict' USING ERRCODE = 'check_violation', CONSTRAINT = 'conflict';
+  END IF;
+  RETURN QUERY
+  INSERT INTO files.ticket AS t
+         (firm_id, practice_id, ticket_hash, account_id, part_id, file_hash, purpose, issued_at, expires_at, state)
+  VALUES (platform.scope_firm(), wanted.practice_id, ticket_issue.hash, platform.scope_account(), ticket_issue.part,
+          ticket_issue.file_hash, 'single_document', moment, moment + ticket_issue.lasts, 'issued')
+  RETURNING t.id, t.expires_at;
+END
+$$;
+
+
+ALTER FUNCTION files.ticket_issue(part uuid, hash bytea, file_hash bytea, lasts interval) OWNER TO rcm_owner_files;
+
+--
+-- Name: ticket_take(uuid, bytea); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.ticket_take(practice uuid, hash bytea) RETURNS TABLE(outcome text, ticket uuid, part uuid, file_hash bytea, object uuid, file_kind text, document_kind text)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+#variable_conflict use_column
+DECLARE
+  ready boolean;
+BEGIN
+  UPDATE files.ticket AS t SET state = 'used', used_at = clock_timestamp()
+   WHERE t.firm_id = platform.scope_firm() AND t.ticket_hash = ticket_take.hash
+     AND t.account_id = platform.scope_account() AND t.practice_id IS NOT DISTINCT FROM ticket_take.practice
+     AND t.state = 'issued' AND t.expires_at > clock_timestamp()
+  RETURNING t.id, t.part_id, t.file_hash INTO ticket, part, file_hash;
+  IF NOT FOUND THEN
+    SELECT CASE t.state WHEN 'used' THEN 'used' ELSE 'expired' END, t.id, t.part_id, t.file_hash
+      INTO outcome, ticket, part, file_hash
+      FROM files.ticket AS t
+     WHERE t.firm_id = platform.scope_firm() AND t.ticket_hash = ticket_take.hash
+       AND t.account_id = platform.scope_account() AND t.practice_id IS NOT DISTINCT FROM ticket_take.practice;
+    outcome := coalesce(outcome, 'unknown');
+    RETURN NEXT;
+    RETURN;
+  END IF;
+  SELECT d.is_ready, d.object, d.file_kind, d.document_kind INTO ready, object, file_kind, document_kind
+    FROM files.part_download(part) AS d;
+  outcome := CASE WHEN ready THEN 'taken' ELSE 'hidden' END;
+  RETURN NEXT;
+END
+$$;
+
+
+ALTER FUNCTION files.ticket_take(practice uuid, hash bytea) OWNER TO rcm_owner_files;
 
 --
 -- Name: upload_bytes_awaited(); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
@@ -3844,6 +3933,37 @@ ALTER TABLE ONLY files.stored_object FORCE ROW LEVEL SECURITY;
 ALTER TABLE files.stored_object OWNER TO rcm_owner_tables;
 
 --
+-- Name: ticket; Type: TABLE; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE TABLE files.ticket (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    firm_id uuid NOT NULL,
+    practice_id uuid,
+    ticket_hash bytea NOT NULL,
+    account_id uuid NOT NULL,
+    session_id uuid,
+    part_id uuid NOT NULL,
+    file_hash bytea NOT NULL,
+    purpose text NOT NULL,
+    issued_at timestamp with time zone NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    state text NOT NULL,
+    used_at timestamp with time zone,
+    CONSTRAINT ticket_file_hash CHECK ((octet_length(file_hash) = 33)),
+    CONSTRAINT ticket_purpose CHECK ((purpose = 'single_document'::text)),
+    CONSTRAINT ticket_state CHECK ((state = ANY (ARRAY['issued'::text, 'used'::text, 'expired'::text]))),
+    CONSTRAINT ticket_ticket_hash CHECK ((octet_length(ticket_hash) = 32)),
+    CONSTRAINT ticket_time CHECK ((((expires_at - issued_at) >= '00:00:30'::interval) AND ((expires_at - issued_at) <= '00:02:00'::interval))),
+    CONSTRAINT ticket_used CHECK (((state = 'used'::text) = (used_at IS NOT NULL)))
+);
+
+ALTER TABLE ONLY files.ticket FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE files.ticket OWNER TO rcm_owner_tables;
+
+--
 -- Name: upload; Type: TABLE; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -4736,6 +4856,22 @@ ALTER TABLE ONLY files.stored_object
 
 
 --
+-- Name: ticket ticket_hash_once; Type: CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.ticket
+    ADD CONSTRAINT ticket_hash_once UNIQUE (firm_id, ticket_hash);
+
+
+--
+-- Name: ticket ticket_pkey; Type: CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.ticket
+    ADD CONSTRAINT ticket_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: upload upload_pkey; Type: CONSTRAINT; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -5203,6 +5339,13 @@ CREATE UNIQUE INDEX received_file_upload_once ON files.received_file USING btree
 --
 
 CREATE UNIQUE INDEX stored_object_of_firm ON files.stored_object USING btree (firm_id, id);
+
+
+--
+-- Name: ticket_of_account; Type: INDEX; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE INDEX ticket_of_account ON files.ticket USING btree (firm_id, account_id, issued_at);
 
 
 --
@@ -5755,6 +5898,46 @@ ALTER TABLE ONLY files.stored_object
 
 
 --
+-- Name: ticket ticket_account; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.ticket
+    ADD CONSTRAINT ticket_account FOREIGN KEY (firm_id, account_id) REFERENCES identity.account(firm_id, id);
+
+
+--
+-- Name: ticket ticket_firm_id_fkey; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.ticket
+    ADD CONSTRAINT ticket_firm_id_fkey FOREIGN KEY (firm_id) REFERENCES identity.firm(id);
+
+
+--
+-- Name: ticket ticket_part; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.ticket
+    ADD CONSTRAINT ticket_part FOREIGN KEY (firm_id, part_id) REFERENCES files.part(firm_id, id);
+
+
+--
+-- Name: ticket ticket_part_practice; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.ticket
+    ADD CONSTRAINT ticket_part_practice FOREIGN KEY (firm_id, part_id, practice_id) REFERENCES files.part(firm_id, id, practice_id);
+
+
+--
+-- Name: ticket ticket_practice; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.ticket
+    ADD CONSTRAINT ticket_practice FOREIGN KEY (firm_id, practice_id) REFERENCES identity.practice(firm_id, id);
+
+
+--
 -- Name: upload upload_account; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -6232,6 +6415,13 @@ CREATE POLICY rcm_owner_files_delete ON files.received_file_live_key FOR DELETE 
 
 
 --
+-- Name: ticket rcm_owner_files_delete; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_delete ON files.ticket FOR DELETE TO rcm_owner_files USING (true);
+
+
+--
 -- Name: classification_and_link rcm_owner_files_insert; Type: POLICY; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -6264,6 +6454,13 @@ CREATE POLICY rcm_owner_files_insert ON files.received_file_live_key FOR INSERT 
 --
 
 CREATE POLICY rcm_owner_files_insert ON files.refused_file_record FOR INSERT TO rcm_owner_files WITH CHECK ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
+
+
+--
+-- Name: ticket rcm_owner_files_insert; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_insert ON files.ticket FOR INSERT TO rcm_owner_files WITH CHECK (true);
 
 
 --
@@ -6309,6 +6506,13 @@ CREATE POLICY rcm_owner_files_select ON files.stored_object FOR SELECT TO rcm_ow
 
 
 --
+-- Name: ticket rcm_owner_files_select; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_select ON files.ticket FOR SELECT TO rcm_owner_files USING (true);
+
+
+--
 -- Name: upload rcm_owner_files_select; Type: POLICY; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -6344,6 +6548,13 @@ CREATE POLICY rcm_owner_files_update ON files.received_file_live_key FOR UPDATE 
 
 
 --
+-- Name: ticket rcm_owner_files_update; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_update ON files.ticket FOR UPDATE TO rcm_owner_files USING (true) WITH CHECK (true);
+
+
+--
 -- Name: received_file; Type: ROW SECURITY; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -6366,6 +6577,12 @@ ALTER TABLE files.refused_file_record ENABLE ROW LEVEL SECURITY;
 --
 
 ALTER TABLE files.stored_object ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: ticket; Type: ROW SECURITY; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE files.ticket ENABLE ROW LEVEL SECURITY;
 
 --
 -- Name: upload; Type: ROW SECURITY; Schema: files; Owner: rcm_owner_tables
@@ -7022,6 +7239,14 @@ GRANT ALL ON FUNCTION files.kind_propose(part uuid, kind text, confidence numeri
 
 
 --
+-- Name: FUNCTION part_download(part uuid); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.part_download(part uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION files.part_download(part uuid) TO rcm_application;
+
+
+--
 -- Name: FUNCTION scope_checked(); Type: ACL; Schema: platform; Owner: rcm_owner_scope
 --
 
@@ -7138,6 +7363,22 @@ GRANT ALL ON FUNCTION files.parts_list(practice uuid, states text[], kinds text[
 
 REVOKE ALL ON FUNCTION files.receive_file(upload uuid, received_file uuid, object uuid, keyed_hash bytea, content_hash bytea, size bigint, file_name text) FROM PUBLIC;
 GRANT ALL ON FUNCTION files.receive_file(upload uuid, received_file uuid, object uuid, keyed_hash bytea, content_hash bytea, size bigint, file_name text) TO rcm_application;
+
+
+--
+-- Name: FUNCTION ticket_issue(part uuid, hash bytea, file_hash bytea, lasts interval); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.ticket_issue(part uuid, hash bytea, file_hash bytea, lasts interval) FROM PUBLIC;
+GRANT ALL ON FUNCTION files.ticket_issue(part uuid, hash bytea, file_hash bytea, lasts interval) TO rcm_application;
+
+
+--
+-- Name: FUNCTION ticket_take(practice uuid, hash bytea); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.ticket_take(practice uuid, hash bytea) FROM PUBLIC;
+GRANT ALL ON FUNCTION files.ticket_take(practice uuid, hash bytea) TO rcm_application;
 
 
 --
@@ -8161,6 +8402,13 @@ GRANT UPDATE(last_checked_at) ON TABLE files.stored_object TO rcm_application;
 --
 
 GRANT UPDATE(state) ON TABLE files.stored_object TO rcm_application;
+
+
+--
+-- Name: TABLE ticket; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE files.ticket TO rcm_owner_files;
 
 
 --
