@@ -47,6 +47,9 @@ importers:
       '@rcm/file-service':
         specifier: workspace:*
         version: link:../../packages/file-service
+      '@rcm/key-client':
+        specifier: workspace:*
+        version: link:../../packages/key-client
       '@rcm/logger':
         specifier: workspace:*
         version: link:../../packages/logger
@@ -60,6 +63,12 @@ importers:
         specifier: 5.12.10
         version: 5.12.10
     devDependencies:
+      '@rcm/key-store':
+        specifier: workspace:*
+        version: link:../../packages/key-store
+      '@rcm/keyed-hash':
+        specifier: workspace:*
+        version: link:../../packages/keyed-hash
       '@rcm/synthetic':
         specifier: workspace:*
         version: link:../../packages/synthetic
