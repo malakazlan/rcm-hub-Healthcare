@@ -85,6 +85,17 @@ export const samples: Samples = {
     // The share of no transfer.
     transfer_trace_number: () => null,
   },
+  'files.classification_and_link': {
+    // One row for each claim that a document concerns, and no other value beside it.
+    subject: () => 'claim',
+    document_kind: () => null,
+    patient_id: () => null,
+    insurer_id: () => null,
+    payment_id: () => null,
+    // As code proposed it.
+    decided_by: () => null,
+    decided_at: () => null,
+  },
   'files.refused_file_record': {
     content_hash: (n) => `\\x01${n.toString(16).padStart(64, '0')}`,
   },

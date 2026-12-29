@@ -69,6 +69,8 @@ const ofTheCheck = [
   'files.check_seal(uuid,text,jsonb)',
   'files.check_wait(uuid,text)',
 ];
+/** The proposal of a document's kind, by the login of the steps that read documents. */
+const ofTheReader = ['files.kind_propose(uuid,text,numeric)'];
 const asked = [
   'platform.answering_version(text,date,date)',
   'platform.holiday_day(text,date[],date)',
@@ -76,6 +78,10 @@ const asked = [
 const mayExecute: Record<string, string[]> = {
   rcm_migration: ['platform.scope_key_renew()'],
   rcm_application: [
+    'files.kind_decide(uuid,text,text)',
+    'files.part_open(uuid)',
+    'files.parts_count(uuid,text[],text[])',
+    'files.parts_list(uuid,text[],text[],uuid,integer)',
     'files.receive_file(uuid,uuid,uuid,bytea,bytea,bigint,text)',
     'files.upload_bytes_awaited()',
     appends,
@@ -89,7 +95,7 @@ const mayExecute: Record<string, string[]> = {
   rcm_emergency: [...dates, ...readers, ...asked],
   rcm_queue: ofTheTaker,
   rcm_job_interactive: ofAJob,
-  rcm_job_normal: [...ofTheCheck, ...ofAJob],
+  rcm_job_normal: [...ofTheCheck, ...ofTheReader, ...ofAJob],
   rcm_job_bulk: ofAJob,
 };
 

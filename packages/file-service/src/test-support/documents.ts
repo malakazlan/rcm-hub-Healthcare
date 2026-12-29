@@ -1,0 +1,189 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { a1, a2, firmA, firmB, uploadsSql } from './uploads.ts';
+
+const uuid = (tail: string): string => `0193a000-0000-7000-8000-0000000000${tail}`;
+
+interface One {
+  account: string;
+  firm: string;
+  /** The one practice that is assigned, or null for every practice of the firm. */
+  practice: string | null;
+  /** Whether the permissions reach the firm as a whole, or the assigned practices alone. */
+  mark: 'firm' | 'assigned';
+  permissions: string[];
+}
+/** People by what they may open. Each has a role of their own. */
+export const readers = {
+  /** Holds every ordinary permission of files. */
+  ordinary: {
+    account: uuid('e1'),
+    firm: firmA,
+    practice: a1,
+    mark: 'assigned',
+    permissions: ['file.view', 'file.classify.confirm', 'file.download', 'file.upload'],
+  },
+  /** Holds the permission of three restricted kinds and nothing beside it. */
+  pricing: {
+    account: uuid('e2'),
+    firm: firmA,
+    practice: a1,
+    mark: 'assigned',
+    permissions: ['feeschedule.view'],
+  },
+  answers: {
+    account: uuid('e3'),
+    firm: firmA,
+    practice: a1,
+    mark: 'assigned',
+    permissions: ['coverage.answer.open'],
+  },
+  /** May decide the kind of a contract, and see one. */
+  contracts: {
+    account: uuid('e4'),
+    firm: firmA,
+    practice: a1,
+    mark: 'assigned',
+    permissions: ['feeschedule.view', 'file.classify.confirm'],
+  },
+  playbook: {
+    account: uuid('e5'),
+    firm: firmA,
+    practice: null,
+    mark: 'firm',
+    permissions: ['playbook.view'],
+  },
+  /** The same permission as the roles of the plan hold it: for the practices assigned. */
+  assistant: {
+    account: uuid('eb'),
+    firm: firmA,
+    practice: a1,
+    mark: 'assigned',
+    permissions: ['playbook.view'],
+  },
+  /** Sorts the documents of the firm. */
+  librarian: {
+    account: uuid('ec'),
+    firm: firmA,
+    practice: null,
+    mark: 'firm',
+    permissions: ['playbook.view', 'file.classify.confirm'],
+  },
+  manager: {
+    account: uuid('e6'),
+    firm: firmA,
+    practice: null,
+    mark: 'firm',
+    permissions: ['file.view'],
+  },
+  /** Sorts the documents of every practice. */
+  sorter: {
+    account: uuid('ea'),
+    firm: firmA,
+    practice: null,
+    mark: 'firm',
+    permissions: ['file.view', 'file.classify.confirm'],
+  },
+  /** Works for every practice, and may open no document. */
+  administrator: {
+    account: uuid('e7'),
+    firm: firmA,
+    practice: null,
+    mark: 'firm',
+    permissions: ['file.upload'],
+  },
+  neighbour: {
+    account: uuid('e8'),
+    firm: firmA,
+    practice: a2,
+    mark: 'assigned',
+    permissions: ['file.view', 'feeschedule.view'],
+  },
+  foreign: {
+    account: uuid('e9'),
+    firm: firmB,
+    practice: null,
+    mark: 'firm',
+    permissions: ['file.view', 'feeschedule.view', 'playbook.view', 'coverage.answer.open'],
+  },
+} as const satisfies Record<string, One>;
+export type Reader = keyof typeof readers;
+
+/** A session token, invented here from a name. */
+export const readerToken = (who: Reader): string =>
+  createHash('sha256').update(`an invented reading of ${who}`).digest('base64url');
+
+const everyone = Object.entries(readers) as [Reader, One][];
+const permissions = [
+  ...['file.view', 'file.classify.confirm', 'file.download'],
+  ...['feeschedule.view', 'coverage.answer.open', 'playbook.view'],
+];
+
+/** The firms of the uploads, and the people above in them, for an empty database. */
+export const documentsSql = `${uploadsSql}
+INSERT INTO identity.permission_key (name, permission_group)
+VALUES ${permissions.map((name) => `('${name}', 'work')`).join(', ')};
+INSERT INTO identity.permission
+  (name, allows, permission_group, data_class, grantable, widest_scope, agent, release, state)
+VALUES ${permissions.map((name) => `('${name}', 'invented', 'work', 'C4', 'yes', 'firm', false, 'r1', 'in_force')`).join(', ')};
+${everyone
+  .map(([who, { account, firm, practice, mark, permissions: held }]) => {
+    const hash = createHash('sha256').update(readerToken(who)).digest('hex');
+    return `
+INSERT INTO identity.account (id, firm_id, kind, state) VALUES ('${account}', '${firm}', 'firm_user', 'active');
+INSERT INTO identity.role_key (code, side) VALUES ('${who}', 'firm');
+INSERT INTO identity.role (code, name, version, release, state) VALUES ('${who}', '${who}', 1, 'r1', 'in_force');
+INSERT INTO identity.role_permission (role_id, permission_id, scope_mark, second_person)
+SELECT r.id, p.id, '${mark}', false FROM identity.role r, identity.permission p
+ WHERE r.code = '${who}' AND p.name IN (${held.map((name) => `'${name}'`).join(', ')});
+INSERT INTO identity.role_grant (firm_id, account_id, account_kind, role_code, role_side, state)
+VALUES ('${firm}', '${account}', 'firm_user', '${who}', 'firm', 'in_force');
+INSERT INTO identity.practice_assignment (firm_id, account_id, all_practices, practice_id, state)
+VALUES ('${firm}', '${account}', ${practice === null ? 'true, NULL' : `false, '${practice}'`}, 'in_force');
+INSERT INTO identity.session
+  (firm_id, account_id, identifier_hash, started_at, last_activity_at, last_authenticated_at, state)
+VALUES ('${firm}', '${account}', decode('${hash}', 'hex'),
+        clock_timestamp(), clock_timestamp(), clock_timestamp(), 'active');`;
+  })
+  .join('')}`;
+
+export interface WantedPart {
+  practice?: string | null;
+  kind?: string | null;
+  /** The mark, where it is not that of the kind. */
+  restricted?: string | null;
+  state?: string;
+  fileStateOk?: boolean;
+  /** How many practices one of no practice is of. */
+  count?: number;
+  firm?: string;
+}
+const restrictedOnes = [
+  'coverage_answer',
+  'insurer_contract',
+  'fee_schedule',
+  'schedule_confirmation',
+];
+
+/** A document as the tests put it there: its identifier and the statement that makes it. */
+export function newPart({
+  practice = a1,
+  kind = null,
+  restricted = kind !== null && restrictedOnes.includes(kind) ? kind : null,
+  state = 'ready',
+  fileStateOk = true,
+  count = 0,
+  firm = firmA,
+}: WantedPart = {}): { sql: string; receipt: string } {
+  const receipt = randomUUID();
+  const hash = createHash('sha256').update(receipt).digest('hex');
+  const orNull = (text: string | null): string => (text === null ? 'NULL' : `'${text}'`);
+  const sql = `INSERT INTO files.received_file_live_key (id, firm_id, content_hash)
+    VALUES ('${receipt}', '${firm}', '\\x01${hash}');
+    INSERT INTO files.part (firm_id, practice_id, receipt_id, number, origin, received_at, received_file_hash,
+                            content_hash, page_range, page_count, file_name, document_kind, restricted_kind,
+                            file_state_ok, practice_count, state)
+    VALUES ('${firm}', ${orNull(practice)}, '${receipt}', 1, 'platform', '2027-01-15T12:00:00Z', '\\x01${hash}',
+            '\\x${hash}', '[1]', 3, 'an invented name.pdf', ${orNull(kind)}, ${orNull(restricted)},
+            ${String(fileStateOk)}, ${String(count)}, '${state}')`;
+  return { sql, receipt };
+}

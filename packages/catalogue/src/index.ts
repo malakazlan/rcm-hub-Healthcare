@@ -6,6 +6,15 @@ export {
   type Refusal,
   type Registry,
 } from './catalogue.ts';
+export {
+  documentKinds,
+  permissionOfReferenceDocument,
+  permissionOfRestrictedKind,
+  restrictedKindOf,
+  restrictedKinds,
+  type DocumentKind,
+  type RestrictedKind,
+} from './kinds.ts';
 export { operationName, toolName } from './names.ts';
 export {
   callers,
