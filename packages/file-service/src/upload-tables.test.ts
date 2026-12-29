@@ -196,6 +196,8 @@ test('receipt: no login role reads or writes files.received_file; the function a
   }
   const ofTheCheck = (does: string): string =>
     `check_${does} rcm_owner_files true search_path=pg_catalog, pg_temp rcm_job_normal,rcm_owner_files`;
+  const ofAPerson = (does: string): string =>
+    `${does} rcm_owner_files true search_path=pg_catalog, pg_temp rcm_application,rcm_owner_files`;
   assert.equal(
     server.sql(
       name,
@@ -212,7 +214,13 @@ test('receipt: no login role reads or writes files.received_file; the function a
       'check_practice rcm_owner_files false search_path=pg_catalog, pg_temp rcm_owner_files',
       ...['refuse', 'seal', 'wait'].map(ofTheCheck),
       'end_live_key rcm_owner_files false search_path=pg_catalog, pg_temp rcm_owner_files',
+      ofAPerson('erasure_due'),
       'file_give_up rcm_owner_files true search_path=pg_catalog, pg_temp rcm_application,rcm_owner_files',
+      'hold_guard rcm_owner_tables false search_path=pg_catalog, pg_temp rcm_owner_tables',
+      'hold_lock rcm_owner_files false search_path=pg_catalog, pg_temp rcm_owner_files',
+      ofAPerson('hold_set'),
+      'holds_copy rcm_owner_files false search_path=pg_catalog, pg_temp rcm_owner_files',
+      ofAPerson('holds_of'),
       'kind_decide rcm_owner_files true search_path=pg_catalog, pg_temp rcm_application,rcm_owner_files',
       'kind_guard rcm_owner_tables false search_path=pg_catalog, pg_temp rcm_owner_tables',
       'kind_held rcm_owner_files false search_path=pg_catalog, pg_temp rcm_owner_files',
@@ -238,6 +246,9 @@ test('receipt: no login role reads or writes files.received_file; the function a
       'removal_firm rcm_owner_files false search_path=pg_catalog, pg_temp rcm_owner_files',
       'removals_of rcm_owner_files true search_path=pg_catalog, pg_temp rcm_application,rcm_owner_files',
       'restricted_permission rcm_owner_files false - rcm_owner_files',
+      'retention_guard rcm_owner_tables false search_path=pg_catalog, pg_temp rcm_owner_tables',
+      'retention_in_force rcm_owner_tables false search_path=pg_catalog, pg_temp rcm_owner_tables',
+      ...['lengthen', 'versions', 'years'].map((does) => ofAPerson(`retention_${does}`)),
       'ticket_issue rcm_owner_files true search_path=pg_catalog, pg_temp rcm_application,rcm_owner_files',
       'ticket_take rcm_owner_files true search_path=pg_catalog, pg_temp rcm_application,rcm_owner_files',
       'upload_bytes_awaited rcm_owner_files true search_path=pg_catalog, pg_temp rcm_application,rcm_owner_files',
@@ -483,7 +494,9 @@ test('upload tables: their declarations are the ones written here [SR-P4-022, SR
   };
   assert.deepEqual(
     tables.filter((table) =>
-      /^files\.(?:upload|received|part|classification|ticket|refused)/.test(table.name),
+      /^files\.(?:upload|received|part|classification|retention|legal|ticket|refused)/.test(
+        table.name,
+      ),
     ),
     [
       {
@@ -550,6 +563,29 @@ test('upload tables: their declarations are the ones written here [SR-P4-022, SR
         export: true,
         text: { subject: 'code', document_kind: 'code', state: 'code' },
         lockPlace: { place: 5, within: 4 },
+      },
+      {
+        ...door,
+        name: 'files.retention_rule',
+        dataClass: 'C3',
+        export: true,
+        text: { document_kind: 'code', state: 'code' },
+        triggers: {
+          retention_in_force:
+            "CREATE CONSTRAINT TRIGGER retention_in_force AFTER UPDATE ON files.retention_rule DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN ((old.state = 'in_force'::text)) EXECUTE FUNCTION files.retention_in_force()",
+          retention_guard:
+            'CREATE TRIGGER retention_guard BEFORE INSERT OR DELETE OR UPDATE ON files.retention_rule FOR EACH ROW EXECUTE FUNCTION files.retention_guard()',
+        },
+      },
+      {
+        ...door,
+        name: 'files.legal_hold',
+        export: true,
+        text: { scope_kind: 'code', reason: 'patient', state: 'code' },
+        triggers: {
+          hold_guard:
+            'CREATE TRIGGER hold_guard BEFORE INSERT OR DELETE OR UPDATE ON files.legal_hold FOR EACH ROW EXECUTE FUNCTION files.hold_guard()',
+        },
       },
       {
         ...door,

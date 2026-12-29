@@ -46,6 +46,19 @@ export const fileActions: readonly Action[] = [
     class: 'change',
     detailKeys: ['part', 'kind', 'state', 'was', 'restricted', 'replay'],
   }),
+  // How long documents are kept and what is held back (SR-P4-043). No event tells the reason
+  // of a hold.
+  defineAction({
+    code: 'retention.changed',
+    class: 'change',
+    detailKeys: ['kind', 'years', 'was', 'lengthened', 'replay'],
+  }),
+  defineAction({
+    code: 'hold.set',
+    class: 'change',
+    detailKeys: ['scope', 'practice', 'part', 'replay'],
+  }),
+  defineAction({ code: 'hold.listed', class: 'list', detailKeys: ['practice', 'parts'] }),
   // A document that leaves (FR-P3-150): its ticket, the use of it, and the file on its way.
   defineAction({
     code: 'ticket.issued',
