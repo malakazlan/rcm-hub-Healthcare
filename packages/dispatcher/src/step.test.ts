@@ -220,8 +220,9 @@ const waitsCounted = 'ready 1 free of running';
 const hasFailed = 'failed 3 free of failed';
 
 test('dispatchStep: what is left for after the commit runs when the step ends as done, and else not [ADR-006, ADR-014]', async () => {
-  const firm = newFirm(server, name);
-  const of = leased(server, name, firm);
+  // Each of a firm of its own: a practice takes this note once.
+  const next = () => leased(server, name, newFirm(server, name));
+  const of = next();
   const ran: string[] = [];
   const later = async (context: HandlerContext): Promise<{ id: string }> => {
     context.afterCommit(() => {
@@ -233,27 +234,32 @@ test('dispatchStep: what is left for after the commit runs when the step ends as
   };
   assert.deepEqual(await sample(afterwards(later)).run(of), { outcome: 'job_done' });
   assert.deepEqual(ran, [stands(of)]);
-  for (const error of [new RefusedWith('conflict'), new Error('invented')]) {
+  for (const [error, outcome] of [
+    [new RefusedWith('conflict'), { outcome: 'failed', because: 'refused' }],
+    [new Error('invented'), failedOnce],
+  ] as const) {
     const undone = sample(
       afterwards(async (context) => {
         await later(context);
         throw error;
       }),
     );
-    await undone.run(leased(server, name, firm));
+    assert.deepEqual(await undone.run(next()), outcome);
   }
   // The work was done, and then its end does not stand: its transaction is undone.
+  const invented = new Error('invented');
   const lost: StepDatabase['actStep'] = async (step, token, act, work) => {
     await assert.rejects(
       db.actStep(step, token, act, async (tx) => {
         await work(tx);
-        throw new Error('invented');
+        throw invented;
       }),
+      (error) => error === invented,
     );
     return { answer: 'gone' };
   };
   const late = sample(afterwards(later), {}, { instead: { actStep: [lost] } });
-  assert.deepEqual(await late.run(leased(server, name, firm)), { outcome: 'gone' });
+  assert.deepEqual(await late.run(next()), { outcome: 'gone' });
   assert.deepEqual([late.ran(), ran.length], [1, 1]);
 });
 
