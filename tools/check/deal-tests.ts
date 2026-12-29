@@ -21,8 +21,11 @@ export const heavy: readonly (readonly [path: string, seconds: number])[] = [
   ['packages/key-store/src/deployed.test.ts', 130],
   ['packages/test-product/src/isolation.test.ts', 118],
   ['packages/dispatcher/src/dispatcher.test.ts', 110],
+  ['apps/taker/src/taker.test.ts', 95],
   ['packages/test-db/src/publishing.test.ts', 89],
   ['packages/test-db/src/stack-project.test.ts', 84],
+  ['apps/runner/src/both.test.ts', 68],
+  ['apps/runner/src/runner.test.ts', 67],
   ['packages/test-product/src/rows.test.ts', 66],
   ['packages/data/src/audit.test.ts', 66],
 ];
