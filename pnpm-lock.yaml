@@ -184,6 +184,12 @@ importers:
         specifier: workspace:*
         version: link:../test-product
 
+  packages/file-child-contract:
+    dependencies:
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+
   packages/file-service:
     dependencies:
       '@rcm/catalogue':
@@ -269,6 +275,12 @@ importers:
         specifier: workspace:*
         version: link:../test-product
 
+  packages/sandbox:
+    dependencies:
+      '@rcm/file-child-contract':
+        specifier: workspace:*
+        version: link:../file-child-contract
+
   packages/schema:
     dependencies:
       pg:
@@ -348,6 +360,12 @@ importers:
         version: link:../test-db
 
   packages/ui: {}
+
+  workers/file-check:
+    dependencies:
+      '@rcm/file-child-contract':
+        specifier: workspace:*
+        version: link:../../packages/file-child-contract
 
 packages:
 
