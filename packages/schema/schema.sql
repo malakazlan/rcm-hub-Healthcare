@@ -363,6 +363,48 @@ $$;
 ALTER FUNCTION files.end_live_key(receipt uuid) OWNER TO rcm_owner_files;
 
 --
+-- Name: erasure_due(); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.erasure_due() RETURNS TABLE(document_kind text, due_count bigint, held_count bigint, oldest_due date, confirmed boolean)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  WITH period AS MATERIALIZED (
+    SELECT k.kind, files.retention_years(platform.scope_firm(), k.kind) AS years, r.change_request_id IS NOT NULL AS confirmed,
+           (statement_timestamp() AT TIME ZONE 'UTC')::date AS today
+      FROM unnest('{payment_file,claim_file,spreadsheet,clinical_note,denial_letter,insurer_decision,authorization_letter,signed_statement,patient_consent,insurer_reference_document,practice_agreement,records_request,refund_demand,platform_document,coverage_answer,insurer_contract,fee_schedule,schedule_confirmation,payment_statement,patient_payment,other}'::text[])
+           WITH ORDINALITY AS k (kind, place)
+      LEFT JOIN files.retention_rule AS r
+        ON r.firm_id = platform.scope_firm() AND r.document_kind = k.kind AND r.state = 'in_force'
+     WHERE platform.scope_is_of_staff()
+       AND (platform.scope_reaches('file.retention.manage', NULL) OR platform.scope_reaches('file.hold.manage', NULL))
+     ORDER BY k.place
+  ), ended AS (
+    SELECT d.kind, d.ends,
+           EXISTS (SELECT FROM files.legal_hold AS h
+                    WHERE h.firm_id = p.firm_id AND h.state = 'active'
+                      AND (h.scope_kind = 'firm' OR h.practice_id = p.practice_id OR h.part_id = p.id)) AS held
+      FROM files.part AS p
+      JOIN period AS e ON e.kind = coalesce(p.document_kind, 'other')
+     CROSS JOIN LATERAL (SELECT e.kind, (p.retention_start + make_interval(years => e.years))::date AS ends) AS d
+     WHERE p.firm_id = platform.scope_firm()
+       AND p.state IN ('ready', 'needs_attention', 'failed', 'quarantined')
+       -- So many years have so many days at least, which the index can look for.
+       AND p.retention_start <= e.today - 365 * (SELECT min(shortest.years) FROM period AS shortest)
+       AND d.ends <= e.today
+  )
+  SELECT e.kind, count(d.kind) FILTER (WHERE NOT d.held), count(d.kind) FILTER (WHERE d.held),
+         min(d.ends) FILTER (WHERE NOT d.held), e.confirmed
+    FROM period AS e LEFT JOIN ended AS d ON d.kind = e.kind
+   GROUP BY e.kind, e.confirmed
+   ORDER BY e.kind
+$$;
+
+
+ALTER FUNCTION files.erasure_due() OWNER TO rcm_owner_files;
+
+--
 -- Name: file_give_up(uuid, uuid, text); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
 --
 
@@ -399,6 +441,150 @@ $$;
 
 
 ALTER FUNCTION files.file_give_up(practice uuid, received_file uuid, reason text) OWNER TO rcm_owner_files;
+
+--
+-- Name: hold_guard(); Type: FUNCTION; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE FUNCTION files.hold_guard() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF TG_OP = 'DELETE'
+     OR (TG_OP = 'UPDATE'
+         AND (NEW.firm_id, NEW.scope_kind, NEW.practice_id, NEW.part_id, NEW.copied_from_id, NEW.set_by, NEW.set_at)
+               IS DISTINCT FROM (OLD.firm_id, OLD.scope_kind, OLD.practice_id, OLD.part_id, OLD.copied_from_id,
+                                 OLD.set_by, OLD.set_at)) THEN
+    RAISE EXCEPTION 'hold_kept' USING ERRCODE = 'check_violation', CONSTRAINT = 'hold_kept';
+  END IF;
+  IF NEW.state = 'cleared' AND NEW.change_request_id IS NULL
+     AND NOT EXISTS (SELECT FROM files.legal_hold AS h
+                      WHERE h.firm_id = NEW.firm_id AND h.id = NEW.copied_from_id AND h.state = 'cleared') THEN
+    RAISE EXCEPTION 'hold_two_people' USING ERRCODE = 'check_violation', CONSTRAINT = 'hold_two_people';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+
+ALTER FUNCTION files.hold_guard() OWNER TO rcm_owner_tables;
+
+--
+-- Name: hold_lock(uuid); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.hold_lock(practice uuid) RETURNS void
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  place constant bytea := uuid_send(coalesce(practice, platform.scope_firm()));
+BEGIN
+  PERFORM pg_advisory_xact_lock(substr(place, 9, 4)::integer, substr(place, 13, 4)::integer);
+END
+$$;
+
+
+ALTER FUNCTION files.hold_lock(practice uuid) OWNER TO rcm_owner_files;
+
+--
+-- Name: hold_set(text, uuid, uuid, text); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.hold_set(scope_kind text, practice uuid, part uuid, reason text) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  made uuid;
+BEGIN
+  IF platform.scope_is_of_staff() IS NOT TRUE THEN
+    RAISE EXCEPTION 'a hold is set by a person who may' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF platform.scope_reaches('file.hold.manage', practice) IS NOT TRUE THEN
+    RAISE EXCEPTION 'not_found' USING ERRCODE = 'check_violation', CONSTRAINT = 'not_found';
+  END IF;
+  PERFORM files.hold_lock(practice);
+  -- After the lock, in a statement of its own, which sees what was committed meanwhile.
+  IF hold_set.scope_kind = 'document'
+     AND NOT EXISTS (SELECT FROM files.part_open(hold_set.part) AS p
+                      WHERE p.practice_id IS NOT DISTINCT FROM hold_set.practice) THEN
+    RAISE EXCEPTION 'not_found' USING ERRCODE = 'check_violation', CONSTRAINT = 'not_found';
+  END IF;
+  INSERT INTO files.legal_hold (firm_id, scope_kind, practice_id, part_id, reason, set_by, state)
+  VALUES (platform.scope_firm(), hold_set.scope_kind,
+          CASE WHEN hold_set.scope_kind IS DISTINCT FROM 'document' THEN practice END,
+          part, hold_set.reason, platform.scope_account(), 'active')
+  RETURNING id INTO made;
+  RETURN made;
+END
+$$;
+
+
+ALTER FUNCTION files.hold_set(scope_kind text, practice uuid, part uuid, reason text) OWNER TO rcm_owner_files;
+
+--
+-- Name: holds_copy(uuid, uuid[]); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.holds_copy(from_part uuid, to_parts uuid[]) RETURNS void
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  firm constant uuid := platform.scope_firm();
+  source files.part;
+BEGIN
+  SELECT p.* INTO source FROM files.part AS p WHERE p.firm_id = firm AND p.id = from_part;
+  IF source.id IS NULL
+     OR EXISTS (SELECT FROM unnest(to_parts) AS t (id)
+                 WHERE NOT EXISTS (SELECT FROM files.part AS p WHERE p.firm_id = firm AND p.id = t.id)) THEN
+    RAISE EXCEPTION 'not_found' USING ERRCODE = 'check_violation', CONSTRAINT = 'not_found';
+  END IF;
+  PERFORM files.hold_lock(source.practice_id);
+  INSERT INTO files.legal_hold (firm_id, scope_kind, part_id, copied_from_id, reason, set_by, set_at, state)
+  SELECT h.firm_id, 'document', t.id, coalesce(h.copied_from_id, h.id), h.reason, h.set_by, h.set_at, 'active'
+    FROM files.legal_hold AS h CROSS JOIN unnest(to_parts) AS t (id)
+   WHERE h.firm_id = firm AND h.part_id = from_part AND h.state = 'active';
+END
+$$;
+
+
+ALTER FUNCTION files.holds_copy(from_part uuid, to_parts uuid[]) OWNER TO rcm_owner_files;
+
+--
+-- Name: holds_of(uuid, uuid, integer); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.holds_of(practice uuid, after uuid, "limit" integer) RETURNS TABLE(id uuid, scope_kind text, practice_id uuid, part_id uuid, copied_from_id uuid, reason text, set_by uuid, set_at timestamp with time zone)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+#variable_conflict use_column
+BEGIN
+  IF (holds_of."limit" BETWEEN 1 AND 200) IS NOT TRUE THEN
+    RAISE EXCEPTION 'a list holds 1 to 200 holds' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN QUERY
+  SELECT h.id, h.scope_kind, coalesce(h.practice_id, p.practice_id), h.part_id, h.copied_from_id, h.reason,
+         h.set_by, h.set_at
+    FROM files.legal_hold AS h
+    LEFT JOIN files.part AS p ON p.firm_id = h.firm_id AND p.id = h.part_id
+   WHERE h.firm_id = platform.scope_firm() AND platform.scope_is_of_staff()
+     AND h.state = 'active' AND (h.part_id IS NULL OR p.id IS NOT NULL)
+     AND platform.scope_reaches('file.hold.manage', CASE h.scope_kind
+           WHEN 'firm' THEN holds_of.practice ELSE coalesce(h.practice_id, p.practice_id) END)
+     AND (holds_of.practice IS NULL OR h.scope_kind = 'firm'
+          OR coalesce(h.practice_id, p.practice_id) = holds_of.practice)
+     AND (holds_of.after IS NULL OR h.id < holds_of.after)
+   ORDER BY h.id DESC
+   LIMIT holds_of."limit";
+END
+$$;
+
+
+ALTER FUNCTION files.holds_of(practice uuid, after uuid, "limit" integer) OWNER TO rcm_owner_files;
 
 --
 -- Name: kind_decide(uuid, text, text); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
@@ -1153,6 +1339,146 @@ $$;
 
 
 ALTER FUNCTION files.removals_of(practice uuid, "limit" integer) OWNER TO rcm_owner_files;
+
+--
+-- Name: retention_guard(); Type: FUNCTION; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE FUNCTION files.retention_guard() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  -- The period that this one takes the place of; that of the product where there is none.
+  was constant integer := coalesce(
+    (SELECT r.years FROM files.retention_rule AS r
+      WHERE r.firm_id = NEW.firm_id AND r.document_kind = NEW.document_kind AND r.id <> NEW.id
+        AND r.state IN ('in_force', 'replaced')
+      ORDER BY r.version_number DESC LIMIT 1), 7);
+BEGIN
+  IF TG_OP = 'DELETE'
+     OR (TG_OP = 'UPDATE'
+         AND ((NEW.firm_id, NEW.document_kind, NEW.years, NEW.version_number, NEW.previous_years)
+                IS DISTINCT FROM (OLD.firm_id, OLD.document_kind, OLD.years, OLD.version_number, OLD.previous_years)
+              OR (NEW.state <> OLD.state
+                  AND (OLD.state, NEW.state) NOT IN (('waiting', 'in_force'), ('waiting', 'cancelled'),
+                                                     ('in_force', 'replaced'))))) THEN
+    RAISE EXCEPTION 'retention_kept' USING ERRCODE = 'check_violation', CONSTRAINT = 'retention_kept';
+  END IF;
+  IF NEW.change_request_id IS NULL
+     AND (NEW.years < NEW.previous_years OR (NEW.state = 'in_force' AND NEW.years < was)) THEN
+    RAISE EXCEPTION 'retention_two_people'
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'retention_two_people';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+
+ALTER FUNCTION files.retention_guard() OWNER TO rcm_owner_tables;
+
+--
+-- Name: retention_in_force(); Type: FUNCTION; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE FUNCTION files.retention_in_force() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NOT EXISTS (SELECT FROM files.retention_rule AS r
+                  WHERE r.firm_id = OLD.firm_id AND r.document_kind = OLD.document_kind
+                    AND r.state = 'in_force') THEN
+    RAISE EXCEPTION 'retention_in_force'
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'retention_in_force';
+  END IF;
+  RETURN NULL;
+END
+$$;
+
+
+ALTER FUNCTION files.retention_in_force() OWNER TO rcm_owner_tables;
+
+--
+-- Name: retention_lengthen(text, integer); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.retention_lengthen(kind text, years integer) RETURNS TABLE(version_number integer, was integer)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+#variable_conflict use_column
+DECLARE
+  firm constant uuid := platform.scope_firm();
+  request uuid;
+BEGIN
+  IF (platform.scope_is_of_staff() AND platform.scope_reaches('file.retention.manage', NULL)) IS NOT TRUE THEN
+    RAISE EXCEPTION 'a period is made longer by a person who may' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  -- What is replaced is read as it is replaced: another person can have changed it just now. Its
+  -- confirmation stays valid for the longer period (FR-P4-107).
+  UPDATE files.retention_rule AS r SET state = 'replaced'
+   WHERE r.firm_id = firm AND r.document_kind = retention_lengthen.kind AND r.state = 'in_force'
+  RETURNING r.years, r.change_request_id INTO retention_lengthen.was, request;
+  retention_lengthen.was := coalesce(retention_lengthen.was, files.retention_years(firm, kind));
+  IF (retention_lengthen.years > retention_lengthen.was) IS NOT TRUE THEN
+    RAISE EXCEPTION 'not_longer' USING ERRCODE = 'check_violation', CONSTRAINT = 'not_longer';
+  END IF;
+  INSERT INTO files.retention_rule AS r
+         (firm_id, document_kind, years, version_number, previous_years, changed_by, change_request_id,
+          in_force_from, state)
+  SELECT firm, retention_lengthen.kind, retention_lengthen.years, coalesce(max(v.version_number), 0) + 1,
+         retention_lengthen.was, platform.scope_account(), request, clock_timestamp(), 'in_force'
+    FROM files.retention_rule AS v
+   WHERE v.firm_id = firm AND v.document_kind = retention_lengthen.kind
+  RETURNING r.version_number INTO retention_lengthen.version_number;
+  RETURN NEXT;
+END
+$$;
+
+
+ALTER FUNCTION files.retention_lengthen(kind text, years integer) OWNER TO rcm_owner_files;
+
+--
+-- Name: retention_versions(text); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.retention_versions(kind text) RETURNS TABLE(document_kind text, version_number integer, years integer, previous_years integer, changed_by uuid, change_request_id uuid, in_force_from timestamp with time zone, state text)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT r.document_kind, r.version_number, r.years, r.previous_years, r.changed_by, r.change_request_id,
+         r.in_force_from, r.state
+    FROM files.retention_rule AS r
+   WHERE r.firm_id = platform.scope_firm() AND platform.scope_is_of_staff()
+     AND platform.scope_reaches('file.retention.manage', NULL)
+     AND (retention_versions.kind IS NULL OR r.document_kind = retention_versions.kind)
+   ORDER BY r.document_kind, r.version_number
+$$;
+
+
+ALTER FUNCTION files.retention_versions(kind text) OWNER TO rcm_owner_files;
+
+--
+-- Name: retention_years(uuid, text); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.retention_years(firm uuid, kind text) RETURNS integer
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF (platform.scope_kind() IN ('staff', 'job') AND retention_years.firm = platform.scope_firm()) IS NOT TRUE THEN
+    RAISE EXCEPTION 'a period is that of the firm of the scope' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN coalesce((SELECT r.years FROM files.retention_rule AS r
+                    WHERE r.firm_id = retention_years.firm AND r.document_kind = retention_years.kind
+                      AND r.state = 'in_force'), 7);
+END
+$$;
+
+
+ALTER FUNCTION files.retention_years(firm uuid, kind text) OWNER TO rcm_owner_files;
 
 --
 -- Name: ticket_issue(uuid, bytea, bytea, interval); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
@@ -4301,6 +4627,35 @@ ALTER TABLE ONLY files.classification_and_link FORCE ROW LEVEL SECURITY;
 ALTER TABLE files.classification_and_link OWNER TO rcm_owner_tables;
 
 --
+-- Name: legal_hold; Type: TABLE; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE TABLE files.legal_hold (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    firm_id uuid NOT NULL,
+    scope_kind text NOT NULL,
+    practice_id uuid,
+    part_id uuid,
+    copied_from_id uuid,
+    reason text,
+    set_by uuid NOT NULL,
+    set_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
+    change_request_id uuid,
+    cleared_at timestamp with time zone,
+    state text NOT NULL,
+    CONSTRAINT legal_hold_cleared CHECK (((cleared_at IS NOT NULL) = (state = 'cleared'::text))),
+    CONSTRAINT legal_hold_reason CHECK (((length(reason) >= 1) AND (length(reason) <= 500))),
+    CONSTRAINT legal_hold_scope CHECK ((((practice_id IS NOT NULL) = (scope_kind = 'practice'::text)) AND ((part_id IS NOT NULL) = (scope_kind = 'document'::text)))),
+    CONSTRAINT legal_hold_scope_kind CHECK ((scope_kind = ANY (ARRAY['firm'::text, 'practice'::text, 'document'::text]))),
+    CONSTRAINT legal_hold_state CHECK ((state = ANY (ARRAY['active'::text, 'cleared'::text])))
+);
+
+ALTER TABLE ONLY files.legal_hold FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE files.legal_hold OWNER TO rcm_owner_tables;
+
+--
 -- Name: received_file_live_key; Type: TABLE; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -4374,6 +4729,41 @@ ALTER TABLE ONLY files.removal FORCE ROW LEVEL SECURITY;
 
 
 ALTER TABLE files.removal OWNER TO rcm_owner_tables;
+
+--
+-- Name: retention_rule; Type: TABLE; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE TABLE files.retention_rule (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    firm_id uuid NOT NULL,
+    document_kind text NOT NULL,
+    years integer NOT NULL,
+    version_number integer NOT NULL,
+    previous_years integer,
+    changed_by uuid,
+    change_request_id uuid,
+    in_force_from timestamp with time zone,
+    cancelled_by uuid,
+    cancelled_at timestamp with time zone,
+    state text NOT NULL,
+    CONSTRAINT retention_rule_cancelled CHECK ((num_nonnulls(cancelled_by, cancelled_at) =
+CASE state
+    WHEN 'cancelled'::text THEN 2
+    ELSE 0
+END)),
+    CONSTRAINT retention_rule_document_kind CHECK ((document_kind = ANY (ARRAY['payment_file'::text, 'claim_file'::text, 'spreadsheet'::text, 'clinical_note'::text, 'denial_letter'::text, 'insurer_decision'::text, 'authorization_letter'::text, 'signed_statement'::text, 'patient_consent'::text, 'insurer_reference_document'::text, 'practice_agreement'::text, 'records_request'::text, 'refund_demand'::text, 'platform_document'::text, 'coverage_answer'::text, 'insurer_contract'::text, 'fee_schedule'::text, 'schedule_confirmation'::text, 'payment_statement'::text, 'patient_payment'::text, 'other'::text]))),
+    CONSTRAINT retention_rule_in_force CHECK (((state <> ALL (ARRAY['in_force'::text, 'replaced'::text])) OR (in_force_from IS NOT NULL))),
+    CONSTRAINT retention_rule_previous_years CHECK (((previous_years >= 1) AND (previous_years <= 10))),
+    CONSTRAINT retention_rule_state CHECK ((state = ANY (ARRAY['waiting'::text, 'in_force'::text, 'cancelled'::text, 'replaced'::text]))),
+    CONSTRAINT retention_rule_version_number CHECK ((version_number > 0)),
+    CONSTRAINT retention_rule_years CHECK (((years >= 1) AND (years <= 10)))
+);
+
+ALTER TABLE ONLY files.retention_rule FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE files.retention_rule OWNER TO rcm_owner_tables;
 
 --
 -- Name: stored_object; Type: TABLE; Schema: files; Owner: rcm_owner_tables
@@ -5237,6 +5627,22 @@ ALTER TABLE ONLY files.classification_and_link
 
 
 --
+-- Name: legal_hold legal_hold_of_firm; Type: CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.legal_hold
+    ADD CONSTRAINT legal_hold_of_firm UNIQUE (firm_id, id);
+
+
+--
+-- Name: legal_hold legal_hold_pkey; Type: CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.legal_hold
+    ADD CONSTRAINT legal_hold_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: part part_object_once; Type: CONSTRAINT; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -5322,6 +5728,22 @@ ALTER TABLE ONLY files.refused_file_record
 
 ALTER TABLE ONLY files.removal
     ADD CONSTRAINT removal_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: retention_rule retention_rule_pkey; Type: CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.retention_rule
+    ADD CONSTRAINT retention_rule_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: retention_rule retention_rule_version_once; Type: CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.retention_rule
+    ADD CONSTRAINT retention_rule_version_once UNIQUE (firm_id, document_kind, version_number);
 
 
 --
@@ -5772,6 +6194,20 @@ CREATE UNIQUE INDEX classification_and_link_subject_once ON files.classification
 
 
 --
+-- Name: legal_hold_active; Type: INDEX; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE INDEX legal_hold_active ON files.legal_hold USING btree (firm_id, part_id) WHERE (state = 'active'::text);
+
+
+--
+-- Name: part_by_retention; Type: INDEX; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE INDEX part_by_retention ON files.part USING btree (firm_id, state, retention_start);
+
+
+--
 -- Name: part_number_once; Type: INDEX; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -5832,6 +6268,13 @@ CREATE UNIQUE INDEX received_file_upload_once ON files.received_file USING btree
 --
 
 CREATE UNIQUE INDEX removal_hidden_once ON files.removal USING btree (firm_id, part_id) WHERE (state = 'hidden'::text);
+
+
+--
+-- Name: retention_rule_in_force_once; Type: INDEX; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE UNIQUE INDEX retention_rule_in_force_once ON files.retention_rule USING btree (firm_id, document_kind) WHERE (state = 'in_force'::text);
 
 
 --
@@ -6052,10 +6495,31 @@ CREATE TRIGGER action_only_grows BEFORE DELETE OR UPDATE ON audit.action FOR EAC
 
 
 --
+-- Name: legal_hold hold_guard; Type: TRIGGER; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE TRIGGER hold_guard BEFORE INSERT OR DELETE OR UPDATE ON files.legal_hold FOR EACH ROW EXECUTE FUNCTION files.hold_guard();
+
+
+--
 -- Name: part kind_guard; Type: TRIGGER; Schema: files; Owner: rcm_owner_tables
 --
 
 CREATE TRIGGER kind_guard BEFORE UPDATE OF document_kind, restricted_kind ON files.part FOR EACH ROW EXECUTE FUNCTION files.kind_guard();
+
+
+--
+-- Name: retention_rule retention_guard; Type: TRIGGER; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE TRIGGER retention_guard BEFORE INSERT OR DELETE OR UPDATE ON files.retention_rule FOR EACH ROW EXECUTE FUNCTION files.retention_guard();
+
+
+--
+-- Name: retention_rule retention_in_force; Type: TRIGGER; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE CONSTRAINT TRIGGER retention_in_force AFTER UPDATE ON files.retention_rule DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN ((old.state = 'in_force'::text)) EXECUTE FUNCTION files.retention_in_force();
 
 
 --
@@ -6262,6 +6726,38 @@ ALTER TABLE ONLY files.classification_and_link
 
 
 --
+-- Name: legal_hold legal_hold_copied_from; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.legal_hold
+    ADD CONSTRAINT legal_hold_copied_from FOREIGN KEY (firm_id, copied_from_id) REFERENCES files.legal_hold(firm_id, id);
+
+
+--
+-- Name: legal_hold legal_hold_firm_id_fkey; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.legal_hold
+    ADD CONSTRAINT legal_hold_firm_id_fkey FOREIGN KEY (firm_id) REFERENCES identity.firm(id);
+
+
+--
+-- Name: legal_hold legal_hold_practice; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.legal_hold
+    ADD CONSTRAINT legal_hold_practice FOREIGN KEY (firm_id, practice_id) REFERENCES identity.practice(firm_id, id);
+
+
+--
+-- Name: legal_hold legal_hold_set_by; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.legal_hold
+    ADD CONSTRAINT legal_hold_set_by FOREIGN KEY (firm_id, set_by) REFERENCES identity.account(firm_id, id);
+
+
+--
 -- Name: part part_account; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -6411,6 +6907,30 @@ ALTER TABLE ONLY files.removal
 
 ALTER TABLE ONLY files.removal
     ADD CONSTRAINT removal_restored_account FOREIGN KEY (firm_id, restored_by) REFERENCES identity.account(firm_id, id);
+
+
+--
+-- Name: retention_rule retention_rule_cancelled_by; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.retention_rule
+    ADD CONSTRAINT retention_rule_cancelled_by FOREIGN KEY (firm_id, cancelled_by) REFERENCES identity.account(firm_id, id);
+
+
+--
+-- Name: retention_rule retention_rule_changed_by; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.retention_rule
+    ADD CONSTRAINT retention_rule_changed_by FOREIGN KEY (firm_id, changed_by) REFERENCES identity.account(firm_id, id);
+
+
+--
+-- Name: retention_rule retention_rule_firm_id_fkey; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.retention_rule
+    ADD CONSTRAINT retention_rule_firm_id_fkey FOREIGN KEY (firm_id) REFERENCES identity.firm(id);
 
 
 --
@@ -6871,6 +7391,12 @@ CREATE POLICY rcm_owner_audit_select ON audit.identity_record FOR SELECT TO rcm_
 ALTER TABLE files.classification_and_link ENABLE ROW LEVEL SECURITY;
 
 --
+-- Name: legal_hold; Type: ROW SECURITY; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE files.legal_hold ENABLE ROW LEVEL SECURITY;
+
+--
 -- Name: part; Type: ROW SECURITY; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -6926,6 +7452,13 @@ CREATE POLICY rcm_owner_files_delete ON files.classification_and_link FOR DELETE
 
 
 --
+-- Name: legal_hold rcm_owner_files_delete; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_delete ON files.legal_hold FOR DELETE TO rcm_owner_files USING (true);
+
+
+--
 -- Name: part rcm_owner_files_delete; Type: POLICY; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -6954,6 +7487,13 @@ CREATE POLICY rcm_owner_files_delete ON files.removal FOR DELETE TO rcm_owner_fi
 
 
 --
+-- Name: retention_rule rcm_owner_files_delete; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_delete ON files.retention_rule FOR DELETE TO rcm_owner_files USING (true);
+
+
+--
 -- Name: ticket rcm_owner_files_delete; Type: POLICY; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -6965,6 +7505,13 @@ CREATE POLICY rcm_owner_files_delete ON files.ticket FOR DELETE TO rcm_owner_fil
 --
 
 CREATE POLICY rcm_owner_files_insert ON files.classification_and_link FOR INSERT TO rcm_owner_files WITH CHECK (true);
+
+
+--
+-- Name: legal_hold rcm_owner_files_insert; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_insert ON files.legal_hold FOR INSERT TO rcm_owner_files WITH CHECK (true);
 
 
 --
@@ -7003,6 +7550,13 @@ CREATE POLICY rcm_owner_files_insert ON files.removal FOR INSERT TO rcm_owner_fi
 
 
 --
+-- Name: retention_rule rcm_owner_files_insert; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_insert ON files.retention_rule FOR INSERT TO rcm_owner_files WITH CHECK (true);
+
+
+--
 -- Name: ticket rcm_owner_files_insert; Type: POLICY; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -7014,6 +7568,13 @@ CREATE POLICY rcm_owner_files_insert ON files.ticket FOR INSERT TO rcm_owner_fil
 --
 
 CREATE POLICY rcm_owner_files_select ON files.classification_and_link FOR SELECT TO rcm_owner_files USING (true);
+
+
+--
+-- Name: legal_hold rcm_owner_files_select; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_select ON files.legal_hold FOR SELECT TO rcm_owner_files USING (true);
 
 
 --
@@ -7052,6 +7613,13 @@ CREATE POLICY rcm_owner_files_select ON files.removal FOR SELECT TO rcm_owner_fi
 
 
 --
+-- Name: retention_rule rcm_owner_files_select; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_select ON files.retention_rule FOR SELECT TO rcm_owner_files USING (true);
+
+
+--
 -- Name: stored_object rcm_owner_files_select; Type: POLICY; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -7080,6 +7648,13 @@ CREATE POLICY rcm_owner_files_update ON files.classification_and_link FOR UPDATE
 
 
 --
+-- Name: legal_hold rcm_owner_files_update; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_update ON files.legal_hold FOR UPDATE TO rcm_owner_files USING (true) WITH CHECK (true);
+
+
+--
 -- Name: part rcm_owner_files_update; Type: POLICY; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -7105,6 +7680,13 @@ CREATE POLICY rcm_owner_files_update ON files.received_file_live_key FOR UPDATE 
 --
 
 CREATE POLICY rcm_owner_files_update ON files.removal FOR UPDATE TO rcm_owner_files USING (true) WITH CHECK (true);
+
+
+--
+-- Name: retention_rule rcm_owner_files_update; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_update ON files.retention_rule FOR UPDATE TO rcm_owner_files USING (true) WITH CHECK (true);
 
 
 --
@@ -7137,6 +7719,12 @@ ALTER TABLE files.refused_file_record ENABLE ROW LEVEL SECURITY;
 --
 
 ALTER TABLE files.removal ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: retention_rule; Type: ROW SECURITY; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE files.retention_rule ENABLE ROW LEVEL SECURITY;
 
 --
 -- Name: stored_object; Type: ROW SECURITY; Schema: files; Owner: rcm_owner_tables
@@ -7792,11 +8380,56 @@ REVOKE ALL ON FUNCTION files.end_live_key(receipt uuid) FROM PUBLIC;
 
 
 --
+-- Name: FUNCTION erasure_due(); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.erasure_due() FROM PUBLIC;
+GRANT ALL ON FUNCTION files.erasure_due() TO rcm_application;
+
+
+--
 -- Name: FUNCTION file_give_up(practice uuid, received_file uuid, reason text); Type: ACL; Schema: files; Owner: rcm_owner_files
 --
 
 REVOKE ALL ON FUNCTION files.file_give_up(practice uuid, received_file uuid, reason text) FROM PUBLIC;
 GRANT ALL ON FUNCTION files.file_give_up(practice uuid, received_file uuid, reason text) TO rcm_application;
+
+
+--
+-- Name: FUNCTION hold_guard(); Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+REVOKE ALL ON FUNCTION files.hold_guard() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION hold_lock(practice uuid); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.hold_lock(practice uuid) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION hold_set(scope_kind text, practice uuid, part uuid, reason text); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.hold_set(scope_kind text, practice uuid, part uuid, reason text) FROM PUBLIC;
+GRANT ALL ON FUNCTION files.hold_set(scope_kind text, practice uuid, part uuid, reason text) TO rcm_application;
+
+
+--
+-- Name: FUNCTION holds_copy(from_part uuid, to_parts uuid[]); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.holds_copy(from_part uuid, to_parts uuid[]) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION holds_of(practice uuid, after uuid, "limit" integer); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.holds_of(practice uuid, after uuid, "limit" integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION files.holds_of(practice uuid, after uuid, "limit" integer) TO rcm_application;
 
 
 --
@@ -8014,6 +8647,44 @@ REVOKE ALL ON FUNCTION files.removal_firm() FROM PUBLIC;
 
 REVOKE ALL ON FUNCTION files.removals_of(practice uuid, "limit" integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION files.removals_of(practice uuid, "limit" integer) TO rcm_application;
+
+
+--
+-- Name: FUNCTION retention_guard(); Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+REVOKE ALL ON FUNCTION files.retention_guard() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION retention_in_force(); Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+REVOKE ALL ON FUNCTION files.retention_in_force() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION retention_lengthen(kind text, years integer); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.retention_lengthen(kind text, years integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION files.retention_lengthen(kind text, years integer) TO rcm_application;
+
+
+--
+-- Name: FUNCTION retention_versions(kind text); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.retention_versions(kind text) FROM PUBLIC;
+GRANT ALL ON FUNCTION files.retention_versions(kind text) TO rcm_application;
+
+
+--
+-- Name: FUNCTION retention_years(firm uuid, kind text); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.retention_years(firm uuid, kind text) FROM PUBLIC;
+GRANT ALL ON FUNCTION files.retention_years(firm uuid, kind text) TO rcm_application;
 
 
 --
@@ -9012,6 +9683,13 @@ GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE files.classification_and_link TO rcm_
 
 
 --
+-- Name: TABLE legal_hold; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE files.legal_hold TO rcm_owner_files;
+
+
+--
 -- Name: TABLE received_file_live_key; Type: ACL; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -9030,6 +9708,13 @@ GRANT SELECT,INSERT ON TABLE files.refused_file_record TO rcm_owner_files;
 --
 
 GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE files.removal TO rcm_owner_files;
+
+
+--
+-- Name: TABLE retention_rule; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE files.retention_rule TO rcm_owner_files;
 
 
 --

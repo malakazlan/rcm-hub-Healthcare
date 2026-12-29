@@ -1,9 +1,20 @@
-import { accessSync, constants, readFileSync, realpathSync, statSync } from 'node:fs';
+import { createSecretKey, type KeyObject } from 'node:crypto';
+import {
+  accessSync,
+  closeSync,
+  constants,
+  fstatSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+} from 'node:fs';
 import { isIP } from 'node:net';
 import { isAbsolute, relative, sep } from 'node:path';
 import type { KeyClientOptions } from '@rcm/key-client';
 import { isBuild } from '@rcm/logger';
 import { logins } from '@rcm/schema';
+import { originOf, type SessionSettings } from './session-gate.ts';
 
 /** What the server is told by its environment. */
 export interface Settings {
@@ -25,6 +36,10 @@ export interface Settings {
   acceptedHashes: ReadonlySet<string> | null;
   /** The way to the key service, or null: a server without keys. */
   keys: KeySettings | null;
+  /** What lets a page of ours in with a session, or null: whoever calls is signed out. */
+  sessions: SessionSettings | null;
+  /** How many proxies of ours stand before the server. */
+  proxyHops: number;
 }
 
 /** The door of the key service, and the paths of what this server shows and believes there. */
@@ -78,7 +93,16 @@ export function settingsOf(env: NodeJS.ProcessEnv): Settings {
   const files = filesOf(env);
   const downloads = downloadsOf(env, files);
   const keys = keysOf(env);
-  return { port, host, build, database, connections, files, downloads, ...profileOf(env), keys };
+  const sessions = sessionsOf(env);
+  const hops = env.RCM_PROXY_HOPS ?? '0';
+  if (!/^[0-3]$/.test(hops)) {
+    throw wrong('RCM_PROXY_HOPS', 'set RCM_PROXY_HOPS to a number from 0 to 3');
+  }
+  return {
+    ...{ port, host, build, database, connections, files, downloads },
+    ...{ ...profileOf(env), keys, sessions },
+    proxyHops: Number(hops),
+  };
 }
 
 /** The log writes the code of an error and not its message. */
@@ -209,6 +233,61 @@ function keysOf(env: NodeJS.ProcessEnv): Settings['keys'] {
   });
   const [certificate, key, authority] = paths;
   return { address: `${serverName}:${port}`, serverName, certificate, key, authority };
+}
+
+/** Our origin and the secret of the proofs: both, or neither. One that is empty is not there. */
+function sessionsOf({
+  RCM_ORIGIN: given = '',
+  RCM_PROOF_SECRET_FILE: path = '',
+}: NodeJS.ProcessEnv): Settings['sessions'] {
+  if (given === '' && path === '') return null;
+  if (given === '' || path === '') {
+    const missing = given === '' ? 'RCM_ORIGIN' : 'RCM_PROOF_SECRET_FILE';
+    throw wrong(missing, `set ${missing} too: sessions need our origin and the secret`);
+  }
+  const origin = originOf(given);
+  if (origin === null || !/^(?:https:|http:\/\/(?:localhost|127\.0\.0\.1)(?::|$))/.test(origin)) {
+    throw wrong(
+      'RCM_ORIGIN',
+      'set RCM_ORIGIN to https://, a host and at most a port; http:// is for this computer alone',
+    );
+  }
+  return { origin, secret: secretOf(path) };
+}
+
+/** The bytes of a file that its owner alone can read, held where no log can print them. */
+function secretOf(path: string): KeyObject {
+  const refused = (word: string, message: string): Error =>
+    withCode(`setting.rcm_proof_secret_file.${word}`, message);
+  let file: number;
+  try {
+    if (!isAbsolute(path)) throw new Error('no whole path');
+    // A pipe would hold the start until somebody writes to it.
+    file = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  } catch {
+    throw refused(
+      'missing',
+      'set RCM_PROOF_SECRET_FILE to the whole path of a file that is there and can be read',
+    );
+  }
+  try {
+    const { mode, size } = fstatSync(file);
+    if ((mode & constants.S_IFMT) !== constants.S_IFREG) {
+      throw refused('no_file', 'RCM_PROOF_SECRET_FILE does not name a file');
+    }
+    if ((mode & 0o077) !== 0) {
+      throw refused(
+        'open',
+        'the file of RCM_PROOF_SECRET_FILE can be read by others than its owner',
+      );
+    }
+    if (size < 32) {
+      throw refused('short', 'the file of RCM_PROOF_SECRET_FILE holds fewer than 32 bytes');
+    }
+    return createSecretKey(readFileSync(file));
+  } finally {
+    closeSync(file);
+  }
 }
 
 function profileOf({

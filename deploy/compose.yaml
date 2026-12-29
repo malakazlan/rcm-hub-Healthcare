@@ -88,6 +88,9 @@ services:
       RCM_KEYS_CERTIFICATE: /run/rcm/identity/client.crt
       RCM_KEYS_KEY: /run/rcm/identity/client.key
       RCM_KEYS_AUTHORITY: /run/rcm/identity/authority.crt
+      RCM_ORIGIN: '${RCM_ORIGIN:-}'
+      RCM_PROOF_SECRET_FILE: '${RCM_ORIGIN:+/run/rcm/identity/proof.secret}'
+      RCM_PROXY_HOPS: '${RCM_PROXY_HOPS:-0}'
     volumes:
       - type: volume
         source: certificates
@@ -423,6 +426,8 @@ services:
       - 'rcm_job_bulk=1109'
       - '--owner'
       - 'rcm_key_service=1105'
+      - '--proof-secret'
+      - api
       - '--key-door-names'
       - rcm-keys
       - '--identity'

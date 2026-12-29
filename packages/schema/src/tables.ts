@@ -820,6 +820,32 @@ export const tables: Table[] = [
     text: { subject: 'code', document_kind: 'code', state: 'code' },
     lockPlace: { place: 5, within: 4 },
   },
+  // How long the firm keeps each kind of document, by version. A version changes in what became
+  // of it alone, as its trigger holds: the kind "versioned" lets no owner change a row.
+  {
+    ...ofReceivedFiles,
+    name: 'files.retention_rule',
+    dataClass: 'C3',
+    export: true,
+    text: { document_kind: 'code', state: 'code' },
+    triggers: {
+      retention_in_force:
+        "CREATE CONSTRAINT TRIGGER retention_in_force AFTER UPDATE ON files.retention_rule DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN ((old.state = 'in_force'::text)) EXECUTE FUNCTION files.retention_in_force()",
+      retention_guard:
+        'CREATE TRIGGER retention_guard BEFORE INSERT OR DELETE OR UPDATE ON files.retention_rule FOR EACH ROW EXECUTE FUNCTION files.retention_guard()',
+    },
+  },
+  // What is held back from erasure, and why.
+  {
+    ...ofReceivedFiles,
+    name: 'files.legal_hold',
+    export: true,
+    text: { scope_kind: 'code', reason: 'patient', state: 'code' },
+    triggers: {
+      hold_guard:
+        'CREATE TRIGGER hold_guard BEFORE INSERT OR DELETE OR UPDATE ON files.legal_hold FOR EACH ROW EXECUTE FUNCTION files.hold_guard()',
+    },
+  },
   // A ticket by which one person takes one document away, once. Its hash alone is here.
   {
     ...ofReceivedFiles,

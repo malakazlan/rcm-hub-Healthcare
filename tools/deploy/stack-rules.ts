@@ -177,6 +177,12 @@ const settingsOfRunner = (word: string, folder: string): Record<string, string> 
   RCM_RUNNER_SOCKET: `${folder}/s`,
   RCM_RUNNER_STATE_FILE: '/tmp/state',
 });
+/** Those of the sessions, of the server alone: each may be left out, and the path is no secret. */
+const settingsOfSessions: Record<string, string> = {
+  RCM_ORIGIN: '${RCM_ORIGIN:-}',
+  RCM_PROOF_SECRET_FILE: '${RCM_ORIGIN:+/run/rcm/identity/proof.secret}',
+  RCM_PROXY_HOPS: '${RCM_PROXY_HOPS:-0}',
+};
 const environmentOf: Record<string, Record<string, string>> = {
   'rcm-api': {
     BUILD: build,
@@ -186,6 +192,7 @@ const environmentOf: Record<string, Record<string, string>> = {
     RCM_KEYS_CERTIFICATE: '/run/rcm/identity/client.crt',
     RCM_KEYS_KEY: '/run/rcm/identity/client.key',
     RCM_KEYS_AUTHORITY: '/run/rcm/identity/authority.crt',
+    ...settingsOfSessions,
   },
   'rcm-keys': {
     ...settingsOfKeys,
@@ -228,6 +235,7 @@ const programOf: Record<string, string[]> = {
     ...['--owner', 'rcm_queue=1106', '--owner', 'rcm_job_interactive=1107'],
     ...['--owner', 'rcm_job_normal=1108', '--owner', 'rcm_job_bulk=1109'],
     ...['--owner', 'rcm_key_service=1105'],
+    ...['--proof-secret', 'api'],
     ...['--key-door-names', 'rcm-keys', '--identity', 'api=1000'],
   ],
   'rcm-keyroot': ['node', 'apps/keys/src/root.ts', 'make'],
@@ -523,11 +531,12 @@ function* faultsOfWords(name: string, service: Service): Generator<string> {
     pathsOfKeys.some((one) => isDeepStrictEqual({ service: name, variable, path: value }, one));
   const isPlain = ([variable, value]: [string, unknown]): boolean =>
     typeof value === 'string' &&
-    !secret.test(variable) &&
-    (!variable.endsWith('KEY') || isPath(variable, value)) &&
-    !secret.test(value) &&
-    !/:\/\/[^/@]*:[^/@]*@/.test(value) &&
-    (value === build || !value.includes('$'));
+    ((name === 'rcm-api' && settingsOfSessions[variable] === value) ||
+      (!secret.test(variable) &&
+        (!variable.endsWith('KEY') || isPath(variable, value)) &&
+        !secret.test(value) &&
+        !/:\/\/[^/@]*:[^/@]*@/.test(value) &&
+        (value === build || !value.includes('$'))));
   if (!Object.entries(environment).every(isPlain)) {
     yield 'its settings hold a secret, or a value that is not one of the four';
   }

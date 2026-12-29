@@ -13,13 +13,14 @@ declare module 'fastify' {
 /** The one form of a client key, which the dispatcher asks for, and of an identifier. */
 export const uuidForm = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
+/** Every value of a header as it was sent: Node joins two of one name, or drops the second. */
+export const sentAs = ({ raw }: FastifyRequest, name: string): string[] =>
+  raw.rawHeaders.filter((_, at) => at % 2 === 1 && raw.rawHeaders[at - 1]?.toLowerCase() === name);
+
 /** The client key and the address of a call, each only when it has its form. */
-export function sentWith({ raw, ip }: FastifyRequest): Pick<Call, 'key' | 'origin'> {
-  // As they were sent: Node joins two headers of one name to one text.
-  const keys = raw.rawHeaders.filter(
-    (_, at) => at % 2 === 1 && raw.rawHeaders[at - 1]?.toLowerCase() === 'idempotency-key',
-  );
-  const [key = '', ...more] = keys;
+export function sentWith(request: FastifyRequest): Pick<Call, 'key' | 'origin'> {
+  const { ip } = request;
+  const [key = '', ...more] = sentAs(request, 'idempotency-key');
   return {
     ...(more.length === 0 && uuidForm.test(key) && { key }),
     // The database takes no address with a zone, which names a port of this computer.

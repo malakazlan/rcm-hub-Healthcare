@@ -23,7 +23,8 @@ const foundOf = (id: string): string[] =>
       ['ps', '--all', '--format=container {{.Names}}'],
       ['volume', 'ls', '--format=volume {{.Name}}'],
       ['network', 'ls', '--format=network {{.Name}}'],
-      ['image', 'ls', '--format=image {{.Repository}}'],
+      // All of them take long to list.
+      ['image', 'ls', `--filter=reference=*-${id}*`, '--format=image {{.Repository}}'],
     ].flatMap((list) => run(list).split('\n')),
     ...readdirSync(tmpdir()).map((folder) => `folder ${folder}`),
   ].filter((found) => found.includes(`-${id}`));

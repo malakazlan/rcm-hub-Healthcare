@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -39,6 +39,33 @@ test(
   },
 );
 
+test('db: an image goes with its suite wherever its name holds that of the suite', limit, () => {
+  const suite = containers('rcm-app');
+  const folder = suite.makeFolder();
+  writeFileSync(join(folder, 'Dockerfile'), 'FROM scratch\nLABEL built=here\n');
+  const built = suite.buildImage('sample', folder);
+  const names = [
+    suite.madeName('plain'),
+    `${suite.madeName('tagged')}:one`,
+    `own/${suite.madeName('second')}:one`,
+    `127.0.0.1:5000/own/${suite.madeName('third')}:one`,
+    `127.0.0.1:5000/own/deeper/${suite.madeName('fourth')}:one`,
+    `${suite.madeName('above')}/application:one`,
+    `127.0.0.1:5000/own/deeper/${suite.madeName('above')}/of/application:one`,
+  ];
+  const other = `own/${one.madeName('stays')}:one`;
+  const there = (): string[] =>
+    [...names, other].filter((name) => one.attempted(['image', 'inspect', name]).status === 0);
+  try {
+    for (const name of [...names, other]) one.run(['tag', built, name]);
+    assert.deepEqual(there(), [...names, other]);
+    suite.removeAll();
+    assert.deepEqual(there(), [other]);
+  } finally {
+    one.attempted(['image', 'rm', '--force', ...names, other]);
+  }
+});
+
 test(
   'db: an image that is built again and again leaves no context in the build cache each time',
   limit,
@@ -75,13 +102,16 @@ test(
   },
 );
 
+/** The images under a name with this beginning alone: a list of all of them takes long. */
+const imagesOf = (prefix: string): string => `--filter=reference=${prefix}*`;
+
 /** All that is there under a name with this beginning, running or not. */
 const leftOf = (prefix: string): string[] => [
   ...[
     ['ps', '--all', '--format={{.Names}}'],
     ['volume', 'ls', '--format={{.Name}}'],
     ['network', 'ls', '--format={{.Name}}'],
-    ['image', 'ls', '--format={{.Repository}}'],
+    ['image', 'ls', imagesOf(prefix), '--format={{.Repository}}'],
   ].flatMap((list) =>
     one
       .run(list)
@@ -90,6 +120,24 @@ const leftOf = (prefix: string): string[] => [
   ),
   ...readdirSync(tmpdir()).filter((name) => name.startsWith(prefix)),
 ];
+
+test('db: what a suite that was ended by force left is removed by its test', limit, () => {
+  const prefix = `rcm-app-cut-${randomBytes(4).toString('hex')}`;
+  const suite = containers(prefix);
+  try {
+    const folder = suite.makeFolder();
+    writeFileSync(join(folder, 'Dockerfile'), `FROM scratch\nLABEL built=here\n`);
+    suite.buildImage('sample', folder);
+    suite.makeVolume('data');
+    suite.makeNetwork();
+    // Two folders, an image, a volume and a network.
+    assert.equal(leftOf(prefix).length, 5);
+    removeAll(prefix);
+    assert.deepEqual(leftOf(prefix), []);
+  } finally {
+    suite.removeAll();
+  }
+});
 
 test('db: a suite that is interrupted leaves nothing of its deployment', limit, async () => {
   // Without the mark of this run, with which the runner inside would run nothing.
@@ -132,6 +180,11 @@ test('db: a suite that is interrupted leaves nothing of its deployment', limit, 
         'the deployment runs',
         60,
         () => one.run(['ps', '--quiet', `--filter=name=${prefix}-last`]) !== '',
+      );
+      const there = leftOf(prefix);
+      assert.ok(
+        there.some((name) => name.startsWith(`${prefix}-sample-`)),
+        'its image was not found',
       );
       await interrupt(pid);
       await endOf(runner, 'the suite that is interrupted', 90);
@@ -361,7 +414,7 @@ test(
   },
 );
 
-/** For a test that failed: what it left goes, by the names that this file gave. */
+/** What a suite that was ended by force left goes, by the names that this file gave. */
 function removeAll(prefix: string): void {
   for (const [kind, format] of [
     ['container', '{{.Names}}'],
@@ -369,11 +422,14 @@ function removeAll(prefix: string): void {
     ['network', '{{.Name}}'],
     ['image', '{{.Repository}}:{{.Tag}}'],
   ] as const) {
-    const all = kind === 'container' ? ['--all'] : [];
-    const names = one.run([kind, 'ls', ...all, `--format=${format}`]).split('\n');
+    const which = { container: ['--all'], volume: [], network: [], image: [imagesOf(prefix)] };
+    const names = one.run([kind, 'ls', ...which[kind], `--format=${format}`]).split('\n');
     for (const name of names.filter((found) => found.startsWith(prefix))) {
       const words = kind === 'container' ? ['--volumes'] : [];
       one.attempted([kind, 'rm', ...words, ...(kind === 'network' ? [] : ['--force']), name]);
     }
+  }
+  for (const name of readdirSync(tmpdir()).filter((found) => found.startsWith(prefix))) {
+    rmSync(join(tmpdir(), name), { recursive: true, force: true });
   }
 }
