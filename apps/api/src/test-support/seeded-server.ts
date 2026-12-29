@@ -1,4 +1,5 @@
 import { setTimeout as pause } from 'node:timers/promises';
+import { openResolver } from '@rcm/data';
 import { serve, type ServeOptions } from '../serve.ts';
 import { sampleActions, sampleOperations, sampleTokenOf, waits } from './samples.ts';
 import { memoryKeys } from './uploads.ts';
@@ -8,6 +9,7 @@ const {
   TEST_SIGNAL_AT: signalAt,
   TEST_CLOSE: closing,
   TEST_OPERATIONS: operations = 'none',
+  TEST_RESOLVER: resolver,
 } = process.env;
 // Windows cannot send a stop signal to another process without ending it at once.
 const signal = (name: 'SIGINT' | 'SIGTERM' = 'SIGTERM'): boolean => process.emit(name);
@@ -35,6 +37,8 @@ const operationsOf: Record<string, ServeOptions> = {
 // The real server with a few more routes, for what no route of its own does yet.
 await serve(process.env, {
   ...operationsOf[operations],
+  // The database of the tests has no certificates, which the setting asks for.
+  ...(resolver !== undefined && { resolver: openResolver(resolver, { connections: 5 }) }),
   ...(limit === undefined ? {} : { stopLimit: Number(limit) }),
   addRoutes: (app, database) => {
     // Fails with what it was sent, as a careless handler would.

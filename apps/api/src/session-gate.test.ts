@@ -17,7 +17,7 @@ import { actions } from './actions.ts';
 import { createApp, type AppOptions } from './app.ts';
 import { operations } from './operations.ts';
 import { originOf, sessionGate, tokenIn, withoutProof } from './session-gate.ts';
-import { runServer } from './test-support/run-server.ts';
+import { resolvedBy, runServer } from './test-support/run-server.ts';
 import { fixture, tokenOf as sessionOf } from './test-support/samples.ts';
 
 /** Invented, and plainly so. */
@@ -724,6 +724,7 @@ test('server: a person is let in by the cookie of their session, and signed out 
     RCM_DATABASE_URL: pooler.url(database, 'rcm_application'),
     RCM_PROXY_HOPS: '2',
     ...gated,
+    ...resolvedBy(pooler.url(database, 'rcm_resolve')),
   });
   const page = await pageOf(port, 'worker');
   const listed = await ask(port, list, page, '{}');
@@ -732,7 +733,7 @@ test('server: a person is let in by the cookie of their session, and signed out 
   assert.equal(listed.headers['set-cookie'], undefined);
   const unproven = await ask(port, list, { ...page, 'x-request-proof': null }, '{}');
   assert.deepEqual(marked(unproven), [403, stale]);
-  // A session that the database does not know passes the gate, and the opener refuses it.
+  // A session that the database does not know passes the gate, and the resolver refuses it.
   const nobody = await pageOf(port, 'nobody');
   assert.deepEqual(marked(await ask(port, list, nobody, '{}')), [401, signedOut]);
 
@@ -752,7 +753,7 @@ test('server: a person is let in by the cookie of their session, and signed out 
     `SELECT host(source_address) FROM audit.event WHERE action = 'session.signed_out' AND outcome = 'done'`,
   );
   assert.equal(address, '203.0.113.7');
-  // The gate knows no session: it lets this one pass, and the opener learns that it ended.
+  // The gate knows no session: it lets this one pass, and the resolver learns that it ended.
   assert.deepEqual(marked(await ask(port, list, page, '{}')), [401, signedOut]);
 
   const { output } = await stop();
@@ -778,12 +779,16 @@ test('server: without the two settings every call is signed out, whatever cookie
 });
 
 test('server: a proof is given while the database is down [SR-P1-002]', async (t) => {
-  const { port } = await runServer(t, { RCM_DATABASE_URL: nowhere, ...gated });
+  const { port } = await runServer(t, {
+    RCM_DATABASE_URL: nowhere,
+    ...gated,
+    ...resolvedBy(nowhere),
+  });
   const headers = { 'sec-fetch-site': 'same-origin', cookie };
   const answered = await ask(port, { method: 'GET', path: proofPath }, headers);
   assert.deepEqual(marked(answered), [200, { proof }]);
   const called = await ask(port, list, { ...right, 'content-type': 'application/json' }, '{}');
-  assert.deepEqual([marked(called)[0], called.said?.answer], [500, 'failed']);
+  assert.deepEqual([marked(called)[0], called.said?.answer], [503, 'busy']);
 });
 
 test('server: one that a test tells who calls has no gate, whatever its environment says [LD-215]', async (t) => {
@@ -791,6 +796,7 @@ test('server: one that a test tells who calls has no gate, whatever its environm
     RCM_DATABASE_URL: pooler.url(database, 'rcm_application'),
     TEST_OPERATIONS: 'product',
     ...gated,
+    RCM_RESOLVE_DATABASE_URL: resolvedBy(nowhere).RCM_RESOLVE_DATABASE_URL ?? '',
   });
   const asked = { 'x-sample-token': sessionOf('visitor'), 'content-type': 'application/json' };
   assert.equal((await ask(port, list, asked, '{}')).said?.answer, 'ok');
@@ -802,7 +808,10 @@ test('server: one that a test tells who calls has no gate, whatever its environm
 test('server: the secret is read once, and a new one is taken at the next start [LD-215]', async (t) => {
   const path = join(folder, 'replaced.secret');
   writeFileSync(path, bytes, { mode: 0o600 });
-  const env = { RCM_DATABASE_URL: nowhere, RCM_ORIGIN: ours, RCM_PROOF_SECRET_FILE: path };
+  const env = {
+    ...{ RCM_DATABASE_URL: nowhere, RCM_ORIGIN: ours, RCM_PROOF_SECRET_FILE: path },
+    ...resolvedBy(nowhere),
+  };
   const proofFrom = async ({ port }: { port: number }): Promise<unknown> => {
     const headers = { 'sec-fetch-site': 'same-origin', cookie };
     return (await ask(port, { method: 'GET', path: proofPath }, headers)).said?.proof;

@@ -91,16 +91,23 @@ const confined = [
 ];
 const published = '--publish=127.0.0.1::4100';
 /** The address of the pooler with the files of one role, which stand in the container. */
-const address =
-  `postgres://rcm_application@${poolerName}:6432/rcm?sslmode=verify-full` +
+const addressOf = (role: string, folder: string): string =>
+  `postgres://${role}@${poolerName}:6432/rcm?sslmode=verify-full` +
   Object.entries({ sslrootcert: 'authority.crt', sslcert: 'client.crt', sslkey: 'client.key' })
-    .map(([name, file]) => `&${name}=${inside.certificates}/${file}`)
+    .map(([name, file]) => `&${name}=${folder}/${file}`)
     .join('');
+const mountOf = (role: string, folder: string): string =>
+  `--mount=type=volume,src=${volumes.certificates},dst=${folder},volume-subpath=${role},readonly`;
 const connectedAs = (role: keyof typeof numbers): string[] => [
   ...confined,
   `--network=${network}`,
-  `--mount=type=volume,src=${volumes.certificates},dst=${inside.certificates},volume-subpath=${role},readonly`,
-  `--env=RCM_DATABASE_URL=${address}`,
+  mountOf(role, inside.certificates),
+  `--env=RCM_DATABASE_URL=${addressOf('rcm_application', inside.certificates)}`,
+];
+/** The second way of the server to the database, which it needs when sessions are on. */
+const resolving = (): string[] => [
+  mountOf('rcm_resolve', '/run/rcm/resolver'),
+  `--env=RCM_RESOLVE_DATABASE_URL=${addressOf('rcm_resolve', '/run/rcm/resolver')}`,
 ];
 
 const ask = async (
@@ -602,17 +609,17 @@ test('image: with our origin and the secret of the certificates it lets a page o
   };
   const page = { 'sec-fetch-site': 'same-origin', cookie: `__Host-sid=${token}` };
 
-  const gated = start(
-    'gated',
-    [
-      ...connectedAs('rcm_application'),
-      `--mount=type=volume,src=${proofs},dst=/run/rcm/identity,volume-subpath=id_api,readonly`,
-      '--env=RCM_ORIGIN=https://hub.invented.example',
-      '--env=RCM_PROOF_SECRET_FILE=/run/rcm/identity/proof.secret',
-      published,
-    ],
-    image,
-  );
+  const withSessions = [
+    ...connectedAs('rcm_application'),
+    `--mount=type=volume,src=${proofs},dst=/run/rcm/identity,volume-subpath=id_api,readonly`,
+    '--env=RCM_ORIGIN=https://hub.invented.example',
+    '--env=RCM_PROOF_SECRET_FILE=/run/rcm/identity/proof.secret',
+  ];
+  // Without the way to ask whose session a token names it does not start.
+  const alone = once(withSessions, image, ['node', 'apps/api/src/main.ts']);
+  assert.equal(alone.status, 1);
+  assert.match(alone.stdout + alone.stderr, /setting\.rcm_resolve_database_url/);
+  const gated = start('gated', [...withSessions, ...resolving(), published], image);
   await until('the server is ready', 30, async () => (await isReady(gated)) === 200);
   const address = `http://127.0.0.1:${String(portOf(gated, 4100))}/api/session/proof`;
   const given = await fetch(address, { headers: page });

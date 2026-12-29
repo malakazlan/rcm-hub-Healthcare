@@ -116,7 +116,7 @@ test('release rows: a release brings the lists of the product into a new databas
   assert.deepEqual(
     answer,
     done(
-      `apply: actions: ${String(productActions.length - 1)} added, 0 extended, 0 retired, 1 left`,
+      `apply: actions: ${String(productActions.length - 2)} added, 0 extended, 0 retired, 2 left`,
       `apply: operations: ${String(count)} added, 0 changed, 0 removed, 0 left`,
       `apply: step kinds: ${String(productStepKinds.length)} added, 0 changed, 0 removed, 0 left`,
     ),
@@ -213,7 +213,7 @@ test('release rows: the command says what it did, what differs and what it refus
   assert.deepEqual(
     await release(['apply'], environment, samples),
     done(
-      'apply: actions: 2 added, 0 extended, 0 retired, 26 left',
+      'apply: actions: 2 added, 0 extended, 0 retired, 27 left',
       'apply: operations: 6 added, 0 changed, 0 removed, 26 left',
       'apply: step kinds: 1 added, 0 changed, 1 removed, 0 left',
     ),
@@ -250,7 +250,7 @@ test('release rows: the command says what it did, what differs and what it refus
   assert.deepEqual(
     await release(['apply'], environmentOf(database, second), retired),
     done(
-      'apply: actions: 0 added, 1 extended, 2 retired, 26 left',
+      'apply: actions: 0 added, 1 extended, 2 retired, 27 left',
       'apply: operations: 0 added, 0 changed, 6 removed, 26 left',
       'apply: step kinds: 0 added, 0 changed, 1 removed, 0 left',
     ),
