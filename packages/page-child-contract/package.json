@@ -1,0 +1,15 @@
+{
+  "name": "@rcm/page-child-contract",
+  "version": "0.0.0",
+  "private": true,
+  "description": "What the runner tells the child that draws pages and what it may answer",
+  "license": "UNLICENSED",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "rcm": {
+    "kind": "contract"
+  },
+  "dependencies": {
+    "zod": "4.6.7"
+  }
+}

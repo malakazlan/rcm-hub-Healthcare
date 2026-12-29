@@ -1,0 +1,75 @@
+[
+  {
+    "name": "one white point",
+    "width": 1,
+    "height": 1,
+    "points": "ffffff",
+    "masks": [],
+    "channels": 1,
+    "bits": 1,
+    "png": "89504e470d0a1a0a0000000d4948445200000001000000010100000000376ef9240000000a49444154789c636800000082008177cd72b60000000049454e44ae426082",
+    "rawHash": "c224b42adc3445254abce76944d034a0b10488f8ea22be79f77209ce1dc5fb05"
+  },
+  {
+    "name": "two by two of black and white",
+    "width": 2,
+    "height": 2,
+    "points": "000000ffffffffffff000000",
+    "masks": [],
+    "channels": 1,
+    "bits": 1,
+    "png": "89504e470d0a1a0a0000000d49484452000000020000000201000000005acd30890000000c49444154789c637060680000014400c13a7a1c560000000049454e44ae426082",
+    "rawHash": "d9713bddc928b319005b9f8b203914c1e119543cbb1f8a2d8bb6a2d5d1ac4346"
+  },
+  {
+    "name": "three by two of greys",
+    "width": 3,
+    "height": 2,
+    "points": "0000000101017f7f7f808080fefefeffffff",
+    "masks": [],
+    "channels": 1,
+    "bits": 8,
+    "png": "89504e470d0a1a0a0000000d4948445200000003000000020800000000b81f39c60000001049444154789c636060ac6768f8f71f00070402fe9d945ea00000000049454e44ae426082",
+    "rawHash": "57fdff3dfa719eeb0a84b4392f8e4929439a5df0dc3206f7d09cedef817e2625"
+  },
+  {
+    "name": "two by two in colour",
+    "width": 2,
+    "height": 2,
+    "points": "ff000000ff000000ff010203",
+    "masks": [],
+    "channels": 3,
+    "bits": 8,
+    "png": "89504e470d0a1a0a0000000d4948445200000002000000020802000000fdd49a730000001349444154789c63f8cfc0c000c20cff1999980119fe0304799b50a80000000049454e44ae426082",
+    "rawHash": "44ce0f3cc62d002c1b1f9661a7fc99aedc50c75a9851f52aab83b293fea77ca8"
+  },
+  {
+    "name": "one by three with its middle point blanked",
+    "width": 1,
+    "height": 3,
+    "points": "090909aabbccc8c8c8",
+    "masks": [
+      {
+        "left": 0,
+        "top": 1,
+        "width": 1,
+        "height": 1
+      }
+    ],
+    "channels": 1,
+    "bits": 8,
+    "png": "89504e470d0a1a0a0000000d494844520000000100000003080000000077b63a5e0000000e49444154789c63e064f8cf70020003f801d11699366d0000000049454e44ae426082",
+    "rawHash": "dc46cf130b87c1d5600f59b062db87b3f860aaa87c1cda4a1b5defef1402e97f"
+  },
+  {
+    "name": "seven by one of black and white",
+    "width": 7,
+    "height": 1,
+    "points": "000000ffffff000000ffffffffffff000000ffffff",
+    "masks": [],
+    "channels": 1,
+    "bits": 1,
+    "png": "89504e470d0a1a0a0000000d49484452000000070000000101000000003a7089630000000a49444154789c63880200005c005bd8b4565a0000000049454e44ae426082",
+    "rawHash": "831010606fee1ec08d1eaa76a4907377014a3225f5927a6225cb1f4b7c99c018"
+  }
+]
