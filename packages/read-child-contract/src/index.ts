@@ -23,7 +23,7 @@ export const names = Object.freeze({
   input: 'file',
   request: 'request.json',
   answer: 'answer.json',
-  /** There only when words were read. */
+  /** There when words were read or ink was found that no word stands for. */
   words: 'words.json',
 });
 
@@ -83,7 +83,7 @@ export const Word = z.strictObject({
 });
 export type Word = z.infer<typeof Word>;
 
-/** The words file. */
+/** The words file. A page of ink without a word has one, with no words in it. */
 export const Words = z
   .strictObject({
     version,

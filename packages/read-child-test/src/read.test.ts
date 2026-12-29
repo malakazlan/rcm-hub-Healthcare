@@ -181,6 +181,21 @@ test('read: ink that no word stands for is named as not read, and a rule and a f
     assert.ok(file.words.every(({ box }) => overlap(box, blocks) === 0));
   }));
 
+test('read: a page of ink without a word keeps the areas of the ink [FR-P4-012]', () =>
+  withReadChild(async ({ ask }) => {
+    const page = blank();
+    const blocks = [
+      { left: 200, top: 300, width: 300, height: 120 },
+      { left: 900, top: 1_200, width: 400, height: 200 },
+    ];
+    for (const block of blocks) ink(page, block);
+    const asked = answered(await ask(page));
+    assert.ok(asked.answer.outcome === 'read');
+    assert.deepEqual([asked.answer.words, asked.answer.meanConfidence], [0, null]);
+    assert.deepEqual(asked.files, ['answer.json', 'words.json']);
+    assert.deepEqual(asked.words, { version: 1, words: [], notRead: blocks });
+  }));
+
 test('read: which ink is not read: how high and how wide it is, what is put together, and at most 500 areas [FR-P4-012]', () =>
   withReadChild(async ({ folder }) => {
     // The engine saw one word, 100 points wide and 20 high.

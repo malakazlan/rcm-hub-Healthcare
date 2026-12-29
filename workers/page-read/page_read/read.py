@@ -24,8 +24,9 @@ def read(picture, detect, output):
     proposed = proposals(picture, words, found) if detect else []
     if proposed:
         return {"version": 1, "outcome": "proposed", "proposals": proposed}
-    if words:
-        write_words(output, words, not_read(picture, words, found))
+    unread = not_read(picture, words, found)
+    if words or unread:
+        write_words(output, words, unread)
     return {
         "version": 1,
         "outcome": "read",

@@ -54,7 +54,7 @@ export interface Asked {
   answer: Answer;
   /** The answer as the child wrote it. */
   text: string;
-  /** What the words file holds, and its text: only a page with words has one. */
+  /** What the words file holds, and its text: a page without words or ink has none. */
   words?: Words;
   wordsText?: string;
   /** The names of all that the child wrote. */
@@ -77,8 +77,11 @@ export async function readRun(
 
   const count = answer.outcome === 'read' ? answer.words : 0;
   // A page that shows a cheque or a card has no words, and no file of them either.
-  if (files.includes(names.words) !== count > 0) throw new Error('words_file');
-  if (count === 0) return { answer, text, files };
+  if (!files.includes(names.words)) {
+    if (count > 0) throw new Error('words_file');
+    return { answer, text, files };
+  }
+  if (answer.outcome !== 'read') throw new Error('words_file');
 
   const path = join(outputDir, names.words);
   // Looked at before it is opened: it can be a pipe, a link or longer than is told.
@@ -87,6 +90,7 @@ export async function readRun(
   const wordsText = await readFile(path, 'utf8');
   const words = Words.parse(JSON.parse(wordsText));
   if (words.words.length !== count) throw new Error('words');
+  if (count === 0 && words.notRead.length === 0) throw new Error('words_file');
   const boxes = [...words.words.map(({ box }) => box), ...words.notRead];
   if (!boxes.every((box) => liesIn(picture, box))) throw new Error('box');
   return { answer, text, words, wordsText, files };
