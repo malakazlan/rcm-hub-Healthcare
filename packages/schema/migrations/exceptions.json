@@ -358,5 +358,25 @@
     "file": "20261229080600_kind_guard.sql",
     "rule": "not-listed",
     "reason": "The trigger that closes the way out of a restricted kind of a document without a request that two people agreed to (FR-P4-133). It is declared in tables.ts and its function in functions.ts."
+  },
+  {
+    "file": "20261229100100_retention_rule_and_legal_hold.sql",
+    "rule": "rows",
+    "reason": "The two kinds of record that the events of a period and of a hold name are new rows of a list that ships with a release (audit.record_type): no old row is changed."
+  },
+  {
+    "file": "20261229100100_retention_rule_and_legal_hold.sql",
+    "rule": "not-listed",
+    "reason": "The two triggers without which one person could make a period shorter or clear a hold (FR-P4-104, FR-P4-106). They are declared in tables.ts and their functions in functions.ts, and both tables are made in the same file."
+  },
+  {
+    "file": "20261229100200_retention_begin.sql",
+    "rule": "grant",
+    "reason": "The right to make things in the schema of files, for the owner of its functions and for the one file that makes those of the periods and the holds (20261229100300): the file after it takes the right away, and the check of the catalogue reports it where it is still held."
+  },
+  {
+    "file": "20261229100300_retention_and_holds.sql",
+    "rule": "definer",
+    "reason": "The six functions by which a period is read and made longer, a hold is set and listed, and what is due is counted, on tables that no role that logs in holds a right on (SR-P4-029). Each takes the firm from the scope, is declared in functions.ts, and its definition is pinned."
   }
 ]
