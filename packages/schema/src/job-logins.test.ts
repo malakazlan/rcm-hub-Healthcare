@@ -61,6 +61,8 @@ const asked = [
 const mayExecute: Record<string, string[]> = {
   rcm_migration: ['platform.scope_key_renew()'],
   rcm_application: [
+    'files.receive_file(uuid,uuid,uuid,bytea,bytea,bigint,text)',
+    'files.upload_bytes_awaited()',
     appends,
     ...readers,
     ...asked,
