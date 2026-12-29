@@ -230,7 +230,8 @@ async function scopeOf(on: Client): Promise<Record<string, unknown>> {
     `SELECT platform.scope_firm()::text AS firm, platform.scope_account()::text AS account,
             platform.scope_kind() AS kind, platform.scope_origin() AS origin,
             platform.scope_all() AS all, platform.scope_practices()::text[] AS practices,
-            platform.scope_purpose() AS purpose, platform.scope_has('claim.read') AS reads,
+            platform.scope_purpose() AS purpose, platform.scope_session()::text AS session,
+            platform.scope_has('claim.read') AS reads,
             platform.scope_has('claim.work') AS works, platform.scope_has('user.role.assign') AS assigns`,
   );
   assert.ok(rows[0]);
@@ -244,6 +245,7 @@ const noScope = {
   all: null,
   practices: null,
   purpose: null,
+  session: null,
   reads: null,
   works: null,
   assigns: null,
@@ -295,6 +297,8 @@ test('step scope: a live lease opens the scope that its job and its person give 
       // The person holds a third practice, which the job does not name.
       practices: [a1, a2],
       purpose: 'sample.run_notes',
+      // The person may be gone: a step has none.
+      session: null,
       reads: true,
       works: true,
       assigns: false,

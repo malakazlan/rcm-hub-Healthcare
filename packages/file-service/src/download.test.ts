@@ -453,7 +453,7 @@ test('the functions of a ticket ask for themselves: the staff, the right and the
       name,
       `BEGIN;
        DO $$ BEGIN PERFORM platform.scope_write('${firmA}', '${readers.ordinary.account}', '${kind}', 'person',
-         true, '{}', ${marks}, 'sample.run'); END $$;
+         true, '{}', ${marks}, ${['staff', 'portal', 'operator'].includes(kind) ? 'gen_random_uuid()' : 'NULL'}, 'sample.run'); END $$;
        SET LOCAL ROLE rcm_application;
        SELECT count(*) FROM files.part_download('${of}');
        ROLLBACK;`,

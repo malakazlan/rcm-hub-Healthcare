@@ -791,7 +791,7 @@ test('stages: the functions serve the scope of a step, and no other [SR-P4-029, 
        ${
          kind === null
            ? ''
-           : `DO $$ BEGIN PERFORM platform.scope_write('${firmA}', '${people.biller.account}', '${kind}', 'person', true, '{}', '{}', '{}', 'file.check'); END $$;`
+           : `DO $$ BEGIN PERFORM platform.scope_write('${firmA}', '${people.biller.account}', '${kind}', 'person', true, '{}', '{}', '{}', ${['staff', 'portal', 'operator'].includes(kind) ? 'gen_random_uuid()' : 'NULL'}, 'file.check'); END $$;`
        }
        SET LOCAL ROLE ${jobLogin};
        SELECT ${ask};

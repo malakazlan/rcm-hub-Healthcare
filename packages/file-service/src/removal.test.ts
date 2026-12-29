@@ -1114,7 +1114,7 @@ test('removal: the functions serve the scope of the staff, and no other [SR-P4-0
       name,
       `BEGIN;
        DO $$ BEGIN PERFORM platform.scope_write('${firmA}', '${readers.head.account}', '${kind}', 'person', true, '{}',
-         '{file.remove,file.view}', '{firm,firm}', 'file.check'); END $$;
+         '{file.remove,file.view}', '{firm,firm}', ${['staff', 'portal', 'operator'].includes(kind) ? 'gen_random_uuid()' : 'NULL'}, 'file.check'); END $$;
        SET LOCAL ROLE rcm_application;
        SELECT count(*) FROM ${asks};
        ROLLBACK;`,
