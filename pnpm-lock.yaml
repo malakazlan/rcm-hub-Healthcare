@@ -362,6 +362,12 @@ importers:
 
   packages/ui: {}
 
+  packages/work-channel:
+    dependencies:
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+
   workers/file-check:
     dependencies:
       '@rcm/file-child-contract':
