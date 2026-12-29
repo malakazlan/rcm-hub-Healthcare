@@ -16,7 +16,7 @@ import { runRelease } from './release-run.ts';
 import { listen } from './serve.ts';
 import { freePort, runServer, type RunningServer } from './test-support/run-server.ts';
 import { a1, tokenOf } from './test-support/samples.ts';
-import { uploadsFixture } from './test-support/uploads.ts';
+import { downloadsFixture } from './test-support/downloads.ts';
 
 const main = join(import.meta.dirname, 'main.ts');
 
@@ -137,7 +137,7 @@ let databaseUrl: string;
 const folder = mkdtempSync(join(tmpdir(), 'rcm-serve-'));
 before(async () => {
   const name = await productDatabase(server);
-  server.sql(name, uploadsFixture);
+  server.sql(name, downloadsFixture);
   // As a deployment does: what the release brings is what the operations find.
   let said = '';
   const output = { write: (text: string) => (said += text) };
@@ -216,6 +216,12 @@ async function filesLines(one: RunningServer): Promise<Record<string, unknown>[]
       ...(profile !== undefined && { profile }),
     }));
 }
+/** What a server with files says of them at its start. */
+const on = (profile: string): Record<string, unknown>[] => [
+  { level: 'info', code: 'files.on', profile },
+  // Nothing says yet where a call comes from, so no document leaves (FR-P2-076).
+  { level: 'warn', code: 'files.location_unknown' },
+];
 const running = (t: TestContext, operations: string, more: Record<string, string>) =>
   runServer(t, { RCM_DATABASE_URL: databaseUrl, TEST_OPERATIONS: operations, ...more });
 
@@ -233,7 +239,7 @@ test('serve: with no key client the completion of an upload answers busy and not
   assert.deepEqual([state, bytes_stored], ['open', 1000]);
   assert.deepEqual(inside(directories.RCM_FILE_STORE_DIR), []);
   assert.deepEqual(inside(directories.RCM_UPLOAD_DIR), [`${upload}.chunks`]);
-  assert.deepEqual(await filesLines(one), [{ level: 'info', code: 'files.on', profile: 'dev' }]);
+  assert.deepEqual(await filesLines(one), on('dev'));
 });
 
 test('serve: with keys an upload is received over HTTP [FR-P4-001]', async (t) => {
@@ -245,6 +251,32 @@ test('serve: with keys an upload is received over HTTP [FR-P4-001]', async (t) =
   assert.equal((await directoryStore(directories.RCM_FILE_STORE_DIR).list()).length, 1);
   assert.deepEqual(inside(directories.RCM_UPLOAD_DIR), []);
   await filesLines(one);
+});
+
+test('serve: a server gives no ticket and no download, since it cannot tell where a call comes from [FR-P2-076, SR-P2-041]', async (t) => {
+  const directories = newDirectories();
+  const downloads = mkdtempSync(join(folder, 'downloads-'));
+  const one = await running(t, 'product with keys', {
+    ...directories,
+    RCM_DOWNLOAD_DIR: downloads,
+  });
+  const input = JSON.stringify({ practice: a1, part: randomUUID() });
+  const path = '/api/op/file.download.ticket';
+  const refused = await ask(one, 'POST', path, 'application/json', input);
+  assert.deepEqual(
+    [refused.status, refused.body],
+    [200, { answer: 'ok', output: { outcome: 'refused', cause: 'location' } }],
+  );
+  const ticket = randomBytes(32).toString('base64url');
+  const take = await fetch(`${one.address}/api/download/${a1}/${ticket}`, {
+    headers: { 'x-sample-token': tokenOf('worker') },
+  });
+  assert.deepEqual(
+    [take.status, await take.json()],
+    [404, { answer: 'not_found', words: 'This was not found.' }],
+  );
+  assert.deepEqual(inside(downloads), []);
+  assert.deepEqual(await filesLines(one), on('dev'));
 });
 
 test('serve: without RCM_FILE_STORE_DIR the file operations are not registered and the server starts as before [LD-F-15]', async (t) => {
@@ -268,10 +300,10 @@ test('serve: a server with the two directories and without a database says that 
 
 test('settings: under RCM_PROFILE=start the accepted list is read, a hash off it refuses a completion, and a missing or malformed list refuses the start [LD-F-8]', async (t) => {
   const directories = newDirectories();
-  const [on, off] = [randomBytes(1000), randomBytes(1000)].map((made) => Uint8Array.from(made));
-  assert.ok(on && off);
+  const [listed, off] = [randomBytes(1000), randomBytes(1000)].map((made) => Uint8Array.from(made));
+  assert.ok(listed && off);
   const list = join(folder, 'accepted');
-  writeFileSync(list, `# what may be received\n${sha256(on)}\n`);
+  writeFileSync(list, `# what may be received\n${sha256(listed)}\n`);
   const start = { ...directories, RCM_PROFILE: 'start', RCM_ACCEPTED_FILES: list };
   const one = await running(t, 'product with keys', start);
 
@@ -282,13 +314,13 @@ test('settings: under RCM_PROFILE=start the accepted list is read, a hash off it
   );
   const store = directoryStore(directories.RCM_FILE_STORE_DIR);
   assert.deepEqual([await store.list(), inside(directories.RCM_UPLOAD_DIR)], [[], []]);
-  const taken = (await brought(one, on)).completed;
+  const taken = (await brought(one, listed)).completed;
   assert.equal((taken.body.output as Record<string, unknown>).outcome, 'received');
   assert.equal((await store.list()).length, 1);
-  assert.deepEqual(await filesLines(one), [{ level: 'info', code: 'files.on', profile: 'start' }]);
+  assert.deepEqual(await filesLines(one), on('start'));
 
   const wrong = join(folder, 'malformed');
-  writeFileSync(wrong, `${sha256(on)}\n${sha256(off)} \n`);
+  writeFileSync(wrong, `${sha256(listed)}\n${sha256(off)} \n`);
   for (const [more, code] of [
     [{ RCM_PROFILE: 'start' }, 'setting.accepted_files'],
     [{ RCM_PROFILE: 'start', RCM_ACCEPTED_FILES: wrong }, 'setting.accepted_files'],
