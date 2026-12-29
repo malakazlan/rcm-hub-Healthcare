@@ -1,0 +1,6 @@
+{
+  "clamav": {
+    "version": "1.4.7",
+    "image": "clamav/clamav@sha256:6a9f4d117ac4a9714276effa0ef72e9569c70960c3c97a290d891832f02685c7"
+  }
+}

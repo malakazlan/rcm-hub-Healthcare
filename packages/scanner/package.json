@@ -1,0 +1,15 @@
+{
+  "name": "@rcm/scanner",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The one client of the malware scanner, whose answers are a closed list",
+  "license": "UNLICENSED",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "rcm": {
+    "kind": "core"
+  },
+  "dependencies": {
+    "@rcm/file-child-contract": "workspace:*"
+  }
+}
