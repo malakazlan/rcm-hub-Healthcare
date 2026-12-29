@@ -434,6 +434,20 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     definer: false,
     execute: [],
   })),
+  // How one document is taken away against a ticket (FR-P3-147, FR-P4-023).
+  ...(
+    [
+      ['part_download', 'uuid'],
+      ['ticket_issue', 'uuid', 'bytea', 'bytea', 'interval'],
+      ['ticket_take', 'uuid', 'bytea'],
+    ] as const
+  ).map(([name, ...types]) => ({
+    name: `files.${name}`,
+    arguments: [...types],
+    owner: files,
+    definer: true,
+    execute: ['rcm_application'],
+  })),
   // The removals (FR-P4-025, FR-P4-124, FR-P4-157): what a member of the staff takes out of use,
   // brings back and sees of it, and what these share.
   ...(

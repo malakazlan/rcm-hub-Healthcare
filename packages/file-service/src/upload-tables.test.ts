@@ -217,6 +217,7 @@ test('receipt: no login role reads or writes files.received_file; the function a
       'kind_held rcm_owner_files false search_path=pg_catalog, pg_temp rcm_owner_files',
       'kind_move rcm_owner_files false search_path=pg_catalog, pg_temp rcm_owner_files',
       'kind_propose rcm_owner_files true search_path=pg_catalog, pg_temp rcm_job_normal,rcm_owner_files',
+      'part_download rcm_owner_files true search_path=pg_catalog, pg_temp rcm_application,rcm_owner_files',
       // The gate and its two parts are parsed when they are made, and find no name later.
       'part_in_scope rcm_owner_files false - rcm_owner_files',
       'part_open rcm_owner_files true search_path=pg_catalog, pg_temp rcm_application,rcm_owner_files',
@@ -235,6 +236,8 @@ test('receipt: no login role reads or writes files.received_file; the function a
       'removal_firm rcm_owner_files false search_path=pg_catalog, pg_temp rcm_owner_files',
       'removals_of rcm_owner_files true search_path=pg_catalog, pg_temp rcm_application,rcm_owner_files',
       'restricted_permission rcm_owner_files false - rcm_owner_files',
+      'ticket_issue rcm_owner_files true search_path=pg_catalog, pg_temp rcm_application,rcm_owner_files',
+      'ticket_take rcm_owner_files true search_path=pg_catalog, pg_temp rcm_application,rcm_owner_files',
       'upload_bytes_awaited rcm_owner_files true search_path=pg_catalog, pg_temp rcm_application,rcm_owner_files',
     ].join('\n'),
   );
@@ -478,7 +481,7 @@ test('upload tables: their declarations are the ones written here [SR-P4-022, SR
   };
   assert.deepEqual(
     tables.filter((table) =>
-      /^files\.(?:upload|received|part|classification|refused)/.test(table.name),
+      /^files\.(?:upload|received|part|classification|ticket|refused)/.test(table.name),
     ),
     [
       {
@@ -545,6 +548,12 @@ test('upload tables: their declarations are the ones written here [SR-P4-022, SR
         export: true,
         text: { subject: 'code', document_kind: 'code', state: 'code' },
         lockPlace: { place: 5, within: 4 },
+      },
+      {
+        ...door,
+        name: 'files.ticket',
+        export: { not: 'a ticket is of the working of the server: its events are in the trail' },
+        text: { ticket_hash: 'secret', file_hash: 'secret', purpose: 'code', state: 'code' },
       },
       {
         name: 'files.refused_file_record',

@@ -46,6 +46,27 @@ export const fileActions: readonly Action[] = [
     class: 'change',
     detailKeys: ['part', 'kind', 'state', 'was', 'restricted', 'replay'],
   }),
+  // A document that leaves (FR-P3-150): its ticket, the use of it, and the file on its way.
+  defineAction({
+    code: 'ticket.issued',
+    class: 'change',
+    detailKeys: ['part', 'outcome', 'cause', 'hash_short', 'replay'],
+  }),
+  defineAction({
+    code: 'ticket.used',
+    class: 'change',
+    detailKeys: ['part', 'outcome', 'cause', 'hash_short', 'replay'],
+  }),
+  defineAction({
+    code: 'file.downloaded',
+    class: 'export',
+    detailKeys: ['part', 'hash_short', 'reference', 'size'],
+  }),
+  defineAction({
+    code: 'integrity_failure',
+    class: 'change',
+    detailKeys: ['part', 'outcome', 'replay'],
+  }),
   // What is taken out of use, and what comes back (SR-P4-043).
   defineAction({
     code: 'part.removed',

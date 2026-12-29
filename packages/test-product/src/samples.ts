@@ -96,6 +96,15 @@ export const samples: Samples = {
     decided_by: () => null,
     decided_at: () => null,
   },
+  'files.ticket': {
+    ticket_hash: (n) => `\\x${n.toString(16).padStart(64, '0')}`,
+    file_hash: (n) => `\\x01${n.toString(16).padStart(64, '0')}`,
+    // Not used yet, and good for a minute.
+    state: () => 'issued',
+    used_at: () => null,
+    issued_at: () => '2026-01-01T00:00:00Z',
+    expires_at: () => '2026-01-01T00:01:00Z',
+  },
   'files.removal': {
     // Of a document, out of use now and not restored.
     received_file_id: () => null,

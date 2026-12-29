@@ -11,7 +11,7 @@ import { createLogger } from '@rcm/logger';
 import { directoryStore } from '@rcm/object-store';
 import { startServer, until } from '@rcm/test-db';
 import { bringRows, productDatabase, productPooler, tables } from '@rcm/test-product';
-import { fileActions, fileOperations } from './index.ts';
+import { fileActions, fileOperations, placeNotKnown } from './index.ts';
 import {
   documentsSql,
   readers,
@@ -51,6 +51,7 @@ before(async () => {
       hashKeys: memoryHashKeys(),
       quarantine: testQuarantine(join(folder, 'quarantine')),
       acceptedHashes: null,
+      whereFrom: placeNotKnown,
       logger,
     }),
     fileActions,
@@ -786,16 +787,16 @@ test('removal: file.remove for assigned practices, all of them, reaches no docum
   const reference = { practice: null, kind: 'insurer_reference_document' };
   const [manual, other] = [placed(reference).part, placed(reference).part];
   const gone = await removed(other, { who: 'head', practice: null });
-  assert.notEqual((await remove(manual, { who: 'keeper', practice: null })).answer, 'ok');
-  assert.notEqual((await restore(gone, { who: 'keeper', practice: null })).answer, 'ok');
-  assert.notEqual((await removals('keeper', null)).answer, 'ok');
+  assert.notEqual((await remove(manual, { who: 'caretaker', practice: null })).answer, 'ok');
+  assert.notEqual((await restore(gone, { who: 'caretaker', practice: null })).answer, 'ok');
+  assert.notEqual((await removals('caretaker', null)).answer, 'ok');
   // The functions ask how far the permission reaches, whatever asked before them.
   for (const [sql, values] of [
     [removeSql, [manual, 1, 'wrong_patient']],
     [restoreSql, [gone]],
     ['SELECT * FROM files.removals_of($1, 10)', [null]],
   ] as const) {
-    assert.equal(await direct('keeper', sql, [...values]), 'denied', sql);
+    assert.equal(await direct('caretaker', sql, [...values]), 'denied', sql);
   }
   assert.deepEqual(
     [partRow(manual), partRow(other)],
@@ -806,13 +807,13 @@ test('removal: file.remove for assigned practices, all of them, reaches no docum
   );
   // They see the manual, and remove, list and restore what is of a practice.
   for (const practice of [a1, a2]) {
-    const removal = await removed(placed({ practice }).part, { who: 'keeper', practice });
-    const list = (await removals('keeper', practice)).output?.removals as Row[];
+    const removal = await removed(placed({ practice }).part, { who: 'caretaker', practice });
+    const list = (await removals('caretaker', practice)).output?.removals as Row[];
     assert.deepEqual(
       list.map(({ id }) => id),
       [removal],
     );
-    assert.equal((await restore(removal, { who: 'keeper', practice })).answer, 'ok');
+    assert.equal((await restore(removal, { who: 'caretaker', practice })).answer, 'ok');
   }
 });
 
