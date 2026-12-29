@@ -124,7 +124,7 @@ test('read: a blank page has no words, no confidence and no ink, and no side of 
     assert.ok(answer.outcome === 'read' && answer.inkShare === 1);
   }));
 
-test('read: a point is ink when the third of its red, green and blue is under 128, and there are as many as were drawn [FR-P4-012]', () =>
+test('read: a point is ink when the third of its three bytes is under 128, and there are as many as were drawn [FR-P4-012]', () =>
   withReadChild(async ({ ask }) => {
     const shares: number[] = [];
     // By hand: (127 + 128 + 128) / 3 is 127.67 and counts as 127; 384 / 3 is 128.

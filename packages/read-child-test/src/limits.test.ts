@@ -47,7 +47,7 @@ test('read: a page with too little memory for the engine is never told to have n
     }
   }));
 
-test('read: a page of single black points is read within the time of a run [SR-P4-005]', () =>
+test('read: a page of single points of ink is read within the time of a run [SR-P4-005]', () =>
   withReadChild(async ({ ask }) => {
     // Fifty million pieces of ink of a point each, and none of them is a word.
     const board: Page = blank(side, side);
