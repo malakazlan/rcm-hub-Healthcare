@@ -214,7 +214,8 @@ const endedBetween = (database: string, job: string, from: string, to: string): 
 /** A scope that no opener derived, as a superuser alone can write it. */
 const writeScope = (client: Client, kind: string, of = 1) =>
   client.query(
-    `SELECT platform.scope_write('${firm(of)}', '${firm(of)}', '${kind}', 'person', false, '{}', '{}', '{}', 'sample.run')`,
+    `SELECT platform.scope_write('${firm(of)}', '${firm(of)}', '${kind}', 'person', false, '{}', '{}', '{}',
+       ${['staff', 'portal', 'operator'].includes(kind) ? 'gen_random_uuid()' : 'NULL'}, 'sample.run')`,
   );
 const enqueue = async (client: Client, job: string, subject: number): Promise<unknown> =>
   await answerTo(client, {

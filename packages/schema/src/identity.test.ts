@@ -166,13 +166,14 @@ interface Scope {
   kind: string | null;
   origin: string | null;
   purpose: string | null;
+  session: string | null;
 }
 async function scopeOf(client: Client): Promise<Scope> {
   const { rows } = await client.query<Scope>(
     `SELECT platform.scope_firm()::text AS firm, platform.scope_account()::text AS account,
             platform.scope_all() AS all, platform.scope_practices()::text[] AS practices,
             platform.scope_kind() AS kind, platform.scope_origin() AS origin,
-            platform.scope_purpose() AS purpose`,
+            platform.scope_purpose() AS purpose, platform.scope_session()::text AS session`,
   );
   assert.ok(rows[0]);
   return rows[0];
@@ -185,6 +186,7 @@ const noScope: Scope = {
   kind: null,
   origin: null,
   purpose: null,
+  session: null,
 };
 const has = async (client: Client, code: string): Promise<boolean | null> =>
   (await client.query<{ has: boolean | null }>('SELECT platform.scope_has($1) AS has', [code]))
@@ -244,6 +246,7 @@ test('opener: the principal is what the rows say at this moment [FR-P1-142]', as
         kind: 'staff',
         origin: 'person',
         purpose: '',
+        session: people.admin.session,
       });
       assert.equal(await has(client, 'user.role.assign'), true);
       assert.equal(await has(client, 'claim.audit'), false);
@@ -741,7 +744,8 @@ test('tables: the scope owner reads the opener’s columns and no other [ADR-002
         ownerReads.map(({ owner, columns }) => `${table} ${owner} ${String(columns)}`),
       ),
     [
-      'identity.firm rcm_owner_scope id,state,restricted_administration,time_zone',
+      'identity.firm rcm_owner_scope id,state,restricted_administration,time_zone,idle_limit_minutes',
+      'identity.firm rcm_owner_session id,idle_limit_minutes',
       'identity.practice rcm_owner_scope id,firm_id,state',
       'identity.practice rcm_owner_audit id,firm_id',
       'identity.practice rcm_owner_queue id,firm_id',

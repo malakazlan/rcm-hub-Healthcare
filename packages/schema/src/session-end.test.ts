@@ -28,7 +28,7 @@ after(() => {
 const notPermitted = '42501';
 const people = ['rcm_application', 'rcm_emergency'];
 const functionsOfSessions = [
-  'platform.session_end(uuid,text)',
+  'platform.session_end(uuid)',
   'platform.sessions_end_of(uuid)',
   'platform.sessions_of_self()',
 ];
@@ -145,10 +145,8 @@ const ofMe: Stated = { firm: firmA, account: me };
 const end = (
   client: Client,
   which: string | null,
-  cause: string | null = 'ended_by_self',
   stated: Stated | null = ofMe,
-): Promise<unknown> =>
-  called(client, stated, 'SELECT platform.session_end($1, $2)', [which, cause]);
+): Promise<unknown> => called(client, stated, 'SELECT platform.session_end($1)', [which]);
 const endOf = (
   client: Client,
   account: string | null,
@@ -163,6 +161,20 @@ async function listed(client: Client, stated: Stated = ofMe): Promise<Record<str
     );
     return rows;
   });
+}
+/** One call under the scope that the token opens, committed: its `said`, or that it opened none. */
+async function inOwn(
+  login: Client,
+  token: string,
+  text: string,
+  values: unknown[],
+): Promise<unknown> {
+  await login.query('BEGIN');
+  const { rowCount } = await login.query('SELECT FROM platform.scope_begin($1)', [token]);
+  const { rows } =
+    rowCount === 1 ? await login.query<{ said: unknown }>(text, values) : { rows: [] };
+  await login.query('COMMIT');
+  return rowCount === 1 ? rows[0]?.said : 'not opened';
 }
 const forget = (client: Client): Promise<unknown> => client.query('DELETE FROM identity.session');
 
@@ -324,8 +336,8 @@ test('session rights: two logins run the three functions, no login reaches the t
   const path = 'search_path=pg_catalog, pg_temp';
   const door = `true v ${path} rcm_application,rcm_emergency`;
   assert.deepEqual(held.split('\n'), [
-    `platform.session_end(uuid,text) rcm_owner_session ${door}`,
-    `platform.session_limit(timestamp with time zone,timestamp with time zone,timestamp with time zone) rcm_owner_session false s ${path} -`,
+    `platform.session_end(uuid) rcm_owner_session ${door}`,
+    `platform.session_limit(timestamp with time zone,timestamp with time zone,smallint,timestamp with time zone) rcm_owner_session false s ${path} rcm_owner_scope`,
     `platform.session_scope_checked() rcm_owner_session false s ${path} -`,
     `platform.sessions_end_of(uuid) rcm_owner_session ${door}`,
     `platform.sessions_of_self() rcm_owner_session true s ${path} rcm_application,rcm_emergency`,
@@ -344,6 +356,16 @@ test('session rights: two logins run the three functions, no login reaches the t
       'UPDATE end_cause,ended_at,state',
     ].join('\n'),
   );
+  // Of a firm it reads its idle limit alone.
+  assert.equal(
+    server.sql(
+      database,
+      `SELECT string_agg(privilege_type || ' ' || column_name, ',' ORDER BY privilege_type, column_name)
+         FROM information_schema.column_privileges
+        WHERE table_schema = 'identity' AND table_name = 'firm' AND grantee = 'rcm_owner_session'`,
+    ),
+    'SELECT id,SELECT idle_limit_minutes',
+  );
   // Of an account it reads whose it is, and that is all: it has nothing of any other table.
   assert.equal(
     server.sql(
@@ -360,7 +382,7 @@ test('session rights: two logins run the three functions, no login reaches the t
       `SELECT string_agg(DISTINCT table_schema || '.' || table_name, ',')
          FROM information_schema.column_privileges WHERE grantee = 'rcm_owner_session'`,
     ),
-    'identity.account,identity.session',
+    'identity.account,identity.firm,identity.session',
   );
 
   for (const { name } of logins) {
@@ -379,7 +401,7 @@ test('session rights: two logins run the three functions, no login reaches the t
           'SELECT end_cause FROM identity.session',
           `UPDATE identity.session SET state = 'ended', ended_at = now(), end_cause = 'signed_out'`,
           'DELETE FROM identity.session',
-          'SELECT platform.session_limit(now(), now(), now())',
+          'SELECT platform.session_limit(now(), now(), 15::smallint, now())',
           'SELECT platform.session_scope_checked()',
         ]) {
           assert.equal(await attempt(client, statement), notPermitted, `${name}: ${statement}`);
@@ -501,7 +523,7 @@ test('session rights: without the wall of the table the functions themselves kee
     try {
       await asPeople(async (login) => {
         const abroad: Stated = { firm: firmB, account: me };
-        assert.equal(await end(login, mine, 'signed_out', abroad), 'not_found');
+        assert.equal(await end(login, mine, abroad), 'not_found');
         assert.equal(await endOf(login, me, abroad), null);
         assert.equal(await endOf(login, elsewhere), null);
       });
@@ -533,7 +555,7 @@ test('session rights: the scope is asked once a statement and never once a row [
           await own.query('RESET ROLE');
           const { rows } = await own.query<{ name: string; calls: number }>(
             `SELECT funcname AS name, calls::integer FROM pg_stat_xact_user_functions
-              WHERE funcname IN ('scope_firm', 'scope_account') ORDER BY 1`,
+              WHERE funcname IN ('scope_firm', 'scope_account', 'scope_session') ORDER BY 1`,
           );
           return Object.fromEntries(rows.map(({ name, calls }) => [name, calls]));
         }),
@@ -603,6 +625,7 @@ test('session list: it gives the active sessions of the person in the firm of th
         'sign_in_method',
         'device_type',
         'approximate_location',
+        'of_this_request',
       ]);
       assert.deepEqual(
         [first?.sign_in_method, first?.device_type, first?.approximate_location],
@@ -692,6 +715,167 @@ test('session limits: the opener, the list and the end change at the same second
   });
 });
 
+/** What the opener, the list and the end say of one session of the person that is there. */
+async function threeSay(login: Client, token: string, id: string): Promise<unknown[]> {
+  const { rows } = await login.query<{ id: string }>(
+    'SELECT session_id AS id FROM platform.scope_begin($1)',
+    [token],
+  );
+  const inList = await listed(login);
+  return [rows.length, inList.filter((row) => row.id === id).length, await end(login, id)];
+}
+const limited = (firm: string, minutes: number): Promise<unknown> =>
+  asSuperuser((client) =>
+    client.query('UPDATE identity.firm SET idle_limit_minutes = $2 WHERE id = $1', [firm, minutes]),
+  );
+
+test('session limits: the idle limit is the firm’s own, for the opener, the list and the end alike [FR-P1-021, ADR-004, LD-214]', async (t) => {
+  t.after(() => limited(firmA, 15));
+  await asSuperuser(async (client) => {
+    await asPeople(async (login) => {
+      for (const minutes of [5, 15, 30]) {
+        await limited(firmA, minutes);
+        for (const [idle, passed] of [
+          [`${String(minutes - 1)} minutes 59 seconds`, false],
+          [`${String(minutes)} minutes`, true],
+        ] as const) {
+          await forget(client);
+          const token = newToken();
+          const id = await session(client, { idle, old: '1 hour', token });
+          assert.deepEqual(
+            await threeSay(login, token, id),
+            passed ? [0, 0, 'already'] : [1, 1, 'ended'],
+            idle,
+          );
+          const cause = passed ? 'idle_limit' : 'ended_by_self';
+          assert.equal(await standing(client, id), `ended ${cause} at`, idle);
+        }
+        // The absolute limit is of the platform, whatever the firm's idle limit is.
+        for (const [old, opens] of [
+          ['11 hours 59 minutes 59 seconds', 1],
+          ['12 hours', 0],
+        ] as const) {
+          await forget(client);
+          const token = newToken();
+          const id = await session(client, { idle: '1 minute', old, token });
+          assert.equal((await threeSay(login, token, id))[0], opens, `${String(minutes)}: ${old}`);
+        }
+      }
+    });
+  });
+});
+
+test('session limits: two firms follow each its own, and a changed limit holds from the next request [FR-P1-021, FR-P2-001, LD-214]', async (t) => {
+  t.after(async () => {
+    await limited(firmA, 15);
+    await limited(firmB, 15);
+  });
+  await asSuperuser(async (client) => {
+    await forget(client);
+    const [here, there] = [newToken(), newToken()];
+    const mine = await session(client, { idle: '10 minutes', token: here });
+    const theirs = await session(client, {
+      account: elsewhere,
+      idle: '10 minutes',
+      token: there,
+    });
+    const abroad: Stated = { firm: firmB, account: elsewhere };
+    await asPeople(async (login) => {
+      const served = async (): Promise<unknown[]> => {
+        const told: unknown[] = [];
+        for (const [token, stated] of [
+          [here, ofMe],
+          [there, abroad],
+        ] as const) {
+          const { rows } = await login.query('SELECT FROM platform.scope_begin($1)', [token]);
+          told.push(rows.length, (await listed(login, stated)).length);
+        }
+        return told;
+      };
+      assert.deepEqual(await served(), [1, 1, 1, 1], '15 minutes for both');
+      await limited(firmA, 5);
+      await limited(firmB, 30);
+      assert.deepEqual(await served(), [0, 0, 1, 1], 'lowered here and raised there');
+      await limited(firmA, 30);
+      await limited(firmB, 5);
+      assert.deepEqual(await served(), [1, 1, 0, 0], 'the other way round');
+      assert.equal(await end(login, theirs, abroad), 'already');
+      await limited(firmB, 30);
+      assert.deepEqual(await served(), [1, 1, 0, 0], 'what was ended meanwhile stays ended');
+      assert.equal(await end(login, mine), 'ended');
+    });
+    assert.equal(await standing(client, theirs), 'ended idle_limit at');
+    assert.equal(await standing(client, mine), 'ended ended_by_self at');
+  });
+});
+
+test('session limits: a firm has 15 minutes unless it says from 5 to 30, and no login changes it [FR-P1-021, SR-P2-020, LD-214]', async () => {
+  await asSuperuser((client) =>
+    inTransaction(client, async () => {
+      const { rows } = await client.query<{ minutes: number }>(
+        `INSERT INTO identity.firm (state, restricted_administration, time_zone)
+         VALUES ('active', false, 'America/New_York') RETURNING idle_limit_minutes AS minutes`,
+      );
+      assert.deepEqual(rows, [{ minutes: 15 }]);
+      for (const [minutes, said] of [
+        ['4', '23514'],
+        ['5', 1],
+        ['30', 1],
+        ['31', '23514'],
+        ['0', '23514'],
+        ['-15', '23514'],
+        ['NULL', '23502'],
+      ] as const) {
+        const set = `UPDATE identity.firm SET idle_limit_minutes = ${minutes} WHERE id = '${firmA}'`;
+        assert.equal(await attempt(client, set), said, minutes);
+      }
+    }),
+  );
+  assert.equal(
+    server.sql(
+      database,
+      `SELECT string_agg(r.rolname || ' ' || held.may, ',' ORDER BY r.rolname COLLATE "C", held.may)
+         FROM pg_roles r, unnest(ARRAY['INSERT', 'SELECT', 'UPDATE']) AS held (may)
+        WHERE r.rolname LIKE 'rcm%' AND r.rolname <> 'rcm_owner_tables'
+          AND has_column_privilege(r.rolname, 'identity.firm', 'idle_limit_minutes', held.may)`,
+    ),
+    'rcm_application SELECT,rcm_owner_scope SELECT,rcm_owner_session SELECT',
+  );
+});
+
+test('session limits: one function holds them, and the opener, the list and the end ask it [FR-P1-021, LD-214]', () => {
+  const bodies = (condition: string): string =>
+    server.sql(
+      database,
+      `SELECT coalesce(string_agg(name, ' ' ORDER BY name), '') FROM (
+         SELECT p.oid::regprocedure::text AS name, pg_get_functiondef(p.oid) AS body FROM pg_proc p
+          WHERE p.pronamespace::regnamespace::text NOT IN ('pg_catalog', 'information_schema') AND p.prokind = 'f'
+       ) AS written WHERE ${condition}`,
+    );
+  const itself =
+    'platform.session_limit(timestamp with time zone,timestamp with time zone,smallint,timestamp with time zone)';
+  assert.equal(bodies(String.raw`body ~* 'interval\s*''(15 minutes|12 hours)'''`), itself);
+  // In whatever words: nothing else counts from the times that a limit is counted from.
+  assert.equal(bodies(String.raw`body ~* '(last_activity_at|started_at)\s*[-+]'`), itself);
+  assert.equal(
+    bodies(`body LIKE '%platform.session_limit(%' AND name <> '${itself}'`),
+    'platform.scope_begin(text) platform.session_end(uuid) platform.sessions_of_self()',
+  );
+  // One of its values missing is no time without a limit.
+  for (const given of [
+    'NULL, now(), 15::smallint, now()',
+    'now(), NULL, 15::smallint, now()',
+    'now(), now(), NULL, now()',
+    'now(), now(), 15::smallint, NULL',
+  ]) {
+    assert.equal(
+      server.sql(database, `SELECT platform.session_limit(${given}) IS NOT NULL`),
+      't',
+      given,
+    );
+  }
+});
+
 test('session limits: at the very moment of a limit it has passed, and of two at one moment the idle one is told [FR-P1-021]', () => {
   const day = (time: string): string => `'2027-01-04 ${time}Z'::timestamptz`;
   const cases: [start: string, last: string, moment: string, passed: string][] = [
@@ -708,7 +892,7 @@ test('session limits: at the very moment of a limit it has passed, and of two at
     assert.equal(
       server.sql(
         database,
-        `SELECT coalesce(platform.session_limit(${day(start)}, ${day(last)}, ${day(moment)}), '-')`,
+        `SELECT coalesce(platform.session_limit(${day(start)}, ${day(last)}, 15::smallint, ${day(moment)}), '-')`,
       ),
       passed,
       `${start}, ${last}, ${moment}`,
@@ -730,14 +914,14 @@ test('session end: a session of one’s own ends once, with its cause and the ti
     await forget(client);
     const [one, two, kept] = [await session(client), await session(client), await session(client)];
     await asPeople(async (login) => {
-      assert.equal(await end(login, one, 'signed_out'), 'ended');
+      assert.equal(await end(login, one, { ...ofMe, session: one }), 'ended');
       assert.equal(await standing(client, one), 'ended signed_out at');
       const first = await everything(client);
-      assert.equal(await end(login, one, 'ended_by_self'), 'already');
+      assert.equal(await end(login, one), 'already');
       assert.equal(await everything(client), first, 'the first end stands as it was');
       await login.query('BEGIN');
       await login.query(opens(ofMe));
-      await login.query('SELECT platform.session_end($1, $2)', [two, 'ended_by_self']);
+      await login.query('SELECT platform.session_end($1)', [two]);
       const { rows } = await login.query<{ at: string }>(
         'SELECT transaction_timestamp()::text AS at',
       );
@@ -769,37 +953,132 @@ test('session end: one of another person, of another firm and of nobody are told
         assert.equal(await end(login, which), 'not_found', which);
       }
       // One's own under the scope of another firm, and that firm's own under it.
-      assert.equal(await end(login, mine, 'signed_out', { firm: firmB, account: me }), 'not_found');
+      assert.equal(
+        await end(login, mine, { firm: firmB, account: me, session: mine }),
+        'not_found',
+      );
     });
     assert.equal(await everything(client), before);
   });
 });
 
-test('session end: any other cause, no cause and no session are refused [FR-P1-023]', async () => {
+test('session end: no session and no user are refused, and nobody says a cause [FR-P1-023, LD-214]', async () => {
   await asSuperuser(async (client) => {
     await forget(client);
-    const mine = await session(client);
+    await session(client);
     const before = await everything(client);
     await asPeople(async (login) => {
-      for (const cause of [
-        'ended_by_administrator',
-        'idle_limit',
-        'absolute_limit',
-        'credential_change',
-        'account_suspended',
-        'account_deactivated',
-        'operator_end',
-        'before_causes',
-        'other',
-        '',
-      ]) {
-        assert.equal(await end(login, mine, cause), '22023', cause);
-      }
-      assert.equal(await end(login, mine, null), '22023');
       assert.equal(await end(login, null), '22004');
       assert.equal(await endOf(login, null), '22004');
     });
     assert.equal(await everything(client), before);
+  });
+  assert.equal(
+    server.sql(
+      database,
+      "SELECT string_agg(oid::regprocedure::text, ' ') FROM pg_proc WHERE proname = 'session_end'",
+    ),
+    'platform.session_end(uuid)',
+  );
+});
+
+test('session end: the session of the scope is signed out and another is ended by its person, and no caller says which [FR-P1-023, FR-P1-024, LD-214]', async () => {
+  await asSuperuser(async (client) => {
+    await forget(client);
+    const [one, two, three] = [newToken(), newToken(), newToken()];
+    const mine = await session(client, { token: one });
+    const other = await session(client, { token: two });
+    const third = await session(client, { token: three });
+    const late = await session(client, { idle: '20 minutes' });
+    /** Under the real opener, and the id as it was sent. */
+    const ends = (login: Client, token: string, which: string): Promise<unknown> =>
+      inOwn(login, token, 'SELECT platform.session_end($1) AS said', [which]);
+    await asPeople(async (login) => {
+      assert.equal(await ends(login, one, other), 'ended');
+      assert.equal(await standing(client, other), 'ended ended_by_self at');
+      // Its limit had passed: that is the cause, whoever ends it.
+      assert.equal(await ends(login, one, late), 'already');
+      assert.equal(await standing(client, late), 'ended idle_limit at');
+      assert.equal(await ends(login, one, mine.toUpperCase()), 'ended');
+      assert.equal(await standing(client, mine), 'ended signed_out at');
+      // What is ended opens nothing, so it is no scope's.
+      assert.equal(await ends(login, one, third), 'not opened');
+      assert.equal(await standing(client, third), 'active');
+    });
+  });
+});
+
+test('session end: of two sessions of a person each transaction has its own, and each ends the other’s [FR-P1-023, LD-214]', async () => {
+  await asSuperuser(async (client) => {
+    await forget(client);
+    const [one, two] = [newToken(), newToken()];
+    const [first, second] = [
+      await session(client, { token: one }),
+      await session(client, { token: two }),
+    ];
+    const own = 'SELECT platform.scope_session() AS said';
+    const ends = 'SELECT platform.session_end($1) AS said';
+    const said = async (login: Client, text: string, ...values: string[]): Promise<unknown> =>
+      (await login.query<{ said: unknown }>(text, values)).rows[0]?.said;
+    await asPeople((left) =>
+      asPeople(async (right) => {
+        for (const [login, token] of [
+          [left, one],
+          [right, two],
+        ] as const) {
+          await login.query('BEGIN');
+          await login.query('SELECT * FROM platform.scope_begin($1)', [token]);
+        }
+        assert.deepEqual([await said(left, own), await said(right, own)], [first, second]);
+        assert.equal(await said(left, ends, second), 'ended');
+        assert.equal(await said(right, ends, first), 'ended');
+        // The scope is what it was when it was opened, also once its session has ended.
+        await left.query('COMMIT');
+        assert.equal(await said(right, own), second);
+        assert.equal(await said(right, ends, second), 'already');
+        await right.query('COMMIT');
+      }),
+    );
+    assert.deepEqual(
+      [await standing(client, first), await standing(client, second)],
+      ['ended ended_by_self at', 'ended ended_by_self at'],
+    );
+  });
+});
+
+test('session list: it marks the session of the scope and no other [FR-P1-023, LD-214]', async () => {
+  await asSuperuser(async (client) => {
+    await forget(client);
+    const mine = await session(client, { idle: '3 minutes' });
+    const [newest, oldest] = [await session(client), await session(client, { idle: '9 minutes' })];
+    await asPeople(async (login) => {
+      for (const own of [mine, newest, oldest]) {
+        const rows = await listed(login, { ...ofMe, session: own });
+        assert.deepEqual(
+          rows.map(({ id, of_this_request: marked }) => [id, marked]),
+          [newest, mine, oldest].map((id) => [id, id === own]),
+        );
+      }
+      // A session that is not in the list is marked nowhere.
+      const none = await listed(login, { ...ofMe, session: nobody });
+      assert.deepEqual(
+        none.map(({ of_this_request: marked }) => marked),
+        [false, false, false],
+      );
+    });
+  });
+});
+
+test('sessions end: a person who ends all of their own ends that of the scope with them, by an administrator [FR-P1-151, LD-214]', async () => {
+  await asSuperuser(async (client) => {
+    await forget(client);
+    const [mine, other] = [await session(client), await session(client)];
+    await asPeople(async (login) => {
+      assert.equal(await endOf(login, me, { ...ofMe, session: mine }), 2);
+    });
+    for (const id of [mine, other]) {
+      assert.equal(await standing(client, id), 'ended ended_by_administrator at');
+    }
   });
 });
 
@@ -818,32 +1097,28 @@ test('session functions: only the scope of a person of the staff may call them [
             const stated: Stated = { ...ofMe, account, kind, origin };
             for (const answer of [
               await called(login, stated, list),
-              await end(login, mine, 'signed_out', stated),
+              await end(login, mine, stated),
               // The scope is asked for first: what else is wrong is not told.
-              await end(login, null, 'other', stated),
+              await end(login, null, stated),
               await endOf(login, me, stated),
             ]) {
               // Some pairs are no scope at all: the writer of the scope refuses those itself.
               assert.ok(['42501', '22023'].includes(String(answer)), `${role} ${kind} ${origin}`);
             }
             if (kind !== 'platform' && kind !== 'link') {
-              assert.equal(
-                await end(login, mine, 'signed_out', stated),
-                notPermitted,
-                `${kind} ${origin}`,
-              );
+              assert.equal(await end(login, mine, stated), notPermitted, `${kind} ${origin}`);
             }
           }
         }
         assert.equal(await called(login, null, list), notPermitted);
-        assert.equal(await end(login, mine, 'signed_out', null), notPermitted);
+        assert.equal(await end(login, mine, null), notPermitted);
         assert.equal(await endOf(login, me, null), notPermitted);
         assert.equal(await everything(client), before, role);
         assert.equal(await called(login, ofMe, list), 1, `${role}: a person of the staff`);
       });
     }
     await connected(server.url(database, 'rcm_emergency'), async (login) => {
-      assert.equal(await end(login, mine, 'signed_out'), 'ended');
+      assert.equal(await end(login, mine), 'ended');
     });
   });
 });
@@ -900,7 +1175,7 @@ test('sessions end: calls that end the same sessions at once wait for each other
           const ofColleague: Stated = { firm: firmA, account: colleague };
           const [all, single, again] = await Promise.all([
             endOf(one, colleague),
-            end(two, ids[round % 6] ?? '', 'signed_out', ofColleague),
+            end(two, ids[round % 6] ?? '', ofColleague),
             asPeople((third) => endOf(third, colleague)),
           ]);
           assert.ok(single === 'ended' || single === 'already', String(single));

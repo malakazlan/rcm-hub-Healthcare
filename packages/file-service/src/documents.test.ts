@@ -205,7 +205,8 @@ const under = (
     name,
     `BEGIN;
      DO $$ BEGIN PERFORM platform.scope_write('${firm}', '${people.biller.account}', '${kind}', 'person',
-       ${String(all)}, '{${practices.join(',')}}', '{${permissions.join(',')}}', '{${marks.join(',')}}', 'file.check'); END $$;
+       ${String(all)}, '{${practices.join(',')}}', '{${permissions.join(',')}}', '{${marks.join(',')}}',
+       ${['staff', 'portal', 'operator'].includes(kind) ? 'gen_random_uuid()' : 'NULL'}, 'file.check'); END $$;
      SET LOCAL ROLE ${role};
      ${sql};
      ROLLBACK;`,

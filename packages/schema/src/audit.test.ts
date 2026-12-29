@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -8,7 +9,7 @@ import type { Client } from 'pg';
 import { catalogueDifferences } from './check-catalogue.ts';
 import { migrate } from './migrate.ts';
 import { attempt, connected, inTransaction } from './test-support/client.ts';
-import { kinds, openerSql, opens, type Stated } from './test-support/scope.ts';
+import { isOfAPerson, kinds, openerSql, opens, type Stated } from './test-support/scope.ts';
 
 const server = startServer();
 after(() => {
@@ -115,7 +116,7 @@ const jobRow = (id: string, firm: string, person: string): string =>
   `INSERT INTO identity.job (id, firm_id, started_by, purpose, all_practices, practice_count, practices_resolved, state)
    VALUES ('${id}', '${firm}', '${person}', 'claim.work', true, 0, true, 'queued')`;
 
-const everywhere: Stated = { firm: firmA, account: admin, all: true };
+const everywhere: Stated = { firm: firmA, account: admin, all: true, session };
 const inOne: Stated = { firm: firmA, account: biller, practices: [a1] };
 
 const casts: Record<string, string> = {
@@ -150,13 +151,21 @@ const asApplication = <T>(work: (client: Client) => Promise<T>): Promise<T> =>
 const asSuperuser = <T>(work: (client: Client) => Promise<T>): Promise<T> =>
   connected(server.url(name), work);
 
-/** One event, committed under the stated scope. Its id. */
+/**
+ * One event, committed under the stated scope. Its id. Where the call says nothing of a session
+ * it gives that of the scope, as the data package does.
+ */
 async function appended(stated: Stated | null, given: Given): Promise<string> {
   return asApplication(async (client) => {
     await client.query('BEGIN');
     try {
-      if (stated !== null) await client.query(opens(stated));
-      const { rows } = await client.query<{ id: string }>(call(given));
+      const opened =
+        stated === null
+          ? undefined
+          : (await client.query<{ session: string | null }>(opens(stated))).rows[0];
+      const { rows } = await client.query<{ id: string }>(
+        call(opened?.session ? { session: opened.session, ...given } : given),
+      );
       await client.query('COMMIT');
       return rows[0]?.id ?? '';
     } catch (error) {
@@ -323,6 +332,7 @@ test('audit: an event holds its fixed fields, each present or empty [FR-P3-003]'
     'on_behalf',
     'action',
     'outcome',
+    'session_id',
     'part_count',
   ]);
   assert.deepEqual([least.on_behalf, least.outcome, least.part_count], ['none', 'refused', 0]);
@@ -696,10 +706,10 @@ test('audit: a subject is named by one random identifier, the same each time [FR
     await asApplication(async (two) => {
       await one.query('BEGIN');
       await one.query(opens(everywhere));
-      const { rows: mine } = await one.query<{ id: string }>(call(twice));
+      const { rows: mine } = await one.query<{ id: string }>(call({ ...twice, session }));
       await two.query('BEGIN');
       await two.query(opens(everywhere));
-      const theirs = two.query<{ id: string }>(call(twice));
+      const theirs = two.query<{ id: string }>(call({ ...twice, session }));
       await new Promise((done) => setTimeout(done, 100));
       await one.query('COMMIT');
       const { rows } = await theirs;
@@ -725,12 +735,14 @@ test('audit: an event that cannot be written fails its transaction, and a rollba
     // The act is undone: its event goes with it.
     await client.query('BEGIN');
     await client.query(opens(everywhere));
-    await client.query(call({ ...base, practice: a1, record_type: 'claim', record: uuid('93') }));
+    await client.query(
+      call({ ...base, session, practice: a1, record_type: 'claim', record: uuid('93') }),
+    );
     await client.query('ROLLBACK');
     // The event is refused: nothing else of the transaction can be kept.
     await client.query('BEGIN');
     await client.query(opens(everywhere));
-    await assert.rejects(client.query(call({ ...base, action: 'claim.forget' })), {
+    await assert.rejects(client.query(call({ ...base, session, action: 'claim.forget' })), {
       code: noSuchRow,
     });
     await assert.rejects(client.query('SELECT 1'), { code: '25P02' });
@@ -1015,9 +1027,50 @@ test('audit: a job is named under a job only, and nothing is written under the p
   }
   assert.equal(await rowsHeld(), before);
   for (const kind of kinds.filter((one) => !['job', 'platform'].includes(one))) {
-    const event = await eventOf(await appended({ ...inOne, kind }, { ...base, session }));
-    assert.deepEqual([event.job_id, event.session_id], [null, session], kind);
+    // Of a link it is nobody's: that scope has no session.
+    const its = isOfAPerson(kind) ? session : null;
+    const event = await eventOf(
+      await appended({ ...inOne, kind, session: its }, { ...base, session: its }),
+    );
+    assert.deepEqual([event.job_id, event.session_id], [null, its], kind);
   }
+});
+
+test('audit: an event of a person names the session of the scope, and any other or none is refused [FR-P3-004, ADR-002, LD-214]', async () => {
+  const [ofBiller, nextOfThem] = [uuid('e2'), uuid('e3')];
+  // A name that the refused calls would be the first to use.
+  const fresh: Given = { ...base, practice: a1, record_type: 'claim', record: uuid('78') };
+  const before = await rowsHeld();
+  for (const kind of kinds) {
+    const own = isOfAPerson(kind) ? ofBiller : null;
+    if (['job', 'platform'].includes(kind)) continue;
+    for (const [what, given] of [
+      ['another of the same person', nextOfThem],
+      ['one of another person', session],
+      ['one that is nowhere', randomUUID()],
+      ['nobody', '00000000-0000-0000-0000-000000000000'],
+      ...(own === null ? [] : [['none', null] as const]),
+    ] as const) {
+      await assert.rejects(
+        appended({ ...inOne, kind, session: own }, { ...fresh, session: given }),
+        notOfTheScope,
+        `${kind}: ${what}`,
+      );
+    }
+  }
+  // Not named at all is none.
+  await assert.rejects(
+    asApplication((client) =>
+      inTransaction(client, async () => {
+        await client.query(opens({ ...inOne, session: ofBiller }));
+        await client.query(call(fresh));
+      }),
+    ),
+    notOfTheScope,
+  );
+  assert.equal(await rowsHeld(), before, 'nothing was written');
+  const id = await appended({ ...inOne, session: ofBiller }, { ...fresh, session: ofBiller });
+  assert.equal((await eventOf(id)).session_id, ofBiller);
 });
 
 test('audit: a call by position that ends with the session is what it was, and only one function has the name [ADR-041, LD-200]', async () => {

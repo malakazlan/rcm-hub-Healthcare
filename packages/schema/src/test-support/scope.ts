@@ -17,22 +17,29 @@ export const migrationsSql = [
 
 const openerArguments = [
   ...['uuid', 'uuid', 'text', 'text', 'boolean'],
-  ...['uuid[]', 'text[]', 'text[]', 'text'],
+  ...['uuid[]', 'text[]', 'text[]', 'uuid', 'text'],
 ];
 
 /**
  * The opener of the tests. A real opener derives the scope from a token; this one takes it
- * as stated, which no function of the product may do, so it exists in tests only.
+ * as stated, which no function of the product may do, so it exists in tests only. A person's
+ * scope has a session: where none is stated it makes one. It answers the one it wrote.
  */
 export const openerSql = `
 SET ROLE rcm_owner_scope;
 CREATE FUNCTION platform.scope_open_for_test(
   firm uuid, account uuid, kind text, origin text, every_practice boolean,
-  practices uuid[], permissions text[], marks text[], purpose text
-) RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
-  BEGIN ATOMIC
-    SELECT platform.scope_write(firm, account, kind, origin, every_practice, practices, permissions, marks, purpose);
-  END;
+  practices uuid[], permissions text[], marks text[], session uuid, purpose text
+) RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  written constant uuid :=
+    coalesce(session, CASE WHEN kind IN ('staff', 'portal', 'operator') THEN gen_random_uuid() END);
+BEGIN
+  PERFORM platform.scope_write(firm, account, kind, origin, every_practice, practices, permissions, marks,
+    written, purpose);
+  RETURN written;
+END $$;
 GRANT EXECUTE ON FUNCTION platform.scope_open_for_test(${openerArguments.join(', ')})
   TO rcm_application, rcm_emergency;
 RESET ROLE;
@@ -62,6 +69,8 @@ export interface Stated {
    * asks for too little: a test of such a gate states its marks or comes by a real opener.
    */
   marks?: string[];
+  /** Of a person: one is made when it is left out. A test that compares it states it. */
+  session?: string | null;
   purpose?: string;
 }
 
@@ -75,13 +84,17 @@ export const opens = ({
   practices = [],
   permissions = [],
   marks = permissions.map(() => 'firm'),
+  session = null,
   purpose = '',
 }: Stated): { text: string; values: unknown[] } => ({
-  text: 'SELECT platform.scope_open_for_test($1, $2, $3, $4, $5, $6::uuid[], $7::text[], $8::text[], $9)',
-  values: [firm, account, kind, origin, all, practices, permissions, marks, purpose],
+  text: 'SELECT platform.scope_open_for_test($1, $2, $3, $4, $5, $6::uuid[], $7::text[], $8::text[], $9, $10) AS session',
+  values: [firm, account, kind, origin, all, practices, permissions, marks, session, purpose],
 });
 
 export const kinds = ['staff', 'portal', 'operator', 'job', 'platform', 'link'];
+/** Whether a scope of the kind is of a person who is there, and so of a session. */
+export const isOfAPerson = (kind: string): boolean =>
+  ['staff', 'portal', 'operator'].includes(kind);
 export const origins = ['person', 'agent', 'import', 'rule_run', 'platform'];
 
 /** What a head is made from. A test changes one of them to make a head that is wrong in one place. */
@@ -104,6 +117,8 @@ export interface HeadParts {
   /** Those held for the whole firm, and those held for assigned practices. */
   ofFirm: string;
   ofAssigned: string;
+  /** None is written as the identifier of nobody. */
+  session: string | null;
   purpose: string;
 }
 
@@ -137,6 +152,7 @@ export const headOf = (parts: HeadParts): Buffer =>
     list(parts.permissions),
     list(parts.ofFirm),
     list(parts.ofAssigned),
+    id(parts.session),
     number(Buffer.byteLength(parts.purpose), 1),
     Buffer.from(parts.purpose),
   ]);

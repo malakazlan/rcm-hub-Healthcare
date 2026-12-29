@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { after, test } from 'node:test';
@@ -842,13 +843,16 @@ test('release rows: an event takes a new action right after the step, and a reti
      INSERT INTO identity.account (id, firm_id, kind, state)
      VALUES ('${String(account)}', '${String(firm)}', 'firm_user', 'active')`,
   );
+  const session = randomUUID();
   const write = (code: string): Promise<string | number> =>
     connected(server.url(database, 'rcm_application'), (client) =>
       inTransaction(client, async () => {
-        await client.query(opens({ firm: String(firm), account: String(account), all: true }));
+        await client.query(
+          opens({ firm: String(firm), account: String(account), all: true, session }),
+        );
         return attempt(client, {
-          text: "SELECT platform.audit_append(action => $1, outcome => 'done')",
-          values: [code],
+          text: "SELECT platform.audit_append(action => $1, outcome => 'done', session => $2)",
+          values: [code, session],
         });
       }),
     );

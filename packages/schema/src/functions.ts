@@ -40,7 +40,13 @@ const audit = 'rcm_owner_audit';
 const queue = 'rcm_owner_queue';
 const files = 'rcm_owner_files';
 const sessions = 'rcm_owner_session';
-const opening = ['uuid', 'uuid', 'text', 'text', 'boolean', 'uuid[]', 'text[]', 'text[]', 'text'];
+const opening = [
+  ...['uuid', 'uuid', 'text', 'text', 'boolean', 'uuid[]', 'text[]', 'text[]'],
+  ...['uuid', 'text'],
+];
+
+/** When a session was opened, and when it was used last. */
+const stamps = ['timestamp with time zone', 'timestamp with time zone'] as const;
 
 /** How the call that queues a step ends: its subject, when it is due and its priority. */
 const ofAStep = ['text', 'uuid', 'timestamp with time zone', 'smallint'] as const;
@@ -134,6 +140,8 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
   // sessions whose they are, and that a person asks.
   reader('scope_firm', [], [audit, queue, files, sessions]),
   reader('scope_account', [], [audit, queue, files, sessions]),
+  // Which session the scope was opened with, if a person is there.
+  reader('scope_session', [], [audit, queue, files, sessions]),
   reader('scope_kind', [], [audit, queue, files, sessions]),
   reader('scope_origin', [], [audit, queue, sessions]),
   reader('scope_all', [], [audit, queue, files]),
@@ -172,27 +180,27 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     execute: ['rcm_application'],
   },
   // What a person does with sessions (record 004), and what the three share: who may ask, and
-  // the limits of a session.
-  ...(
-    [['sessions_of_self'], ['session_end', 'uuid', 'text'], ['sessions_end_of', 'uuid']] as const
-  ).map(([name, ...types]) => ({
-    name: `platform.${name}`,
-    arguments: [...types],
-    owner: sessions,
-    definer: true,
-    execute: runtime,
-  })),
+  // the limits of a session, which the opener asks too.
+  ...([['sessions_of_self'], ['session_end', 'uuid'], ['sessions_end_of', 'uuid']] as const).map(
+    ([name, ...types]) => ({
+      name: `platform.${name}`,
+      arguments: [...types],
+      owner: sessions,
+      definer: true,
+      execute: runtime,
+    }),
+  ),
   ...(
     [
-      ['session_scope_checked'],
-      ['session_limit', ...Array<string>(3).fill('timestamp with time zone')],
+      ['session_scope_checked', []],
+      ['session_limit', [scope], ...stamps, 'smallint', 'timestamp with time zone'],
     ] as const
-  ).map(([name, ...types]) => ({
+  ).map(([name, execute, ...types]) => ({
     name: `platform.${name}`,
     arguments: [...types],
     owner: sessions,
     definer: false,
-    execute: [],
+    execute: [...execute],
   })),
   // The opener of a firm's step: it takes the raw token of a lease, and opens a step for the one
   // login that its kind is registered to (record 014).
