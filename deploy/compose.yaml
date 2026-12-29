@@ -170,6 +170,234 @@ services:
         max-size: '10m'
         max-file: '3'
     stop_grace_period: '10s'
+  rcm-taker:
+    image: '${RCM_APPLICATION_IMAGE:?the application image, as <registry>/<name>@sha256:<digest>}'
+    restart: unless-stopped
+    depends_on:
+      rcm-pooler:
+        condition: service_healthy
+    networks:
+      door: {}
+    tmpfs:
+      - '/tmp:size=1m'
+    shm_size: '1m'
+    read_only: true
+    pids_limit: 100
+    cap_drop:
+      - ALL
+    security_opt:
+      - 'no-new-privileges:true'
+    ipc: private
+    logging:
+      options:
+        max-size: '10m'
+        max-file: '3'
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - 'find /tmp/state -newermt ''15 seconds ago'' ! -newermt ''1 second'' -exec grep -qxE ''ready [0-9]{1,20}'' {} '';'' -print | grep -q .'
+      interval: '10s'
+      timeout: '5s'
+      retries: 3
+      start_period: '30s'
+    command:
+      - node
+      - apps/taker/src/main.ts
+    user: '1106:1106'
+    environment:
+      RCM_TAKER_DATABASE_URL: 'postgres://rcm_queue@rcm-pooler:6432/rcm?sslmode=verify-full&sslrootcert=/run/rcm/certificates/authority.crt&sslcert=/run/rcm/certificates/client.crt&sslkey=/run/rcm/certificates/client.key'
+      RCM_TAKER_RUNNERS: 'job_interactive=/run/rcm/work/fast/s,job_normal=/run/rcm/work/normal/s,job_bulk=/run/rcm/work/bulk/s'
+      RCM_TAKER_STATE_FILE: /tmp/state
+    volumes:
+      - type: volume
+        source: certificates
+        target: /run/rcm/certificates
+        read_only: true
+        volume:
+          subpath: rcm_queue
+      - type: volume
+        source: workfast
+        target: /run/rcm/work/fast
+        read_only: true
+      - type: volume
+        source: work
+        target: /run/rcm/work/normal
+        read_only: true
+      - type: volume
+        source: workbulk
+        target: /run/rcm/work/bulk
+        read_only: true
+    mem_limit: '96m'
+    memswap_limit: '96m'
+    ulimits:
+      core: 0
+    cpus: 0.25
+    stop_grace_period: '10s'
+  rcm-jobsfast:
+    image: '${RCM_APPLICATION_IMAGE:?the application image, as <registry>/<name>@sha256:<digest>}'
+    restart: unless-stopped
+    depends_on:
+      rcm-pooler:
+        condition: service_healthy
+    networks:
+      door: {}
+    tmpfs:
+      - '/tmp:size=1m'
+    shm_size: '1m'
+    read_only: true
+    pids_limit: 100
+    cap_drop:
+      - ALL
+    security_opt:
+      - 'no-new-privileges:true'
+    ipc: private
+    logging:
+      options:
+        max-size: '10m'
+        max-file: '3'
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - 'find /tmp/state -newermt ''15 seconds ago'' ! -newermt ''1 second'' -exec grep -qxE ''ready [0-9]{1,20}'' {} '';'' -print | grep -q .'
+      interval: '10s'
+      timeout: '5s'
+      retries: 3
+      start_period: '30s'
+    command:
+      - node
+      - apps/runner/src/main.ts
+    user: '1107:1107'
+    environment:
+      RCM_RUNNER_WORD: job_interactive
+      RCM_RUNNER_DATABASE_URL: 'postgres://rcm_job_interactive@rcm-pooler:6432/rcm?sslmode=verify-full&sslrootcert=/run/rcm/certificates/authority.crt&sslcert=/run/rcm/certificates/client.crt&sslkey=/run/rcm/certificates/client.key'
+      RCM_RUNNER_SOCKET: /run/rcm/work-fast/s
+      RCM_RUNNER_STATE_FILE: /tmp/state
+    volumes:
+      - type: volume
+        source: certificates
+        target: /run/rcm/certificates
+        read_only: true
+        volume:
+          subpath: rcm_job_interactive
+      - type: volume
+        source: workfast
+        target: /run/rcm/work-fast
+    mem_limit: '128m'
+    memswap_limit: '128m'
+    ulimits:
+      core: 0
+    cpus: 0.5
+    stop_grace_period: '30s'
+  rcm-jobs:
+    image: '${RCM_APPLICATION_IMAGE:?the application image, as <registry>/<name>@sha256:<digest>}'
+    restart: unless-stopped
+    depends_on:
+      rcm-pooler:
+        condition: service_healthy
+    networks:
+      door: {}
+    tmpfs:
+      - '/tmp:size=1m'
+    shm_size: '1m'
+    read_only: true
+    pids_limit: 100
+    cap_drop:
+      - ALL
+    security_opt:
+      - 'no-new-privileges:true'
+    ipc: private
+    logging:
+      options:
+        max-size: '10m'
+        max-file: '3'
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - 'find /tmp/state -newermt ''15 seconds ago'' ! -newermt ''1 second'' -exec grep -qxE ''ready [0-9]{1,20}'' {} '';'' -print | grep -q .'
+      interval: '10s'
+      timeout: '5s'
+      retries: 3
+      start_period: '30s'
+    command:
+      - node
+      - apps/runner/src/main.ts
+    user: '1108:1108'
+    environment:
+      RCM_RUNNER_WORD: job_normal
+      RCM_RUNNER_DATABASE_URL: 'postgres://rcm_job_normal@rcm-pooler:6432/rcm?sslmode=verify-full&sslrootcert=/run/rcm/certificates/authority.crt&sslcert=/run/rcm/certificates/client.crt&sslkey=/run/rcm/certificates/client.key'
+      RCM_RUNNER_SOCKET: /run/rcm/work-normal/s
+      RCM_RUNNER_STATE_FILE: /tmp/state
+    volumes:
+      - type: volume
+        source: certificates
+        target: /run/rcm/certificates
+        read_only: true
+        volume:
+          subpath: rcm_job_normal
+      - type: volume
+        source: work
+        target: /run/rcm/work-normal
+    mem_limit: '160m'
+    memswap_limit: '160m'
+    ulimits:
+      core: 0
+    cpus: 0.5
+    stop_grace_period: '30s'
+  rcm-jobsbulk:
+    image: '${RCM_APPLICATION_IMAGE:?the application image, as <registry>/<name>@sha256:<digest>}'
+    restart: unless-stopped
+    depends_on:
+      rcm-pooler:
+        condition: service_healthy
+    networks:
+      door: {}
+    tmpfs:
+      - '/tmp:size=1m'
+    shm_size: '1m'
+    read_only: true
+    pids_limit: 100
+    cap_drop:
+      - ALL
+    security_opt:
+      - 'no-new-privileges:true'
+    ipc: private
+    logging:
+      options:
+        max-size: '10m'
+        max-file: '3'
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - 'find /tmp/state -newermt ''15 seconds ago'' ! -newermt ''1 second'' -exec grep -qxE ''ready [0-9]{1,20}'' {} '';'' -print | grep -q .'
+      interval: '10s'
+      timeout: '5s'
+      retries: 3
+      start_period: '30s'
+    command:
+      - node
+      - apps/runner/src/main.ts
+    user: '1109:1109'
+    environment:
+      RCM_RUNNER_WORD: job_bulk
+      RCM_RUNNER_DATABASE_URL: 'postgres://rcm_job_bulk@rcm-pooler:6432/rcm?sslmode=verify-full&sslrootcert=/run/rcm/certificates/authority.crt&sslcert=/run/rcm/certificates/client.crt&sslkey=/run/rcm/certificates/client.key'
+      RCM_RUNNER_SOCKET: /run/rcm/work-bulk/s
+      RCM_RUNNER_STATE_FILE: /tmp/state
+    volumes:
+      - type: volume
+        source: certificates
+        target: /run/rcm/certificates
+        read_only: true
+        volume:
+          subpath: rcm_job_bulk
+      - type: volume
+        source: workbulk
+        target: /run/rcm/work-bulk
+    mem_limit: '128m'
+    memswap_limit: '128m'
+    ulimits:
+      core: 0
+    cpus: 0.5
+    stop_grace_period: '30s'
   rcm-certificates:
     image: '${RCM_DATABASE_IMAGE:?the database image, as <registry>/<name>@sha256:<digest>}'
     command:
@@ -551,6 +779,9 @@ volumes:
   socket: {}
   certificates: {}
   root: {}
+  workfast: {}
+  work: {}
+  workbulk: {}
 
 networks:
   door:
