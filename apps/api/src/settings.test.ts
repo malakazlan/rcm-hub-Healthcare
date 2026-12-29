@@ -34,6 +34,7 @@ test('settings: without any, the server is for this computer only and has no dat
     files: null,
     profile: 'dev',
     acceptedHashes: null,
+    keys: null,
   });
 });
 
@@ -49,7 +50,7 @@ test('settings: what is set is taken as it is [NFR-OPS]', () => {
     }),
     {
       ...{ port: 65_535, host: '::', build: '0123abc', database: url, connections: 7 },
-      ...{ files: null, profile: 'dev', acceptedHashes: null },
+      ...{ files: null, profile: 'dev', acceptedHashes: null, keys: null },
     },
   );
   for (const host of ['0.0.0.0', '10.1.2.3', '::1', 'fd00::1']) {
@@ -325,5 +326,89 @@ test('settings: the profile is dev or start, and a list that nobody reads is ref
       'setting.profile',
       'set RCM_PROFILE to dev or start',
     ]);
+  }
+});
+
+const address = 'https://rcm-keys:4200';
+/** Where nothing is: a server starts all the same, and has its keys as soon as they are there. */
+const ofKeys = {
+  RCM_KEYS_URL: address,
+  RCM_KEYS_CERTIFICATE: '/run/nowhere/client.crt',
+  RCM_KEYS_KEY: '/run/nowhere/client.key',
+  RCM_KEYS_AUTHORITY: '/run/nowhere/authority.crt',
+};
+type NameOfKeys = keyof typeof ofKeys;
+const namesOfKeys = Object.keys(ofKeys) as NameOfKeys[];
+
+test('settings: the four of the key service are all there, or none is [LD-208]', () => {
+  assert.deepEqual(settingsOf(ofKeys).keys, {
+    address: 'rcm-keys:4200',
+    serverName: 'rcm-keys',
+    certificate: '/run/nowhere/client.crt',
+    key: '/run/nowhere/client.key',
+    authority: '/run/nowhere/authority.crt',
+  });
+  // Every other choice of them, the first that is missing named.
+  for (let choice = 1; choice < 15; choice += 1) {
+    const chosen = namesOfKeys.filter((_, at) => (choice >> at) % 2 === 1);
+    const env = Object.fromEntries(chosen.map((name) => [name, ofKeys[name]]));
+    const [missing = ''] = namesOfKeys.filter((name) => !chosen.includes(name));
+    assert.deepEqual(
+      toldOf(env),
+      [`setting.${missing.toLowerCase()}`, `set ${missing} too: the key service needs all four`],
+      chosen.join(),
+    );
+  }
+});
+
+test('settings: the address of the key service is https, a name and a port, and the files have whole paths [LD-208]', () => {
+  for (const [url, wanted] of [
+    ['https://localhost:1', 'localhost:1'],
+    ['https://keys-2.internal:65535', 'keys-2.internal:65535'],
+  ] as const) {
+    assert.equal(settingsOf({ ...ofKeys, RCM_KEYS_URL: url }).keys?.address, wanted);
+  }
+  const wrongUrls = [
+    ...['', 'rcm-keys:4200', 'rcm-keys', 'http://rcm-keys:4200', 'HTTPS://rcm-keys:4200'],
+    ...['https://rcm-keys', 'https://rcm-keys:', 'https://rcm-keys:0', 'https://rcm-keys:04200'],
+    ...['https://rcm-keys:65536', 'https://rcm-keys:4200/', 'https://rcm-keys:4200/v1'],
+    ...['https://rcm-keys:4200?a', 'https://rcm-keys:4200#a', 'https://a@rcm-keys:4200'],
+    ...[
+      'https://:4200',
+      'https://rcm keys:4200',
+      ' https://rcm-keys:4200',
+      'https://rcm-keys:4200\n',
+    ],
+    ...['https://-:1', 'https://a..b:1', 'https://.a:1', 'https://a.:1', 'https://a_b:1'],
+    // The certificate of the door is of a name, and an address has none.
+    ...['https://127.0.0.1:4200', 'https://[::1]:4200', 'https://2130706433:4200'],
+  ];
+  for (const url of wrongUrls) {
+    assert.deepEqual(
+      toldOf({ ...ofKeys, RCM_KEYS_URL: url }),
+      ['setting.rcm_keys_url', 'set RCM_KEYS_URL to https://, a name and a port, and no more'],
+      JSON.stringify(url),
+    );
+  }
+  for (const name of namesOfKeys.slice(1)) {
+    for (const path of ['', 'client.crt', './client.crt', '/run/a\nb', '/run/a\0']) {
+      assert.deepEqual(
+        toldOf({ ...ofKeys, [name]: path }),
+        [`setting.${name.toLowerCase()}`, `set ${name} to the whole path of a file`],
+        JSON.stringify(path),
+      );
+    }
+  }
+});
+
+test('settings: a variable that could undo the authority of the key service refuses the start with it [LD-208]', () => {
+  for (const name of ['NODE_EXTRA_CA_CERTS', 'NODE_TLS_REJECT_UNAUTHORIZED']) {
+    for (const value of ['', 'false', '/run/nowhere/other.crt']) {
+      const [code, message] = toldOf({ ...ofKeys, [name]: value });
+      assert.equal(code, `setting.${name.toLowerCase()}`);
+      assert.equal(message, `take ${name} away: the key service is believed by its own authority`);
+      // Without the key service nobody minds it, as before.
+      assert.equal(settingsOf({ [name]: value }).keys, null);
+    }
   }
 });

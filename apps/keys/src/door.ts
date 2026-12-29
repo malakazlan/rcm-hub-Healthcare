@@ -7,6 +7,7 @@ import type { TLSSocket } from 'node:tls';
 import type { Recorder } from '@rcm/logger';
 import { bytesOf } from './answer.ts';
 import type { Identities } from './identities.ts';
+import { namedRequest } from './request.ts';
 import type { KeyService, Response } from './service.ts';
 import type { DoorFiles } from './settings.ts';
 
@@ -318,16 +319,17 @@ export function keyDoor({
     }
     const body = (isStrange ? 400 : refusalOf(request)) ?? (await bodyOf(request));
     const asked = typeof body === 'number' ? undefined : objectIn(body);
-    if (asked === undefined) {
+    const named = asked && namedRequest(asked);
+    if (named === undefined) {
       refuse(response, typeof body === 'number' ? body : 400, identity);
       return;
     }
     let bytes: Buffer;
     try {
-      bytes = bytesOf(await service.serve(identity, asked));
+      bytes = bytesOf(await service.serve(identity, named.request), named.id);
     } catch {
       // A mistake of ours, which the service has written down. No word of it leaves here.
-      bytes = bytesOf(unavailable);
+      bytes = bytesOf(unavailable, named.id);
     }
     send(response, 200, bytes);
   }

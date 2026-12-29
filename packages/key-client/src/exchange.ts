@@ -34,8 +34,8 @@ function lengthIn(text: string): number {
  * has: a head with a length, and that many bytes. They are gathered in `bytes`, read there,
  * and overwritten however this ends, as is each piece that the connection gave.
  *
- * An answer names no firm, so another one that is taken for it would go unseen. That is why a
- * connection has one request: the caller destroys it, whatever came of this.
+ * An answer names no firm. So a connection has one request, and the caller destroys it whatever
+ * came of this; and `read` believes only an answer that names this request.
  */
 export function exchange<Answer>(
   socket: Duplex,

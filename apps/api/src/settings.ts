@@ -1,6 +1,7 @@
 import { accessSync, constants, readFileSync, realpathSync, statSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { isAbsolute, relative, sep } from 'node:path';
+import type { KeyClientOptions } from '@rcm/key-client';
 import { isBuild } from '@rcm/logger';
 import { logins } from '@rcm/schema';
 
@@ -20,7 +21,15 @@ export interface Settings {
   profile: 'dev' | 'start';
   /** The SHA-256 of each file of that list, or null for whatever comes. */
   acceptedHashes: ReadonlySet<string> | null;
+  /** The way to the key service, or null: a server without keys. */
+  keys: KeySettings | null;
 }
+
+/** The door of the key service, and the paths of what this server shows and believes there. */
+export type KeySettings = Pick<
+  KeyClientOptions,
+  'address' | 'serverName' | 'certificate' | 'key' | 'authority'
+>;
 
 /** Nothing outside this computer reaches a server that was not told otherwise. */
 export const localAddress = '127.0.0.1';
@@ -65,7 +74,8 @@ export function settingsOf(env: NodeJS.ProcessEnv): Settings {
     );
   }
   const files = filesOf(env);
-  return { port, host, build, database, connections, files, ...profileOf(env) };
+  const keys = keysOf(env);
+  return { port, host, build, database, connections, files, ...profileOf(env), keys };
 }
 
 /** The log writes the code of an error and not its message. */
@@ -124,6 +134,48 @@ function writableDirectory(path: string): string | null {
 function isWithin(directory: string, path: string): boolean {
   const way = relative(directory, path);
   return way !== '..' && !way.startsWith(`..${sep}`) && !isAbsolute(way);
+}
+
+/** An error that names the variable by its code as well: the log writes that alone. */
+const wrong = (name: string, message: string): Error =>
+  withCode(`setting.${name.toLowerCase()}`, message);
+
+const namesOfKeys = [
+  'RCM_KEYS_URL',
+  'RCM_KEYS_CERTIFICATE',
+  'RCM_KEYS_KEY',
+  'RCM_KEYS_AUTHORITY',
+] as const;
+/** With either, the runtime could believe an authority that is not ours. */
+const undoing = ['NODE_EXTRA_CA_CERTS', 'NODE_TLS_REJECT_UNAUTHORIZED'];
+
+/**
+ * How the key service is reached. The files are not looked at: they are read for every call,
+ * and without them, as without the service, the server serves all that needs no key.
+ */
+function keysOf(env: NodeJS.ProcessEnv): Settings['keys'] {
+  if (namesOfKeys.every((name) => env[name] === undefined)) return null;
+  const [url, ...paths] = namesOfKeys.map((name) => {
+    const value = env[name];
+    if (value === undefined) throw wrong(name, `set ${name} too: the key service needs all four`);
+    return value;
+  }) as [string, string, string, string];
+  for (const name of undoing) {
+    if (env[name] === undefined) continue;
+    throw wrong(name, `take ${name} away: the key service is believed by its own authority`);
+  }
+  // A name and not the number of a computer, which no certificate of ours holds.
+  const [, serverName = '', port = ''] =
+    /^https:\/\/((?:[a-z0-9-]+\.)*[a-z][a-z0-9-]*):([1-9]\d{0,4})$/.exec(url) ?? [];
+  if (serverName === '' || Number(port) > 65_535) {
+    throw wrong('RCM_KEYS_URL', 'set RCM_KEYS_URL to https://, a name and a port, and no more');
+  }
+  paths.forEach((path, at) => {
+    const name = namesOfKeys[at + 1] ?? '';
+    if (!/^\/[^\p{Cc}]+$/u.test(path)) throw wrong(name, `set ${name} to the whole path of a file`);
+  });
+  const [certificate, key, authority] = paths;
+  return { address: `${serverName}:${port}`, serverName, certificate, key, authority };
 }
 
 function profileOf({

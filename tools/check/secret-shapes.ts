@@ -30,6 +30,8 @@ const addressOfTheStack = new RegExp(
     'postgres(?:ql)?://rcm_[a-z_]{1,40}@rcm-[a-z]{1,40}(?::[0-9]{1,5})?/rcm[a-z_]{0,40}' +
     `(?:\\?${plainSetting}(?:&${plainSetting})*)?$`,
 );
+/** The whole of the address of a door in the stack: a service of ours and a port. */
+const doorOfTheStack = /^https:\/\/rcm-[a-z]{1,40}:[0-9]{1,5}$/;
 /** What may stand behind it on its line. A text that goes on there could hold a secret. */
 const endOfLine = /^\s*[,;]?\s*$/;
 
@@ -49,7 +51,8 @@ export const secretShapes: SecretShape[] = [
       'i',
     ),
     accepts: (value, rest) =>
-      !(addressOfTheStack.test(value) && endOfLine.test(rest)) && isRandom(value),
+      !((addressOfTheStack.test(value) || doorOfTheStack.test(value)) && endOfLine.test(rest)) &&
+      isRandom(value),
   },
 ];
 
