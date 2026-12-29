@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Socket } from 'node:net';
 import type { Logger } from '@rcm/logger';
 import fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
+import { downloadRoute } from './download-route.ts';
 import { operationRoute, type Operations } from './operation-route.ts';
 import { uploadRoute } from './upload-route.ts';
 
@@ -19,6 +20,8 @@ export interface AppOptions {
   operations?: Operations;
   /** Whether the bytes of an upload have their route beside that of the operations. */
   uploads?: boolean;
+  /** The directory of the downloads. Without one there is no route by which a file leaves. */
+  downloads?: string | null;
   /** How long a request has to arrive, in milliseconds; its headers have half of it. */
   timeLimit?: number | undefined;
 }
@@ -34,6 +37,7 @@ export function createApp(
     isReady = () => Promise.resolve(false),
     operations,
     uploads = true,
+    downloads = null,
     timeLimit = 10_000,
   }: AppOptions = {},
 ): FastifyInstance {
@@ -102,9 +106,13 @@ export function createApp(
   if (operations !== undefined) {
     void app.register(operationRoute(operations));
     if (uploads) void app.register(uploadRoute(operations));
+    if (downloads !== null) {
+      void app.register(downloadRoute({ ...operations, directory: downloads, log }));
+    }
   }
   return app;
 
+  /** Never the address, which can hold a ticket: a route is told by its name (SR-P3-025). */
   function logRequest(request: FastifyRequest, reply: FastifyReply): void {
     log.info('request.done', {
       op: nameOf(request),

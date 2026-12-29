@@ -430,37 +430,52 @@
     "reason": "The three functions by which a person lists and ends sessions, whose table no role that logs in holds a right on (record 004, SR-P2-020). Each takes the firm and the person from the scope, asks that a person of the staff opened it, is declared in functions.ts, and its definition is pinned."
   },
   {
-    "file": "20261229120400_session_limit_of_the_firm.sql",
+    "file": "20261229130000_ticket.sql",
+    "rule": "rows",
+    "reason": "The kind of record that the events of a ticket name is a new row of a list that ships with a release (audit.record_type): no old row is changed."
+  },
+  {
+    "file": "20261229130100_ticket_functions_begin.sql",
+    "rule": "grant",
+    "reason": "The right to make things in the schema of files, for the owner of its functions and for the one file that makes those of the tickets (20261229130200): the file after it takes the right away, and the check of the catalogue reports it where it is still held."
+  },
+  {
+    "file": "20261229130200_ticket_functions.sql",
+    "rule": "definer",
+    "reason": "The three functions by which one document is taken away against a ticket, whose tables no role that logs in holds a right on (SR-P3-025, SR-P4-029). Each takes the firm and the account from the scope and asks the gate of the documents, is declared in functions.ts, and its definition is pinned."
+  },
+  {
+    "file": "20261229140400_session_limit_of_the_firm.sql",
     "rule": "definer",
     "reason": "The one function that holds the limits of a session (LD 214). The opener asks it, and so do the functions of sessions, which have another owner: it runs with the rights of its own, so neither runs what the other can change. It reads no table and compares the times it is given. No login may call it; it is declared in functions.ts and its definition is pinned."
   },
   {
-    "file": "20261229120500_scope_session.sql",
+    "file": "20261229140500_scope_session.sql",
     "rule": "definer",
     "reason": "The reader of the purpose and the three openers, replaced with the same arguments, owner, settings and rights, and one new reader, which gives the session the scope was opened with (records 002 and 004, LD 214). They read a key and rows that no role that logs in may read. Each is declared in functions.ts and its definition is pinned."
   },
   {
-    "file": "20261229120500_scope_session.sql",
+    "file": "20261229140500_scope_session.sql",
     "rule": "function-replaced",
     "reason": "The one verification of the scope, replaced with the same arguments, owner and rights: it asks for the new format of the head, which holds the session (LD 214). A scope lives for one transaction, and what writes it changes in the same file, so nothing has two forms to meet but a transaction under way at that moment, which reads nothing more."
   },
   {
-    "file": "20261229120500_scope_session.sql",
+    "file": "20261229140500_scope_session.sql",
     "rule": "removal",
     "reason": "The writer of the scope with its old arguments, which wrote a head without the session. Only the three openers called it, no other role could, and the same file has them call the new one."
   },
   {
-    "file": "20261229120600_audit_append_session.sql",
+    "file": "20261229140600_audit_append_session.sql",
     "rule": "definer",
     "reason": "The one writer of audit events, replaced with the same arguments, owner, settings and rights: the session it is given has to be that of the scope (records 002 and 005, LD 214), so it writes no event that it did not write before. It is declared in functions.ts and its definition is pinned."
   },
   {
-    "file": "20261229120700_session_functions_by_scope.sql",
+    "file": "20261229140700_session_functions_by_scope.sql",
     "rule": "definer",
     "reason": "The list and the end of a person's own sessions, made anew with the same owner, settings and rights: the session of the request comes from the scope and no longer from the caller, and the idle limit from the firm (record 004, LD 214). Each is declared in functions.ts and its definition is pinned."
   },
   {
-    "file": "20261229120700_session_functions_by_scope.sql",
+    "file": "20261229140700_session_functions_by_scope.sql",
     "rule": "removal",
     "reason": "The two functions as they were with a cause from the caller and a list without the mark, and the limits without the firm's minutes. The server of the same release is their only caller, and traffic is paused while the scope's new format lands."
   }

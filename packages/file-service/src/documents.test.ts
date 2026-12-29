@@ -21,7 +21,7 @@ import { createLogger } from '@rcm/logger';
 import { directoryStore } from '@rcm/object-store';
 import { startServer, until } from '@rcm/test-db';
 import { bringRows, productDatabase, productPooler, tables } from '@rcm/test-product';
-import { fileActions, fileOperations } from './index.ts';
+import { fileActions, fileOperations, placeNotKnown } from './index.ts';
 import {
   documentsSql,
   newPart,
@@ -54,6 +54,7 @@ before(async () => {
       hashKeys: memoryHashKeys(),
       quarantine: testQuarantine(join(folder, 'quarantine')),
       acceptedHashes: null,
+      whereFrom: placeNotKnown,
       logger,
     }),
     fileActions,
