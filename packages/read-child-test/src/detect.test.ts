@@ -93,22 +93,6 @@ test('read: a cheque is proposed by its bank line from the row to the foot of th
     assert.match(verdict(await ask(page({}), 'read', {}, 100)), /^read /);
   }));
 
-test('read: a run of nine digits in the bottom quarter is a cheque too, and one of eight is not [FR-P4-141]', () =>
-  withReadChild(async ({ ask }) => {
-    const page = (digits: string, top: number): Page => {
-      const own = blank();
-      writeLine(own, 'PAY TO THE ORDER OF', 200, 400);
-      write(own, digits, 300, top);
-      return own;
-    };
-    const low = answered(await ask(page('482119475', 2_000)));
-    assert.deepEqual(proposalsOf(low), [
-      { kind: 'cheque', area: { left: 0, top: 2_000, width: 1_700, height: 200 } },
-    ]);
-    assert.equal(verdict(await ask(page('48211947', 2_000))), 'read 6');
-    assert.equal(verdict(await ask(page('482119475', 1_000))), 'read 6');
-  }));
-
 /** The table of the engine for lines of words, each word 100 points wide and 20 high. */
 const tableOf = (...lines: string[][]): string =>
   lines
@@ -122,6 +106,43 @@ const tableOf = (...lines: string[][]): string =>
 /** An engine that saw these lines. */
 const saw = (...lines: string[][]): string =>
   `def words_of(picture):\n    return ${JSON.stringify(tableOf(...lines))}\n`;
+
+test('read: the number of a bank in the bottom quarter is a cheque too: nine digits of which the last fits [FR-P4-141]', () =>
+  withReadChild(async ({ ask, folder }) => {
+    const page = (digits: string, top: number): Page => {
+      const own = blank();
+      writeLine(own, 'PAY TO THE ORDER OF', 200, 400);
+      write(own, digits, 300, top);
+      return own;
+    };
+    // By hand: 3 x (4+1+4) + 7 x (8+1+7) + (2+9+0) = 150, and with a 5 at the end 155. No bank
+    // has a number that begins with 48.
+    const low = answered(await ask(page('482119470', 2_000)));
+    assert.deepEqual(proposalsOf(low), [
+      { kind: 'cheque', area: { left: 0, top: 2_000, width: 1_700, height: 200 } },
+    ]);
+    assert.equal(verdict(await ask(page('482119470', 1_000))), 'read 6');
+
+    // The one line of the engine begins in the bottom quarter of a page 130 points high. By
+    // hand: 3 x 4 + 7 x 4 = 40 and 3 x 1 + 7 x 1 + 0 = 10 fit, for the places of the digits.
+    for (const [text, expected] of [
+      ['482119470', 'proposed cheque'],
+      ['440000000', 'proposed cheque'],
+      ['000110000', 'proposed cheque'],
+      ['000000110', 'proposed cheque'],
+      ['400000008', 'proposed cheque'],
+      ['482119475', 'read 1'],
+      ['404000000', 'read 1'],
+      ['48211947', 'read 1'],
+      ['4821194700', 'read 1'],
+      ['800-555-0100', 'read 1'],
+      ['A482119470', 'read 1'],
+    ] as const) {
+      const child = childWith(folder, saw([text]));
+      const outcome = await withReadChild(({ ask: own }) => own(blank(1_000, 130)), { child });
+      assert.equal(verdict(outcome), expected, text);
+    }
+  }));
 
 test('read: a card and a cheque on one page are two proposals, and nine cards are eight, the last two in one [FR-P4-141]', () =>
   withReadChild(async ({ ask, folder }) => {
@@ -153,6 +174,20 @@ test('read: a card and a cheque on one page are two proposals, and nine cards ar
           ...[0, 1, 2, 3, 4, 5].map((line) => area(line)),
           area(6, 140),
           { kind: 'cheque', area: { left: 0, top: 1_977, width: 1_700, height: 223 } },
+        ]);
+      },
+      { child },
+    );
+  }));
+
+test('read: the area of a card ends where the picture ends [FR-P4-141]', () =>
+  withReadChild(async ({ folder }) => {
+    const child = childWith(folder, saw(cards[0].split(' ')));
+    await withReadChild(
+      async ({ ask }) => {
+        // By hand: the last word ends at 430 and 120, and there is no height of a word beyond.
+        assert.deepEqual(proposalsOf(answered(await ask(blank(430, 120)))), [
+          { kind: 'card', area: { left: 0, top: 80, width: 430, height: 40 } },
         ]);
       },
       { child },
@@ -233,7 +268,22 @@ test('read: which words of one line are the number of a card [FR-P4-141]', () =>
       ['zeros, 20 of them', [['00000000000000000000']], 0],
       ['in groups', [['9730', '3402', '4763', '4007']], 1],
       ['with hyphens', [['9730-3402-4763-4007']], 1],
-      ['with a dash and a slash', [['9730\u20133402/', '-', '4763.4007.']], 1],
+      ['with dashes', [['9730\u20133402', '-', '4763\u22124007']], 1],
+      ['dots between the groups', [['9730.3402.4763.4007']], 0],
+      ['slashes between the groups', [['9730/3402/4763/4007']], 0],
+      ['in brackets', [['(9730', '3402', '4763', '4007)']], 1],
+      ['a comma after the last group', [['9730', '3402', '4763', '4007,']], 1],
+      ['a dot after it', [['9730', '3402', '4763', '4007.']], 1],
+      ['a semicolon after it', [['9730', '3402', '4763', '4007;']], 1],
+      ['a colon after it', [['9730340247634007:']], 1],
+      ['two dots after it', [['9730340247634007..']], 0],
+      ['two brackets before it', [['((9730340247634007']], 0],
+      // Its amounts without their dots are 16 digits that fit.
+      [
+        'a line of a remittance',
+        [['08/24/2026', '99213', '1', '169.61', '51.36', '11.22', '14.11', '69.87']],
+        0,
+      ],
       ['a letter among them', [['9730', '3402', 'X', '4763', '4007']], 0],
       ['a letter in a group', [['9730', '3402', '4763', '4007A']], 0],
       [

@@ -10,11 +10,15 @@ from box import Box, at_most, bounds
 
 PROPOSALS = 8
 
-# What may stand between the digits of a number: hyphens and dashes, dots, slashes and spaces.
-BETWEEN = r"\- ./\u2010-\u2015\u2212"
-PART_OF_NUMBER = re.compile(rf"[0-9{BETWEEN}]+")
+# Digits, and the spaces, hyphens and dashes that may stand between those of a card. A dot or a
+# slash ends a number: over them the amounts of a table would make numbers of cards by chance.
+PART_OF_NUMBER = re.compile(r"[0-9\- \u2010-\u2015\u2212]+")
+# A word without the bracket before it, and without the bracket or the stop after it.
+WITHIN_MARKS = re.compile(r"\(?(.*?)[,.;:)]?")
 CARD_DIGITS = range(13, 20)
-BANK_NUMBER = re.compile(rf"(?:[0-9][{BETWEEN}]*){{9}}")
+BANK_NUMBER = re.compile("[0-9]{9}")
+# For each digit of the number of a bank. The sum of the products is a multiple of ten.
+BANK_WEIGHTS = (3, 7, 1) * 3
 
 # The glyphs of a bank line: 0.117 inch high, and 8 of them an inch.
 LEAST_HEIGHT, MOST_HEIGHT = 20, 26
@@ -61,7 +65,7 @@ def end_of_card(line, first):
     """Where the longest number of a card that begins with this word ends."""
     digits, end = "", None
     for at in range(first, len(line)):
-        text = line[at].text
+        text = WITHIN_MARKS.fullmatch(line[at].text)[1]
         more = "".join(re.findall("[0-9]", text))
         if not PART_OF_NUMBER.fullmatch(text) or not digits + more:
             break
@@ -96,11 +100,17 @@ def cheques(picture, words, pieces):
     tops = [
         word.box.top
         for word in words
-        if word.box.top >= quarter and BANK_NUMBER.search(word.text)
+        if word.box.top >= quarter and is_bank(word.text)
     ]
     for row in rows_of_glyphs(picture, [piece for piece in pieces if piece.top >= quarter]):
         tops.append(max(0, row.top - (row.bottom - row.top)))
     return [Box(0, min(tops), picture.width, picture.height)] if tops else []
+
+
+def is_bank(text):
+    if not BANK_NUMBER.fullmatch(text):
+        return False
+    return sum(int(digit) * by for digit, by in zip(text, BANK_WEIGHTS)) % 10 == 0
 
 
 def rows_of_glyphs(picture, pieces):
