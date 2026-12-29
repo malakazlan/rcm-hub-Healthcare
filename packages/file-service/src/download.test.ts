@@ -769,7 +769,11 @@ test('ticket: a document that is hidden or no longer ready since it was read giv
     whileKeysAreAsked = () => {
       server.sql(name, `UPDATE files.part SET ${change} WHERE id = '${part}'`);
     };
+    lines.length = 0;
     assert.deepEqual(await issued('ordinary', part), { answer }, change);
+    // A refusal like any other, and no failure of ours.
+    const codes = lines.map((line) => (JSON.parse(line) as { code: string }).code);
+    assert.deepEqual(codes, ['operation.refused'], change);
   }
   assert.deepEqual(tickets(), []);
 });
