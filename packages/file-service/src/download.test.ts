@@ -444,16 +444,26 @@ test('the functions of a ticket ask for themselves: the staff, the right and the
   }
   await assert.rejects(ask('outsider', issue(part)), no('not_found'));
   // Every other kind of scope, whose rights are those of the staff. A superuser writes it.
-  const seenBy = (kind: string): string =>
+  const seenBy = (
+    kind: string,
+    of = part,
+    marks = `'{file.view,file.download}', '{firm,firm}'`,
+  ): string =>
     server.sql(
       name,
       `BEGIN;
        DO $$ BEGIN PERFORM platform.scope_write('${firmA}', '${readers.ordinary.account}', '${kind}', 'person',
-         true, '{}', '{file.view,file.download}', 'sample.run'); END $$;
+         true, '{}', ${marks}, 'sample.run'); END $$;
        SET LOCAL ROLE rcm_application;
-       SELECT count(*) FROM files.part_download('${part}');
+       SELECT count(*) FROM files.part_download('${of}');
        ROLLBACK;`,
     );
+  // The right for the practices assigned takes no document of the firm away.
+  const reference = (await placed({ practice: null, kind: 'insurer_reference_document' })).part;
+  const forPractices = `'{file.view,playbook.view,file.download}', '{firm,firm,assigned}'`;
+  assert.equal(seenBy('staff', reference, `'{playbook.view,file.download}', '{firm,firm}'`), '1');
+  assert.equal(seenBy('staff', reference, forPractices), '0');
+  assert.equal(seenBy('staff', part, forPractices), '1');
   assert.equal(seenBy('staff'), '1');
   for (const kind of ['portal', 'operator', 'job', 'platform', 'link']) {
     assert.equal(seenBy(kind), '0', kind);

@@ -12,6 +12,7 @@ import { migrate } from './migrate.ts';
 import { logins, owners } from './roles.ts';
 import { tables } from './tables.ts';
 import { attempt, connected, inTransaction } from './test-support/client.ts';
+import { permissionsOf } from './test-support/scope.ts';
 
 const server = startServer();
 after(() => {
@@ -298,6 +299,18 @@ test('step scope: a live lease opens the scope that its job and its person give 
       works: true,
       assigns: false,
     });
+    assert.deepEqual(await permissionsOf(on), {
+      held: 'claim.read,claim.work',
+      ofFirm: '',
+      ofAssigned: 'claim.read,claim.work',
+    });
+    // Of the person's three practices the mark reaches those that the job names.
+    const { rows } = await on.query<{ reaches: boolean[] }>(
+      `SELECT array_agg(platform.scope_reaches('claim.read', id) ORDER BY at) AS reaches
+         FROM unnest($1::uuid[]) WITH ORDINALITY AS of (id, at)`,
+      [[a1, a2, a3, null]],
+    );
+    assert.deepEqual(rows[0]?.reaches, [true, true, false, false]);
     // The envelope is held to the end of the transaction: no take gets it, nobody ends it.
     await connected(server.url(shared), (other) =>
       inTransaction(other, async () => {
@@ -324,6 +337,11 @@ test('step scope: a live lease opens the scope that its job and its person give 
     );
     const { all, practices, reads, works, assigns } = await scopeOf(on);
     assert.deepEqual([all, practices, reads, works, assigns], [true, [], true, true, true]);
+    assert.deepEqual(await permissionsOf(on), {
+      held: 'claim.read,claim.work,user.role.assign',
+      ofFirm: 'claim.read,user.role.assign',
+      ofAssigned: 'claim.read,claim.work',
+    });
   });
   // The same person's job that names a practice reaches that one alone.
   const narrow = leased(shared, { person: admin, practices: [a4] });

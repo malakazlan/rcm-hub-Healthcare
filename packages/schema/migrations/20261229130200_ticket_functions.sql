@@ -16,7 +16,7 @@ AS $$
     FROM files.part AS p
     LEFT JOIN files.received_file AS f ON f.firm_id = p.firm_id AND f.id = p.received_file_id
    WHERE p.firm_id = platform.scope_firm() AND platform.scope_is_of_staff() AND p.id = part_download.part
-     AND platform.scope_has('file.download')
+     AND platform.scope_reaches('file.download', p.practice_id)
      AND files.part_visible(p.state, p.file_state_ok, p.restricted_kind, p.document_kind, p.practice_id)
 $$;
 
