@@ -88,7 +88,7 @@ CREATE FUNCTION files.check_begin(received_file uuid) RETURNS TABLE(outcome text
 DECLARE
   held constant files.received_file := files.check_held(received_file, false);
 BEGIN
-  IF held.state NOT IN ('received', 'waiting', 'failed') THEN
+  IF held.state NOT IN ('received', 'waiting', 'failed') OR held.given_up_at IS NOT NULL THEN
     outcome := 'not_now';
   ELSIF held.state = 'failed' AND held.failed_attempts >= 3 THEN
     outcome := 'needs_person';
@@ -163,6 +163,7 @@ CREATE TABLE files.received_file (
     file_kind text,
     failed_attempts integer DEFAULT 0 NOT NULL,
     reason text,
+    given_up_at timestamp with time zone,
     CONSTRAINT received_file_content_hash CHECK ((octet_length(content_hash) = 32)),
     CONSTRAINT received_file_failed_attempts CHECK ((failed_attempts >= 0)),
     CONSTRAINT received_file_file_kind CHECK ((file_kind = ANY (ARRAY['pdf'::text, 'png'::text, 'jpeg'::text, 'tiff'::text, 'csv'::text, 'xlsx'::text, 'zip'::text, 'x12'::text]))),
@@ -345,6 +346,59 @@ $$;
 
 
 ALTER FUNCTION files.check_wait(received_file uuid, reason text) OWNER TO rcm_owner_files;
+
+--
+-- Name: end_live_key(uuid); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.end_live_key(receipt uuid) RETURNS void
+    LANGUAGE sql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  UPDATE files.received_file_live_key AS k SET is_live = false
+   WHERE k.firm_id = platform.scope_firm() AND k.id = end_live_key.receipt AND k.is_live
+$$;
+
+
+ALTER FUNCTION files.end_live_key(receipt uuid) OWNER TO rcm_owner_files;
+
+--
+-- Name: file_give_up(uuid, uuid, text); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.file_give_up(practice uuid, received_file uuid, reason text) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  firm constant uuid := files.removal_firm();
+  held files.received_file;
+  made uuid;
+BEGIN
+  -- The receipt of a file never changes, so it is the one that is read before the lock.
+  held := files.receipt_held((SELECT f.receipt_id FROM files.received_file AS f
+                               WHERE f.firm_id = firm AND f.id = file_give_up.received_file));
+  -- The practice is asked as of a document that failed: the gate without its kind.
+  IF held.id IS NULL OR files.check_practice(held) IS DISTINCT FROM practice
+     OR files.part_in_scope('failed', true, NULL, practice) IS NOT TRUE THEN
+    RAISE EXCEPTION 'not_found' USING ERRCODE = 'check_violation', CONSTRAINT = 'not_found';
+  END IF;
+  PERFORM files.removal_allowed(practice);
+  IF held.state <> 'failed' OR held.given_up_at IS NOT NULL THEN
+    RAISE EXCEPTION 'conflict' USING ERRCODE = 'check_violation', CONSTRAINT = 'conflict';
+  END IF;
+  INSERT INTO files.removal AS r (firm_id, practice_id, received_file_id, reason_code, state_before, removed_by, state)
+  VALUES (firm, practice, held.id, file_give_up.reason, 'failed', platform.scope_account(), 'hidden')
+  RETURNING r.id INTO made;
+  UPDATE files.received_file AS f SET given_up_at = clock_timestamp(), version = f.version + 1
+   WHERE f.firm_id = firm AND f.id = held.id;
+  PERFORM files.end_live_key(held.receipt_id);
+  RETURN made;
+END
+$$;
+
+
+ALTER FUNCTION files.file_give_up(practice uuid, received_file uuid, reason text) OWNER TO rcm_owner_files;
 
 --
 -- Name: kind_decide(uuid, text, text); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
@@ -752,6 +806,112 @@ $$;
 ALTER FUNCTION files.part_open(part uuid) OWNER TO rcm_owner_files;
 
 --
+-- Name: part_remove(uuid, integer, text); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.part_remove(part uuid, version integer, reason text) RETURNS TABLE(removal_id uuid, state_before text, file_now_unlive boolean)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  firm constant uuid := files.removal_firm();
+  held files.part;
+BEGIN
+  -- Read without a lock for its receipt, whose key comes first, and read again when it is held.
+  SELECT p.* INTO held FROM files.part AS p WHERE p.firm_id = firm AND p.id = part_remove.part;
+  IF files.part_visible(held.state, held.file_state_ok, held.restricted_kind, held.document_kind,
+                        held.practice_id) IS NOT TRUE THEN
+    RAISE EXCEPTION 'not_found' USING ERRCODE = 'check_violation', CONSTRAINT = 'not_found';
+  END IF;
+  PERFORM files.removal_allowed(held.practice_id);
+  PERFORM files.receipt_held(held.receipt_id);
+  held := files.kind_held(part);
+  -- What another act did to it in between.
+  IF (held.version = part_remove.version AND held.file_state_ok
+      AND held.state IN ('ready', 'needs_attention', 'failed')
+      AND files.part_visible(held.state, held.file_state_ok, held.restricted_kind, held.document_kind,
+                             held.practice_id)) IS NOT TRUE THEN
+    RAISE EXCEPTION 'conflict' USING ERRCODE = 'check_violation', CONSTRAINT = 'conflict';
+  END IF;
+  UPDATE files.part AS p SET state = 'removed', version = p.version + 1
+   WHERE p.firm_id = firm AND p.id = held.id;
+  state_before := held.state;
+  INSERT INTO files.removal AS r (firm_id, practice_id, part_id, reason_code, state_before, removed_by, state)
+  VALUES (firm, held.practice_id, held.id, part_remove.reason, held.state, platform.scope_account(), 'hidden')
+  RETURNING r.id INTO removal_id;
+  file_now_unlive := NOT EXISTS (
+    SELECT FROM files.part AS p
+     WHERE p.firm_id = firm AND p.receipt_id = held.receipt_id
+       AND p.state NOT IN ('removed', 'replaced_by_split', 'being_erased'));
+  IF file_now_unlive THEN
+    PERFORM files.end_live_key(held.receipt_id);
+  END IF;
+  RETURN NEXT;
+END
+$$;
+
+
+ALTER FUNCTION files.part_remove(part uuid, version integer, reason text) OWNER TO rcm_owner_files;
+
+--
+-- Name: part_restore(uuid); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.part_restore(removal uuid) RETURNS TABLE(part_id uuid, practice_id uuid, state_now text)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+#variable_conflict use_column
+DECLARE
+  firm constant uuid := files.removal_firm();
+  gone files.removal;
+  held files.part;
+BEGIN
+  -- Read without a lock for the receipt, and read again when all three rows are held.
+  SELECT r.* INTO gone FROM files.removal AS r WHERE r.firm_id = firm AND r.id = part_restore.removal;
+  SELECT p.* INTO held FROM files.part AS p WHERE p.firm_id = firm AND p.id = gone.part_id;
+  -- The gate as it was before the removal: of the kind and the practice, and not of the state.
+  IF files.part_visible(gone.state_before, true, held.restricted_kind, held.document_kind,
+                        held.practice_id) IS NOT TRUE THEN
+    RAISE EXCEPTION 'not_found' USING ERRCODE = 'check_violation', CONSTRAINT = 'not_found';
+  END IF;
+  PERFORM files.removal_allowed(held.practice_id);
+  PERFORM files.receipt_held(held.receipt_id);
+  held := files.kind_held(held.id);
+  SELECT r.* INTO gone FROM files.removal AS r WHERE r.firm_id = firm AND r.id = gone.id;
+  IF held.file_state_ok IS NOT TRUE THEN
+    RAISE EXCEPTION 'quarantined' USING ERRCODE = 'check_violation', CONSTRAINT = 'quarantined';
+  END IF;
+  IF (gone.state = 'hidden' AND held.state = 'removed') IS NOT TRUE THEN
+    RAISE EXCEPTION 'conflict' USING ERRCODE = 'check_violation', CONSTRAINT = 'conflict';
+  END IF;
+  -- A length between two times: a time plus 30 days would depend on the zone of the session.
+  IF (clock_timestamp() - gone.removed_at < interval '30 days') IS NOT TRUE THEN
+    RAISE EXCEPTION 'too_late' USING ERRCODE = 'check_violation', CONSTRAINT = 'too_late';
+  END IF;
+  BEGIN
+    UPDATE files.received_file_live_key AS k SET is_live = true
+     WHERE k.firm_id = firm AND k.id = held.receipt_id AND NOT k.is_live;
+  EXCEPTION WHEN unique_violation THEN
+    RAISE EXCEPTION 'other_receipt_live' USING ERRCODE = 'check_violation', CONSTRAINT = 'other_receipt_live';
+  END;
+  UPDATE files.part AS p SET state = gone.state_before, version = p.version + 1
+   WHERE p.firm_id = firm AND p.id = held.id;
+  UPDATE files.removal AS r
+     SET state = 'restored', restored_by = platform.scope_account(), restored_at = clock_timestamp(),
+         version = r.version + 1
+   WHERE r.firm_id = firm AND r.id = gone.id;
+  part_id := held.id;
+  practice_id := held.practice_id;
+  state_now := gone.state_before;
+  RETURN NEXT;
+END
+$$;
+
+
+ALTER FUNCTION files.part_restore(removal uuid) OWNER TO rcm_owner_files;
+
+--
 -- Name: restricted_permission(text); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
 --
 
@@ -840,6 +1000,30 @@ $$;
 ALTER FUNCTION files.parts_list(practice uuid, states text[], kinds text[], after uuid, "limit" integer) OWNER TO rcm_owner_files;
 
 --
+-- Name: receipt_held(uuid); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.receipt_held(receipt uuid) RETURNS files.received_file
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  held files.received_file;
+BEGIN
+  PERFORM FROM files.received_file_live_key AS k
+    WHERE k.firm_id = platform.scope_firm() AND k.id = receipt_held.receipt
+      FOR NO KEY UPDATE;
+  SELECT f.* INTO held FROM files.received_file AS f
+    WHERE f.firm_id = platform.scope_firm() AND f.receipt_id = receipt_held.receipt
+      FOR NO KEY UPDATE;
+  RETURN held;
+END
+$$;
+
+
+ALTER FUNCTION files.receipt_held(receipt uuid) OWNER TO rcm_owner_files;
+
+--
 -- Name: receive_file(uuid, uuid, uuid, bytea, bytea, bigint, text); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
 --
 
@@ -900,6 +1084,75 @@ $$;
 
 
 ALTER FUNCTION files.receive_file(upload uuid, received_file uuid, object uuid, keyed_hash bytea, content_hash bytea, size bigint, file_name text) OWNER TO rcm_owner_files;
+
+--
+-- Name: removal_allowed(uuid); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.removal_allowed(practice uuid) RETURNS void
+    LANGUAGE plpgsql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF platform.scope_reaches('file.remove', practice) IS NOT TRUE THEN
+    RAISE EXCEPTION 'files are removed by a person who may' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+END
+$$;
+
+
+ALTER FUNCTION files.removal_allowed(practice uuid) OWNER TO rcm_owner_files;
+
+--
+-- Name: removal_firm(); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.removal_firm() RETURNS uuid
+    LANGUAGE plpgsql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF platform.scope_is_of_staff() IS NOT TRUE THEN
+    RAISE EXCEPTION 'files are removed by a person who may' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN platform.scope_firm();
+END
+$$;
+
+
+ALTER FUNCTION files.removal_firm() OWNER TO rcm_owner_files;
+
+--
+-- Name: removals_of(uuid, integer); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.removals_of(practice uuid, "limit" integer) RETURNS TABLE(id uuid, part_id uuid, practice_id uuid, document_kind text, page_count integer, received_at timestamp with time zone, file_name text, reason_code text, removed_at timestamp with time zone, removed_by uuid)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+#variable_conflict use_column
+DECLARE
+  firm constant uuid := files.removal_firm();
+BEGIN
+  PERFORM files.removal_allowed(removals_of.practice);
+  IF (removals_of."limit" BETWEEN 1 AND 100) IS NOT TRUE THEN
+    RAISE EXCEPTION 'a list holds 1 to 100 removals' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN QUERY
+  SELECT r.id, r.part_id, p.practice_id, p.document_kind, p.page_count, p.received_at, p.file_name,
+         r.reason_code, r.removed_at, r.removed_by
+    FROM files.removal AS r
+    JOIN files.part AS p ON p.firm_id = r.firm_id AND p.id = r.part_id AND p.state = 'removed'
+   WHERE r.firm_id = firm AND r.state = 'hidden'
+     AND p.practice_id IS NOT DISTINCT FROM removals_of.practice
+     AND files.part_visible(r.state_before, p.file_state_ok, p.restricted_kind, p.document_kind, p.practice_id)
+   ORDER BY r.id DESC
+   LIMIT removals_of."limit";
+END
+$$;
+
+
+ALTER FUNCTION files.removals_of(practice uuid, "limit" integer) OWNER TO rcm_owner_files;
 
 --
 -- Name: ticket_issue(uuid, bytea, bytea, interval); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
@@ -4087,6 +4340,42 @@ ALTER TABLE ONLY files.refused_file_record FORCE ROW LEVEL SECURITY;
 ALTER TABLE files.refused_file_record OWNER TO rcm_owner_tables;
 
 --
+-- Name: removal; Type: TABLE; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE TABLE files.removal (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    firm_id uuid NOT NULL,
+    practice_id uuid,
+    part_id uuid,
+    received_file_id uuid,
+    reason_code text NOT NULL,
+    state_before text NOT NULL,
+    removed_by uuid NOT NULL,
+    removed_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
+    restored_by uuid,
+    restored_at timestamp with time zone,
+    state text NOT NULL,
+    version integer DEFAULT 1 NOT NULL,
+    CONSTRAINT removal_of_one CHECK ((num_nonnulls(part_id, received_file_id) = 1)),
+    CONSTRAINT removal_reason_code CHECK ((reason_code = ANY (ARRAY['wrong_practice'::text, 'wrong_patient'::text, 'uploaded_by_mistake'::text, 'failed_file_given_up'::text]))),
+    CONSTRAINT removal_reason_of_its_own CHECK (((reason_code = 'failed_file_given_up'::text) = (received_file_id IS NOT NULL))),
+    CONSTRAINT removal_restored CHECK ((num_nonnulls(restored_by, restored_at) =
+CASE state
+    WHEN 'restored'::text THEN 2
+    ELSE 0
+END)),
+    CONSTRAINT removal_state CHECK ((state = ANY (ARRAY['hidden'::text, 'restored'::text]))),
+    CONSTRAINT removal_state_before CHECK ((state_before = ANY (ARRAY['ready'::text, 'needs_attention'::text, 'failed'::text]))),
+    CONSTRAINT removal_version CHECK ((version > 0))
+);
+
+ALTER TABLE ONLY files.removal FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE files.removal OWNER TO rcm_owner_tables;
+
+--
 -- Name: stored_object; Type: TABLE; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -5025,6 +5314,14 @@ ALTER TABLE ONLY files.refused_file_record
 
 
 --
+-- Name: removal removal_pkey; Type: CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.removal
+    ADD CONSTRAINT removal_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: stored_object stored_object_key_reference; Type: CONSTRAINT; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -5533,6 +5830,13 @@ CREATE UNIQUE INDEX received_file_of_firm ON files.received_file USING btree (fi
 --
 
 CREATE UNIQUE INDEX received_file_upload_once ON files.received_file USING btree (firm_id, upload_id) WHERE (upload_id IS NOT NULL);
+
+
+--
+-- Name: removal_hidden_once; Type: INDEX; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE UNIQUE INDEX removal_hidden_once ON files.removal USING btree (firm_id, part_id) WHERE (state = 'hidden'::text);
 
 
 --
@@ -6083,6 +6387,38 @@ ALTER TABLE ONLY files.refused_file_record
 
 
 --
+-- Name: removal removal_account; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.removal
+    ADD CONSTRAINT removal_account FOREIGN KEY (firm_id, removed_by) REFERENCES identity.account(firm_id, id);
+
+
+--
+-- Name: removal removal_firm_id_fkey; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.removal
+    ADD CONSTRAINT removal_firm_id_fkey FOREIGN KEY (firm_id) REFERENCES identity.firm(id);
+
+
+--
+-- Name: removal removal_practice; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.removal
+    ADD CONSTRAINT removal_practice FOREIGN KEY (firm_id, practice_id) REFERENCES identity.practice(firm_id, id);
+
+
+--
+-- Name: removal removal_restored_account; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.removal
+    ADD CONSTRAINT removal_restored_account FOREIGN KEY (firm_id, restored_by) REFERENCES identity.account(firm_id, id);
+
+
+--
 -- Name: stored_object stored_object_firm_id_fkey; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -6616,6 +6952,13 @@ CREATE POLICY rcm_owner_files_delete ON files.received_file_live_key FOR DELETE 
 
 
 --
+-- Name: removal rcm_owner_files_delete; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_delete ON files.removal FOR DELETE TO rcm_owner_files USING (true);
+
+
+--
 -- Name: ticket rcm_owner_files_delete; Type: POLICY; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -6658,6 +7001,13 @@ CREATE POLICY rcm_owner_files_insert ON files.refused_file_record FOR INSERT TO 
 
 
 --
+-- Name: removal rcm_owner_files_insert; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_insert ON files.removal FOR INSERT TO rcm_owner_files WITH CHECK (true);
+
+
+--
 -- Name: ticket rcm_owner_files_insert; Type: POLICY; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -6697,6 +7047,13 @@ CREATE POLICY rcm_owner_files_select ON files.received_file_live_key FOR SELECT 
 --
 
 CREATE POLICY rcm_owner_files_select ON files.refused_file_record FOR SELECT TO rcm_owner_files USING (true);
+
+
+--
+-- Name: removal rcm_owner_files_select; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_select ON files.removal FOR SELECT TO rcm_owner_files USING (true);
 
 
 --
@@ -6749,6 +7106,13 @@ CREATE POLICY rcm_owner_files_update ON files.received_file_live_key FOR UPDATE 
 
 
 --
+-- Name: removal rcm_owner_files_update; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_update ON files.removal FOR UPDATE TO rcm_owner_files USING (true) WITH CHECK (true);
+
+
+--
 -- Name: ticket rcm_owner_files_update; Type: POLICY; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -6772,6 +7136,12 @@ ALTER TABLE files.received_file_live_key ENABLE ROW LEVEL SECURITY;
 --
 
 ALTER TABLE files.refused_file_record ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: removal; Type: ROW SECURITY; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE files.removal ENABLE ROW LEVEL SECURITY;
 
 --
 -- Name: stored_object; Type: ROW SECURITY; Schema: files; Owner: rcm_owner_tables
@@ -7420,6 +7790,21 @@ GRANT ALL ON FUNCTION files.check_wait(received_file uuid, reason text) TO rcm_j
 
 
 --
+-- Name: FUNCTION end_live_key(receipt uuid); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.end_live_key(receipt uuid) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION file_give_up(practice uuid, received_file uuid, reason text); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.file_give_up(practice uuid, received_file uuid, reason text) FROM PUBLIC;
+GRANT ALL ON FUNCTION files.file_give_up(practice uuid, received_file uuid, reason text) TO rcm_application;
+
+
+--
 -- Name: FUNCTION kind_decide(part uuid, kind text, decision text); Type: ACL; Schema: files; Owner: rcm_owner_files
 --
 
@@ -7540,6 +7925,22 @@ GRANT ALL ON FUNCTION files.part_open(part uuid) TO rcm_application;
 
 
 --
+-- Name: FUNCTION part_remove(part uuid, version integer, reason text); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.part_remove(part uuid, version integer, reason text) FROM PUBLIC;
+GRANT ALL ON FUNCTION files.part_remove(part uuid, version integer, reason text) TO rcm_application;
+
+
+--
+-- Name: FUNCTION part_restore(removal uuid); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.part_restore(removal uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION files.part_restore(removal uuid) TO rcm_application;
+
+
+--
 -- Name: FUNCTION restricted_permission(kind text); Type: ACL; Schema: files; Owner: rcm_owner_files
 --
 
@@ -7584,11 +7985,40 @@ GRANT ALL ON FUNCTION files.parts_list(practice uuid, states text[], kinds text[
 
 
 --
+-- Name: FUNCTION receipt_held(receipt uuid); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.receipt_held(receipt uuid) FROM PUBLIC;
+
+
+--
 -- Name: FUNCTION receive_file(upload uuid, received_file uuid, object uuid, keyed_hash bytea, content_hash bytea, size bigint, file_name text); Type: ACL; Schema: files; Owner: rcm_owner_files
 --
 
 REVOKE ALL ON FUNCTION files.receive_file(upload uuid, received_file uuid, object uuid, keyed_hash bytea, content_hash bytea, size bigint, file_name text) FROM PUBLIC;
 GRANT ALL ON FUNCTION files.receive_file(upload uuid, received_file uuid, object uuid, keyed_hash bytea, content_hash bytea, size bigint, file_name text) TO rcm_application;
+
+
+--
+-- Name: FUNCTION removal_allowed(practice uuid); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.removal_allowed(practice uuid) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION removal_firm(); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.removal_firm() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION removals_of(practice uuid, "limit" integer); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.removals_of(practice uuid, "limit" integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION files.removals_of(practice uuid, "limit" integer) TO rcm_application;
 
 
 --
@@ -8598,6 +9028,13 @@ GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE files.received_file_live_key TO rcm_o
 --
 
 GRANT SELECT,INSERT ON TABLE files.refused_file_record TO rcm_owner_files;
+
+
+--
+-- Name: TABLE removal; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE files.removal TO rcm_owner_files;
 
 
 --
