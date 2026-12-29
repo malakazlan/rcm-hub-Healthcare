@@ -46,4 +46,21 @@ export const fileActions: readonly Action[] = [
     class: 'change',
     detailKeys: ['part', 'kind', 'state', 'was', 'restricted', 'replay'],
   }),
+  // What is taken out of use, and what comes back (SR-P4-043).
+  defineAction({
+    code: 'part.removed',
+    class: 'change',
+    detailKeys: ['part', 'reason', 'state_before', 'file_unlive', 'replay'],
+  }),
+  defineAction({
+    code: 'part.restored',
+    class: 'change',
+    detailKeys: ['part', 'state', 'replay'],
+  }),
+  defineAction({ code: 'removal.listed', class: 'list', detailKeys: ['parts'] }),
+  defineAction({
+    code: 'file.given_up',
+    class: 'change',
+    detailKeys: ['received_file', 'reason', 'replay'],
+  }),
 ];

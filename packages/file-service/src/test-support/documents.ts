@@ -91,6 +91,37 @@ export const readers = {
     mark: 'firm',
     permissions: ['file.upload'],
   },
+  /** Takes documents of the practice out of use, and brings them back. */
+  remover: {
+    account: uuid('ed'),
+    firm: firmA,
+    practice: a1,
+    mark: 'assigned',
+    permissions: ['file.view', 'file.remove', 'file.upload'],
+  },
+  /** The same for the other practice alone. */
+  partner: {
+    account: uuid('ee'),
+    firm: firmA,
+    practice: a2,
+    mark: 'assigned',
+    permissions: ['file.view', 'file.remove', 'file.upload'],
+  },
+  /** The same for the whole firm: every practice, its manuals and its failed files. */
+  head: {
+    account: uuid('ef'),
+    firm: firmA,
+    practice: null,
+    mark: 'firm',
+    permissions: ['file.view', 'file.remove', 'playbook.view', 'file.upload'],
+  },
+  stranger: {
+    account: uuid('f0'),
+    firm: firmB,
+    practice: null,
+    mark: 'firm',
+    permissions: ['file.view', 'file.remove', 'playbook.view'],
+  },
   neighbour: {
     account: uuid('e8'),
     firm: firmA,
@@ -114,7 +145,7 @@ export const readerToken = (who: Reader): string =>
 
 const everyone = Object.entries(readers) as [Reader, One][];
 const permissions = [
-  ...['file.view', 'file.classify.confirm', 'file.download'],
+  ...['file.view', 'file.classify.confirm', 'file.download', 'file.remove'],
   ...['feeschedule.view', 'coverage.answer.open', 'playbook.view'],
 ];
 

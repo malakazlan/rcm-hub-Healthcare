@@ -96,6 +96,12 @@ export const samples: Samples = {
     decided_by: () => null,
     decided_at: () => null,
   },
+  'files.removal': {
+    // Of a document, out of use now and not restored.
+    received_file_id: () => null,
+    restored_by: () => null,
+    restored_at: () => null,
+  },
   'files.refused_file_record': {
     content_hash: (n) => `\\x01${n.toString(16).padStart(64, '0')}`,
   },

@@ -358,5 +358,20 @@
     "file": "20261229080600_kind_guard.sql",
     "rule": "not-listed",
     "reason": "The trigger that closes the way out of a restricted kind of a document without a request that two people agreed to (FR-P4-133). It is declared in tables.ts and its function in functions.ts."
+  },
+  {
+    "file": "20261229110000_removal.sql",
+    "rule": "rows",
+    "reason": "The kind of record that the events of a removal name is a new row of a list that ships with a release (audit.record_type): no old row is changed."
+  },
+  {
+    "file": "20261229110200_removal_functions_begin.sql",
+    "rule": "grant",
+    "reason": "The right to make things in the schema of files, for the owner of its functions and for the one file that makes those of the removals (20261229110300): the file after it takes the right away, and the check of the catalogue reports it where it is still held."
+  },
+  {
+    "file": "20261229110300_removal_functions.sql",
+    "rule": "definer",
+    "reason": "The four functions by which a document is removed, restored and listed as removed and a failed file is given up, whose tables no role that logs in holds a right on (SR-P4-029), and the begin of a check, which now leaves a file alone that was given up. Each takes the firm from the scope, is declared in functions.ts, and its definition is pinned."
   }
 ]

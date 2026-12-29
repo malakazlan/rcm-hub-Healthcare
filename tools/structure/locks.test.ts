@@ -52,6 +52,9 @@ const allowed: Record<string, string[]> = {
   'packages/schema/migrations/20261229070800_file_check.sql': ['FOR NO KEY UPDATE'],
   // A document is held while its kind is proposed or decided, before the row of the kind.
   'packages/schema/migrations/20261229080400_document_gate.sql': ['FOR NO KEY UPDATE'],
+  // A removal, a restore and a file that is given up hold the key of the receipt and then the
+  // file, before the document.
+  'packages/schema/migrations/20261229110300_removal_functions.sql': ['FOR NO KEY UPDATE'],
   'packages/schema/schema.sql': ['FOR NO KEY UPDATE', 'FOR SHARE', 'pg_advisory'],
   'packages/key-store/bootstrap.sql': ['pg_advisory'],
   // The scanner names what it looks for.

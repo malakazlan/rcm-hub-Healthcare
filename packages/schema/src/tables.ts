@@ -787,6 +787,16 @@ export const tables: Table[] = [
     text: { content_hash: 'secret', reason: 'code' },
     lockPlace: { place: 5, within: 5 },
   },
+  // Why and by whom a document was taken out of use or a failed file was given up, and what it
+  // was before. The rows of its receipt and of the document are held before it, so it has no
+  // place of its own in the lock order.
+  {
+    ...ofReceivedFiles,
+    name: 'files.removal',
+    erase: { kept: 'identifiers, counts and codes only (P4 section 4)' },
+    export: true,
+    text: { reason_code: 'code', state_before: 'code', state: 'code' },
+  },
   // Data file 02, the audit trail (record 005). The operator's twins come with its roles.
   {
     ...auditList,
