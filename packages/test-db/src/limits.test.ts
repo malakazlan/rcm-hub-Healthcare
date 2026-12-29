@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -70,6 +70,42 @@ test(
   },
 );
 
+test(
+  'db: a suite that is interrupted ends in its time on a computer with many images',
+  { timeout: 120_000 },
+  async () => {
+    // Docker reads the size of each image that it lists: 400 of them took it 15 seconds. It
+    // passes over those that a filter leaves out. One that names no suite leaves out none.
+    const cli = program(
+      'many-images',
+      `[ "$1 $2" = 'image ls' ] || exit 0
+all=yes
+for word; do
+  case $word in
+    --filter=reference=*-${'[0-9a-f]'.repeat(12)}*) all= ;;
+    --filter=reference=*) exec sleep 30 ;;
+  esac
+done
+[ -z "$all" ] || exec sleep 30`,
+    );
+    const { child, heard } = started('stays.ts', ['clean-up'], { CONTAINER_CLI: cli });
+    await until('it is at work', 20, () => /beside \S+\./.test(heard.text));
+    const own = /beside (\S+)\./.exec(heard.text)?.[1] ?? '';
+    assert.ok(existsSync(own), heard.text);
+    try {
+      child.kill('SIGTERM');
+      // Then whoever waits for it ends it by force, and what it had still to remove stays.
+      await until('it ends', 45, () => hasEnded(child)).catch(() => child.kill('SIGKILL'));
+      await endOf(child, 'the suite', 5);
+      const { exitCode, signalCode } = child;
+      assert.deepEqual([exitCode, signalCode, existsSync(own)], [1, null, false]);
+    } finally {
+      child.kill('SIGKILL');
+      rmSync(own, { recursive: true, force: true });
+    }
+  },
+);
+
 /**
  * Removes one container and one image, within one second, with a program that keeps each as a
  * file and does this when it is asked to remove one. Returns whether each is still there.
@@ -93,6 +129,40 @@ function removed(name: string, script: string): { container: boolean; image: boo
     image: existsSync(join(kept, 'image')),
   };
 }
+
+test(
+  'db: a clean-up asks for the images of each of its suites, and for no other',
+  { timeout: 60_000 },
+  () => {
+    const asked = join(folder, 'asked');
+    const cli = program(
+      'asked-for',
+      `[ "$1 $2" != 'image ls' ] || printf '%s\\n' "$@" >'${asked}'`,
+    );
+    const suites = [made(cli), made(cli)];
+    for (const suite of suites) forget(suite);
+    remove(suites);
+    const filters = readFileSync(asked, 'utf8')
+      .split('\n')
+      .filter((word) => word.startsWith('--filter='));
+    const expected = suites.flatMap(({ id }) => [
+      `--filter=reference=*-${id}*`,
+      `--filter=reference=*-${id}*/*`,
+      `--filter=reference=*-${id}*/*/*`,
+      `--filter=reference=*/*-${id}*`,
+      `--filter=reference=*/*-${id}*/*`,
+      `--filter=reference=*/*-${id}*/*/*`,
+      `--filter=reference=*/*/*-${id}*`,
+      `--filter=reference=*/*/*-${id}*/*`,
+      `--filter=reference=*/*/*-${id}*/*/*`,
+      `--filter=reference=*/*/*/*-${id}*`,
+      `--filter=reference=*/*/*/*-${id}*/*`,
+      `--filter=reference=*/*/*/*-${id}*/*/*`,
+    ]);
+    assert.deepEqual(filters.sort(), expected.sort());
+  },
+);
+
 const nothing = { container: false, image: false };
 
 test('db: a removal that is slow and takes all with it is no failure', { timeout: 60_000 }, () => {

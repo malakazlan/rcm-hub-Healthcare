@@ -45,6 +45,19 @@ const kinds = [
 ] as const;
 
 /**
+ * The images of these suites alone. Docker reads the size of each one that it lists: 400 of
+ * them took it 15 seconds, and each sweep asks again. A star stands for one part of a name,
+ * so each depth has its own pattern: up to three parts before the one that holds the random
+ * part, as with a registry and its folders, and up to two after it.
+ */
+const ownImages = (ids: string[]): string[] =>
+  ids.flatMap((id) =>
+    ['', '*/', '*/*/', '*/*/*/'].flatMap((before) =>
+      ['', '/*', '/*/*'].map((after) => `--filter=reference=${before}*-${id}*${after}`),
+    ),
+  );
+
+/**
  * What is still there this long after the first sweep stays. The first one tries all there is,
  * and has no such limit: Docker removes one image after another, and twenty of them were seen
  * to take longer than this on a busy machine. Each program that it runs has its own.
@@ -187,9 +200,10 @@ function sweep(
 ): { names: string[]; failure?: string; wasCut?: boolean } {
   const names: string[] = [];
   for (const { kind, all: every, format, how } of kinds) {
+    const only = kind === 'image' ? ownImages(ids) : [];
     const { status, stdout, stderr } = attempted(
       cli,
-      [kind, 'ls', ...every, `--format=${format}`],
+      [kind, 'ls', ...every, ...only, `--format=${format}`],
       undefined,
       secondsToAsk,
     );
