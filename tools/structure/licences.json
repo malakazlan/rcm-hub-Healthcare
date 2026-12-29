@@ -8,7 +8,40 @@
     "Apache-2.0",
     "PostgreSQL",
     "MPL-2.0",
-    "BlueOak-1.0.0"
+    "BlueOak-1.0.0",
+    "IJG",
+    "Zlib",
+    "Libpng",
+    "libtiff"
   ],
-  "exceptions": []
+  "exceptions": [
+    {
+      "package": "tesserocr",
+      "library": "libjbig",
+      "licence": "GPL-2.0-or-later",
+      "reason": "a separate program that reads raw points from a file and writes words to a file; JBIG is TIFF compression, which the child never uses; the founder may ask for a wheel without it (F-46)",
+      "until": "2027-03-29"
+    }
+  ],
+  "python": [
+    {
+      "package": "tesserocr",
+      "version": "2.13.0",
+      "licence": "MIT",
+      "bundled": {
+        "libjbig": "GPL-2.0-or-later",
+        "libjpeg": "IJG AND BSD-3-Clause AND Zlib",
+        "libleptonica": "BSD-2-Clause",
+        "libpng16": "Libpng",
+        "libtesseract": "Apache-2.0",
+        "libtiff": "libtiff",
+        "libwebp": "BSD-3-Clause",
+        "libwebpmux": "BSD-3-Clause"
+      }
+    }
+  ],
+  "models": [
+    { "file": "workers/page-read/models/eng.traineddata", "licence": "Apache-2.0" },
+    { "file": "workers/page-read/models/osd.traineddata", "licence": "Apache-2.0" }
+  ]
 }
