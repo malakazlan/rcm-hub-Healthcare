@@ -20,14 +20,14 @@ export interface Calls {
   isAnswered: () => boolean;
 }
 
-export function callsTo(log: Logger): Calls {
+export function callsTo(log: Logger, clock = (): number => performance.now()): Calls {
   let answeredAt = -Infinity;
   let hasFailed = false;
   /** Of each kind of failure, when it was told and how many came since. */
   const failures = new Map<string, { toldAt: number; count: number }>();
 
   function tell(op: string, { kind, code }: DatabaseError): void {
-    const now = performance.now();
+    const now = clock();
     const known = failures.get(kind) ?? { toldAt: -Infinity, count: 0 };
     failures.set(kind, known);
     known.count += 1;
@@ -46,17 +46,17 @@ export function callsTo(log: Logger): Calls {
     async ask(op, call, otherwise) {
       try {
         const given = await call();
-        answeredAt = performance.now();
+        answeredAt = clock();
         hasFailed = false;
         return given;
       } catch (error) {
         if (!(error instanceof DatabaseError)) throw error;
         tell(op, error);
         hasFailed = !answers.includes(error.kind);
-        if (!hasFailed) answeredAt = performance.now();
+        if (!hasFailed) answeredAt = clock();
         return otherwise;
       }
     },
-    isAnswered: () => !hasFailed && performance.now() - answeredAt < freshFor,
+    isAnswered: () => !hasFailed && clock() - answeredAt < freshFor,
   };
 }
