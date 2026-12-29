@@ -23,12 +23,14 @@ export function jailCommand(
     if (from.includes(':') || to.includes(':')) throw new Error('sandbox.path');
     return `${from}:${to}`;
   };
-  // Its own clocks stand a second behind the runner's, which knows why it ends a child.
-  const seconds = String(limits.seconds + 1);
+  // Its own limits stand behind the runner's clock, which knows why it ends a child. The time
+  // of the processors is that of every thread together, and its end is a kill without a reason.
+  const clock = String(limits.seconds + 1);
+  const processors = String(limits.seconds * limits.processes + 1);
   return [
     nsjail,
     ...['--config', config],
-    ...['--time_limit', seconds, '--rlimit_cpu', seconds],
+    ...['--time_limit', clock, '--rlimit_cpu', processors],
     ...['--rlimit_as', String(Math.ceil(limits.memoryBytes / mebibyte))],
     ...['--rlimit_fsize', String(Math.ceil(limits.outputBytes / mebibyte))],
     ...['--rlimit_nproc', String(limits.processes)],

@@ -5,7 +5,14 @@ import { createServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { inPlace, limits, processesWith, readAnswer } from '../test-support/children.ts';
+import {
+  archive,
+  inPlace,
+  limits,
+  nests,
+  processesWith,
+  readAnswer,
+} from '../test-support/children.ts';
 import { jailCommand, nsjailSandbox, sandboxFor, type Child, type Outcome } from './index.ts';
 
 const root = join(import.meta.dirname, '../../..');
@@ -34,7 +41,7 @@ test('sandbox: the command of the jail holds the limits of the run and the direc
   assert.deepEqual(command, [
     '/opt/nsjail',
     ...['--config', '/etc/child.cfg'],
-    ...['--time_limit', '31', '--rlimit_cpu', '31'],
+    ...['--time_limit', '31', '--rlimit_cpu', '1921'],
     ...['--rlimit_as', '1025', '--rlimit_fsize', '1', '--rlimit_nproc', '64'],
     ...['--bindmount_ro', '/run/1/in:/in', '--bindmount', '/run/1/out:/out'],
     ...['--bindmount_ro', '/opt/node:/usr/bin/node'],
@@ -281,6 +288,19 @@ test(
       assert.deepEqual(processesWith(dirname(runs)), []);
       assert.deepEqual(readdirSync(runs), []);
 
+      // Four at once use up more time of the processors than the clock has shown.
+      const busy = await run(
+        `const { Worker } = await import('node:worker_threads');
+         for (let at = 0; at < 4; at += 1) new Worker('for (;;);', { eval: true });
+         setInterval(() => {}, 1000);`,
+        { seconds: 2, memoryBytes: 16 * 1024 ** 3 },
+      );
+      assert.equal(!busy.ok && busy.reason, 'timed_out', JSON.stringify(busy));
+      assert.ok(busy.elapsedMs >= 2_000);
+
+      assert.ok((await run(nests, {})).ok);
+      assert.deepEqual(readdirSync(runs), []);
+
       const memory = { memoryBytes: 1024 ** 3 };
       const bytes = await run('const all = []; for (;;) all.push(Buffer.alloc(5e7, 1));', memory);
       assert.equal(!bytes.ok && bytes.reason, 'crashed');
@@ -303,16 +323,42 @@ test('sandbox: under nsjail the first child answers [SR-P4-007]', { skip }, () =
       ],
       code: [worker, contract, zod],
     };
-    const outcome = await nsjailSandbox({ root: runs, nsjail, config }).run(
-      child,
-      { input: { path: input, request }, limits: { ...limits, memoryBytes: 8 * 1024 ** 3 } },
-      readAnswer,
-    );
-    assert.deepEqual(outcome.ok && outcome.answer, {
+    const answerTo = async (bytes: Buffer): Promise<unknown> => {
+      writeFileSync(input, bytes);
+      const outcome = await nsjailSandbox({ root: runs, nsjail, config }).run(
+        child,
+        {
+          input: { path: input, request: { version: 1, declaredSize: bytes.length } },
+          limits: { ...limits, memoryBytes: 8 * 1024 ** 3 },
+        },
+        readAnswer,
+      );
+      assert.ok(outcome.ok, JSON.stringify(outcome));
+      return outcome.answer;
+    };
+    assert.deepEqual(await answerTo(Buffer.from('a,b\n')), {
       version: 1,
       outcome: 'accepted',
       size: 4,
       kind: 'csv',
+    });
+    // It writes the entries of an archive, and takes them back when it refuses the archive.
+    const entry = { name: 'n', size: 4, kind: 'csv' };
+    const taken = archive(['a,b\n', 'c,d\n']);
+    assert.deepEqual(await answerTo(taken), {
+      version: 1,
+      outcome: 'accepted',
+      size: taken.length,
+      kind: 'zip',
+      entries: [
+        { number: 1, ...entry },
+        { number: 2, ...entry },
+      ],
+    });
+    assert.deepEqual(await answerTo(archive(['a,b\n', '#!/bin/sh\n'])), {
+      version: 1,
+      outcome: 'refused',
+      reason: 'not_a_kind',
     });
   }),
 );

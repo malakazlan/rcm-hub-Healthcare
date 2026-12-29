@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { crc32 } from 'node:zlib';
 import { names } from '@rcm/file-child-contract';
 import type { Child, Limits } from '../src/index.ts';
 
@@ -57,6 +58,53 @@ export const limits: Limits = {
 
 export const readAnswer = async (outputDir: string): Promise<unknown> =>
   JSON.parse(await readFile(join(outputDir, names.answer), 'utf8')) as unknown;
+
+/** A child that makes directories in each other until their path is longer than one may be. */
+export const nests = `
+  const { mkdirSync } = await import('node:fs');
+  const { relative } = await import('node:path');
+  let path = relative(process.cwd(), output) || '.';
+  for (const length of [...Array(20).fill(200), 60]) {
+    path += '/' + 'd'.repeat(length);
+    mkdirSync(path);
+  }
+  answer(1);
+`;
+
+/** An archive of stored files, each with a name of one letter. */
+export function archive(files: string[]): Buffer {
+  const parts: Buffer[] = [];
+  const directory: Buffer[] = [];
+  let offset = 0;
+  for (const text of files) {
+    const data = Buffer.from(text);
+    // The sixteen bytes that both headers share: method, time, sum, the sizes and the name's.
+    const shared = Buffer.alloc(24);
+    shared.writeUInt16LE(20, 0);
+    shared.writeUInt32LE(crc32(data), 10);
+    shared.writeUInt32LE(data.length, 14);
+    shared.writeUInt32LE(data.length, 18);
+    shared.writeUInt16LE(1, 22);
+    const local = Buffer.concat([Buffer.from('PK\u0003\u0004'), shared, Buffer.alloc(2)]);
+    parts.push(local, Buffer.from('n'), data);
+    const place = Buffer.alloc(4);
+    place.writeUInt32LE(offset);
+    const made = Buffer.from([20, 0]);
+    directory.push(
+      Buffer.concat([Buffer.from('PK\u0001\u0002'), made, shared, Buffer.alloc(12), place]),
+      Buffer.from('n'),
+    );
+    offset += local.length + 1 + data.length;
+  }
+  const records = Buffer.concat(directory);
+  const end = Buffer.alloc(22);
+  end.write('PK\u0005\u0006');
+  end.writeUInt16LE(files.length, 8);
+  end.writeUInt16LE(files.length, 10);
+  end.writeUInt32LE(records.length, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...parts, records, end]);
+}
 
 /** The processes whose command line holds the text. */
 export const processesWith = (text: string): string[] =>
