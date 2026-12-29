@@ -430,7 +430,22 @@
     "reason": "The three functions by which a person lists and ends sessions, whose table no role that logs in holds a right on (record 004, SR-P2-020). Each takes the firm and the person from the scope, asks that a person of the staff opened it, is declared in functions.ts, and its definition is pinned."
   },
   {
-    "file": "20261229130000_permission_versions.sql",
+    "file": "20261229130000_ticket.sql",
+    "rule": "rows",
+    "reason": "The kind of record that the events of a ticket name is a new row of a list that ships with a release (audit.record_type): no old row is changed."
+  },
+  {
+    "file": "20261229130100_ticket_functions_begin.sql",
+    "rule": "grant",
+    "reason": "The right to make things in the schema of files, for the owner of its functions and for the one file that makes those of the tickets (20261229130200): the file after it takes the right away, and the check of the catalogue reports it where it is still held."
+  },
+  {
+    "file": "20261229130200_ticket_functions.sql",
+    "rule": "definer",
+    "reason": "The three functions by which one document is taken away against a ticket, whose tables no role that logs in holds a right on (SR-P3-025, SR-P4-029). Each takes the firm and the account from the scope and asks the gate of the documents, is declared in functions.ts, and its definition is pinned."
+  },
+  {
+    "file": "20261229131000_permission_versions.sql",
     "rule": "removal",
     "reason": "The table is empty on every server: no release has written a permission yet, so no row is read and nobody waits. Its check of 400 characters is exchanged for one of 600, its key of name and release for one of name and version, and the reference by name and group for one by name. No program writes the table, and the openers that read it read none of these."
   }

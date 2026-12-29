@@ -676,6 +676,12 @@ const judged: Record<
     run: notPermitted,
   },
   // Documents are shown to the staff of a firm, and here is none.
+  'files.part_download(uuid)': {
+    verdict: 'passes',
+    call: `(SELECT count(*) FROM files.part_download('${uuid(1)}'))`,
+    none: '0',
+    run: '0',
+  },
   'files.part_open(uuid)': {
     verdict: 'passes',
     call: `(SELECT count(*) FROM files.part_open('${uuid(1)}'))`,
@@ -700,6 +706,19 @@ const judged: Record<
     call: `(SELECT outcome FROM files.receive_file('${uuid(1)}', '${uuid(1)}', '${uuid(1)}', '', '', 1, 'invented'))`,
     none: notPermitted,
     run: notPermitted,
+  },
+  // A ticket is of a person, and here is none: nothing to issue, and none is known.
+  'files.ticket_issue(uuid,bytea,bytea,interval)': {
+    verdict: 'refuses',
+    call: `(SELECT count(*) FROM files.ticket_issue('${uuid(1)}', '', '', '60 seconds'))`,
+    none: '23514',
+    run: '23514',
+  },
+  'files.ticket_take(uuid,bytea)': {
+    verdict: 'passes',
+    call: "(SELECT outcome FROM files.ticket_take(NULL, ''))",
+    none: 'unknown',
+    run: 'unknown',
   },
   'files.upload_bytes_awaited()': {
     verdict: 'passes',
