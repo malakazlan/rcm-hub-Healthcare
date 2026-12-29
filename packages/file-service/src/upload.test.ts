@@ -1245,10 +1245,10 @@ test('upload: the catalogue takes the operations with their actions [SR-P4-021, 
       `document.list read ${opensSome} session active none document.listed`,
       'document.kind.decide change "file.classify.confirm" session active client_key document.kind.decided',
       'retention.lengthen change "file.retention.manage" session active client_key retention.changed',
-      'retention.list read "file.retention.manage" session active none firm_settings_read',
-      'retention.due read {"anyOf":["file.retention.manage","file.hold.manage"]} session active none firm_settings_read',
-      'hold.set change "file.hold.manage" session active client_key hold.set',
-      'hold.list read "file.hold.manage" session active none hold.listed',
+      'retention.list read "file.retention.manage" session active,suspended_contract,suspended_security none firm_settings_read',
+      'retention.due read {"anyOf":["file.retention.manage","file.hold.manage"]} session active,suspended_contract,suspended_security none firm_settings_read',
+      'hold.set change "file.hold.manage" session active,suspended_contract,suspended_security client_key hold.set',
+      'hold.list read "file.hold.manage" session active,suspended_contract,suspended_security none hold.listed',
     ],
   );
   assert.deepEqual(
@@ -1267,7 +1267,7 @@ test('upload: the catalogue takes the operations with their actions [SR-P4-021, 
       ['document.kind.decided', 'change', 'part,kind,state,was,restricted,replay'],
       ['retention.changed', 'change', 'kind,years,was,lengthened,replay'],
       ['hold.set', 'change', 'scope,practice,part,replay'],
-      ['hold.listed', 'list', 'parts'],
+      ['hold.listed', 'list', 'practice,parts'],
     ],
   );
 });

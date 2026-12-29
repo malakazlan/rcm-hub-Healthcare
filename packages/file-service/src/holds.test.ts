@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, beforeEach, test } from 'node:test';
-import { startServer, until } from '@rcm/test-db';
+import { startServer } from '@rcm/test-db';
 import { bringRows, productDatabase, productPooler, tables } from '@rcm/test-product';
 import { openDesk, somebodyWaits, type Answer, type Desk, type Row } from './test-support/desk.ts';
 import { readers, readerToken, type Reader } from './test-support/documents.ts';
@@ -79,6 +79,16 @@ const holdOf = (more: Written = {}): string => {
   );
   return `INSERT INTO files.legal_hold (${Object.keys(row).join(', ')}) VALUES (${values.join(', ')})`;
 };
+/** Makes a function that a person may call and that has the rights of the owner of files. */
+const asOwner = (signature: string, body: string): string =>
+  server.sql(
+    name,
+    `CREATE SCHEMA IF NOT EXISTS sample;
+     GRANT USAGE ON SCHEMA sample TO rcm_application, rcm_owner_files;
+     CREATE FUNCTION sample.${signature} RETURNS void LANGUAGE sql SECURITY DEFINER AS $$ ${body} $$;
+     ALTER FUNCTION sample.${signature} OWNER TO rcm_owner_files;
+     GRANT EXECUTE ON FUNCTION sample.${signature} TO rcm_application`,
+  );
 /** Copies the holds of a document as the function of a split does, in the scope of its caller. */
 const copied = (from: string, to: string[], firm = firmA): string =>
   server.sql(
@@ -325,7 +335,7 @@ test('hold.set: the event names the hold and what it is on, and no event and no 
     { ...done, practice: null, record: ofFirm, detail: { scope: 'firm' } },
     { ...done, outcome: 'refused', type: 'part', practice: a1, record: hidden, detail: null },
     { ...list, practice: null, detail: { parts: [part] } },
-    { ...list, practice: a1, detail: { parts: [part] } },
+    { ...list, practice: a1, detail: { practice: a1, parts: [part] } },
   ]);
   const trail = JSON.stringify(desk.asked('SELECT * FROM audit.event')) + desk.lines.join('\n');
   assert.ok(trail.includes('hold.set') && desk.lines.length > 0);
@@ -347,8 +357,12 @@ test('hold.list: the holds that the caller may see, by practice and page by page
     await held({ scope: 'document', practice: a1, part: note }),
     await held({ scope: 'document', practice: a2, part: beside }),
   ];
-  const onContract = randomUUID();
-  server.sql(name, holdOf({ id: onContract, scope_kind: 'document', part_id: contract }));
+  const onContract = server.sql(
+    name,
+    `${holdOf({ scope_kind: 'document', part_id: contract })} RETURNING id`,
+  );
+  // One on a document that is not there is of nobody's.
+  server.sql(name, holdOf({ scope_kind: 'document', part_id: nowhere }));
   server.sql(
     name,
     holdOf({
@@ -357,14 +371,32 @@ test('hold.list: the holds that the caller may see, by practice and page by page
       change_request_id: randomUUID(),
     }),
   );
-  assert.deepEqual(idsOf(await listed()), [onBeside, onNote, second, first, firm]);
-  assert.deepEqual(idsOf(await listed('reviewer', { practice: a1 })), [onNote, first, firm]);
+  const all = [onContract, onBeside, onNote, second, first, firm];
+  assert.deepEqual(idsOf(await listed()), all);
+  const ofFirst = [onContract, onNote, first, firm];
+  assert.deepEqual(idsOf(await listed('reviewer', { practice: a1 })), ofFirst);
   assert.deepEqual(idsOf(await listed('reviewer', { practice: a2 })), [onBeside, second, firm]);
-  // One who may open no document sees no hold on one.
-  assert.deepEqual(idsOf(await listed('holder')), [second, first, firm]);
-  assert.deepEqual(idsOf(await listed('leader', { practice: a1 })), [onNote, first, firm]);
+  // Who may clear a hold finds it, also on a document that they may not open, that is of a kind
+  // closed to them or that is removed since. Of the document they learn its identifier alone.
+  assert.deepEqual(idsOf(await listed('holder')), all);
+  assert.deepEqual(idsOf(await listed('warden')), all);
+  assert.deepEqual(idsOf(await listed('leader', { practice: a1 })), ofFirst);
+  server.sql(name, `UPDATE files.part SET state = 'removed' WHERE id = '${note}'`);
+  assert.deepEqual(idsOf(await listed('reviewer', { practice: a1 })), ofFirst);
+  assert.deepEqual(idsOf(await listed('leader', { practice: a1 })), ofFirst);
+  const [shown] = await listed('holder');
+  assert.deepEqual(Object.keys(shown ?? {}).sort(), [
+    'copied_from',
+    'hold',
+    'part',
+    'practice',
+    'reason',
+    'scope',
+    'set_at',
+    'set_by',
+  ]);
   assert.deepEqual(idsOf(await listed('stranger')), []);
-  assert.deepEqual(idsOf(await listed('reviewer', { limit: 2 })), [onBeside, onNote]);
+  assert.deepEqual(idsOf(await listed('reviewer', { limit: 2 })), [onContract, onBeside]);
   assert.deepEqual(idsOf(await listed('reviewer', { limit: 2, after: onNote })), [second, first]);
   assert.deepEqual(await desk.call('leader', 'hold.list', { limit: 9 }), no('not_found'));
   assert.deepEqual(
@@ -374,16 +406,13 @@ test('hold.list: the holds that the caller may see, by practice and page by page
   for (const who of ['manager', 'keeper'] as const) {
     assert.deepEqual(await desk.call(who, 'hold.list', { limit: 9 }), no('refused'), who);
   }
-  // The function itself shows no practice and no document outside the scope.
+  // The function itself asks how far the permission reaches, and for nothing beside it.
   const ask = 'SELECT count(*) FROM files.holds_of(NULL, NULL, 10)';
-  const may = { permissions: ['file.hold.manage', 'file.view'] };
+  const may = { permissions: ['file.hold.manage'] };
   const login = 'rcm_application';
-  assert.equal(desk.under(login, may, ask), '3');
-  assert.equal(desk.under(login, { ...may, all: true }, ask), '5');
-  assert.equal(
-    desk.under(login, { ...may, permissions: [...may.permissions, 'feeschedule.view'] }, ask),
-    '4',
-  );
+  for (const practices of [[], [a1]]) {
+    assert.equal(desk.under(login, { ...may, practices }, ask), '6');
+  }
   for (const stated of [
     { permissions: ['file.view'] },
     { ...may, kind: 'portal' },
@@ -406,15 +435,53 @@ test('hold.set: the function takes a person who may, in a practice of the scope 
   const may = { permissions: ['file.hold.manage'] };
   const login = 'rcm_application';
   assert.equal(desk.under(login, may, ask(a1)), 't');
-  assert.throws(() => desk.under(login, may, ask(a2)), /ERROR: {2}not_found/);
-  assert.equal(desk.under(login, { ...may, all: true }, ask(a2)), 't');
+  // The mark of the firm reaches each practice of it, assigned or not, and none of another firm.
+  assert.equal(desk.under(login, { ...may, practices: [] }, ask(a2)), 't');
+  assert.throws(() => desk.under(login, may, ask(b1)), /legal_hold_practice/);
+  const assigned = { ...may, marks: ['assigned'] };
+  assert.equal(desk.under(login, assigned, ask(a1)), 't');
+  assert.throws(() => desk.under(login, assigned, ask(a2)), /ERROR: {2}not_found/);
   for (const stated of [
-    { permissions: ['file.retention.manage', 'file.view'] },
     { ...may, kind: 'portal' },
     { ...may, kind: 'job' },
   ]) {
     assert.throws(() => desk.under(login, stated, ask(a1)), /a hold is set by a person who may/);
   }
+  const other = { permissions: ['file.retention.manage', 'file.view'] };
+  assert.throws(() => desk.under(login, other, ask(a1)), /ERROR: {2}not_found/);
+});
+
+test('hold.set: whoever may for the whole firm sets and lists a hold on a practice that is not assigned to them [FR-P4-105, FR-P2-061]', async () => {
+  const hold = await held({ scope: 'practice', practice: a1 }, 'warden');
+  assert.deepEqual(idsOf(await listed('warden')), [hold]);
+  assert.deepEqual(idsOf(await listed('warden', { practice: a1 })), [hold]);
+  assert.deepEqual(await call({ scope: 'practice', practice: b1 }, 'warden'), no('not_found'));
+  // The trail takes no practice that is not assigned as that of an event: the detail names it.
+  const events = desk.events().map(({ action, outcome, practice, detail }) => {
+    return { action, outcome, practice, detail };
+  });
+  const listing = { action: 'hold.listed', outcome: 'done', practice: null };
+  assert.deepEqual(events, [
+    {
+      action: 'hold.set',
+      outcome: 'done',
+      practice: null,
+      detail: { scope: 'practice', practice: a1 },
+    },
+    { ...listing, detail: { parts: [] } },
+    { ...listing, detail: { practice: a1, parts: [] } },
+    { action: 'hold.set', outcome: 'refused', practice: null, detail: null },
+  ]);
+  // The leader works for the first practice alone, and reaches the second in no way.
+  const other = await held({ scope: 'practice', practice: a2 }, 'warden');
+  assert.deepEqual(await call({ scope: 'practice', practice: a2 }, 'leader'), no('not_found'));
+  assert.deepEqual(idsOf(await listed('leader', { practice: a1 })), [hold]);
+  assert.deepEqual(idsOf(await listed('warden')), [other, hold]);
+});
+
+test('hold.set: a firm that is suspended sets and lists its holds [FR-P4-105]', async () => {
+  const hold = await held({ scope: 'firm' }, 'paused');
+  assert.deepEqual(idsOf(await listed('paused')), [hold]);
 });
 
 test('holds: a permission that reaches the assigned practices holds and lists theirs alone, and any other mark nothing [FR-P4-105, FR-P2-061, SR-P2-057]', () => {
@@ -434,7 +501,7 @@ test('holds: a permission that reaches the assigned practices holds and lists th
     `SELECT count(*) FROM files.holds_of(${practice === null ? 'NULL' : `'${practice}'`}, NULL, 10)`;
   const permissions = ['file.hold.manage', 'file.view', 'playbook.view'];
   const login = 'rcm_application';
-  const refusal = /a hold is set by a person who may/;
+  const refusal = /ERROR: {2}not_found/;
   // Whether every practice is in the scope or one: the firm as a whole is never reached.
   for (const all of [false, true]) {
     const assigned = { all, permissions, marks: ['assigned', 'firm', 'firm'] };
@@ -442,8 +509,8 @@ test('holds: a permission that reaches the assigned practices holds and lists th
     assert.equal(desk.under(login, assigned, set('document', a1, note)), 't');
     assert.throws(() => desk.under(login, assigned, set('firm', null, null)), refusal);
     assert.throws(() => desk.under(login, assigned, set('document', null, manual)), refusal);
-    assert.equal(desk.under(login, assigned, list(null)), '0');
-    // That of the practice and that of the firm, which covers it.
+    // Without a practice those of the practices alone, and with one that of the firm, which covers it.
+    assert.equal(desk.under(login, assigned, list(null)), all ? '2' : '1');
     assert.equal(desk.under(login, assigned, list(a1)), '2');
     assert.equal(desk.under(login, assigned, list(a2)), all ? '2' : '0');
   }
@@ -478,8 +545,10 @@ test('hold.set: a hold waits for an act that holds the key of its firm or practi
      SELECT r.id, p.id, 'firm', false FROM identity.role r, identity.permission p
       WHERE r.code = 'reviewer' AND p.name = 'playbook.view'`,
   );
-  /** Sets a hold while another act holds the key of a place and changes something. */
-  const whileHeld = async (place: string, input: Row, during?: string): Promise<Answer> => {
+  // A split as far as its document goes: with the rights of the owner of files.
+  asOwner('divided(uuid)', `UPDATE files.part SET state = 'replaced_by_split' WHERE id = $1`);
+  /** Sets a hold while another act holds the key of a place and splits a document. */
+  const whileHeld = async (place: string, input: Row, split?: string): Promise<Answer> => {
     let hold: Promise<Answer> | undefined;
     const action = 'hold.set';
     const first = await desk.db.act(readerToken('reviewer'), { action }, async (tx) => {
@@ -488,10 +557,10 @@ test('hold.set: a hold waits for an act that holds the key of its firm or practi
       const keys = `SELECT string_agg(classid || ' ' || objid || ' ' || objsubid, ',') FROM pg_locks
                      WHERE locktype = 'advisory'`;
       assert.equal(server.sql(name, keys), `${keyOf(place)} 2`);
-      hold = call(input);
-      await until(`the hold waits for ${place}`, 20, () => somebodyWaits(tx));
-      if (during !== undefined) server.sql(name, during);
+      if (split !== undefined) await tx.query('SELECT sample.divided($1)', [split]);
       await tx.audit({});
+      hold = call(input);
+      await somebodyWaits(tx);
     });
     assert.ok(first.opened);
     return hold ?? assert.fail('no hold');
@@ -507,8 +576,7 @@ test('hold.set: a hold waits for an act that holds the key of its firm or practi
     assert.equal((await whileHeld(place, input)).answer, 'ok', JSON.stringify(input));
   }
   // What was split meanwhile is not there any more: its new parts are.
-  const split = `UPDATE files.part SET state = 'replaced_by_split' WHERE id = '${part}'`;
-  assert.deepEqual(await whileHeld(a1, document, split), no('not_found'));
+  assert.deepEqual(await whileHeld(a1, document, part), no('not_found'));
   // Five that held the key, and four that waited.
   assert.equal(holds().length, 9);
 });
@@ -516,24 +584,16 @@ test('hold.set: a hold waits for an act that holds the key of its firm or practi
 test('holds_copy: a split waits for a hold that is being set on its document, and copies it [FR-P4-105, ADR-055]', async () => {
   const [part, fresh] = [ended(), ended()];
   // A split as its function calls the copying: with the rights of the owner of files.
-  server.sql(
-    name,
-    `CREATE SCHEMA sample;
-     GRANT USAGE ON SCHEMA sample TO rcm_application, rcm_owner_files;
-     CREATE FUNCTION sample.split(uuid, uuid[]) RETURNS void
-       LANGUAGE sql SECURITY DEFINER AS 'SELECT files.holds_copy($1, $2)';
-     ALTER FUNCTION sample.split(uuid, uuid[]) OWNER TO rcm_owner_files;
-     GRANT EXECUTE ON FUNCTION sample.split(uuid, uuid[]) TO rcm_application`,
-  );
+  asOwner('split(uuid, uuid[])', 'SELECT files.holds_copy($1, $2)');
   const action = 'hold.set';
   let copying: Promise<unknown> | undefined;
   const answer = await desk.db.act(readerToken('reviewer'), { action }, async (tx) => {
     await tx.query(`SELECT files.hold_set('document', $1, $2, 'invented')`, [a1, part]);
+    await tx.audit({});
     copying = desk.db.inScope(readerToken('manager'), (other) =>
       other.query('SELECT sample.split($1, $2)', [part, [fresh]]),
     );
-    await until('the split waits for the hold', 20, () => somebodyWaits(tx));
-    await tx.audit({});
+    await somebodyWaits(tx);
   });
   assert.ok(answer.opened);
   await copying;
@@ -543,7 +603,7 @@ test('holds_copy: a split waits for a hold that is being set on its document, an
   );
 });
 
-test('hold_guard: no row is cleared without a request, but a copy whose original is, and none changes what it covers [FR-P4-106, MU-P4-17]', () => {
+test('hold_guard: no row is cleared without a request, but a copy whose original is, and none is deleted or changes what it covers [FR-P4-106, MU-P4-17]', () => {
   const [hold, copy] = [randomUUID(), randomUUID()];
   const [part, other] = [ended(), ended()];
   server.sql(
@@ -575,6 +635,11 @@ test('hold_guard: no row is cleared without a request, but a copy whose original
   ]) {
     assert.equal(byOwner(set(copy, what)), 'hold_kept', what);
     assert.equal(byOwner(set(copy, `${what}, ${byRequest}`)), 'hold_kept', what);
+  }
+  for (const id of [hold, copy]) {
+    const gone = `DELETE FROM files.legal_hold WHERE id = '${id}'`;
+    assert.equal(byOwner(gone), 'hold_kept');
+    assert.equal(byOwner(`${set(hold, byRequest)}; ${gone}`), 'hold_kept');
   }
   // The reason goes when what it names is erased.
   assert.equal(byOwner(set(hold, 'reason = NULL')), 'done');

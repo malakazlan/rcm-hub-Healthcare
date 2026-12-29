@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { a1, a2, firmA, firmB, uploadsSql } from './uploads.ts';
+import { a1, a2, firmA, firmB, firmC, uploadsSql } from './uploads.ts';
 
 const uuid = (tail: string): string => `0193a000-0000-7000-8000-0000000000${tail}`;
 
@@ -158,6 +158,22 @@ export const readers = {
     practice: a1,
     mark: 'assigned',
     permissions: ['file.hold.manage', 'file.view'],
+  },
+  /** Sets holds for the whole firm, and works for its second practice alone. */
+  warden: {
+    account: uuid('fb'),
+    firm: firmA,
+    practice: a2,
+    mark: 'firm',
+    permissions: ['file.hold.manage'],
+  },
+  /** The keeper and the reviewer of a firm that is suspended. */
+  paused: {
+    account: uuid('fc'),
+    firm: firmC,
+    practice: null,
+    mark: 'firm',
+    permissions: ['file.retention.manage', 'file.hold.manage'],
   },
   /** The keeper and the reviewer of another firm. */
   stranger: {

@@ -81,6 +81,9 @@ const partTarget = ({ practice, part }: OfPart) =>
     ? { firm: true as const }
     : { practices: [practice], records: [{ type: 'part', id: part }] };
 
+/** A firm that is suspended still sees how long it keeps what, and holds it back. */
+const alsoSuspended = ['active', 'suspended_contract', 'suspended_security'] as const;
+
 /** For how many years a kind of document may be kept (FR-P4-024). */
 const years = z.int().min(1).max(10);
 
@@ -281,6 +284,7 @@ export function fileOperations(ports: UploadPorts): readonly unknown[] {
     defineOperation({
       ...shared(),
       name: 'retention.list',
+      runsIn: [...alsoSuspended],
       kind: 'read',
       permission: 'file.retention.manage',
       target: () => ({ firm: true }),
@@ -308,6 +312,7 @@ export function fileOperations(ports: UploadPorts): readonly unknown[] {
     defineOperation({
       ...shared(),
       name: 'retention.due',
+      runsIn: [...alsoSuspended],
       kind: 'read',
       permission: { anyOf: ['file.retention.manage', 'file.hold.manage'] },
       target: () => ({ firm: true }),
@@ -333,6 +338,7 @@ export function fileOperations(ports: UploadPorts): readonly unknown[] {
     defineOperation({
       ...shared(),
       name: 'hold.set',
+      runsIn: [...alsoSuspended],
       kind: 'change',
       permission: 'file.hold.manage',
       target: ({ practice, part }) =>
@@ -363,6 +369,7 @@ export function fileOperations(ports: UploadPorts): readonly unknown[] {
     defineOperation({
       ...shared(),
       name: 'hold.list',
+      runsIn: [...alsoSuspended],
       kind: 'read',
       permission: 'file.hold.manage',
       target: ({ practice }) =>

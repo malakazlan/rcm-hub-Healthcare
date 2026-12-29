@@ -437,7 +437,7 @@
   {
     "file": "20261229120100_retention_rule_and_legal_hold.sql",
     "rule": "not-listed",
-    "reason": "The two triggers without which one person could make a period shorter or clear a hold (FR-P4-104, FR-P4-106). They are declared in tables.ts and their functions in functions.ts, and both tables are made in the same file."
+    "reason": "The three triggers without which one person could make a period shorter or clear a hold (FR-P4-104, FR-P4-106). They are declared in tables.ts and their functions in functions.ts, and both tables are made in the same file."
   },
   {
     "file": "20261229120200_retention_begin.sql",

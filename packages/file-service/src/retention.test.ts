@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, beforeEach, test } from 'node:test';
 import { documentKinds } from '@rcm/catalogue';
-import { startServer, until } from '@rcm/test-db';
+import { startServer } from '@rcm/test-db';
 import { bringRows, productDatabase, productPooler, tables } from '@rcm/test-product';
 import { openDesk, somebodyWaits, type Answer, type Desk, type Row } from './test-support/desk.ts';
 import { readers, readerToken, type Reader } from './test-support/documents.ts';
@@ -58,7 +58,10 @@ const versions = (firm = firmA): Row[] =>
 /** What the owner of the functions is refused with when it writes by itself, or `done`. */
 function byOwner(sql: string): string {
   try {
-    server.sql(name, `BEGIN; SET LOCAL ROLE rcm_owner_files; ${sql}; ROLLBACK;`);
+    server.sql(
+      name,
+      `BEGIN; SET LOCAL ROLE rcm_owner_files; ${sql}; SET CONSTRAINTS ALL IMMEDIATE; ROLLBACK;`,
+    );
     return 'done';
   } catch (error) {
     const said = String(error);
@@ -239,9 +242,9 @@ test('retention.lengthen: of two at the same moment one is told conflict, and no
     const action = 'retention.changed';
     const answer = await desk.db.act(readerToken('keeper'), { action }, async (tx) => {
       await tx.query(`SELECT files.retention_lengthen('clinical_note', $1)`, [first]);
-      other = lengthened(second);
-      await until('the second waits for the first', 20, () => somebodyWaits(tx));
       await tx.audit({});
+      other = lengthened(second);
+      await somebodyWaits(tx);
     });
     assert.ok(answer.opened);
     assert.deepEqual(await other, no('conflict'));
@@ -254,9 +257,20 @@ test('retention.lengthen: of two at the same moment one is told conflict, and no
       [2, 10, 8, 'in_force'],
     ],
   );
+  // The one that came too late is a refusal in the trail, and no failure of ours.
+  assert.deepEqual(
+    desk.events().map(({ outcome }) => outcome),
+    ['done', 'refused', 'done', 'refused'],
+  );
 });
 
-test('retention_guard: no row makes a period shorter without a request, whoever writes it, and no version changes what it says [FR-P4-104, MU-P4-17]', () => {
+test('retention.lengthen: a firm that is suspended reads its periods and what is due, and changes no period [FR-P4-104, FR-P4-107]', async () => {
+  assert.equal((await periods('paused')).length, documentKinds.length);
+  assert.equal((await due('paused')).length, documentKinds.length);
+  assert.deepEqual(await lengthened(9, { who: 'paused' }), no('firm_state'));
+});
+
+test('retention_guard: no version is shorter than the one before without a request, whoever writes it, and none changes what it says [FR-P4-104, MU-P4-17]', () => {
   const request = { change_request_id: randomUUID() };
   const set = (what: string, version: number): string =>
     `UPDATE files.retention_rule SET ${what} WHERE firm_id = '${firmA}' AND version_number = ${String(version)}`;
@@ -280,8 +294,6 @@ test('retention_guard: no row makes a period shorter without a request, whoever 
   assert.equal(byOwner(`${replaced}; ${ruleOf(third)}`), 'retention_two_people');
   assert.equal(byOwner(`${replaced}; ${ruleOf({ ...third, ...request })}`), 'done');
   assert.equal(byOwner(`${replaced}; ${ruleOf({ ...third, years: 9 })}`), 'done');
-  // An earlier version does not come back.
-  assert.equal(byOwner(`${replaced}; ${set(`state = 'in_force'`, 1)}`), 'retention_two_people');
   for (const what of [
     'years = 1',
     'years = 10',
@@ -317,6 +329,50 @@ test('retention_guard: no row makes a period shorter without a request, whoever 
     byOwner(ruleOf({ document_kind: 'other', changed_by: readers.stranger.account })),
     'retention_rule_changed_by',
   );
+});
+
+test('retention_guard: a period in force ends only when another takes its place, and no version is deleted [FR-P4-104, MU-P4-17]', () => {
+  const cancelled = `state = 'cancelled', cancelled_by = '${readers.keeper.account}', cancelled_at = now()`;
+  const set = (what: string, version: number): string =>
+    `UPDATE files.retention_rule SET ${what}, change_request_id = '${randomUUID()}'
+      WHERE firm_id = '${firmA}' AND version_number = ${String(version)}`;
+  server.sql(
+    name,
+    `${ruleOf({ years: 8, state: 'replaced' })};
+     ${ruleOf({ version_number: 2 })};
+     ${ruleOf({ version_number: 3, years: 10, state: 'waiting', in_force_from: null })};
+     ${ruleOf({ version_number: 4, state: 'cancelled', in_force_from: null, cancelled_by: readers.keeper.account, cancelled_at: '2027-01-15T12:00:00Z' })}`,
+  );
+  const before = versions();
+  // Only one that waits is cancelled, and nothing comes back.
+  assert.equal(byOwner(set(cancelled, 3)), 'done');
+  const inForce = `state = 'in_force', in_force_from = now(), cancelled_by = NULL, cancelled_at = NULL`;
+  for (const [what, version] of [
+    [cancelled, 1],
+    [cancelled, 2],
+    [`state = 'waiting'`, 2],
+    [`state = 'replaced', in_force_from = now()`, 3],
+    [inForce, 1],
+    [inForce, 4],
+  ] as const) {
+    assert.equal(byOwner(set(what, version)), 'retention_kept', `${String(version)}: ${what}`);
+  }
+  // The one in force is replaced in the transaction that puts another there, in either order of
+  // looking: it is asked at the end.
+  const replaced = set(`state = 'replaced'`, 2);
+  assert.equal(byOwner(replaced), 'retention_in_force');
+  assert.equal(byOwner(`${replaced}; ${ruleOf({ document_kind: 'other' })}`), 'retention_in_force');
+  assert.equal(byOwner(`${replaced}; ${set(inForce, 3)}`), 'done');
+  assert.equal(byOwner(`${replaced}; ${ruleOf({ version_number: 5, years: 9 })}`), 'done');
+  assert.throws(
+    () => server.sql(name, `BEGIN; SET LOCAL ROLE rcm_owner_files; ${replaced}; COMMIT;`),
+    /retention_in_force/,
+  );
+  for (const version of [1, 2, 3, 4]) {
+    const gone = `DELETE FROM files.retention_rule WHERE version_number = ${String(version)}`;
+    assert.equal(byOwner(gone), 'retention_kept', String(version));
+  }
+  assert.deepEqual(versions(), before);
 });
 
 test('seal: retention_start equals the receipt date [FR-P4-101]', async () => {

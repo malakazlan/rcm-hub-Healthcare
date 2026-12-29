@@ -87,8 +87,10 @@ GRANT INSERT ON files.legal_hold TO rcm_owner_files;
 GRANT UPDATE ON files.legal_hold TO rcm_owner_files;
 GRANT DELETE ON files.legal_hold TO rcm_owner_files;
 
--- One person makes a period longer, and never shorter, whoever writes the row (FR-P4-104). What
--- a version says stays as it was written: only what became of it changes.
+-- A version is kept as it was written, whoever writes (FR-P4-104): what it says does not change, it
+-- is not deleted, and only one that waits is cancelled or comes into force. Without a request it is
+-- not shorter than what it says it replaces, nor, in force, than the version before it, or than the
+-- seven years that the product ships where there is none.
 CREATE FUNCTION files.retention_guard() RETURNS trigger
   LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
 AS $$
@@ -100,8 +102,13 @@ DECLARE
         AND r.state IN ('in_force', 'replaced')
       ORDER BY r.version_number DESC LIMIT 1), 7);
 BEGIN
-  IF TG_OP = 'UPDATE' AND (NEW.firm_id, NEW.document_kind, NEW.years, NEW.version_number, NEW.previous_years)
-       IS DISTINCT FROM (OLD.firm_id, OLD.document_kind, OLD.years, OLD.version_number, OLD.previous_years) THEN
+  IF TG_OP = 'DELETE'
+     OR (TG_OP = 'UPDATE'
+         AND ((NEW.firm_id, NEW.document_kind, NEW.years, NEW.version_number, NEW.previous_years)
+                IS DISTINCT FROM (OLD.firm_id, OLD.document_kind, OLD.years, OLD.version_number, OLD.previous_years)
+              OR (NEW.state <> OLD.state
+                  AND (OLD.state, NEW.state) NOT IN (('waiting', 'in_force'), ('waiting', 'cancelled'),
+                                                     ('in_force', 'replaced'))))) THEN
     RAISE EXCEPTION 'retention_kept' USING ERRCODE = 'check_violation', CONSTRAINT = 'retention_kept';
   END IF;
   IF NEW.change_request_id IS NULL
@@ -112,19 +119,40 @@ BEGIN
   RETURN NEW;
 END
 $$;
-CREATE TRIGGER retention_guard BEFORE INSERT OR UPDATE ON files.retention_rule
+CREATE TRIGGER retention_guard BEFORE INSERT OR UPDATE OR DELETE ON files.retention_rule
   FOR EACH ROW EXECUTE FUNCTION files.retention_guard();
 
+-- A version that was in force has one in its place at the end of the transaction: without one the
+-- kind would be back at the seven years, and documents due that are not.
+CREATE FUNCTION files.retention_in_force() RETURNS trigger
+  LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF NOT EXISTS (SELECT FROM files.retention_rule AS r
+                  WHERE r.firm_id = OLD.firm_id AND r.document_kind = OLD.document_kind
+                    AND r.state = 'in_force') THEN
+    RAISE EXCEPTION 'retention_in_force'
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'retention_in_force';
+  END IF;
+  RETURN NULL;
+END
+$$;
+CREATE CONSTRAINT TRIGGER retention_in_force AFTER UPDATE ON files.retention_rule
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (OLD.state = 'in_force')
+  EXECUTE FUNCTION files.retention_in_force();
+
 -- One person sets a hold and two clear it, whoever writes the row (FR-P4-106). A copy is cleared
--- once its original is. What a hold covers stays as it was set: less would be a clearing too.
+-- once its original is. What a hold covers stays as it was set, and none is deleted: less would be
+-- a clearing too.
 CREATE FUNCTION files.hold_guard() RETURNS trigger
   LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
 AS $$
 BEGIN
-  IF TG_OP = 'UPDATE' AND (NEW.firm_id, NEW.scope_kind, NEW.practice_id, NEW.part_id, NEW.copied_from_id,
-                           NEW.set_by, NEW.set_at)
-       IS DISTINCT FROM (OLD.firm_id, OLD.scope_kind, OLD.practice_id, OLD.part_id, OLD.copied_from_id,
-                         OLD.set_by, OLD.set_at) THEN
+  IF TG_OP = 'DELETE'
+     OR (TG_OP = 'UPDATE'
+         AND (NEW.firm_id, NEW.scope_kind, NEW.practice_id, NEW.part_id, NEW.copied_from_id, NEW.set_by, NEW.set_at)
+               IS DISTINCT FROM (OLD.firm_id, OLD.scope_kind, OLD.practice_id, OLD.part_id, OLD.copied_from_id,
+                                 OLD.set_by, OLD.set_at)) THEN
     RAISE EXCEPTION 'hold_kept' USING ERRCODE = 'check_violation', CONSTRAINT = 'hold_kept';
   END IF;
   IF NEW.state = 'cleared' AND NEW.change_request_id IS NULL
@@ -135,7 +163,7 @@ BEGIN
   RETURN NEW;
 END
 $$;
-CREATE TRIGGER hold_guard BEFORE INSERT OR UPDATE ON files.legal_hold
+CREATE TRIGGER hold_guard BEFORE INSERT OR UPDATE OR DELETE ON files.legal_hold
   FOR EACH ROW EXECUTE FUNCTION files.hold_guard();
 
 -- What an event of the trail may tell of. Neither has to be of a practice.

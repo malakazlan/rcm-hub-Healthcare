@@ -828,8 +828,10 @@ export const tables: Table[] = [
     export: true,
     text: { document_kind: 'code', state: 'code' },
     triggers: {
+      retention_in_force:
+        "CREATE CONSTRAINT TRIGGER retention_in_force AFTER UPDATE ON files.retention_rule DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN ((old.state = 'in_force'::text)) EXECUTE FUNCTION files.retention_in_force()",
       retention_guard:
-        'CREATE TRIGGER retention_guard BEFORE INSERT OR UPDATE ON files.retention_rule FOR EACH ROW EXECUTE FUNCTION files.retention_guard()',
+        'CREATE TRIGGER retention_guard BEFORE INSERT OR DELETE OR UPDATE ON files.retention_rule FOR EACH ROW EXECUTE FUNCTION files.retention_guard()',
     },
   },
   // What is held back from erasure, and why.
@@ -840,7 +842,7 @@ export const tables: Table[] = [
     text: { scope_kind: 'code', reason: 'patient', state: 'code' },
     triggers: {
       hold_guard:
-        'CREATE TRIGGER hold_guard BEFORE INSERT OR UPDATE ON files.legal_hold FOR EACH ROW EXECUTE FUNCTION files.hold_guard()',
+        'CREATE TRIGGER hold_guard BEFORE INSERT OR DELETE OR UPDATE ON files.legal_hold FOR EACH ROW EXECUTE FUNCTION files.hold_guard()',
     },
   },
   // What is left of a file that was refused: who sent it, how long it was and a keyed hash.

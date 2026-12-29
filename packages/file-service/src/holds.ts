@@ -15,8 +15,17 @@ export const namesItsScope = ({ scope, practice, part }: WantedHold): boolean =>
     ? part !== undefined
     : part === undefined && (practice !== undefined) === (scope === 'practice');
 
+/**
+ * The practice of an event. The trail takes one that the caller is assigned to alone: whoever may
+ * for the whole firm reaches the others too, and then the detail names it.
+ */
+const ofEvent = (practice: string | null, { principal }: Pick<HandlerContext, 'principal'>) =>
+  practice !== null &&
+  (principal.everyPractice || principal.practices.includes(practice)) && { practice };
+
 /** Sets a hold. Whoever named what is hidden from them, or not there, is told that it is not. */
-export async function setHold(input: WantedHold, { query, audit, made }: HandlerContext) {
+export async function setHold(input: WantedHold, context: HandlerContext) {
+  const { query, audit, made } = context;
   const { scope, practice = null, part = null, reason } = input;
   const [row] = await query<{ hold: string }>('SELECT files.hold_set($1, $2, $3, $4) AS hold', [
     scope,
@@ -33,7 +42,7 @@ export async function setHold(input: WantedHold, { query, audit, made }: Handler
   const { hold } = row;
   // The reason can name a patient: it is in no event.
   await audit({
-    ...(practice !== null && { practice }),
+    ...ofEvent(practice, context),
     record: { type: 'legal_hold', id: hold },
     detail: { scope, ...(part !== null ? { part } : practice !== null && { practice }) },
   });
@@ -59,7 +68,8 @@ interface Hold {
 }
 
 /** The active holds of the firm that the caller may see, or those that cover a practice. */
-export async function listHolds(wanted: Wanted, { query, audit }: HandlerContext) {
+export async function listHolds(wanted: Wanted, context: HandlerContext) {
+  const { query, audit } = context;
   const { practice = null, after = null, limit } = wanted;
   const rows = await query<Hold>(
     `SELECT id, scope_kind, practice_id, part_id, copied_from_id, reason, set_by, set_at
@@ -67,8 +77,11 @@ export async function listHolds(wanted: Wanted, { query, audit }: HandlerContext
     [practice, after, limit],
   );
   await audit({
-    ...(practice !== null && { practice }),
-    detail: { parts: rows.flatMap(({ part_id }) => part_id ?? []) },
+    ...ofEvent(practice, context),
+    detail: {
+      ...(practice !== null && { practice }),
+      parts: rows.flatMap(({ part_id }) => part_id ?? []),
+    },
   });
   return {
     holds: rows.map(({ id, scope_kind, practice_id, part_id, copied_from_id, set_at, ...row }) => ({

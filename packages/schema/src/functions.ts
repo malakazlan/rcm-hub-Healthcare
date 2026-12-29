@@ -472,7 +472,7 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     execute: [],
   })),
   // The triggers that keep one person from a shorter period and from clearing a hold.
-  ...['retention_guard', 'hold_guard'].map((name) => ({
+  ...['retention_guard', 'retention_in_force', 'hold_guard'].map((name) => ({
     name: `files.${name}`,
     arguments: [],
     owner: 'rcm_owner_tables',

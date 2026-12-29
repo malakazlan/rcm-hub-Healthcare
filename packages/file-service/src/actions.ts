@@ -58,5 +58,5 @@ export const fileActions: readonly Action[] = [
     class: 'change',
     detailKeys: ['scope', 'practice', 'part', 'replay'],
   }),
-  defineAction({ code: 'hold.listed', class: 'list', detailKeys: ['parts'] }),
+  defineAction({ code: 'hold.listed', class: 'list', detailKeys: ['practice', 'parts'] }),
 ];

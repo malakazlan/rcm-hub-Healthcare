@@ -397,10 +397,11 @@ CREATE FUNCTION files.hold_guard() RETURNS trigger
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
 BEGIN
-  IF TG_OP = 'UPDATE' AND (NEW.firm_id, NEW.scope_kind, NEW.practice_id, NEW.part_id, NEW.copied_from_id,
-                           NEW.set_by, NEW.set_at)
-       IS DISTINCT FROM (OLD.firm_id, OLD.scope_kind, OLD.practice_id, OLD.part_id, OLD.copied_from_id,
-                         OLD.set_by, OLD.set_at) THEN
+  IF TG_OP = 'DELETE'
+     OR (TG_OP = 'UPDATE'
+         AND (NEW.firm_id, NEW.scope_kind, NEW.practice_id, NEW.part_id, NEW.copied_from_id, NEW.set_by, NEW.set_at)
+               IS DISTINCT FROM (OLD.firm_id, OLD.scope_kind, OLD.practice_id, OLD.part_id, OLD.copied_from_id,
+                                 OLD.set_by, OLD.set_at)) THEN
     RAISE EXCEPTION 'hold_kept' USING ERRCODE = 'check_violation', CONSTRAINT = 'hold_kept';
   END IF;
   IF NEW.state = 'cleared' AND NEW.change_request_id IS NULL
@@ -444,16 +445,17 @@ CREATE FUNCTION files.hold_set(scope_kind text, practice uuid, part uuid, reason
 DECLARE
   made uuid;
 BEGIN
-  IF (platform.scope_is_of_staff() AND platform.scope_reaches('file.hold.manage', practice)) IS NOT TRUE THEN
+  IF platform.scope_is_of_staff() IS NOT TRUE THEN
     RAISE EXCEPTION 'a hold is set by a person who may' USING ERRCODE = 'insufficient_privilege';
   END IF;
+  IF platform.scope_reaches('file.hold.manage', practice) IS NOT TRUE THEN
+    RAISE EXCEPTION 'not_found' USING ERRCODE = 'check_violation', CONSTRAINT = 'not_found';
+  END IF;
   PERFORM files.hold_lock(practice);
-  -- After the lock, in statements of their own, which see what was committed meanwhile.
-  IF (CASE hold_set.scope_kind
-        WHEN 'practice' THEN platform.scope_all() OR practice = ANY (platform.scope_practices())
-        WHEN 'document' THEN EXISTS (SELECT FROM files.part_open(hold_set.part) AS p
-                                      WHERE p.practice_id IS NOT DISTINCT FROM hold_set.practice)
-        ELSE true END) IS NOT TRUE THEN
+  -- After the lock, in a statement of its own, which sees what was committed meanwhile.
+  IF hold_set.scope_kind = 'document'
+     AND NOT EXISTS (SELECT FROM files.part_open(hold_set.part) AS p
+                      WHERE p.practice_id IS NOT DISTINCT FROM hold_set.practice) THEN
     RAISE EXCEPTION 'not_found' USING ERRCODE = 'check_violation', CONSTRAINT = 'not_found';
   END IF;
   INSERT INTO files.legal_hold (firm_id, scope_kind, practice_id, part_id, reason, set_by, state)
@@ -516,11 +518,9 @@ BEGIN
     FROM files.legal_hold AS h
     LEFT JOIN files.part AS p ON p.firm_id = h.firm_id AND p.id = h.part_id
    WHERE h.firm_id = platform.scope_firm() AND platform.scope_is_of_staff()
-     AND platform.scope_reaches('file.hold.manage', holds_of.practice) AND h.state = 'active'
-     AND CASE h.scope_kind
-           WHEN 'firm' THEN true
-           WHEN 'practice' THEN platform.scope_all() OR h.practice_id = ANY (platform.scope_practices())
-           ELSE files.part_visible(p.state, p.file_state_ok, p.restricted_kind, p.document_kind, p.practice_id) END
+     AND h.state = 'active' AND (h.part_id IS NULL OR p.id IS NOT NULL)
+     AND platform.scope_reaches('file.hold.manage', CASE h.scope_kind
+           WHEN 'firm' THEN holds_of.practice ELSE coalesce(h.practice_id, p.practice_id) END)
      AND (holds_of.practice IS NULL OR h.scope_kind = 'firm'
           OR coalesce(h.practice_id, p.practice_id) = holds_of.practice)
      AND (holds_of.after IS NULL OR h.id < holds_of.after)
@@ -1083,8 +1083,13 @@ DECLARE
         AND r.state IN ('in_force', 'replaced')
       ORDER BY r.version_number DESC LIMIT 1), 7);
 BEGIN
-  IF TG_OP = 'UPDATE' AND (NEW.firm_id, NEW.document_kind, NEW.years, NEW.version_number, NEW.previous_years)
-       IS DISTINCT FROM (OLD.firm_id, OLD.document_kind, OLD.years, OLD.version_number, OLD.previous_years) THEN
+  IF TG_OP = 'DELETE'
+     OR (TG_OP = 'UPDATE'
+         AND ((NEW.firm_id, NEW.document_kind, NEW.years, NEW.version_number, NEW.previous_years)
+                IS DISTINCT FROM (OLD.firm_id, OLD.document_kind, OLD.years, OLD.version_number, OLD.previous_years)
+              OR (NEW.state <> OLD.state
+                  AND (OLD.state, NEW.state) NOT IN (('waiting', 'in_force'), ('waiting', 'cancelled'),
+                                                     ('in_force', 'replaced'))))) THEN
     RAISE EXCEPTION 'retention_kept' USING ERRCODE = 'check_violation', CONSTRAINT = 'retention_kept';
   END IF;
   IF NEW.change_request_id IS NULL
@@ -1098,6 +1103,28 @@ $$;
 
 
 ALTER FUNCTION files.retention_guard() OWNER TO rcm_owner_tables;
+
+--
+-- Name: retention_in_force(); Type: FUNCTION; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE FUNCTION files.retention_in_force() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NOT EXISTS (SELECT FROM files.retention_rule AS r
+                  WHERE r.firm_id = OLD.firm_id AND r.document_kind = OLD.document_kind
+                    AND r.state = 'in_force') THEN
+    RAISE EXCEPTION 'retention_in_force'
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'retention_in_force';
+  END IF;
+  RETURN NULL;
+END
+$$;
+
+
+ALTER FUNCTION files.retention_in_force() OWNER TO rcm_owner_tables;
 
 --
 -- Name: retention_lengthen(text, integer); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
@@ -6028,7 +6055,7 @@ CREATE TRIGGER action_only_grows BEFORE DELETE OR UPDATE ON audit.action FOR EAC
 -- Name: legal_hold hold_guard; Type: TRIGGER; Schema: files; Owner: rcm_owner_tables
 --
 
-CREATE TRIGGER hold_guard BEFORE INSERT OR UPDATE ON files.legal_hold FOR EACH ROW EXECUTE FUNCTION files.hold_guard();
+CREATE TRIGGER hold_guard BEFORE INSERT OR DELETE OR UPDATE ON files.legal_hold FOR EACH ROW EXECUTE FUNCTION files.hold_guard();
 
 
 --
@@ -6042,7 +6069,14 @@ CREATE TRIGGER kind_guard BEFORE UPDATE OF document_kind, restricted_kind ON fil
 -- Name: retention_rule retention_guard; Type: TRIGGER; Schema: files; Owner: rcm_owner_tables
 --
 
-CREATE TRIGGER retention_guard BEFORE INSERT OR UPDATE ON files.retention_rule FOR EACH ROW EXECUTE FUNCTION files.retention_guard();
+CREATE TRIGGER retention_guard BEFORE INSERT OR DELETE OR UPDATE ON files.retention_rule FOR EACH ROW EXECUTE FUNCTION files.retention_guard();
+
+
+--
+-- Name: retention_rule retention_in_force; Type: TRIGGER; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE CONSTRAINT TRIGGER retention_in_force AFTER UPDATE ON files.retention_rule DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN ((old.state = 'in_force'::text)) EXECUTE FUNCTION files.retention_in_force();
 
 
 --
@@ -7969,6 +8003,13 @@ GRANT ALL ON FUNCTION files.receive_file(upload uuid, received_file uuid, object
 --
 
 REVOKE ALL ON FUNCTION files.retention_guard() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION retention_in_force(); Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+REVOKE ALL ON FUNCTION files.retention_in_force() FROM PUBLIC;
 
 
 --

@@ -87,23 +87,25 @@ END
 $$;
 
 -- Sets a hold on the firm, a practice or one document. `practice` is that of the document, null
--- for one of the firm. A document that the caller may not see is not there.
+-- for one of the firm. A place that the permission does not reach is not there, and neither is a
+-- document that the caller may not see; a practice of another firm is refused by its key.
 CREATE FUNCTION files.hold_set(scope_kind text, practice uuid, part uuid, reason text) RETURNS uuid
   LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
   made uuid;
 BEGIN
-  IF (platform.scope_is_of_staff() AND platform.scope_reaches('file.hold.manage', practice)) IS NOT TRUE THEN
+  IF platform.scope_is_of_staff() IS NOT TRUE THEN
     RAISE EXCEPTION 'a hold is set by a person who may' USING ERRCODE = 'insufficient_privilege';
   END IF;
+  IF platform.scope_reaches('file.hold.manage', practice) IS NOT TRUE THEN
+    RAISE EXCEPTION 'not_found' USING ERRCODE = 'check_violation', CONSTRAINT = 'not_found';
+  END IF;
   PERFORM files.hold_lock(practice);
-  -- After the lock, in statements of their own, which see what was committed meanwhile.
-  IF (CASE hold_set.scope_kind
-        WHEN 'practice' THEN platform.scope_all() OR practice = ANY (platform.scope_practices())
-        WHEN 'document' THEN EXISTS (SELECT FROM files.part_open(hold_set.part) AS p
-                                      WHERE p.practice_id IS NOT DISTINCT FROM hold_set.practice)
-        ELSE true END) IS NOT TRUE THEN
+  -- After the lock, in a statement of its own, which sees what was committed meanwhile.
+  IF hold_set.scope_kind = 'document'
+     AND NOT EXISTS (SELECT FROM files.part_open(hold_set.part) AS p
+                      WHERE p.practice_id IS NOT DISTINCT FROM hold_set.practice) THEN
     RAISE EXCEPTION 'not_found' USING ERRCODE = 'check_violation', CONSTRAINT = 'not_found';
   END IF;
   INSERT INTO files.legal_hold (firm_id, scope_kind, practice_id, part_id, reason, set_by, state)
@@ -115,10 +117,10 @@ BEGIN
 END
 $$;
 
--- The active holds that the caller may see, newest first, from the one after `after`: those on
--- the firm, on a practice of the scope and on a document that the gate shows. With a practice
--- they are the ones that cover something of it. The permission has to reach that practice, or the
--- firm where none is named.
+-- The active holds that the caller may set and clear, newest first, from the one after `after`:
+-- those whose place the permission reaches. One on a document is found whatever became of the
+-- document, and by who may not open it: of the document it tells the identifier alone. With a
+-- practice they are the ones that cover something of it, those on the firm among them.
 CREATE FUNCTION files.holds_of(practice uuid, after uuid, "limit" integer) RETURNS TABLE (
   id uuid, scope_kind text, practice_id uuid, part_id uuid, copied_from_id uuid, reason text,
   set_by uuid, set_at timestamp with time zone
@@ -136,11 +138,9 @@ BEGIN
     FROM files.legal_hold AS h
     LEFT JOIN files.part AS p ON p.firm_id = h.firm_id AND p.id = h.part_id
    WHERE h.firm_id = platform.scope_firm() AND platform.scope_is_of_staff()
-     AND platform.scope_reaches('file.hold.manage', holds_of.practice) AND h.state = 'active'
-     AND CASE h.scope_kind
-           WHEN 'firm' THEN true
-           WHEN 'practice' THEN platform.scope_all() OR h.practice_id = ANY (platform.scope_practices())
-           ELSE files.part_visible(p.state, p.file_state_ok, p.restricted_kind, p.document_kind, p.practice_id) END
+     AND h.state = 'active' AND (h.part_id IS NULL OR p.id IS NOT NULL)
+     AND platform.scope_reaches('file.hold.manage', CASE h.scope_kind
+           WHEN 'firm' THEN holds_of.practice ELSE coalesce(h.practice_id, p.practice_id) END)
      AND (holds_of.practice IS NULL OR h.scope_kind = 'firm'
           OR coalesce(h.practice_id, p.practice_id) = holds_of.practice)
      AND (holds_of.after IS NULL OR h.id < holds_of.after)
@@ -150,7 +150,10 @@ END
 $$;
 
 -- Puts every active hold on a document on each document that was made of it, in the transaction
--- that makes them (FR-P4-105). A copy names the first hold, with which it is cleared.
+-- that makes them (FR-P4-105). A copy names the first hold, with which it is cleared. The order of
+-- the locks is the practice and then the document: the caller runs files.hold_lock for the practice
+-- before it locks the row of `from_part`. Here the same transaction takes it once more, which waits
+-- for nobody.
 CREATE FUNCTION files.holds_copy(from_part uuid, to_parts uuid[]) RETURNS void
   LANGUAGE plpgsql VOLATILE SET search_path = pg_catalog, pg_temp
 AS $$

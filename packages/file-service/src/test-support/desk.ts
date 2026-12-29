@@ -43,11 +43,16 @@ export interface Stated {
 }
 
 /**
- * Whether one session waits for a lock. The transaction that holds it asks, over its own
- * connection: a login waits two seconds, and another program can take that long to answer.
+ * Returns as soon as one session waits for a lock. The transaction that holds it asks, over its
+ * own connection and without a pause: whoever waits gives up after 300 ms, so the holder does
+ * nothing after this but commit.
  */
-export const somebodyWaits = async ({ query }: Pick<Transaction, 'query'>): Promise<boolean> =>
-  (await query('SELECT pid FROM pg_locks WHERE NOT granted')).length === 1;
+export async function somebodyWaits({ query }: Pick<Transaction, 'query'>): Promise<void> {
+  const deadline = Date.now() + 20_000;
+  while ((await query('SELECT pid FROM pg_locks WHERE NOT granted')).length !== 1) {
+    if (Date.now() > deadline) throw new Error('nobody waits for the lock');
+  }
+}
 
 export interface Desk {
   /** What a release brings into the database, which the test does once. */
@@ -131,7 +136,7 @@ export function openDesk({ name, sql, url, tables }: Place): Desk {
       lines.length = 0;
       sql(
         name,
-        `DELETE FROM files.legal_hold; DELETE FROM files.retention_rule;
+        `TRUNCATE files.legal_hold, files.retention_rule;
          DELETE FROM files.classification_and_link; DELETE FROM files.part;
          DELETE FROM files.received_file; DELETE FROM files.received_file_live_key;
          DELETE FROM files.upload; DELETE FROM files.stored_object;
