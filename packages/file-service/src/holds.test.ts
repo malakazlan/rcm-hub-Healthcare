@@ -206,7 +206,7 @@ test('hold.set: a hold on the firm, a practice or a document keeps back what it 
   ]);
   // The documents of another firm are under none of them, and one that is cleared holds nothing.
   desk.placed({ firm: firmB, practice: b1, kind: 'clinical_note', start: desk.back(8) });
-  assert.deepEqual(await counted('stranger'), [1, 0]);
+  assert.deepEqual(await counted('counterpart'), [1, 0]);
   server.sql(
     name,
     `UPDATE files.legal_hold SET state = 'cleared', cleared_at = now(), change_request_id = gen_random_uuid()`,
@@ -235,11 +235,11 @@ test('hold.set: a document that the caller may not see is not there, and neither
     ['holder', on(note)],
     ['leader', on(beside)],
     ['leader', on(beside, a2)],
-    ['stranger', on(note)],
-    ['stranger', on(note, b1)],
+    ['counterpart', on(note)],
+    ['counterpart', on(note, b1)],
     ['leader', { scope: 'practice', practice: a2 }],
     ['leader', { scope: 'firm' }],
-    ['stranger', { scope: 'practice', practice: a1 }],
+    ['counterpart', { scope: 'practice', practice: a1 }],
     ['reviewer', { scope: 'practice', practice: nowhere }],
   ] as [Reader, Row][]) {
     assert.deepEqual(await call(input, who), no('not_found'), `${who} ${JSON.stringify(input)}`);
@@ -296,7 +296,7 @@ test('hold.set: the scope and what it names fit together, with a reason, and two
     ['legal_hold_cleared', some],
     ['legal_hold_practice', { scope_kind: 'practice', practice_id: b1 }],
     ['legal_hold_copied_from', { copied_from_id: randomUUID() }],
-    ['legal_hold_set_by', { set_by: readers.stranger.account }],
+    ['legal_hold_set_by', { set_by: readers.counterpart.account }],
   ] as [string, Written][]) {
     // The keys of other rows are asked at the end of the statement.
     assert.equal(byOwner(holdOf(more)), constraint, JSON.stringify(more));
@@ -395,7 +395,7 @@ test('hold.list: the holds that the caller may see, by practice and page by page
     'set_at',
     'set_by',
   ]);
-  assert.deepEqual(idsOf(await listed('stranger')), []);
+  assert.deepEqual(idsOf(await listed('counterpart')), []);
   assert.deepEqual(idsOf(await listed('reviewer', { limit: 2 })), [onContract, onBeside]);
   assert.deepEqual(idsOf(await listed('reviewer', { limit: 2, after: onNote })), [second, first]);
   assert.deepEqual(await desk.call('leader', 'hold.list', { limit: 9 }), no('not_found'));

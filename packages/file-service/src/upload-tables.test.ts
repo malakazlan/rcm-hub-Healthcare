@@ -212,7 +212,9 @@ test('receipt: no login role reads or writes files.received_file; the function a
       'check_held rcm_owner_files false search_path=pg_catalog, pg_temp rcm_owner_files',
       'check_practice rcm_owner_files false search_path=pg_catalog, pg_temp rcm_owner_files',
       ...['refuse', 'seal', 'wait'].map(ofTheCheck),
+      'end_live_key rcm_owner_files false search_path=pg_catalog, pg_temp rcm_owner_files',
       ofAPerson('erasure_due'),
+      'file_give_up rcm_owner_files true search_path=pg_catalog, pg_temp rcm_application,rcm_owner_files',
       'hold_guard rcm_owner_tables false search_path=pg_catalog, pg_temp rcm_owner_tables',
       'hold_lock rcm_owner_files false search_path=pg_catalog, pg_temp rcm_owner_files',
       ofAPerson('hold_set'),
@@ -227,12 +229,20 @@ test('receipt: no login role reads or writes files.received_file; the function a
       // The gate and its two parts are parsed when they are made, and find no name later.
       'part_in_scope rcm_owner_files false - rcm_owner_files',
       'part_open rcm_owner_files true search_path=pg_catalog, pg_temp rcm_application,rcm_owner_files',
+      ...['remove', 'restore'].map(
+        (does) =>
+          `part_${does} rcm_owner_files true search_path=pg_catalog, pg_temp rcm_application,rcm_owner_files`,
+      ),
       'part_visible rcm_owner_files false - rcm_owner_files',
       ...['count', 'list'].map(
         (does) =>
           `parts_${does} rcm_owner_files true search_path=pg_catalog, pg_temp rcm_application,rcm_owner_files`,
       ),
+      'receipt_held rcm_owner_files false search_path=pg_catalog, pg_temp rcm_owner_files',
       'receive_file rcm_owner_files true search_path=pg_catalog, pg_temp rcm_application,rcm_owner_files',
+      'removal_allowed rcm_owner_files false search_path=pg_catalog, pg_temp rcm_owner_files',
+      'removal_firm rcm_owner_files false search_path=pg_catalog, pg_temp rcm_owner_files',
+      'removals_of rcm_owner_files true search_path=pg_catalog, pg_temp rcm_application,rcm_owner_files',
       'restricted_permission rcm_owner_files false - rcm_owner_files',
       'retention_guard rcm_owner_tables false search_path=pg_catalog, pg_temp rcm_owner_tables',
       'retention_in_force rcm_owner_tables false search_path=pg_catalog, pg_temp rcm_owner_tables',

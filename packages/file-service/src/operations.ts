@@ -13,6 +13,7 @@ import { listHolds, namesItsScope, setHold } from './holds.ts';
 import { decideKind } from './kinds.ts';
 import { listParts, openPart, type OfPart } from './part.ts';
 import type { UploadPorts } from './ports.ts';
+import { giveUpFile, listRemovals, removePart, restorePart, type OfRemoval } from './removal.ts';
 import { lengthen, listDue, listPeriods } from './retention.ts';
 import { chunkText, uploads } from './uploads.ts';
 
@@ -93,9 +94,16 @@ const placeTarget = ({ practice }: { practice: string | null }) =>
   practice === null ? { firm: true as const } : { practices: [practice] };
 const eightHex = z.string().regex(/^[0-9a-f]{8}$/);
 
+const removalTarget = ({ practice, removal }: OfRemoval) =>
+  practice === null
+    ? { firm: true as const }
+    : { practices: [practice], records: [{ type: 'removal', id: removal }] };
+/** Why a document is taken out of use. */
+const removalReason = z.enum(['wrong_practice', 'wrong_patient', 'uploaded_by_mistake']);
+
 /**
- * The operations by which files come in and are checked, documents are read, sorted and taken
- * away, and it is said how long they are kept.
+ * The operations by which files come in and are checked, documents are read, sorted, taken out of
+ * use, brought back and taken away, and it is said how long they are kept.
  */
 export function fileOperations(ports: UploadPorts): readonly unknown[] {
   const handle = uploads(ports);
@@ -485,6 +493,83 @@ export function fileOperations(ports: UploadPorts): readonly unknown[] {
       output: z.object({}),
       audit: { action: 'integrity_failure' },
       handler: (input, context: HandlerContext) => download.withhold(input, context),
+    }),
+    defineOperation({
+      ...shared(),
+      name: 'part.remove',
+      kind: 'change',
+      permission: 'file.remove',
+      target: partTarget,
+      idempotency: 'client_key',
+      input: z.strictObject({
+        practice: z.uuid().nullable(),
+        part: z.uuid(),
+        /** The version of the document that the person decided on. */
+        version: z.int().min(1),
+        reason: removalReason,
+      }),
+      output: z.object({ removal: z.uuid() }),
+      audit: { action: 'part.removed' },
+      handler: (input, context: HandlerContext) => removePart(input, context),
+    }),
+    defineOperation({
+      ...shared(),
+      name: 'part.restore',
+      kind: 'change',
+      permission: 'file.remove',
+      target: removalTarget,
+      idempotency: 'client_key',
+      input: z.strictObject({ practice: z.uuid().nullable(), removal: z.uuid() }),
+      output: z.object({ part: z.uuid(), state: shownState }),
+      audit: { action: 'part.restored' },
+      handler: (input, context: HandlerContext) => restorePart(input, context),
+    }),
+    defineOperation({
+      ...shared(),
+      name: 'removal.list',
+      kind: 'read',
+      permission: 'file.remove',
+      target: placeTarget,
+      idempotency: 'none',
+      input: z.strictObject({
+        practice: z.uuid().nullable(),
+        limit: z.int().min(1).max(100),
+      }),
+      output: z.object({
+        removals: z.array(
+          z.object({
+            id: z.uuid(),
+            part: z.uuid(),
+            practice: z.uuid().nullable(),
+            kind: z.enum(documentKinds).nullable(),
+            page_count: z.int().nullable(),
+            received_at: z.iso.datetime(),
+            file_name: z.string().nullable(),
+            reason: removalReason,
+            removed_at: z.iso.datetime(),
+            removed_by: z.uuid(),
+          }),
+        ),
+      }),
+      audit: { action: 'removal.listed' },
+      handler: (input, context: HandlerContext) => listRemovals(input, context),
+    }),
+    defineOperation({
+      ...shared(),
+      name: 'file.give_up',
+      kind: 'change',
+      permission: 'file.remove',
+      // A file whose check failed has no document: it is of the practice that it came for.
+      target: ({ practice }) => ({ practices: [practice] }),
+      idempotency: 'client_key',
+      input: z.strictObject({
+        practice: z.uuid(),
+        received_file: z.uuid(),
+        reason: z.literal('failed_file_given_up'),
+      }),
+      output: z.object({ removal: z.uuid() }),
+      audit: { action: 'file.given_up' },
+      handler: (input, context: HandlerContext) => giveUpFile(input, context),
     }),
   ];
 }

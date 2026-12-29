@@ -340,6 +340,7 @@ test('receipt: an arrival is one received file in the state received, with its s
     file_kind: null,
     failed_attempts: 0,
     reason: null,
+    given_up_at: null,
   });
   assert.deepEqual(
     [object.owner_type, object.owner_id, object.practice_id, object.wrapped_by],
@@ -1263,6 +1264,10 @@ test('upload: the catalogue takes the operations with their actions [SR-P4-021, 
       'file.download.take change "file.download" session active client_key ticket.used',
       'file.download.send read "file.download" machine active none file.downloaded',
       'file.download.withhold system "file.download" machine active client_key integrity_failure',
+      'part.remove change "file.remove" session active client_key part.removed',
+      'part.restore change "file.remove" session active client_key part.restored',
+      'removal.list read "file.remove" session active none removal.listed',
+      'file.give_up change "file.remove" session active client_key file.given_up',
     ],
   );
   assert.deepEqual(
@@ -1286,6 +1291,10 @@ test('upload: the catalogue takes the operations with their actions [SR-P4-021, 
       ['ticket.used', 'change', 'part,outcome,cause,hash_short,replay'],
       ['file.downloaded', 'export', 'part,hash_short,reference,size'],
       ['integrity_failure', 'change', 'part,outcome,replay'],
+      ['part.removed', 'change', 'part,reason,state_before,file_unlive,replay'],
+      ['part.restored', 'change', 'part,state,replay'],
+      ['removal.listed', 'list', 'parts'],
+      ['file.given_up', 'change', 'received_file,practice,reason,replay'],
     ],
   );
 });

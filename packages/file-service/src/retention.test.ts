@@ -102,7 +102,7 @@ test('retention: with no row every kind answers 7; a lengthened kind answers its
     { kind: 'clinical_note', years: 9, confirmed: false },
   ]);
   // The period of one firm is none of another.
-  assert.equal((await periods('stranger', { kind: 'clinical_note' }))[0]?.years, 7);
+  assert.equal((await periods('counterpart', { kind: 'clinical_note' }))[0]?.years, 7);
 
   for (const years of [0, 11, 7.5]) {
     assert.deepEqual(await lengthened(years), { answer: 'invalid_input', fields: ['years'] });
@@ -181,7 +181,7 @@ test('retention.lengthen: the event tells the kind and the years, the same call 
     assert.deepEqual(await desk.call(who, 'retention.list', {}), no('refused'), who);
   }
   // The archivist of another firm changes the period of their own.
-  assert.deepEqual(await lengthened(8, { who: 'stranger' }), longer(1, 7));
+  assert.deepEqual(await lengthened(8, { who: 'counterpart' }), longer(1, 7));
   assert.equal(versions(firmB).length, 1);
   assert.equal(versions()[0]?.years, 9);
 });
@@ -326,7 +326,7 @@ test('retention_guard: no version is shorter than the one before without a reque
     'retention_rule_state',
   );
   assert.equal(
-    byOwner(ruleOf({ document_kind: 'other', changed_by: readers.stranger.account })),
+    byOwner(ruleOf({ document_kind: 'other', changed_by: readers.counterpart.account })),
     'retention_rule_changed_by',
   );
 });
@@ -434,7 +434,7 @@ test('retention.due: the documents whose period has ended, by kind and count, an
   // A period of its own, longer than the shortest one of the firm.
   assert.deepEqual(await lengthened(10), longer(1, 7));
   assert.deepEqual(await counted(), { other: [2, 0], insurer_reference_document: [1, 0] });
-  assert.deepEqual(await counted('stranger'), {});
+  assert.deepEqual(await counted('counterpart'), {});
   const request = randomUUID();
   server.sql(name, ruleOf({ document_kind: 'spreadsheet', years: 1, change_request_id: request }));
   assert.deepEqual((await counted()).spreadsheet, [1, 0]);

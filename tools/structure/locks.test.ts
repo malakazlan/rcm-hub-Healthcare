@@ -57,6 +57,9 @@ const allowed: Record<string, string[]> = {
   // A hold, a split and an erasure of one practice, or of the firm, one at a time: no login may
   // lock the row of either. `files.hold_lock` says how the two keys come from the uuid.
   'packages/schema/migrations/20261229120300_retention_and_holds.sql': ['pg_advisory'],
+  // A removal, a restore and a file that is given up hold the key of the receipt and then the
+  // file, before the document.
+  'packages/schema/migrations/20261229140300_removal_functions.sql': ['FOR NO KEY UPDATE'],
   'packages/schema/schema.sql': ['FOR NO KEY UPDATE', 'FOR SHARE', 'pg_advisory'],
   'packages/key-store/bootstrap.sql': ['pg_advisory'],
   // The scanner names what it looks for.
