@@ -194,6 +194,8 @@ test('receipt: no login role reads or writes files.received_file; the function a
       }
     }
   }
+  const ofTheCheck = (does: string): string =>
+    `check_${does} rcm_owner_files true search_path=pg_catalog, pg_temp rcm_job_normal,rcm_owner_files`;
   assert.equal(
     server.sql(
       name,
@@ -204,6 +206,10 @@ test('receipt: no login role reads or writes files.received_file; the function a
          FROM pg_proc WHERE pronamespace = 'files'::regnamespace`,
     ),
     [
+      ...['begin', 'fail'].map(ofTheCheck),
+      'check_held rcm_owner_files false search_path=pg_catalog, pg_temp rcm_owner_files',
+      'check_practice rcm_owner_files false search_path=pg_catalog, pg_temp rcm_owner_files',
+      ...['refuse', 'seal', 'wait'].map(ofTheCheck),
       'receive_file rcm_owner_files true search_path=pg_catalog, pg_temp rcm_application,rcm_owner_files',
       'upload_bytes_awaited rcm_owner_files true search_path=pg_catalog, pg_temp rcm_application,rcm_owner_files',
     ].join('\n'),
@@ -447,7 +453,7 @@ test('upload tables: their declarations are the ones written here [SR-P4-022, SR
     erase: { with: 'firm' },
   };
   assert.deepEqual(
-    tables.filter((table) => /^files\.(?:upload|received)/.test(table.name)),
+    tables.filter((table) => /^files\.(?:upload|received|part|refused)/.test(table.name)),
     [
       {
         name: 'files.upload',
@@ -474,8 +480,53 @@ test('upload tables: their declarations are the ones written here [SR-P4-022, SR
         ...door,
         name: 'files.received_file',
         export: { not: 'the sealed file is not exported; its parts are' },
-        text: { content_hash: 'code', file_name: 'patient', origin: 'code', state: 'code' },
+        text: {
+          content_hash: 'code',
+          file_name: 'patient',
+          origin: 'code',
+          state: 'code',
+          file_kind: 'code',
+          reason: 'code',
+        },
         lockPlace: { place: 5, within: 2 },
+      },
+      {
+        name: 'files.part',
+        kind: 'editable',
+        shape: { by: 'practice', firmRows: true },
+        rights: { rcm_application: ['SELECT'] },
+        ownerReads: [{ owner: 'rcm_owner_files', columns: 'all' }],
+        ownerWrites: ['rcm_owner_files'],
+        dataClass: 'C4',
+        erase: { with: 'firm' },
+        export: true,
+        text: {
+          file_name: 'patient',
+          transfer_trace_number: 'patient',
+          origin: 'code',
+          state: 'code',
+          document_kind: 'code',
+          restricted_kind: 'code',
+          reason: 'code',
+          received_file_hash: 'secret',
+          content_hash: 'code',
+          byte_ranges: 'code',
+          page_range: 'code',
+        },
+        lockPlace: { place: 5, within: 3 },
+      },
+      {
+        name: 'files.refused_file_record',
+        kind: 'fact',
+        shape: { by: 'none' },
+        rights: {},
+        ownerReads: [{ owner: 'rcm_owner_files', columns: 'all' }],
+        ownerWrites: ['rcm_owner_files'],
+        dataClass: 'C4',
+        erase: { with: 'firm' },
+        export: { not: 'a record of the working of the server, of a file that was not kept' },
+        text: { content_hash: 'secret', reason: 'code' },
+        lockPlace: { place: 5, within: 5 },
       },
     ],
   );

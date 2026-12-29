@@ -13,7 +13,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, beforeEach, test } from 'node:test';
 import { setTimeout } from 'node:timers/promises';
-import { catalogue, rows, type Registry } from '@rcm/catalogue';
+import {
+  catalogue,
+  rows,
+  stepKindList,
+  stepKindRows,
+  stepKinds,
+  type Registry,
+} from '@rcm/catalogue';
 import { openDatabase, type Database } from '@rcm/data';
 import { dispatcher, unrecordedTo, type Dispatcher, type Result } from '@rcm/dispatcher';
 import { createLogger } from '@rcm/logger';
@@ -79,11 +86,7 @@ before(async () => {
      ALTER ROLE rcm_application IN DATABASE ${name} SET lock_timeout = '5s';`,
   );
   fresh();
-  await bringRows(
-    server,
-    name,
-    rows(registryOf({ store, keys, hashKeys, quarantine, acceptedHashes: null, logger })),
-  );
+  await release();
   const pooler = await productPooler(server);
   db = openDatabase({
     connectionString: pooler.url(name, 'rcm_application'),
@@ -92,6 +95,18 @@ before(async () => {
     onUnrecorded: unrecordedTo(logger),
   });
 });
+/** The operations, their actions and the step kinds of the product, as a release brings them. */
+async function release(): Promise<void> {
+  await bringRows(server, name, {
+    ...rows(registryOf({ store, keys, hashKeys, quarantine, acceptedHashes: null, logger })),
+    stepKinds: stepKindRows(
+      stepKindList(
+        stepKinds,
+        tables.map((table) => table.name),
+      ),
+    ),
+  });
+}
 /** A store, a quarantine and keys that nobody used. */
 function fresh(): void {
   folder = mkdtempSync(join(tmpdir(), 'rcm-uploads-'));
@@ -109,7 +124,8 @@ beforeEach(() => {
   server.sql(
     name,
     `DELETE FROM files.received_file; DELETE FROM files.received_file_live_key;
-     DELETE FROM files.upload; DELETE FROM files.stored_object;
+     DELETE FROM files.upload; DELETE FROM files.stored_object; DELETE FROM files.refused_file_record;
+     DELETE FROM queue.step; DELETE FROM identity.job_practice; DELETE FROM identity.job;
      DELETE FROM audit.event_unsealed; DELETE FROM audit.event_record; DELETE FROM audit.event;`,
   );
 });
@@ -311,6 +327,9 @@ test('receipt: an arrival is one received file in the state received, with its s
     object: object.id,
     state: 'received',
     version: 1,
+    file_kind: null,
+    failed_attempts: 0,
+    reason: null,
   });
   assert.deepEqual(
     [object.owner_type, object.owner_id, object.practice_id, object.wrapped_by],
@@ -927,6 +946,111 @@ test('upload: a store and a disk that fail for now are told as busy [ST-P4-023]'
   assert.equal((await completed('biller', upload)).output?.outcome, 'received');
 });
 
+/** Every job with its practices and its steps, as a superuser reads them. */
+const queued = (): Row[] =>
+  JSON.parse(
+    server.sql(
+      name,
+      `SELECT coalesce(json_agg(json_build_object(
+                'firm', j.firm_id, 'by', j.started_by, 'purpose', j.purpose, 'state', j.state,
+                'practices', (SELECT string_agg(p.practice_id::text, ',') FROM identity.job_practice p WHERE p.job_id = j.id),
+                'steps', (SELECT string_agg(concat_ws(' ', s.step_kind, s.class, s.runtime, s.subject_kind, s.subject_id,
+                                                      s.priority, s.state, s.due_at <= clock_timestamp()), ',')
+                            FROM queue.step s WHERE s.job_id = j.id)) ORDER BY j.id), '[]') FROM identity.job j`,
+    ),
+  ) as Row[];
+
+test('receipt: a file that is received has the job of its check, and a duplicate has none [FR-P4-010, LD-F-19]', async () => {
+  const bytes = randomBytes(60);
+  const file = await received('lead', bytes, a2);
+  const one = {
+    firm: firmA,
+    by: people.lead.account,
+    purpose: 'file.check',
+    state: 'queued',
+    // Of the upload alone, though its user works for every practice of the firm.
+    practices: a2,
+    steps: `file.check reading node received_file ${file} 5 ready t`,
+  };
+  assert.deepEqual(queued(), [one]);
+  assert.equal(
+    (await completed('biller', await brought('biller', bytes))).output?.outcome,
+    'duplicate',
+  );
+  assert.deepEqual(queued(), [one]);
+});
+
+test('receipt: the job of a check is for the practice of the upload, whichever else its user works for [FR-P4-010, LD-F-19]', async () => {
+  const { account } = people.colleague;
+  server.sql(
+    name,
+    `INSERT INTO identity.practice_assignment (firm_id, account_id, all_practices, practice_id, state)
+     VALUES ('${firmA}', '${account}', false, '${a2}', 'in_force')`,
+  );
+  try {
+    await received('colleague', randomBytes(60), a2);
+    await received('colleague', randomBytes(60), a1);
+  } finally {
+    server.sql(
+      name,
+      `DELETE FROM identity.practice_assignment WHERE account_id = '${account}' AND practice_id = '${a2}'`,
+    );
+  }
+  assert.deepEqual(
+    queued().map(({ practices }) => practices),
+    [a2, a1],
+  );
+});
+
+test('receipt: a file whose check cannot be queued is not received, and its upload can be completed again [FR-P4-010, LD-F-19]', async () => {
+  const upload = await brought('biller', randomBytes(60));
+  for (const [taken, table] of [
+    [`DELETE FROM queue.step_kind WHERE code = 'file.check'`, 'bad_step'],
+    [`UPDATE platform.operation SET permissions = '{}' WHERE name = 'file.check'`, 'not_allowed'],
+  ] as const) {
+    server.sql(name, taken);
+    try {
+      lines.length = 0;
+      assert.deepEqual(await completed('biller', upload), no('failed'), table);
+      assert.deepEqual(
+        said().map(({ code }) => code),
+        ['operation.failed'],
+      );
+      assert.deepEqual(stateOf(upload), ['open', false, 60]);
+      for (const none of ['received_file', 'received_file_live_key', 'stored_object']) {
+        assert.deepEqual(rowsOf(none), [], none);
+      }
+      assert.deepEqual(await store.list(), []);
+      assert.deepEqual(queued(), []);
+    } finally {
+      await release();
+    }
+  }
+  assert.equal((await completed('biller', upload)).output?.outcome, 'received');
+  assert.equal(queued().length, 1);
+});
+
+test('receipt: the bytes of a refused file are received again [FR-P4-035, FR-P4-006]', async () => {
+  const bytes = randomBytes(60);
+  const file = await received('biller', bytes);
+  // Under the scope of a step, which a superuser writes here.
+  server.sql(
+    name,
+    `BEGIN;
+     DO $$ BEGIN PERFORM platform.scope_write('${firmA}', '${people.biller.account}', 'job', 'person', false, '{${a1}}', '{}', 'file.check'); END $$;
+     SET LOCAL ROLE rcm_job_normal;
+     SELECT * FROM files.check_begin('${file}');
+     SELECT * FROM files.check_refuse('${file}', 'failed_scan');
+     COMMIT;`,
+  );
+  assert.deepEqual(rowsOf('received_file'), []);
+  const again = await received('colleague', bytes);
+  assert.deepEqual(
+    rowsOf('received_file').map(({ id, earlier_receipt_id }) => [id, earlier_receipt_id]),
+    [[again, null]],
+  );
+});
+
 const seeded = 'Smith John EOB ../../x.pdf';
 
 test('receipt: the name is stored as given, with path characters, and no location holds it [FR-P4-005]', async () => {
@@ -1114,6 +1238,7 @@ test('upload: the catalogue takes the operations with their actions [SR-P4-021, 
       'file.upload.view read "file.upload" session active none file.upload.viewed',
       'file.upload.complete change "file.upload" session active client_key file.received',
       'file.upload.cancel change "file.upload" session active client_key file.upload.cancelled',
+      'file.check change "file.upload" job active step_key file.checked',
     ],
   );
   assert.deepEqual(
@@ -1123,6 +1248,10 @@ test('upload: the catalogue takes the operations with their actions [SR-P4-021, 
       ['file.upload.viewed', 'view', ''],
       ['file.received', 'change', 'size,outcome,hash_key_version,replay'],
       ['file.upload.cancelled', 'change', 'replay'],
+      ['file.checked', 'change', 'kind,parts'],
+      ['file.refused', 'change', 'reason,size'],
+      ['file.check_failed', 'other', 'reason,attempt'],
+      ['file.check_waiting', 'other', 'reason'],
     ],
   );
 });

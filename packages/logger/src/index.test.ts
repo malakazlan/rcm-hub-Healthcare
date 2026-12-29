@@ -282,6 +282,7 @@ test('logger: the codes are these, and no others [ADR-044]', () => {
     'upload.storage_unavailable',
     'upload.chunk_file_not_removed',
     'upload.object_not_removed',
+    'file.check.wrong_runner',
     'files.on',
     'files.off',
   ]);

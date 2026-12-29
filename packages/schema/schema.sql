@@ -78,6 +78,275 @@ CREATE SCHEMA settings;
 ALTER SCHEMA settings OWNER TO rcm_owner_tables;
 
 --
+-- Name: check_begin(uuid); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.check_begin(received_file uuid) RETURNS TABLE(outcome text, object uuid, size bigint, practice uuid, account uuid, file_name text)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  held constant files.received_file := files.check_held(received_file, false);
+BEGIN
+  IF held.state NOT IN ('received', 'waiting', 'failed') THEN
+    outcome := 'not_now';
+  ELSIF held.state = 'failed' AND held.failed_attempts >= 3 THEN
+    outcome := 'needs_person';
+  ELSE
+    outcome := 'begun';
+    object := held.object;
+    size := held.size;
+    practice := files.check_practice(held);
+    account := held.origin_account_id;
+    file_name := held.file_name;
+    UPDATE files.received_file AS f
+       SET state = 'checking', reason = NULL, version = f.version + 1
+     WHERE f.firm_id = held.firm_id AND f.id = held.id;
+  END IF;
+  RETURN NEXT;
+END
+$$;
+
+
+ALTER FUNCTION files.check_begin(received_file uuid) OWNER TO rcm_owner_files;
+
+--
+-- Name: check_fail(uuid, text); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.check_fail(received_file uuid, reason text) RETURNS TABLE(outcome text, attempts integer)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  held constant files.received_file := files.check_held(received_file, true);
+BEGIN
+  IF check_fail.reason IS DISTINCT FROM 'worker_failed' THEN
+    RAISE EXCEPTION 'a check does not fail for this reason' USING ERRCODE = 'check_violation';
+  END IF;
+  outcome := 'failed';
+  attempts := held.failed_attempts + 1;
+  UPDATE files.received_file AS f
+     SET state = 'failed', failed_attempts = attempts, reason = check_fail.reason, version = f.version + 1
+   WHERE f.firm_id = held.firm_id AND f.id = held.id;
+  RETURN NEXT;
+END
+$$;
+
+
+ALTER FUNCTION files.check_fail(received_file uuid, reason text) OWNER TO rcm_owner_files;
+
+SET default_tablespace = '';
+
+SET default_table_access_method = heap;
+
+--
+-- Name: received_file; Type: TABLE; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE TABLE files.received_file (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    firm_id uuid NOT NULL,
+    receipt_id uuid NOT NULL,
+    upload_id uuid,
+    content_hash bytea NOT NULL,
+    size bigint NOT NULL,
+    file_name text,
+    origin text NOT NULL,
+    origin_account_id uuid,
+    received_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
+    earlier_receipt_id uuid,
+    erase_when_unheld boolean DEFAULT false NOT NULL,
+    object uuid NOT NULL,
+    state text NOT NULL,
+    version integer DEFAULT 1 NOT NULL,
+    file_kind text,
+    failed_attempts integer DEFAULT 0 NOT NULL,
+    reason text,
+    CONSTRAINT received_file_content_hash CHECK ((octet_length(content_hash) = 32)),
+    CONSTRAINT received_file_failed_attempts CHECK ((failed_attempts >= 0)),
+    CONSTRAINT received_file_file_kind CHECK ((file_kind = ANY (ARRAY['pdf'::text, 'png'::text, 'jpeg'::text, 'tiff'::text, 'csv'::text, 'xlsx'::text, 'zip'::text, 'x12'::text]))),
+    CONSTRAINT received_file_file_name CHECK (((length(file_name) >= 1) AND (length(file_name) <= 255))),
+    CONSTRAINT received_file_origin CHECK ((origin = ANY (ARRAY['upload'::text, 'clearinghouse'::text, 'client_user'::text, 'platform'::text]))),
+    CONSTRAINT received_file_origin_account CHECK (((origin = ANY (ARRAY['upload'::text, 'client_user'::text])) = (origin_account_id IS NOT NULL))),
+    CONSTRAINT received_file_reason CHECK ((reason = ANY (ARRAY['not_a_kind'::text, 'kind_not_yet_accepted'::text, 'over_limit'::text, 'failed_scan'::text, 'scan_partial'::text, 'scanner_down'::text, 'signatures_old'::text, 'over_plan_limit'::text, 'reader_down'::text, 'worker_failed'::text, 'card_data'::text, 'failed_later_scan'::text, 'confidence_low'::text]))),
+    CONSTRAINT received_file_size CHECK (((size >= 1) AND (size <= 209715200))),
+    CONSTRAINT received_file_state CHECK ((state = ANY (ARRAY['received'::text, 'waiting'::text, 'checking'::text, 'failed'::text, 'held_unread'::text, 'to_be_sorted'::text, 'sealed'::text, 'quarantined'::text, 'being_erased'::text]))),
+    CONSTRAINT received_file_version CHECK ((version > 0))
+);
+
+ALTER TABLE ONLY files.received_file FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE files.received_file OWNER TO rcm_owner_tables;
+
+--
+-- Name: check_held(uuid, boolean); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.check_held(received_file uuid, checking boolean) RETURNS files.received_file
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  firm constant uuid := platform.scope_firm();
+  held files.received_file;
+BEGIN
+  IF platform.scope_kind() IS DISTINCT FROM 'job' OR firm IS NULL THEN
+    RAISE EXCEPTION 'a file is checked under the scope of a step'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  -- The key of a file never changes, so it is the one that is read before the lock.
+  PERFORM FROM files.received_file_live_key AS k
+    WHERE k.firm_id = firm
+      AND k.id = (SELECT f.receipt_id FROM files.received_file AS f
+                   WHERE f.firm_id = firm AND f.id = check_held.received_file)
+      FOR NO KEY UPDATE;
+  SELECT f.* INTO held FROM files.received_file AS f
+    WHERE f.firm_id = firm AND f.id = check_held.received_file
+      FOR NO KEY UPDATE;
+  -- One of another firm and one that is not there have one answer.
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'the file is not one of the firm' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF checking AND held.state <> 'checking' THEN
+    RAISE EXCEPTION 'the file is not being checked' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN held;
+END
+$$;
+
+
+ALTER FUNCTION files.check_held(received_file uuid, checking boolean) OWNER TO rcm_owner_files;
+
+--
+-- Name: check_practice(files.received_file); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.check_practice(held files.received_file) RETURNS uuid
+    LANGUAGE plpgsql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  practice uuid;
+BEGIN
+  SELECT u.practice_id INTO practice FROM files.upload AS u
+    WHERE u.firm_id = held.firm_id AND u.received_file_id = held.id;
+  IF practice IS NULL THEN
+    RAISE EXCEPTION 'the practice of the file is not known' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN practice;
+END
+$$;
+
+
+ALTER FUNCTION files.check_practice(held files.received_file) OWNER TO rcm_owner_files;
+
+--
+-- Name: check_refuse(uuid, text); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.check_refuse(received_file uuid, reason text) RETURNS TABLE(outcome text, object uuid)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  held constant files.received_file := files.check_held(received_file, true);
+  keyed_hash bytea;
+BEGIN
+  IF (check_refuse.reason IN ('not_a_kind', 'kind_not_yet_accepted', 'over_limit', 'failed_scan',
+                              'scan_partial')) IS NOT TRUE THEN
+    RAISE EXCEPTION 'a file is not refused for this reason' USING ERRCODE = 'check_violation';
+  END IF;
+  -- A later receipt of the same bytes names this one as the earlier, which is gone now.
+  UPDATE files.received_file AS f
+     SET earlier_receipt_id = NULL, version = f.version + 1
+   WHERE f.firm_id = held.firm_id AND f.earlier_receipt_id = held.receipt_id;
+  DELETE FROM files.received_file AS f WHERE f.firm_id = held.firm_id AND f.id = held.id;
+  DELETE FROM files.received_file_live_key AS k WHERE k.firm_id = held.firm_id AND k.id = held.receipt_id
+    RETURNING k.content_hash INTO keyed_hash;
+  INSERT INTO files.refused_file_record (firm_id, content_hash, size, reason, account_id)
+  VALUES (held.firm_id, keyed_hash, held.size, check_refuse.reason, held.origin_account_id);
+  outcome := 'refused';
+  object := held.object;
+  RETURN NEXT;
+END
+$$;
+
+
+ALTER FUNCTION files.check_refuse(received_file uuid, reason text) OWNER TO rcm_owner_files;
+
+--
+-- Name: check_seal(uuid, text, jsonb); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.check_seal(received_file uuid, kind text, parts jsonb) RETURNS TABLE(outcome text, made integer)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  held constant files.received_file := files.check_held(received_file, true);
+  practice constant uuid := files.check_practice(held);
+BEGIN
+  IF kind IS NULL OR jsonb_typeof(parts) IS DISTINCT FROM 'array' OR parts = '[]' THEN
+    RAISE EXCEPTION 'a file is sealed with its kind and one part at the least'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- The object of a part is of that part alone. With the bytes of the file, or of another part,
+  -- it would lose them when that one is erased.
+  IF EXISTS (SELECT FROM jsonb_to_recordset(parts) AS p (id uuid, object uuid)
+              WHERE NOT EXISTS (SELECT FROM files.stored_object AS s
+                                 WHERE s.firm_id = held.firm_id AND s.id = p.object AND s.practice_id = practice
+                                   AND s.owner_type = 'part' AND s.owner_id = p.id)) THEN
+    RAISE EXCEPTION 'a part has no object of its own' USING ERRCODE = 'check_violation';
+  END IF;
+  INSERT INTO files.part (id, firm_id, practice_id, receipt_id, received_file_id, number, origin,
+                          origin_account_id, received_at, received_file_hash, content_hash, byte_ranges,
+                          page_count, file_name, retention_start, reason, object, state)
+  SELECT p.id, held.firm_id, practice, held.receipt_id, held.id, p.number, held.origin,
+         held.origin_account_id, held.received_at, p.received_file_hash, p.content_hash, p.byte_ranges,
+         -- The day of the receipt in UTC: a day by the zone of the session would be anybody's.
+         p.page_count, p.file_name, (held.received_at AT TIME ZONE 'UTC')::date, 'reader_down', p.object, 'waiting'
+    FROM jsonb_to_recordset(parts) AS p (
+           id uuid, number integer, object uuid, content_hash bytea, received_file_hash bytea,
+           byte_ranges jsonb, page_count integer, file_name text);
+  GET DIAGNOSTICS made = ROW_COUNT;
+  UPDATE files.received_file AS f
+     SET state = 'sealed', file_kind = kind, version = f.version + 1
+   WHERE f.firm_id = held.firm_id AND f.id = held.id;
+  outcome := 'sealed';
+  RETURN NEXT;
+END
+$$;
+
+
+ALTER FUNCTION files.check_seal(received_file uuid, kind text, parts jsonb) OWNER TO rcm_owner_files;
+
+--
+-- Name: check_wait(uuid, text); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.check_wait(received_file uuid, reason text) RETURNS text
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  held constant files.received_file := files.check_held(received_file, true);
+BEGIN
+  IF (check_wait.reason IN ('scanner_down', 'signatures_old')) IS NOT TRUE THEN
+    RAISE EXCEPTION 'a file does not wait for this reason' USING ERRCODE = 'check_violation';
+  END IF;
+  UPDATE files.received_file AS f
+     SET state = 'waiting', reason = check_wait.reason, version = f.version + 1
+   WHERE f.firm_id = held.firm_id AND f.id = held.id;
+  RETURN 'waiting';
+END
+$$;
+
+
+ALTER FUNCTION files.check_wait(received_file uuid, reason text) OWNER TO rcm_owner_files;
+
+--
 -- Name: receive_file(uuid, uuid, uuid, bytea, bytea, bigint, text); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
 --
 
@@ -163,10 +432,6 @@ $$;
 
 
 ALTER FUNCTION files.upload_bytes_awaited() OWNER TO rcm_owner_files;
-
-SET default_tablespace = '';
-
-SET default_table_access_method = heap;
 
 --
 -- Name: operator_table_version; Type: TABLE; Schema: platform; Owner: rcm_owner_tables
@@ -3105,38 +3370,78 @@ CREATE TABLE audit.record_type (
 ALTER TABLE audit.record_type OWNER TO rcm_owner_tables;
 
 --
--- Name: received_file; Type: TABLE; Schema: files; Owner: rcm_owner_tables
+-- Name: part; Type: TABLE; Schema: files; Owner: rcm_owner_tables
 --
 
-CREATE TABLE files.received_file (
+CREATE TABLE files.part (
     id uuid DEFAULT uuidv7() NOT NULL,
     firm_id uuid NOT NULL,
+    token uuid DEFAULT uuidv7() NOT NULL,
+    practice_id uuid,
+    practice_count integer DEFAULT 0 NOT NULL,
+    practices_resolved boolean DEFAULT true NOT NULL,
     receipt_id uuid NOT NULL,
-    upload_id uuid,
-    content_hash bytea NOT NULL,
-    size bigint NOT NULL,
-    file_name text,
+    received_file_id uuid,
+    number integer NOT NULL,
+    split_from_id uuid,
     origin text NOT NULL,
     origin_account_id uuid,
-    received_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
-    earlier_receipt_id uuid,
-    erase_when_unheld boolean DEFAULT false NOT NULL,
-    object uuid NOT NULL,
+    origin_connection_id uuid,
+    received_at timestamp with time zone NOT NULL,
+    received_file_hash bytea NOT NULL,
+    content_hash bytea NOT NULL,
+    byte_ranges jsonb,
+    page_range jsonb,
+    is_share_of_transfer boolean DEFAULT false NOT NULL,
+    transfer_trace_number text,
+    page_count integer,
+    file_name text,
+    document_kind text,
+    restricted_kind text,
+    is_protected boolean DEFAULT false NOT NULL,
+    file_state_ok boolean DEFAULT true NOT NULL,
+    retention_start date,
+    failed_attempts integer DEFAULT 0 NOT NULL,
+    reason text,
+    object uuid,
     state text NOT NULL,
     version integer DEFAULT 1 NOT NULL,
-    CONSTRAINT received_file_content_hash CHECK ((octet_length(content_hash) = 32)),
-    CONSTRAINT received_file_file_name CHECK (((length(file_name) >= 1) AND (length(file_name) <= 255))),
-    CONSTRAINT received_file_origin CHECK ((origin = ANY (ARRAY['upload'::text, 'clearinghouse'::text, 'client_user'::text, 'platform'::text]))),
-    CONSTRAINT received_file_origin_account CHECK (((origin = ANY (ARRAY['upload'::text, 'client_user'::text])) = (origin_account_id IS NOT NULL))),
-    CONSTRAINT received_file_size CHECK (((size >= 1) AND (size <= 209715200))),
-    CONSTRAINT received_file_state CHECK ((state = ANY (ARRAY['received'::text, 'waiting'::text, 'checking'::text, 'failed'::text, 'held_unread'::text, 'to_be_sorted'::text, 'sealed'::text, 'quarantined'::text, 'being_erased'::text]))),
-    CONSTRAINT received_file_version CHECK ((version > 0))
+    CONSTRAINT part_byte_ranges CHECK (((byte_ranges IS NULL) OR (
+CASE
+    WHEN (jsonb_typeof(byte_ranges) = 'object'::text) THEN (((byte_ranges - '{method,ranges}'::text[]) = '{}'::jsonb) AND ((byte_ranges ->> 'method'::text) = ANY (ARRAY['stored'::text, 'deflate'::text])) AND
+    CASE
+        WHEN (jsonb_typeof((byte_ranges -> 'ranges'::text)) = 'array'::text) THEN (jsonb_array_length((byte_ranges -> 'ranges'::text)) > 0)
+        ELSE NULL::boolean
+    END)
+    ELSE NULL::boolean
+END IS TRUE))),
+    CONSTRAINT part_content_hash CHECK ((octet_length(content_hash) = 32)),
+    CONSTRAINT part_document_kind CHECK ((document_kind = ANY (ARRAY['payment_file'::text, 'claim_file'::text, 'spreadsheet'::text, 'clinical_note'::text, 'denial_letter'::text, 'insurer_decision'::text, 'authorization_letter'::text, 'signed_statement'::text, 'patient_consent'::text, 'insurer_reference_document'::text, 'practice_agreement'::text, 'records_request'::text, 'refund_demand'::text, 'platform_document'::text, 'coverage_answer'::text, 'insurer_contract'::text, 'fee_schedule'::text, 'schedule_confirmation'::text, 'payment_statement'::text, 'patient_payment'::text, 'other'::text]))),
+    CONSTRAINT part_failed_attempts CHECK ((failed_attempts >= 0)),
+    CONSTRAINT part_file_name CHECK (((length(file_name) >= 1) AND (length(file_name) <= 255))),
+    CONSTRAINT part_number CHECK ((number >= 1)),
+    CONSTRAINT part_origin CHECK ((origin = ANY (ARRAY['upload'::text, 'clearinghouse'::text, 'client_user'::text, 'platform'::text]))),
+    CONSTRAINT part_page_count CHECK (((page_count >= 1) AND (page_count <= 2000))),
+    CONSTRAINT part_page_range CHECK (((page_range IS NULL) OR (
+CASE
+    WHEN (jsonb_typeof(page_range) = 'array'::text) THEN (jsonb_array_length(page_range) > 0)
+    ELSE NULL::boolean
+END IS TRUE))),
+    CONSTRAINT part_place CHECK ((num_nonnulls(byte_ranges, page_range) = 1)),
+    CONSTRAINT part_practice CHECK (((practice_id IS NOT NULL) OR (state = 'held'::text) OR ((document_kind = 'insurer_reference_document'::text) IS TRUE) OR (practice_count > 0))),
+    CONSTRAINT part_practice_count CHECK ((practice_count >= 0)),
+    CONSTRAINT part_reason CHECK ((reason = ANY (ARRAY['not_a_kind'::text, 'kind_not_yet_accepted'::text, 'over_limit'::text, 'failed_scan'::text, 'scan_partial'::text, 'scanner_down'::text, 'signatures_old'::text, 'over_plan_limit'::text, 'reader_down'::text, 'worker_failed'::text, 'card_data'::text, 'failed_later_scan'::text, 'confidence_low'::text]))),
+    CONSTRAINT part_received_file_hash CHECK ((octet_length(received_file_hash) = 33)),
+    CONSTRAINT part_restricted_kind CHECK ((restricted_kind = ANY (ARRAY['coverage_answer'::text, 'insurer_contract'::text, 'fee_schedule'::text, 'schedule_confirmation'::text]))),
+    CONSTRAINT part_state CHECK ((state = ANY (ARRAY['held'::text, 'waiting'::text, 'reading'::text, 'ready'::text, 'needs_attention'::text, 'failed'::text, 'removed'::text, 'quarantined'::text, 'replaced_by_split'::text, 'being_erased'::text]))),
+    CONSTRAINT part_transfer_trace_number CHECK ((is_share_of_transfer = (transfer_trace_number IS NOT NULL))),
+    CONSTRAINT part_version CHECK ((version > 0))
 );
 
-ALTER TABLE ONLY files.received_file FORCE ROW LEVEL SECURITY;
+ALTER TABLE ONLY files.part FORCE ROW LEVEL SECURITY;
 
 
-ALTER TABLE files.received_file OWNER TO rcm_owner_tables;
+ALTER TABLE files.part OWNER TO rcm_owner_tables;
 
 --
 -- Name: received_file_live_key; Type: TABLE; Schema: files; Owner: rcm_owner_tables
@@ -3154,6 +3459,28 @@ ALTER TABLE ONLY files.received_file_live_key FORCE ROW LEVEL SECURITY;
 
 
 ALTER TABLE files.received_file_live_key OWNER TO rcm_owner_tables;
+
+--
+-- Name: refused_file_record; Type: TABLE; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE TABLE files.refused_file_record (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    firm_id uuid NOT NULL,
+    content_hash bytea NOT NULL,
+    size bigint NOT NULL,
+    reason text NOT NULL,
+    refused_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
+    account_id uuid,
+    CONSTRAINT refused_file_record_content_hash CHECK ((octet_length(content_hash) = 33)),
+    CONSTRAINT refused_file_record_reason CHECK ((reason = ANY (ARRAY['not_a_kind'::text, 'kind_not_yet_accepted'::text, 'over_limit'::text, 'failed_scan'::text, 'scan_partial'::text, 'scanner_down'::text, 'signatures_old'::text, 'over_plan_limit'::text, 'reader_down'::text, 'worker_failed'::text, 'card_data'::text, 'failed_later_scan'::text, 'confidence_low'::text]))),
+    CONSTRAINT refused_file_record_size CHECK (((size >= 1) AND (size <= 209715200)))
+);
+
+ALTER TABLE ONLY files.refused_file_record FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE files.refused_file_record OWNER TO rcm_owner_tables;
 
 --
 -- Name: stored_object; Type: TABLE; Schema: files; Owner: rcm_owner_tables
@@ -3947,6 +4274,38 @@ ALTER TABLE ONLY audit.record_type
 
 
 --
+-- Name: part part_object_once; Type: CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.part
+    ADD CONSTRAINT part_object_once UNIQUE (firm_id, object);
+
+
+--
+-- Name: part part_of_firm; Type: CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.part
+    ADD CONSTRAINT part_of_firm UNIQUE (firm_id, id);
+
+
+--
+-- Name: part part_pkey; Type: CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.part
+    ADD CONSTRAINT part_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: part part_token_once; Type: CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.part
+    ADD CONSTRAINT part_token_once UNIQUE (firm_id, token);
+
+
+--
 -- Name: received_file_live_key received_file_live_key_of_firm; Type: CONSTRAINT; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -3984,6 +4343,14 @@ ALTER TABLE ONLY files.received_file
 
 ALTER TABLE ONLY files.received_file
     ADD CONSTRAINT received_file_receipt_once UNIQUE (firm_id, receipt_id);
+
+
+--
+-- Name: refused_file_record refused_file_record_pkey; Type: CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.refused_file_record
+    ADD CONSTRAINT refused_file_record_pkey PRIMARY KEY (id);
 
 
 --
@@ -4419,6 +4786,27 @@ ALTER TABLE ONLY settings.setting
 
 
 --
+-- Name: part_number_once; Type: INDEX; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE UNIQUE INDEX part_number_once ON files.part USING btree (firm_id, received_file_id, number) WHERE (received_file_id IS NOT NULL);
+
+
+--
+-- Name: part_of_receipt; Type: INDEX; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE INDEX part_of_receipt ON files.part USING btree (firm_id, receipt_id);
+
+
+--
+-- Name: received_file_earlier; Type: INDEX; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE INDEX received_file_earlier ON files.received_file USING btree (firm_id, earlier_receipt_id) WHERE (earlier_receipt_id IS NOT NULL);
+
+
+--
 -- Name: received_file_live_key_ended; Type: INDEX; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -4430,6 +4818,13 @@ CREATE INDEX received_file_live_key_ended ON files.received_file_live_key USING 
 --
 
 CREATE UNIQUE INDEX received_file_live_key_live ON files.received_file_live_key USING btree (firm_id, content_hash) WHERE is_live;
+
+
+--
+-- Name: received_file_of_firm; Type: INDEX; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE UNIQUE INDEX received_file_of_firm ON files.received_file USING btree (firm_id, id);
 
 
 --
@@ -4813,6 +5208,62 @@ ALTER TABLE ONLY audit.identity_record
 
 
 --
+-- Name: part part_account; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.part
+    ADD CONSTRAINT part_account FOREIGN KEY (firm_id, origin_account_id) REFERENCES identity.account(firm_id, id);
+
+
+--
+-- Name: part part_firm_id_fkey; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.part
+    ADD CONSTRAINT part_firm_id_fkey FOREIGN KEY (firm_id) REFERENCES identity.firm(id);
+
+
+--
+-- Name: part part_practice_of_firm; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.part
+    ADD CONSTRAINT part_practice_of_firm FOREIGN KEY (firm_id, practice_id) REFERENCES identity.practice(firm_id, id);
+
+
+--
+-- Name: part part_receipt; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.part
+    ADD CONSTRAINT part_receipt FOREIGN KEY (firm_id, receipt_id) REFERENCES files.received_file_live_key(firm_id, id);
+
+
+--
+-- Name: part part_received_file; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.part
+    ADD CONSTRAINT part_received_file FOREIGN KEY (firm_id, received_file_id) REFERENCES files.received_file(firm_id, id);
+
+
+--
+-- Name: part part_split_from; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.part
+    ADD CONSTRAINT part_split_from FOREIGN KEY (firm_id, split_from_id) REFERENCES files.part(firm_id, id);
+
+
+--
+-- Name: part part_stored_object; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.part
+    ADD CONSTRAINT part_stored_object FOREIGN KEY (firm_id, object) REFERENCES files.stored_object(firm_id, id);
+
+
+--
 -- Name: received_file received_file_account; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -4858,6 +5309,22 @@ ALTER TABLE ONLY files.received_file
 
 ALTER TABLE ONLY files.received_file
     ADD CONSTRAINT received_file_stored_object FOREIGN KEY (firm_id, object) REFERENCES files.stored_object(firm_id, id);
+
+
+--
+-- Name: refused_file_record refused_file_record_account; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.refused_file_record
+    ADD CONSTRAINT refused_file_record_account FOREIGN KEY (firm_id, account_id) REFERENCES identity.account(firm_id, id);
+
+
+--
+-- Name: refused_file_record refused_file_record_firm_id_fkey; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.refused_file_record
+    ADD CONSTRAINT refused_file_record_firm_id_fkey FOREIGN KEY (firm_id) REFERENCES identity.firm(id);
 
 
 --
@@ -5272,6 +5739,12 @@ CREATE POLICY rcm_owner_audit_select ON audit.identity_record FOR SELECT TO rcm_
 
 
 --
+-- Name: part; Type: ROW SECURITY; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE files.part ENABLE ROW LEVEL SECURITY;
+
+--
 -- Name: stored_object rcm_application_insert; Type: POLICY; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -5283,6 +5756,13 @@ CREATE POLICY rcm_application_insert ON files.stored_object FOR INSERT TO rcm_ap
 --
 
 CREATE POLICY rcm_application_insert ON files.upload FOR INSERT TO rcm_application WITH CHECK (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND (account_id = ( SELECT platform.scope_account() AS scope_account)) AND ( SELECT platform.scope_is_of_staff() AS scope_is_of_staff)));
+
+
+--
+-- Name: part rcm_application_select; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_application_select ON files.part FOR SELECT TO rcm_application USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND ((practice_id IS NULL) OR ( SELECT platform.scope_all() AS scope_all) OR (practice_id = ANY (( SELECT platform.scope_practices() AS scope_practices)::uuid[]))) AND ( SELECT platform.scope_is_of_staff() AS scope_is_of_staff)));
 
 
 --
@@ -5328,6 +5808,13 @@ CREATE POLICY rcm_owner_files_delete ON files.received_file_live_key FOR DELETE 
 
 
 --
+-- Name: part rcm_owner_files_insert; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_insert ON files.part FOR INSERT TO rcm_owner_files WITH CHECK ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
+
+
+--
 -- Name: received_file rcm_owner_files_insert; Type: POLICY; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -5342,6 +5829,20 @@ CREATE POLICY rcm_owner_files_insert ON files.received_file_live_key FOR INSERT 
 
 
 --
+-- Name: refused_file_record rcm_owner_files_insert; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_insert ON files.refused_file_record FOR INSERT TO rcm_owner_files WITH CHECK ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
+
+
+--
+-- Name: part rcm_owner_files_select; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_select ON files.part FOR SELECT TO rcm_owner_files USING (true);
+
+
+--
 -- Name: received_file rcm_owner_files_select; Type: POLICY; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -5353,6 +5854,20 @@ CREATE POLICY rcm_owner_files_select ON files.received_file FOR SELECT TO rcm_ow
 --
 
 CREATE POLICY rcm_owner_files_select ON files.received_file_live_key FOR SELECT TO rcm_owner_files USING (true);
+
+
+--
+-- Name: refused_file_record rcm_owner_files_select; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_select ON files.refused_file_record FOR SELECT TO rcm_owner_files USING (true);
+
+
+--
+-- Name: stored_object rcm_owner_files_select; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_select ON files.stored_object FOR SELECT TO rcm_owner_files USING (true);
 
 
 --
@@ -5387,6 +5902,12 @@ ALTER TABLE files.received_file ENABLE ROW LEVEL SECURITY;
 --
 
 ALTER TABLE files.received_file_live_key ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: refused_file_record; Type: ROW SECURITY; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE files.refused_file_record ENABLE ROW LEVEL SECURITY;
 
 --
 -- Name: stored_object; Type: ROW SECURITY; Schema: files; Owner: rcm_owner_tables
@@ -5874,6 +6395,7 @@ GRANT USAGE ON SCHEMA audit TO rcm_owner_audit;
 
 GRANT USAGE ON SCHEMA files TO rcm_application;
 GRANT USAGE ON SCHEMA files TO rcm_owner_files;
+GRANT USAGE ON SCHEMA files TO rcm_job_normal;
 
 
 --
@@ -5940,6 +6462,67 @@ GRANT ALL ON LANGUAGE plpgsql TO rcm_owner_scope;
 GRANT ALL ON LANGUAGE plpgsql TO rcm_owner_audit;
 GRANT ALL ON LANGUAGE plpgsql TO rcm_owner_queue;
 GRANT ALL ON LANGUAGE plpgsql TO rcm_owner_files;
+
+
+--
+-- Name: FUNCTION check_begin(received_file uuid); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.check_begin(received_file uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION files.check_begin(received_file uuid) TO rcm_job_normal;
+
+
+--
+-- Name: FUNCTION check_fail(received_file uuid, reason text); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.check_fail(received_file uuid, reason text) FROM PUBLIC;
+GRANT ALL ON FUNCTION files.check_fail(received_file uuid, reason text) TO rcm_job_normal;
+
+
+--
+-- Name: TABLE received_file; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE files.received_file TO rcm_owner_files;
+
+
+--
+-- Name: FUNCTION check_held(received_file uuid, checking boolean); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.check_held(received_file uuid, checking boolean) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION check_practice(held files.received_file); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.check_practice(held files.received_file) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION check_refuse(received_file uuid, reason text); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.check_refuse(received_file uuid, reason text) FROM PUBLIC;
+GRANT ALL ON FUNCTION files.check_refuse(received_file uuid, reason text) TO rcm_job_normal;
+
+
+--
+-- Name: FUNCTION check_seal(received_file uuid, kind text, parts jsonb); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.check_seal(received_file uuid, kind text, parts jsonb) FROM PUBLIC;
+GRANT ALL ON FUNCTION files.check_seal(received_file uuid, kind text, parts jsonb) TO rcm_job_normal;
+
+
+--
+-- Name: FUNCTION check_wait(received_file uuid, reason text); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.check_wait(received_file uuid, reason text) FROM PUBLIC;
+GRANT ALL ON FUNCTION files.check_wait(received_file uuid, reason text) TO rcm_job_normal;
 
 
 --
@@ -6532,6 +7115,7 @@ GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_owner_audit;
 GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_job_interactive;
 GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_job_normal;
 GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_job_bulk;
+GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_owner_files;
 
 
 --
@@ -6927,10 +7511,11 @@ GRANT SELECT ON TABLE audit.record_type TO rcm_owner_audit;
 
 
 --
--- Name: TABLE received_file; Type: ACL; Schema: files; Owner: rcm_owner_tables
+-- Name: TABLE part; Type: ACL; Schema: files; Owner: rcm_owner_tables
 --
 
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE files.received_file TO rcm_owner_files;
+GRANT SELECT ON TABLE files.part TO rcm_application;
+GRANT SELECT,INSERT ON TABLE files.part TO rcm_owner_files;
 
 
 --
@@ -6941,6 +7526,13 @@ GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE files.received_file_live_key TO rcm_o
 
 
 --
+-- Name: TABLE refused_file_record; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT SELECT,INSERT ON TABLE files.refused_file_record TO rcm_owner_files;
+
+
+--
 -- Name: TABLE stored_object; Type: ACL; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -6948,10 +7540,18 @@ GRANT SELECT ON TABLE files.stored_object TO rcm_application;
 
 
 --
+-- Name: COLUMN stored_object.id; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(id) ON TABLE files.stored_object TO rcm_owner_files;
+
+
+--
 -- Name: COLUMN stored_object.firm_id; Type: ACL; Schema: files; Owner: rcm_owner_tables
 --
 
 GRANT INSERT(firm_id) ON TABLE files.stored_object TO rcm_application;
+GRANT SELECT(firm_id) ON TABLE files.stored_object TO rcm_owner_files;
 
 
 --
@@ -6959,6 +7559,7 @@ GRANT INSERT(firm_id) ON TABLE files.stored_object TO rcm_application;
 --
 
 GRANT INSERT(practice_id) ON TABLE files.stored_object TO rcm_application;
+GRANT SELECT(practice_id) ON TABLE files.stored_object TO rcm_owner_files;
 
 
 --
@@ -6966,6 +7567,7 @@ GRANT INSERT(practice_id) ON TABLE files.stored_object TO rcm_application;
 --
 
 GRANT INSERT(owner_type) ON TABLE files.stored_object TO rcm_application;
+GRANT SELECT(owner_type) ON TABLE files.stored_object TO rcm_owner_files;
 
 
 --
@@ -6973,6 +7575,7 @@ GRANT INSERT(owner_type) ON TABLE files.stored_object TO rcm_application;
 --
 
 GRANT INSERT(owner_id) ON TABLE files.stored_object TO rcm_application;
+GRANT SELECT(owner_id) ON TABLE files.stored_object TO rcm_owner_files;
 
 
 --

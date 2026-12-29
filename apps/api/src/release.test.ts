@@ -145,15 +145,21 @@ test('release rows: a release brings the operations of the files and their actio
     [
       1,
       [
+        'check: action missing: file.check_failed',
+        'check: action missing: file.check_waiting',
+        'check: action missing: file.checked',
         'check: action missing: file.received',
+        'check: action missing: file.refused',
         'check: action missing: file.upload.begun',
         'check: action missing: file.upload.cancelled',
         'check: action missing: file.upload.viewed',
+        'check: operation missing: file.check',
         'check: operation missing: file.upload.begin',
         'check: operation missing: file.upload.cancel',
         'check: operation missing: file.upload.chunk',
         'check: operation missing: file.upload.complete',
         'check: operation missing: file.upload.view',
+        'check: step kind missing: file.check',
       ],
     ],
   );
@@ -165,7 +171,7 @@ test('release rows: a release brings the operations of the files and their actio
       `SELECT string_agg(code || ' ' || class, ',' ORDER BY code) FROM audit.action
         WHERE code LIKE 'file.%'`,
     ),
-    'file.received change,file.upload.begun change,file.upload.cancelled change,file.upload.viewed view',
+    'file.checked change,file.check_failed other,file.check_waiting other,file.received change,file.refused change,file.upload.begun change,file.upload.cancelled change,file.upload.viewed view',
   );
   assert.equal(
     server.sql(
@@ -173,7 +179,7 @@ test('release rows: a release brings the operations of the files and their actio
       `SELECT string_agg(name, ',' ORDER BY name) FROM platform.operation
         WHERE permissions = '{file.upload}'`,
     ),
-    'file.upload.begin,file.upload.cancel,file.upload.chunk,file.upload.complete,file.upload.view',
+    'file.check,file.upload.begin,file.upload.cancel,file.upload.chunk,file.upload.complete,file.upload.view',
   );
 });
 
@@ -194,14 +200,15 @@ test('release rows: the command says what it did, what differs and what it refus
       'check: operation missing: sample.note_refuse',
       'check: operation missing: sample.note_wait',
       'check: step kind missing: sample.note_reading',
+      'check: step kind not in the list: file.check',
     ),
   );
   assert.deepEqual(
     await release(['apply'], environment, samples),
     done(
-      'apply: actions: 2 added, 0 extended, 0 retired, 5 left',
-      'apply: operations: 6 added, 0 changed, 0 removed, 5 left',
-      'apply: step kinds: 1 added, 0 changed, 0 removed, 0 left',
+      'apply: actions: 2 added, 0 extended, 0 retired, 9 left',
+      'apply: operations: 6 added, 0 changed, 0 removed, 6 left',
+      'apply: step kinds: 1 added, 0 changed, 1 removed, 0 left',
     ),
   );
   assert.deepEqual(await release(['check'], environment, samples), same);
@@ -236,8 +243,8 @@ test('release rows: the command says what it did, what differs and what it refus
   assert.deepEqual(
     await release(['apply'], environmentOf(database, second), retired),
     done(
-      'apply: actions: 0 added, 1 extended, 2 retired, 5 left',
-      'apply: operations: 0 added, 0 changed, 6 removed, 5 left',
+      'apply: actions: 0 added, 1 extended, 2 retired, 9 left',
+      'apply: operations: 0 added, 0 changed, 6 removed, 6 left',
       'apply: step kinds: 0 added, 0 changed, 1 removed, 0 left',
     ),
   );

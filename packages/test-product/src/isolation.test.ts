@@ -688,6 +688,8 @@ const byHand: Record<string, Table['shape']['by']> = {
   'files.upload': 'account',
   'files.received_file_live_key': 'none',
   'files.received_file': 'none',
+  'files.part': 'practice',
+  'files.refused_file_record': 'none',
   'audit.action': 'platform',
   'audit.record_type': 'platform',
   'audit.reason_code': 'platform',

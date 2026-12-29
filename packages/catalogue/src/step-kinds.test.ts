@@ -204,10 +204,13 @@ test('step kinds: the list that is made is held as it was checked [ADR-014]', ()
   assert.deepEqual(list, [reading, sealing]);
 });
 
-test('step kinds: the list of the product is frozen and empty, and passes the checks [ADR-014]', () => {
+test('step kinds: the list of the product is frozen, and passes the checks [ADR-014]', () => {
   assert.ok(Object.isFrozen(stepKinds));
-  assert.deepEqual(stepKinds, []);
-  assert.deepEqual(stepKindList(stepKinds, []), []);
+  assert.deepEqual(
+    stepKinds.map(({ code }) => code),
+    ['file.check'],
+  );
+  assert.deepEqual(stepKindList(stepKinds, ['files.received_file']), stepKinds);
 });
 
 test('step kinds: the rows for the database are plain, in order, and of a checked list [ADR-014]', () => {
