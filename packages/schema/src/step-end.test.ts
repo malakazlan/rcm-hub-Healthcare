@@ -20,6 +20,7 @@ import {
   uuid,
   type Taken,
 } from './test-support/queue.ts';
+import { carrierNames } from './test-support/scope.ts';
 
 const server = startServer();
 after(() => {
@@ -174,7 +175,7 @@ const isFree = (database: string, table: string, id: string): Promise<boolean> =
 /** A scope that no opener derived, as a superuser alone can write it. */
 const writeScope = (client: Client, kind: string, of = 1) =>
   client.query(
-    `SELECT platform.scope_write('${firm(of)}', '${firm(of)}', '${kind}', 'person', false, '{}', '{}', 'sample.run')`,
+    `SELECT platform.scope_write('${firm(of)}', '${firm(of)}', '${kind}', 'person', false, '{}', '{}', '{}', 'sample.run')`,
   );
 const enqueue = async (client: Client, job: string, subject: number): Promise<string> =>
   (
@@ -804,12 +805,11 @@ test('step end: without the scope of a job nothing ends, and nothing is told of 
   });
 });
 
-/** The head of a scope and its lists, as whoever runs in the transaction can read and set them. */
-const carrier = ['rcm.scope_head', 'rcm.scope_practices', 'rcm.scope_permissions'];
+/** The head of a scope and its lists, as whoever runs in the transaction can read them. */
 async function carriedNow(client: Client): Promise<string[]> {
   const { rows: found } = await client.query<{ value: string }>(
     `SELECT current_setting(name) AS value FROM unnest($1::text[]) WITH ORDINALITY AS c (name, at) ORDER BY at`,
-    [carrier],
+    [carrierNames],
   );
   return found.map(({ value }) => value);
 }
@@ -826,7 +826,7 @@ async function openedWithoutHold(client: Client, database: string, step: Proof):
   for (const [name, call] of ends) {
     assert.equal(await attempt(client, call(step.id, step.token)), notPermitted, name);
   }
-  for (const [at, name] of carrier.entries()) {
+  for (const [at, name] of carrierNames.entries()) {
     await client.query('SELECT set_config($1, $2, true)', [name, scope[at]]);
   }
 }

@@ -42,6 +42,7 @@ const readers = [
   'platform.scope_origin()',
   'platform.scope_practices()',
   'platform.scope_purpose()',
+  'platform.scope_reaches(text,uuid)',
 ];
 const dates = [
   'platform.firm_midnight(date)',

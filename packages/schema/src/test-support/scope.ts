@@ -1,5 +1,6 @@
 import { createHash, createHmac } from 'node:crypto';
 import { resolve } from 'node:path';
+import type { Client } from 'pg';
 import { readMigrations } from '../files.ts';
 import type { DeclaredFunction } from '../functions.ts';
 
@@ -14,7 +15,10 @@ export const migrationsSql = [
   'SELECT platform.scope_key_renew();',
 ].join('\n');
 
-const openerArguments = ['uuid', 'uuid', 'text', 'text', 'boolean', 'uuid[]', 'text[]', 'text'];
+const openerArguments = [
+  ...['uuid', 'uuid', 'text', 'text', 'boolean'],
+  ...['uuid[]', 'text[]', 'text[]', 'text'],
+];
 
 /**
  * The opener of the tests. A real opener derives the scope from a token; this one takes it
@@ -24,10 +28,10 @@ export const openerSql = `
 SET ROLE rcm_owner_scope;
 CREATE FUNCTION platform.scope_open_for_test(
   firm uuid, account uuid, kind text, origin text, every_practice boolean,
-  practices uuid[], permissions text[], purpose text
+  practices uuid[], permissions text[], marks text[], purpose text
 ) RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
   BEGIN ATOMIC
-    SELECT platform.scope_write(firm, account, kind, origin, every_practice, practices, permissions, purpose);
+    SELECT platform.scope_write(firm, account, kind, origin, every_practice, practices, permissions, marks, purpose);
   END;
 GRANT EXECUTE ON FUNCTION platform.scope_open_for_test(${openerArguments.join(', ')})
   TO rcm_application, rcm_emergency;
@@ -52,6 +56,12 @@ export interface Stated {
   all?: boolean;
   practices?: string[];
   permissions?: string[];
+  /**
+   * The mark of each permission, in their order; the whole firm for all of them when left out.
+   * That is what a held permission meant here before the marks, and it can hide a gate that
+   * asks for too little: a test of such a gate states its marks or comes by a real opener.
+   */
+  marks?: string[];
   purpose?: string;
 }
 
@@ -64,10 +74,11 @@ export const opens = ({
   all = false,
   practices = [],
   permissions = [],
+  marks = permissions.map(() => 'firm'),
   purpose = '',
 }: Stated): { text: string; values: unknown[] } => ({
-  text: 'SELECT platform.scope_open_for_test($1, $2, $3, $4, $5, $6::uuid[], $7::text[], $8)',
-  values: [firm, account, kind, origin, all, practices, permissions, purpose],
+  text: 'SELECT platform.scope_open_for_test($1, $2, $3, $4, $5, $6::uuid[], $7::text[], $8::text[], $9)',
+  values: [firm, account, kind, origin, all, practices, permissions, marks, purpose],
 });
 
 export const kinds = ['staff', 'portal', 'operator', 'job', 'platform', 'link'];
@@ -90,6 +101,9 @@ export interface HeadParts {
   identifier: bigint;
   practices: string;
   permissions: string;
+  /** Those held for the whole firm, and those held for assigned practices. */
+  ofFirm: string;
+  ofAssigned: string;
   purpose: string;
 }
 
@@ -121,9 +135,40 @@ export const headOf = (parts: HeadParts): Buffer =>
     number(parts.identifier, 8),
     list(parts.practices),
     list(parts.permissions),
+    list(parts.ofFirm),
+    list(parts.ofAssigned),
     number(Buffer.byteLength(parts.purpose), 1),
     Buffer.from(parts.purpose),
   ]);
+
+/**
+ * Every setting that carries a scope, by the name of its value here. A test that copies, changes
+ * or clears a carrier takes the names from this list: a copy that lacks one is no scope, and
+ * then the test proves nothing of what it is about.
+ */
+export const carrierSettings = {
+  head: 'rcm.scope_head',
+  practices: 'rcm.scope_practices',
+  permissions: 'rcm.scope_permissions',
+  ofFirm: 'rcm.scope_permissions_firm',
+  ofAssigned: 'rcm.scope_permissions_assigned',
+} as const;
+export const carrierNames = Object.values(carrierSettings);
+/** What each of them holds, for a carrier as a test takes it and puts it back. */
+export type Carrier = Record<keyof typeof carrierSettings, string>;
+
+/** The three lists of permissions that the scope of this transaction carries. */
+export async function permissionsOf(
+  client: Client,
+): Promise<{ held: string; ofFirm: string; ofAssigned: string } | undefined> {
+  const { rows } = await client.query<{ held: string; ofFirm: string; ofAssigned: string }>(
+    `SELECT current_setting('${carrierSettings.permissions}') AS held,
+            current_setting('${carrierSettings.ofFirm}') AS "ofFirm",
+            current_setting('${carrierSettings.ofAssigned}') AS "ofAssigned"
+      WHERE platform.scope_firm() IS NOT NULL`,
+  );
+  return rows[0];
+}
 
 /** The key of a row of `platform.scope_key`, from the pad that stands in the row. */
 export const keyOf = (innerPadHex: string): Buffer =>

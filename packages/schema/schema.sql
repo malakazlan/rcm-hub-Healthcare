@@ -358,13 +358,18 @@ DECLARE
   held files.part;
   fits boolean;
 BEGIN
-  IF (platform.scope_is_of_staff() AND platform.scope_has('file.classify.confirm')) IS NOT TRUE THEN
+  IF platform.scope_is_of_staff() IS NOT TRUE THEN
     RAISE EXCEPTION 'a kind is decided by a person who may' USING ERRCODE = 'insufficient_privilege';
   END IF;
   held := files.kind_held(part);
   IF files.part_visible(held.state, held.file_state_ok, held.restricted_kind, held.document_kind,
                         held.practice_id) IS NOT TRUE THEN
     RAISE EXCEPTION 'not_found' USING ERRCODE = 'check_violation', CONSTRAINT = 'not_found';
+  END IF;
+  -- For the practice of the document, which is known only here; of one that is hidden nothing
+  -- is said before.
+  IF platform.scope_reaches('file.classify.confirm', held.practice_id) IS NOT TRUE THEN
+    RAISE EXCEPTION 'a kind is decided by a person who may' USING ERRCODE = 'insufficient_privilege';
   END IF;
   fits := CASE decision
             WHEN 'confirmed' THEN
@@ -599,15 +604,18 @@ DECLARE
   carried constant text := current_setting('rcm.scope_head', true);
   practices constant text := current_setting('rcm.scope_practices', true);
   permissions constant text := current_setting('rcm.scope_permissions', true);
+  of_firm constant text := current_setting('rcm.scope_permissions_firm', true);
+  of_assigned constant text := current_setting('rcm.scope_permissions_assigned', true);
   raw bytea;
   head bytea;
   size integer;
 BEGIN
-  -- A head of 134 to 197 bytes and a signature of 32, in lower-case hex. (A pattern that
+  -- A head of 206 to 269 bytes and a signature of 32, in lower-case hex. (A pattern that
   -- counts the digits itself costs half a millisecond a call.) These tests keep what
   -- follows from raising an error; what decides is the signature.
   IF carried IS NULL OR practices IS NULL OR permissions IS NULL
-     OR length(carried) NOT BETWEEN 332 AND 458 OR length(carried) % 2 = 1
+     OR of_firm IS NULL OR of_assigned IS NULL
+     OR length(carried) NOT BETWEEN 476 AND 602 OR length(carried) % 2 = 1
      OR carried !~ '^[0-9a-f]+$' THEN
     RETURN NULL;
   END IF;
@@ -616,7 +624,7 @@ BEGIN
   head := substring(raw FROM 1 FOR size);
   -- The label and the version of the format first: a value signed for another use is no
   -- scope. The last field says how long it is, and the head ends where it says.
-  IF substring(head FROM 1 FOR 6) <> decode('73636f706501', 'hex') OR get_byte(head, 133) <> size - 134 THEN
+  IF substring(head FROM 1 FOR 6) <> decode('73636f706502', 'hex') OR get_byte(head, 205) <> size - 206 THEN
     RETURN NULL;
   END IF;
   -- The signature: under the present key, or under the one before it while the present
@@ -643,8 +651,9 @@ BEGIN
   THEN
     RETURN NULL;
   END IF;
-  -- The two lists beside the head are the signed ones.
-  IF substring(head FROM 62 FOR 72) <> platform.scope_list(practices) || platform.scope_list(permissions) THEN
+  -- The four lists beside the head are the signed ones.
+  IF substring(head FROM 62 FOR 144) <> platform.scope_list(practices) || platform.scope_list(permissions)
+                                        || platform.scope_list(of_firm) || platform.scope_list(of_assigned) THEN
     RETURN NULL;
   END IF;
   RETURN head;
@@ -734,16 +743,16 @@ CREATE FUNCTION files.restricted_permission(kind text) RETURNS text
 ALTER FUNCTION files.restricted_permission(kind text) OWNER TO rcm_owner_files;
 
 --
--- Name: scope_has(text); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
+-- Name: scope_reaches(text, uuid); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
 --
 
-CREATE FUNCTION platform.scope_has(code text) RETURNS boolean
+CREATE FUNCTION platform.scope_reaches(code text, practice uuid) RETURNS boolean
     LANGUAGE sql STABLE SECURITY DEFINER PARALLEL RESTRICTED
     SET search_path TO 'pg_catalog', 'pg_temp'
-    RETURN CASE WHEN (platform.scope_checked() IS NOT NULL) THEN (code = ANY (string_to_array(current_setting('rcm.scope_permissions'::text, true), ','::text))) ELSE NULL::boolean END;
+    RETURN (SELECT CASE WHEN (checked.head IS NOT NULL) THEN COALESCE(((scope_reaches.code = ANY (string_to_array(current_setting('rcm.scope_permissions_firm'::text, true), ','::text))) OR ((scope_reaches.practice IS NOT NULL) AND (scope_reaches.code = ANY (string_to_array(current_setting('rcm.scope_permissions_assigned'::text, true), ','::text))) AND ((get_byte(checked.head, 40) = 1) OR ((scope_reaches.practice)::text = ANY (string_to_array(current_setting('rcm.scope_practices'::text, true), ','::text)))))), false) ELSE NULL::boolean END AS "case" FROM (SELECT platform.scope_checked() AS head OFFSET 0) checked);
 
 
-ALTER FUNCTION platform.scope_has(code text) OWNER TO rcm_owner_scope;
+ALTER FUNCTION platform.scope_reaches(code text, practice uuid) OWNER TO rcm_owner_scope;
 
 --
 -- Name: part_visible(text, boolean, text, text, uuid); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
@@ -751,7 +760,7 @@ ALTER FUNCTION platform.scope_has(code text) OWNER TO rcm_owner_scope;
 
 CREATE FUNCTION files.part_visible(state text, file_state_ok boolean, restricted_kind text, document_kind text, practice_id uuid) RETURNS boolean
     LANGUAGE sql STABLE PARALLEL RESTRICTED
-    RETURN CASE WHEN files.part_in_scope(state, file_state_ok, document_kind, practice_id) THEN COALESCE(platform.scope_has(CASE WHEN (restricted_kind IS NOT NULL) THEN files.restricted_permission(restricted_kind) WHEN (files.restricted_permission(document_kind) IS NOT NULL) THEN files.restricted_permission(document_kind) WHEN (document_kind = 'insurer_reference_document'::text) THEN 'playbook.view'::text ELSE 'file.view'::text END), false) ELSE false END;
+    RETURN CASE WHEN files.part_in_scope(state, file_state_ok, document_kind, practice_id) THEN COALESCE(platform.scope_reaches(CASE WHEN (restricted_kind IS NOT NULL) THEN files.restricted_permission(restricted_kind) WHEN (files.restricted_permission(document_kind) IS NOT NULL) THEN files.restricted_permission(document_kind) WHEN (document_kind = 'insurer_reference_document'::text) THEN 'playbook.view'::text ELSE 'file.view'::text END, practice_id), false) ELSE false END;
 
 
 ALTER FUNCTION files.part_visible(state text, file_state_ok boolean, restricted_kind text, document_kind text, practice_id uuid) OWNER TO rcm_owner_files;
@@ -1749,9 +1758,9 @@ BEGIN
     practices := '{}';
   END IF;
 
-  -- The writer signs each permission once, whatever marks it came with.
+  -- The writer signs each permission once, and beside it which of its marks it came with.
   PERFORM platform.scope_write(firm_id, account_id, 'staff', 'person', every_practice,
-    practices, permissions, '');
+    practices, permissions, marks, '');
   RETURN NEXT;
 END
 $_$;
@@ -1839,7 +1848,7 @@ BEGIN
     IF answer = 'opened' THEN
       -- The scope first and the lock after it: a lock gives the transaction its identifier,
       -- and the writer refuses a transaction that has one.
-      PERFORM platform.scope_write(found_now.firm_id, NULL, 'platform', 'platform', true, '{}', '{}',
+      PERFORM platform.scope_write(found_now.firm_id, NULL, 'platform', 'platform', true, '{}', '{}', '{}',
         found_now.purpose);
       IF queue.platform_step_hold(opener.envelope.id, opener.hash) IS NOT TRUE THEN
         RAISE EXCEPTION 'the step changed while its scope was opened: end the transaction'
@@ -2003,7 +2012,7 @@ BEGIN
     -- the writer refuses a transaction that has one. The step can have changed since it was
     -- read, and then the scope that is written must not be used: the error takes it away.
     PERFORM platform.scope_write(found_now.firm_id, found_now.account_id, 'job', 'person',
-      found_now.all_practices, found_now.practices, found_now.names, found_now.purpose);
+      found_now.all_practices, found_now.practices, found_now.names, found_now.marks, found_now.purpose);
     IF queue.step_hold(opener.envelope.id, opener.hash) IS NOT TRUE THEN
       RAISE EXCEPTION 'the step changed while its scope was opened: end the transaction'
         USING ERRCODE = 'serialization_failure';
@@ -2043,6 +2052,18 @@ CREATE FUNCTION platform.scope_firm() RETURNS uuid
 
 
 ALTER FUNCTION platform.scope_firm() OWNER TO rcm_owner_scope;
+
+--
+-- Name: scope_has(text); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
+--
+
+CREATE FUNCTION platform.scope_has(code text) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER PARALLEL RESTRICTED
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN CASE WHEN (platform.scope_checked() IS NOT NULL) THEN (code = ANY (string_to_array(current_setting('rcm.scope_permissions'::text, true), ','::text))) ELSE NULL::boolean END;
+
+
+ALTER FUNCTION platform.scope_has(code text) OWNER TO rcm_owner_scope;
 
 --
 -- Name: scope_is_of_staff(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
@@ -2116,16 +2137,16 @@ ALTER FUNCTION platform.scope_origin() OWNER TO rcm_owner_scope;
 CREATE FUNCTION platform.scope_purpose() RETURNS text
     LANGUAGE sql STABLE SECURITY DEFINER PARALLEL RESTRICTED
     SET search_path TO 'pg_catalog', 'pg_temp'
-    RETURN convert_from(SUBSTRING(platform.scope_checked() FROM 135), 'UTF8'::name);
+    RETURN convert_from(SUBSTRING(platform.scope_checked() FROM 207), 'UTF8'::name);
 
 
 ALTER FUNCTION platform.scope_purpose() OWNER TO rcm_owner_scope;
 
 --
--- Name: scope_write(uuid, uuid, text, text, boolean, uuid[], text[], text); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
+-- Name: scope_write(uuid, uuid, text, text, boolean, uuid[], text[], text[], text); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
 --
 
-CREATE FUNCTION platform.scope_write(firm uuid, account uuid, kind text, origin text, every_practice boolean, practices uuid[], permissions text[], purpose text) RETURNS void
+CREATE FUNCTION platform.scope_write(firm uuid, account uuid, kind text, origin text, every_practice boolean, practices uuid[], permissions text[], marks text[], purpose text) RETURNS void
     LANGUAGE plpgsql
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $_$
@@ -2137,6 +2158,8 @@ DECLARE
     array_position(ARRAY['person', 'agent', 'import', 'rule_run', 'platform'], origin);
   practice_list text;
   permission_list text;
+  firm_list text;
+  assigned_list text;
   present record;
   head bytea;
 BEGIN
@@ -2145,10 +2168,11 @@ BEGIN
       USING ERRCODE = 'active_sql_transaction';
   END IF;
   IF firm IS NULL OR firm = nobody OR account = nobody OR kind_code IS NULL OR origin_code IS NULL
-     OR every_practice IS NULL OR practices IS NULL OR permissions IS NULL OR purpose IS NULL
+     OR every_practice IS NULL OR practices IS NULL OR permissions IS NULL OR marks IS NULL OR purpose IS NULL
      OR array_position(practices, NULL) IS NOT NULL
-     OR EXISTS (SELECT FROM unnest(permissions) AS code
-                 WHERE code IS NULL OR code !~ '^[a-z][a-z0-9_.]*$')
+     -- The two lists are read side by side: where one is the longer, the other gives null.
+     OR EXISTS (SELECT FROM unnest(permissions, marks) AS held (code, mark)
+                 WHERE held.code IS NULL OR held.mark IS NULL OR held.code !~ '^[a-z][a-z0-9_.]*$')
      OR purpose !~ '^[a-z0-9_.]{0,63}$' THEN
     RAISE EXCEPTION 'a scope cannot be written from these values'
       USING ERRCODE = 'invalid_parameter_value';
@@ -2163,20 +2187,28 @@ BEGIN
   practice_list := coalesce(
     (SELECT string_agg(listed.practice::text, ',' ORDER BY listed.practice)
        FROM (SELECT DISTINCT unnest(practices) AS practice) AS listed), '');
-  permission_list := coalesce(
-    (SELECT string_agg(listed.code, ',' ORDER BY listed.code COLLATE "C")
-       FROM (SELECT DISTINCT unnest(permissions) AS code) AS listed), '');
+  -- Each permission by its marks: any mark at all, that of the whole firm, that of the
+  -- assigned practices. One that came with several marks stands in each list it belongs to.
+  SELECT coalesce(string_agg(listed.code, ',' ORDER BY listed.code COLLATE "C"), ''),
+         coalesce(string_agg(listed.code, ',' ORDER BY listed.code COLLATE "C") FILTER (WHERE listed.of_firm), ''),
+         coalesce(string_agg(listed.code, ',' ORDER BY listed.code COLLATE "C") FILTER (WHERE listed.of_assigned), '')
+    INTO permission_list, firm_list, assigned_list
+    FROM (SELECT held.code, bool_or(held.mark = 'firm') AS of_firm, bool_or(held.mark = 'assigned') AS of_assigned
+            FROM unnest(permissions, marks) AS held (code, mark) GROUP BY held.code) AS listed;
   -- Typed values in a fixed order, each of a stated length, so that no two scopes give the
   -- same bytes. With pg_current_xact_id() the transaction has its identifier.
-  head := decode('73636f706501', 'hex')
+  head := decode('73636f706502', 'hex')
     || uuid_send(firm) || uuid_send(coalesce(account, nobody))
     || set_byte(decode('00', 'hex'), 0, kind_code) || set_byte(decode('00', 'hex'), 0, origin_code)
     || set_byte(decode('00', 'hex'), 0, every_practice::integer)
     || int4send(pg_backend_pid()) || timestamptz_send(now()) || xid8send(pg_current_xact_id())
     || platform.scope_list(practice_list) || platform.scope_list(permission_list)
+    || platform.scope_list(firm_list) || platform.scope_list(assigned_list)
     || set_byte(decode('00', 'hex'), 0, octet_length(purpose)) || convert_to(purpose, 'UTF8');
   PERFORM set_config('rcm.scope_practices', practice_list, true),
           set_config('rcm.scope_permissions', permission_list, true),
+          set_config('rcm.scope_permissions_firm', firm_list, true),
+          set_config('rcm.scope_permissions_assigned', assigned_list, true),
           set_config('rcm.scope_head',
                      encode(head || sha256(present.outer_pad || sha256(present.inner_pad || head)), 'hex'),
                      true);
@@ -2184,7 +2216,7 @@ END
 $_$;
 
 
-ALTER FUNCTION platform.scope_write(firm uuid, account uuid, kind text, origin text, every_practice boolean, practices uuid[], permissions text[], purpose text) OWNER TO rcm_owner_scope;
+ALTER FUNCTION platform.scope_write(firm uuid, account uuid, kind text, origin text, every_practice boolean, practices uuid[], permissions text[], marks text[], purpose text) OWNER TO rcm_owner_scope;
 
 --
 -- Name: step_cause(uuid, bytea); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
@@ -2477,11 +2509,17 @@ BEGIN
   END IF;
   -- One of the permissions is enough, as everywhere. An operation that asks for none is not
   -- open here: work in the background is never everybody's. An operation that is not there
-  -- looks like one without the right to it.
+  -- looks like one without the right to it. The one permission reaches every practice of the
+  -- job, or the firm for a job of all of them; a list that is refused below is asked about as
+  -- the firm, so that no more than 500 practices are ever asked about here.
   SELECT o.proof, o.second_person INTO asked
     FROM platform.operation AS o
    WHERE o.name = job_open.purpose
-     AND EXISTS (SELECT FROM unnest(o.permissions) AS needed (code) WHERE platform.scope_has(needed.code));
+     AND EXISTS (SELECT FROM unnest(o.permissions) AS needed (code)
+                  WHERE platform.scope_reaches(needed.code, NULL)
+                     OR (NOT all_practices AND cardinality(practices) BETWEEN 1 AND 500
+                         AND NOT EXISTS (SELECT FROM unnest(practices) AS named (id)
+                                          WHERE platform.scope_reaches(needed.code, named.id) IS NOT TRUE)));
   IF NOT FOUND THEN
     RETURN QUERY SELECT 'not_allowed', NULL::uuid;
     RETURN;
@@ -6439,7 +6477,7 @@ CREATE POLICY rcm_application_select ON identity.firm FOR SELECT TO rcm_applicat
 -- Name: location_setting rcm_application_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
 --
 
-CREATE POLICY rcm_application_select ON identity.location_setting FOR SELECT TO rcm_application USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND ( SELECT platform.scope_has('firm.location.manage'::text) AS scope_has) AND ( SELECT platform.scope_is_of_staff() AS scope_is_of_staff)));
+CREATE POLICY rcm_application_select ON identity.location_setting FOR SELECT TO rcm_application USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND (( SELECT platform.scope_reaches('firm.location.manage'::text, NULL::uuid) AS scope_reaches) OR ((practice_id IS NOT NULL) AND ( SELECT platform.scope_reaches('firm.location.manage'::text, COALESCE((platform.scope_practices())[1], '00000000-0000-0000-0000-000000000000'::uuid)) AS scope_reaches) AND (( SELECT platform.scope_all() AS scope_all) OR (practice_id = ANY (( SELECT platform.scope_practices() AS scope_practices)::uuid[]))))) AND ( SELECT platform.scope_is_of_staff() AS scope_is_of_staff)));
 
 
 --
@@ -6453,14 +6491,14 @@ CREATE POLICY rcm_application_select ON identity.practice FOR SELECT TO rcm_appl
 -- Name: practice_assignment rcm_application_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
 --
 
-CREATE POLICY rcm_application_select ON identity.practice_assignment FOR SELECT TO rcm_application USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND ( SELECT platform.scope_has('practice.assign'::text) AS scope_has) AND ( SELECT platform.scope_is_of_staff() AS scope_is_of_staff)));
+CREATE POLICY rcm_application_select ON identity.practice_assignment FOR SELECT TO rcm_application USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND (( SELECT platform.scope_reaches('practice.assign'::text, NULL::uuid) AS scope_reaches) OR ((practice_id IS NOT NULL) AND ( SELECT platform.scope_reaches('practice.assign'::text, COALESCE((platform.scope_practices())[1], '00000000-0000-0000-0000-000000000000'::uuid)) AS scope_reaches) AND (( SELECT platform.scope_all() AS scope_all) OR (practice_id = ANY (( SELECT platform.scope_practices() AS scope_practices)::uuid[]))))) AND ( SELECT platform.scope_is_of_staff() AS scope_is_of_staff)));
 
 
 --
 -- Name: role_grant rcm_application_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
 --
 
-CREATE POLICY rcm_application_select ON identity.role_grant FOR SELECT TO rcm_application USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND ( SELECT platform.scope_has('user.role.assign'::text) AS scope_has) AND ( SELECT platform.scope_is_of_staff() AS scope_is_of_staff)));
+CREATE POLICY rcm_application_select ON identity.role_grant FOR SELECT TO rcm_application USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND ( SELECT platform.scope_reaches('user.role.assign'::text, NULL::uuid) AS scope_reaches) AND ( SELECT platform.scope_is_of_staff() AS scope_is_of_staff)));
 
 
 --
@@ -7096,17 +7134,17 @@ REVOKE ALL ON FUNCTION files.restricted_permission(kind text) FROM PUBLIC;
 
 
 --
--- Name: FUNCTION scope_has(code text); Type: ACL; Schema: platform; Owner: rcm_owner_scope
+-- Name: FUNCTION scope_reaches(code text, practice uuid); Type: ACL; Schema: platform; Owner: rcm_owner_scope
 --
 
-REVOKE ALL ON FUNCTION platform.scope_has(code text) FROM PUBLIC;
-GRANT ALL ON FUNCTION platform.scope_has(code text) TO rcm_application;
-GRANT ALL ON FUNCTION platform.scope_has(code text) TO rcm_emergency;
-GRANT ALL ON FUNCTION platform.scope_has(code text) TO rcm_owner_queue;
-GRANT ALL ON FUNCTION platform.scope_has(code text) TO rcm_job_interactive;
-GRANT ALL ON FUNCTION platform.scope_has(code text) TO rcm_job_normal;
-GRANT ALL ON FUNCTION platform.scope_has(code text) TO rcm_job_bulk;
-GRANT ALL ON FUNCTION platform.scope_has(code text) TO rcm_owner_files;
+REVOKE ALL ON FUNCTION platform.scope_reaches(code text, practice uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.scope_reaches(code text, practice uuid) TO rcm_application;
+GRANT ALL ON FUNCTION platform.scope_reaches(code text, practice uuid) TO rcm_emergency;
+GRANT ALL ON FUNCTION platform.scope_reaches(code text, practice uuid) TO rcm_job_interactive;
+GRANT ALL ON FUNCTION platform.scope_reaches(code text, practice uuid) TO rcm_job_normal;
+GRANT ALL ON FUNCTION platform.scope_reaches(code text, practice uuid) TO rcm_job_bulk;
+GRANT ALL ON FUNCTION platform.scope_reaches(code text, practice uuid) TO rcm_owner_queue;
+GRANT ALL ON FUNCTION platform.scope_reaches(code text, practice uuid) TO rcm_owner_files;
 
 
 --
@@ -7677,6 +7715,20 @@ GRANT ALL ON FUNCTION platform.scope_firm() TO rcm_owner_files;
 
 
 --
+-- Name: FUNCTION scope_has(code text); Type: ACL; Schema: platform; Owner: rcm_owner_scope
+--
+
+REVOKE ALL ON FUNCTION platform.scope_has(code text) FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.scope_has(code text) TO rcm_application;
+GRANT ALL ON FUNCTION platform.scope_has(code text) TO rcm_emergency;
+GRANT ALL ON FUNCTION platform.scope_has(code text) TO rcm_owner_queue;
+GRANT ALL ON FUNCTION platform.scope_has(code text) TO rcm_job_interactive;
+GRANT ALL ON FUNCTION platform.scope_has(code text) TO rcm_job_normal;
+GRANT ALL ON FUNCTION platform.scope_has(code text) TO rcm_job_bulk;
+GRANT ALL ON FUNCTION platform.scope_has(code text) TO rcm_owner_files;
+
+
+--
 -- Name: FUNCTION scope_is_of_staff(); Type: ACL; Schema: platform; Owner: rcm_owner_scope
 --
 
@@ -7731,10 +7783,10 @@ GRANT ALL ON FUNCTION platform.scope_purpose() TO rcm_job_bulk;
 
 
 --
--- Name: FUNCTION scope_write(firm uuid, account uuid, kind text, origin text, every_practice boolean, practices uuid[], permissions text[], purpose text); Type: ACL; Schema: platform; Owner: rcm_owner_scope
+-- Name: FUNCTION scope_write(firm uuid, account uuid, kind text, origin text, every_practice boolean, practices uuid[], permissions text[], marks text[], purpose text); Type: ACL; Schema: platform; Owner: rcm_owner_scope
 --
 
-REVOKE ALL ON FUNCTION platform.scope_write(firm uuid, account uuid, kind text, origin text, every_practice boolean, practices uuid[], permissions text[], purpose text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION platform.scope_write(firm uuid, account uuid, kind text, origin text, every_practice boolean, practices uuid[], permissions text[], marks text[], purpose text) FROM PUBLIC;
 
 
 --

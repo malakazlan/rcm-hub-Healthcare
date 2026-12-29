@@ -8,7 +8,7 @@ import { functions } from './functions.ts';
 import { logins, owners } from './roles.ts';
 import { tables } from './tables.ts';
 import { attempt, connected, inTransaction } from './test-support/client.ts';
-import { migrationsSql } from './test-support/scope.ts';
+import { migrationsSql, openerSql, opens, permissionsOf } from './test-support/scope.ts';
 
 const server = startServer();
 after(() => {
@@ -247,6 +247,12 @@ test('opener: the principal is what the rows say at this moment [FR-P1-142]', as
       });
       assert.equal(await has(client, 'user.role.assign'), true);
       assert.equal(await has(client, 'claim.audit'), false);
+      // How far each reaches is signed beside the names: the one that two roles give is in both.
+      assert.deepEqual(await permissionsOf(client), {
+        held: 'claim.read,claim.work,firm.location.manage,practice.assign,user.role.assign',
+        ofFirm: 'claim.read,firm.location.manage,practice.assign,user.role.assign',
+        ofAssigned: 'claim.read,claim.work',
+      });
     });
     await inTransaction(client, async () => {
       const principal = await begin(client, tokenOf('biller'));
@@ -256,6 +262,11 @@ test('opener: the principal is what the rows say at this moment [FR-P1-142]', as
       assert.deepEqual([scope.firm, scope.all, scope.practices], [firmA, false, [a1]]);
       assert.equal(await has(client, 'claim.work'), true);
       assert.equal(await has(client, 'user.role.assign'), false);
+      assert.deepEqual(await permissionsOf(client), {
+        held: 'claim.read,claim.work',
+        ofFirm: '',
+        ofAssigned: 'claim.read,claim.work',
+      });
     });
     await inTransaction(client, async () => {
       const principal = await begin(client, tokenOf('adminB'));
@@ -322,6 +333,17 @@ test('opener: the principal is what the rows say at this moment [FR-P1-142]', as
       WHERE p.name = 'user.role.assign'`,
   );
   assert.deepEqual(held(await opened(name, 'admin')), ['user.role.assign own'], 'the role');
+  // What the ended grant, the withdrawn permission and the older version gave is in no list.
+  await application(name, (client) =>
+    inTransaction(client, async () => {
+      await begin(client, tokenOf('admin'));
+      assert.deepEqual(await permissionsOf(client), {
+        held: 'user.role.assign',
+        ofFirm: '',
+        ofAssigned: '',
+      });
+    }),
+  );
   assert.deepEqual(
     held(await change(`UPDATE identity.role SET state = 'withdrawn' WHERE state = 'in_force'`)),
     [],
@@ -823,6 +845,166 @@ test('isolation: each core table shows a firm its own rows only [FR-P2-001]', as
         location_setting: [],
       });
     });
+  });
+});
+
+test('isolation: a permission of administration reads no further than its mark reaches [FR-P2-022, SR-P2-014, SR-P2-057]', async () => {
+  const name = database();
+  const { newcomer, biller, admin } = people;
+  server.sql(
+    name,
+    `INSERT INTO identity.role_key (code, side) VALUES ('narrow', 'firm');
+     INSERT INTO identity.role (code, name, version, release, state) VALUES ('narrow', 'narrow', 1, 'r1', 'in_force');
+     INSERT INTO identity.role_permission (role_id, permission_id, scope_mark, second_person)
+     SELECT r.id, p.id, 'assigned', false FROM identity.role r, identity.permission p
+      WHERE r.code = 'narrow' AND p.name IN ('user.role.assign', 'practice.assign', 'firm.location.manage');
+     INSERT INTO identity.role_grant (firm_id, account_id, account_kind, role_code, role_side, state)
+     VALUES ('${firmA}', '${newcomer.account}', 'firm_user', 'narrow', 'firm', 'in_force');
+     INSERT INTO identity.practice_assignment (firm_id, account_id, all_practices, practice_id, state)
+     VALUES ('${firmA}', '${newcomer.account}', false, '${a2}', 'in_force'),
+            ('${firmA}', '${biller.account}', false, '${a2}', 'in_force')`,
+  );
+  /** The rows of the three tables, each by what it is of. */
+  const seen = (): Promise<Record<string, string[]>> =>
+    application(name, (client) =>
+      inTransaction(client, async () => {
+        assert.ok(await begin(client, tokenOf('newcomer')));
+        const { rows } = await client.query<{ of: string; row: string }>(
+          `SELECT 'grants' AS of, account_id || ' ' || role_code AS row FROM identity.role_grant
+           UNION ALL SELECT 'assignments', account_id || ' ' || coalesce(practice_id::text, 'all') FROM identity.practice_assignment
+           UNION ALL SELECT 'settings', coalesce(practice_id::text, 'firm') FROM identity.location_setting
+           ORDER BY 1, 2`,
+        );
+        return Object.fromEntries(
+          ['grants', 'assignments', 'settings'].map((table) => [
+            table,
+            rows.filter(({ of }) => of === table).map(({ row }) => row),
+          ]),
+        );
+      }),
+    );
+  // A grant is of no practice: a mark of practices reaches none.
+  assert.deepEqual(await seen(), {
+    grants: [],
+    assignments: [`${biller.account} ${a2}`, `${newcomer.account} ${a2}`],
+    settings: [a2],
+  });
+  // With every practice, still nothing that is of the firm as a whole.
+  server.sql(
+    name,
+    `UPDATE identity.practice_assignment SET all_practices = true, practice_id = NULL
+      WHERE account_id = '${newcomer.account}'`,
+  );
+  assert.deepEqual(await seen(), {
+    grants: [],
+    assignments: [`${biller.account} ${a1}`, `${biller.account} ${a2}`],
+    settings: [a1, a2],
+  });
+  const markAll = (mark: string): string =>
+    server.sql(
+      name,
+      `UPDATE identity.role_permission SET scope_mark = '${mark}'
+        WHERE role_id = (SELECT id FROM identity.role WHERE code = 'narrow')`,
+    );
+  for (const mark of ['team', 'own']) {
+    markAll(mark);
+    assert.deepEqual(await seen(), { grants: [], assignments: [], settings: [] }, mark);
+  }
+  markAll('firm');
+  assert.deepEqual(await seen(), {
+    grants: [
+      `${admin.account} biller`,
+      `${admin.account} firm_administrator`,
+      `${biller.account} biller`,
+      `${people.client.account} client_user`,
+      `${newcomer.account} narrow`,
+    ].sort(),
+    assignments: [
+      `${admin.account} all`,
+      `${biller.account} ${a1}`,
+      `${biller.account} ${a2}`,
+      `${newcomer.account} all`,
+    ].sort(),
+    settings: [a1, a2, 'firm'],
+  });
+});
+
+test('isolation: each mark over each set of practices reads the rows written here, and the scope is asked once a statement [FR-P2-022, SR-P2-014, SR-P2-057, NF-P2-06]', async () => {
+  const name = database();
+  const a3 = uuid('a3');
+  const { admin, biller, adminB } = people;
+  // In both tables a row of the firm and one of each practice, in both firms.
+  server.sql(
+    name,
+    `${openerSql}
+     INSERT INTO identity.practice (id, firm_id, state) VALUES ('${a3}', '${firmA}', 'active');
+     INSERT INTO identity.practice_assignment (firm_id, account_id, all_practices, practice_id, state)
+     VALUES ('${firmA}', '${biller.account}', false, '${a2}', 'in_force'),
+            ('${firmA}', '${biller.account}', false, '${a3}', 'in_force'),
+            ('${firmB}', '${adminB.account}', false, '${b1}', 'in_force');
+     INSERT INTO identity.location_setting (firm_id, level, practice_id, matter, allowed, state, version)
+     VALUES ('${firmA}', 'practice', '${a3}', 'viewing', true, 'in_force', 1),
+            ('${firmB}', 'firm', NULL, 'viewing', true, 'in_force', 1),
+            ('${firmB}', 'practice', '${b1}', 'viewing', true, 'in_force', 1)`,
+  );
+  const every = { all: true, practices: [] };
+  const sets = {
+    none: { practices: [] },
+    two: { practices: [a1, a2] },
+    every,
+    foreign: { practices: [b1] },
+  };
+  const wholeFirm = ['firm', a1, a2, a3].sort();
+  const nothing = { none: [], two: [], every: [], foreign: [] };
+  const expected: Record<string, Record<keyof typeof sets, string[]>> = {
+    firm: { none: wholeFirm, two: wholeFirm, every: wholeFirm, foreign: wholeFirm },
+    assigned: { none: [], two: [a1, a2], every: [a1, a2, a3], foreign: [] },
+    team: nothing,
+    own: nothing,
+    // The permission is not held at all.
+    none: nothing,
+  };
+  const asked = {
+    practice_assignment: 'practice.assign',
+    location_setting: 'firm.location.manage',
+  };
+  await application(name, async (client) => {
+    for (const [table, permission] of Object.entries(asked)) {
+      for (const [mark, bySet] of Object.entries(expected)) {
+        for (const set of Object.keys(sets) as (keyof typeof sets)[]) {
+          await inTransaction(client, async () => {
+            const held = mark === 'none' ? {} : { permissions: [permission], marks: [mark] };
+            await client.query(
+              opens({ firm: firmA, account: admin.account, ...sets[set], ...held }),
+            );
+            const { rows } = await client.query<{ of: string }>(
+              `SELECT coalesce(practice_id::text, 'firm') AS of FROM identity.${table} ORDER BY 1`,
+            );
+            assert.deepEqual(
+              rows.map(({ of }) => of),
+              bySet[set],
+              `${table}: ${mark}, ${set}`,
+            );
+            // The scan compares with what was asked before it, and asks nothing for a row.
+            const { rows: told } = await client.query<{ 'QUERY PLAN': string }>(
+              `EXPLAIN (ANALYZE, VERBOSE, COSTS OFF, TIMING OFF, SUMMARY OFF, BUFFERS OFF) SELECT FROM identity.${table}`,
+            );
+            const plan = told.map((line) => line['QUERY PLAN']);
+            const conditions = plan.filter((line) =>
+              /^\s*(?:Filter|Index Cond|Recheck Cond):/.test(line),
+            );
+            assert.ok(conditions.length > 0, plan.join('\n'));
+            for (const line of conditions) assert.doesNotMatch(line, /scope_/, plan.join('\n'));
+            assert.ok(plan.some((line) => line.includes('InitPlan')));
+            for (const line of plan.filter(
+              (one) => one.includes('Result') && one.includes('loops='),
+            )) {
+              assert.match(line, /loops=1\)/, plan.join('\n'));
+            }
+          });
+        }
+      }
+    }
   });
 });
 
