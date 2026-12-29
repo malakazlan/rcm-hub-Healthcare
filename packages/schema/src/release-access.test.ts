@@ -663,19 +663,34 @@ test('release access: the check names what a hand changed, and the step puts it 
     await applied(database, lists, first);
     assert.deepEqual(await rowDifferences(url, withAccess(lists)), [], what);
   }
+});
 
-  // A key that never was a permission, and a role that is none: the step takes away neither.
+test('release access: a role that no list has stops the step, and a bare key of a permission is left and named [FR-P2-021, SR-P2-052]', async () => {
   const database = await released();
+  const url = asMigration(database);
   await applied(database, lists, first);
   server.sql(
     database,
     `INSERT INTO identity.permission_key VALUES ('hand.made', 'read');
      INSERT INTO identity.role_key VALUES ('helper', 'firm')`,
   );
-  assert.deepEqual(await rowDifferences(asMigration(database), withAccess(lists)), [
-    { kind: 'permission key not in the list', name: 'hand.made' },
+  const bare = { kind: 'permission key not in the list', name: 'hand.made' };
+  assert.deepEqual(await rowDifferences(url, withAccess(lists)), [
+    bare,
     { kind: 'role not in the list', name: 'helper' },
   ]);
+  const before = held(database);
+  await assert.rejects(
+    applied(database, withPermission('claim.work', { allows: 'Something else' }), second),
+    refusedWith('role helper: it is not on the list any more: grants name it, so leave it there'),
+  );
+  assert.deepEqual(held(database), before);
+  // Without the role the step goes through, and takes nothing away that it did not bring.
+  server.sql(database, "DELETE FROM identity.role_key WHERE code = 'helper'");
+  assert.deepEqual((await applied(database, lists, second))?.permissions, {
+    ...{ added: 0, replaced: 0, withdrawn: 0, left: 5 },
+  });
+  assert.deepEqual(await rowDifferences(url, withAccess(lists)), [bare]);
 });
 
 test('release access: lists of a wrong form are told before anything is sent [FR-P2-020, FR-P2-021]', async () => {
