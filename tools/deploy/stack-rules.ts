@@ -164,6 +164,8 @@ const programOf: Record<string, string[]> = {
   'rcm-certificates': [
     ...['rcm-certificates', '/run/rcm/certificates', '--pooler-names', 'rcm-pooler'],
     ...['--owner', 'rcm_application=1000', '--owner', 'rcm_emergency=1103'],
+    ...['--owner', 'rcm_queue=1106', '--owner', 'rcm_job_interactive=1107'],
+    ...['--owner', 'rcm_job_normal=1108', '--owner', 'rcm_job_bulk=1109'],
     ...['--owner', 'rcm_key_service=1105'],
     ...['--key-door-names', 'rcm-keys', '--identity', 'api=1000'],
   ],

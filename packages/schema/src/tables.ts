@@ -604,7 +604,7 @@ export const tables: Table[] = [
     rights: {},
     ownerReads: [
       { owner: queueOwner, columns: 'all' },
-      { owner: scopeOwner, columns: ['code', 'purpose_from'] },
+      { owner: scopeOwner, columns: ['code', 'purpose_from', 'role'] },
     ],
     dataClass: 'C2',
     erase: { kept: 'it is shipped with the release and holds nothing of a customer' },

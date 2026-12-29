@@ -107,6 +107,8 @@ before(async () => {
   );
   granted = `${database}_granted`;
   server.sql('postgres', `CREATE DATABASE ${granted} TEMPLATE ${database}`);
+  // A copy has all but the rights on the database itself.
+  server.sql(granted, renderBootstrap(owners, logins));
   server.sql(
     granted,
     `GRANT EXECUTE ON FUNCTION platform.scope_begin_step TO rcm_application, rcm_queue;
@@ -326,14 +328,17 @@ test('job logins: the check of the catalogue names a wrong limit, an attribute, 
   assert.deepEqual([await ofRoles(), await ofCatalogue()], [[], []]);
 });
 
-/** Every function and table of the product, from the catalogue and from no list. */
+/**
+ * Every function and table of the product, from the catalogue and from no list. A null that is
+ * written as it is would do away with the call of a strict function, and with its refusal.
+ */
 const everyFunction = (): { name: string; call: string }[] =>
   JSON.parse(
     server.sql(
       database,
       `SELECT json_agg(json_build_object('name', p.oid::regprocedure::text, 'call',
                 'SELECT ' || p.oid::regproc || '(' || coalesce((
-                   SELECT string_agg('NULL::' || format_type(a.type, NULL), ', ' ORDER BY a.place)
+                   SELECT string_agg('(SELECT NULL::' || format_type(a.type, NULL) || ')', ', ' ORDER BY a.place)
                      FROM unnest(p.proargtypes::oid[]) WITH ORDINALITY AS a (type, place)), '') || ')'))
          FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
         WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'`,
