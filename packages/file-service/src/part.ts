@@ -46,7 +46,10 @@ export async function partSeen(
  * The event of an act on a document. A record of an event is one of a practice, so a document
  * of the firm is named beside what the event tells.
  */
-export const eventOf = ({ practice, part }: OfPart, detail: Record<string, string | boolean | null>) =>
+export const eventOf = (
+  { practice, part }: OfPart,
+  detail: Record<string, string | boolean | null>,
+) =>
   practice === null
     ? { detail: { part, ...detail } }
     : { practice, record: { type: 'part', id: part }, detail };
