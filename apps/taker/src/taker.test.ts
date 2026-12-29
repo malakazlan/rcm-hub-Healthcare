@@ -616,7 +616,10 @@ test('taker: its health ends when its loop is held [LD-204]', async (t) => {
   taker.signal('SIGSTOP');
   await waitFor('the end of its health', () => health(folder) === 1, 20);
   taker.signal('SIGCONT');
-  await waitFor('its health again', () => health(folder) === 0);
+  await waitFor('its health again', () => {
+    assert.equal(taker.isOver(), false, taker.output());
+    return health(folder) === 0;
+  });
 });
 
 test('taker: a stop ends it within its limits and leaves nothing [LD-204]', async (t) => {
