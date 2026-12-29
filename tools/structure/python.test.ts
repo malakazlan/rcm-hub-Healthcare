@@ -1,11 +1,23 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { gitFiles, readText, root } from './repo-files.ts';
 
-const folder = 'workers/page-draw';
-const text = (name: string): string => readText(`${folder}/${name}`);
+interface Worker {
+  name: string;
+  /** As `pyproject.toml` names them. */
+  dependencies: string;
+}
+
+const workers: Worker[] = [
+  { name: 'page-draw', dependencies: '["pillow==13.0.0", "pypdfium2==5.16.0"]' },
+  { name: 'page-read', dependencies: '["tesserocr==2.13.0"]' },
+];
+const textOf = (worker: string, name: string): string => readText(`workers/${worker}/${name}`);
+const packagesOf = (worker: string): Locked[] => locked(textOf(worker, 'uv.lock')).slice(1);
 
 interface Locked {
   name: string;
@@ -40,25 +52,51 @@ function loose({ name, entry }: Locked): string[] {
 }
 
 test('python toolchain: the lock is current, every package has hashes, no source build, the pins agree with the lock and the interpreter file [ADR-001]', () => {
-  const check = spawnSync('uv', ['lock', '--check', '--directory', join(root, folder)], {
-    encoding: 'utf8',
-  });
-  assert.equal(
-    check.error,
-    undefined,
-    'install uv, which pins and fetches Python: https://docs.astral.sh/uv/',
-  );
-  assert.equal(check.status, 0, `run \`uv lock\` in ${folder}: ${check.stderr}`);
+  const interpreters = workers.map(({ name, dependencies }) => {
+    const folder = `workers/${name}`;
+    const check = spawnSync('uv', ['lock', '--check', '--directory', join(root, folder)], {
+      encoding: 'utf8',
+    });
+    assert.equal(
+      check.error,
+      undefined,
+      'install uv, which pins and fetches Python: https://docs.astral.sh/uv/',
+    );
+    assert.equal(check.status, 0, `run \`uv lock\` in ${folder}: ${check.stderr}`);
 
-  const packages = locked(text('uv.lock'));
-  assert.deepEqual(
-    packages.map(({ name }) => name),
-    ['page-draw', 'pillow', 'pypdfium2'],
-  );
-  const [own, ...others] = packages;
-  assert.ok(own?.entry.includes('\nsource = { virtual = "." }\n'));
-  assert.deepEqual(others.flatMap(loose), []);
-  const [pillow] = others;
+    const [own, ...others] = locked(textOf(name, 'uv.lock'));
+    assert.equal(own?.name, name);
+    assert.ok(own.entry.includes('\nsource = { virtual = "." }\n'));
+    // Nothing comes with a package that the settings do not name.
+    const named = others.map((other) => `"${other.name}==${other.version}"`);
+    assert.equal(`[${named.join(', ')}]`, dependencies);
+    assert.deepEqual(others.flatMap(loose), []);
+
+    const settings = textOf(name, 'pyproject.toml').split('\n');
+    for (const line of [
+      'requires-python = "==3.14.*"',
+      `dependencies = ${dependencies}`,
+      'exclude-newer = "2026-12-22T00:00:00Z"',
+      // The lock names the source of a package too: nothing is ever built of it.
+      'no-build = true',
+    ]) {
+      assert.ok(settings.includes(line), `${name}: ${line}`);
+    }
+
+    const interpreter = textOf(name, '.python-version').trim();
+    const { python, ...pins } = JSON.parse(textOf(name, 'pins.json')) as Record<
+      string,
+      { version: string }
+    >;
+    assert.deepEqual(python, { version: interpreter });
+    for (const { name: other, version } of others) {
+      assert.deepEqual(pins[other], { version }, other);
+    }
+    assert.match(interpreter, /^3\.14\.\d+$/);
+    return interpreter;
+  });
+
+  const [pillow] = packagesOf('page-draw');
   assert.ok(pillow);
   const wrong = (from: string | RegExp, to: string): string[] =>
     loose({ ...pillow, entry: pillow.entry.replaceAll(from, to) });
@@ -70,28 +108,13 @@ test('python toolchain: the lock is current, every package has hashes, no source
     'pillow has no build for the server',
   ]);
 
-  const settings = text('pyproject.toml').split('\n');
-  for (const line of [
-    'requires-python = "==3.14.*"',
-    'dependencies = ["pillow==13.0.0", "pypdfium2==5.16.0"]',
-    'exclude-newer = "2026-12-22T00:00:00Z"',
-    // The lock names the source of a package too: nothing is ever built of it.
-    'no-build = true',
-  ]) {
-    assert.ok(settings.includes(line), line);
-  }
-
-  const pins = JSON.parse(text('pins.json')) as Record<string, { version: string }>;
-  const interpreter = text('.python-version').trim();
-  assert.deepEqual(pins, {
-    python: { version: interpreter },
-    ...Object.fromEntries(others.map(({ name, version }) => [name, { version }])),
-  });
-  assert.match(interpreter, /^3\.14\.\d+$/);
-  // Python has one place in the repository, and the pipeline takes the same one.
-  assert.deepEqual(gitFiles('--cached', '--others', '--exclude-standard', '*uv.lock'), [
-    `${folder}/uv.lock`,
-  ]);
+  // Python has these places in the repository and one version, and the pipeline takes it.
+  assert.deepEqual(
+    gitFiles('--cached', '--others', '--exclude-standard', '*uv.lock').sort(),
+    workers.map(({ name }) => `workers/${name}/uv.lock`),
+  );
+  const [interpreter = '', ...same] = interpreters;
+  assert.ok(same.every((other) => other === interpreter));
   assert.equal(
     readText('.github/workflows/ci.yml').split(`python-version: ${interpreter}\n`).length,
     3,
@@ -101,23 +124,89 @@ test('python toolchain: the lock is current, every package has hashes, no source
 test('python toolchain: each package has the licence that was read [ADR-001]', () => {
   // By hand: read in the packages themselves on 2026-12-29.
   const read = [
-    ['pillow', '13.0.0', 'License-Expression: MIT-CMU'],
-    ['pypdfium2', '5.16.0', 'License: BSD-3-Clause, Apache-2.0, dependency licenses'],
+    ['page-draw', 'pillow', '13.0.0', 'License-Expression: MIT-CMU'],
+    ['page-draw', 'pypdfium2', '5.16.0', 'License: BSD-3-Clause, Apache-2.0, dependency licenses'],
+    ['page-read', 'tesserocr', '2.13.0', 'License: MIT'],
   ];
   const installed = '.venv/lib/python3.14/site-packages';
-  for (const [name = '', version = '', licence = ''] of read) {
-    const about = text(`${installed}/${name}-${version}.dist-info/METADATA`).split('\n');
+  for (const [worker = '', name = '', version = '', licence = ''] of read) {
+    const about = textOf(worker, `${installed}/${name}-${version}.dist-info/METADATA`).split('\n');
     assert.ok(about.includes(licence), `${name} ${version} has another licence: read it`);
   }
   assert.deepEqual(
-    read.map(([name, version]) => [name, version]),
-    locked(text('uv.lock'))
-      .slice(1)
-      .map(({ name, version }) => [name, version]),
+    read.map(([worker, name, version]) => [worker, name, version]),
+    workers.flatMap(({ name: worker }) =>
+      packagesOf(worker).map(({ name, version }) => [worker, name, version]),
+    ),
   );
   // PDFium, BSD-3-Clause and Apache-2.0, comes inside pypdfium2.
-  const { build } = JSON.parse(text(`${installed}/pypdfium2_raw/version.json`)) as {
+  const { build } = JSON.parse(textOf('page-draw', `${installed}/pypdfium2_raw/version.json`)) as {
     build: number;
   };
   assert.equal(build, 8216);
+
+  // The list names every library that comes inside tesserocr, with the licence of each.
+  const { python } = JSON.parse(readText('tools/structure/licences.json')) as {
+    python: { package: string; version: string; licence: string; bundled: object }[];
+  };
+  const inside = readdirSync(join(root, 'workers/page-read', installed, 'tesserocr.libs')).map(
+    (file) => file.replace(/-[0-9a-f]{8}\.so.*$/, ''),
+  );
+  assert.deepEqual(
+    python.map(({ bundled, ...rest }) => ({ ...rest, bundled: Object.keys(bundled) })),
+    [{ package: 'tesserocr', version: '2.13.0', licence: 'MIT', bundled: inside.sort() }],
+  );
+});
+
+test('python toolchain: the engine and its two models are the pinned ones, from the repository and by their hashes [ADR-009]', () => {
+  const { tesserocr, tesseract, models } = JSON.parse(textOf('page-read', 'pins.json')) as {
+    tesserocr: object;
+    tesseract: { version: string };
+    models: Record<string, { file: string; sha256: string; licence: string }>;
+  };
+  assert.deepEqual(tesserocr, { version: '2.13.0' });
+  // The engine inside the package tells its version in the name of its library.
+  const libraries = 'workers/page-read/.venv/lib/python3.14/site-packages/tesserocr.libs';
+  assert.equal(
+    readdirSync(join(root, libraries)).filter((file) =>
+      new RegExp(`^libtesseract-[0-9a-f]{8}\\.so\\.${tesseract.version}$`).test(file),
+    ).length,
+    1,
+  );
+  // By hand: from tessdata_fast at 87416418657359cb625c412a48b6e1d6d41c29bd.
+  const from = { source: 'tessdata_fast', commit: '87416418657359cb625c412a48b6e1d6d41c29bd' };
+  const licence = 'Apache-2.0';
+  assert.deepEqual(models, {
+    eng: {
+      file: 'models/eng.traineddata',
+      sha256: '7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2',
+      ...from,
+      licence,
+    },
+    osd: {
+      file: 'models/osd.traineddata',
+      sha256: '9cf5d576fcc47564f11265841e5ca839001e7e6f38ff7f7aacf46d15a96b00ff',
+      ...from,
+      licence,
+    },
+  });
+  for (const { file, sha256 } of Object.values(models)) {
+    const bytes = readFileSync(join(root, 'workers/page-read', file));
+    assert.equal(createHash('sha256').update(bytes).digest('hex'), sha256, file);
+  }
+  const files = Object.values(models).map(({ file }) => `workers/page-read/${file}`);
+  // No other model is in the repository, and the list of licences names each.
+  assert.deepEqual(
+    gitFiles('--cached', '--others', '--exclude-standard', 'workers/page-read/models').sort(),
+    files,
+  );
+  const list = JSON.parse(readText('tools/structure/licences.json')) as {
+    allowed: string[];
+    models: { file: string; licence: string }[];
+  };
+  assert.deepEqual(
+    list.models,
+    files.map((file) => ({ file, licence })),
+  );
+  assert.ok(list.allowed.includes(licence));
 });
