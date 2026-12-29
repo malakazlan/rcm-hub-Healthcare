@@ -31,6 +31,7 @@ export const samples: Samples = {
   'identity.firm': {
     // Empty only for a closed firm.
     restricted_administration: () => 'false',
+    time_zone: () => 'America/New_York',
   },
   'identity.permission_key': {
     name: (n) => `generated.permission_${String.fromCharCode(97 + (n % 26))}`,

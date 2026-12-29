@@ -139,8 +139,8 @@ const migration = ['RCM_DATABASE_MIGRATION_URL', 'rcm_migration'] as const;
 const [firm, other] = ['a', 'b'].map((end) => `0193a000-0000-7000-8000-00000000000${end}`);
 const token = createHash('sha256').update('an invented session of a server').digest('base64url');
 const fixture = `
-INSERT INTO identity.firm (id, state, restricted_administration)
-  VALUES ('${String(firm)}', 'active', false), ('${String(other)}', 'active', false);
+INSERT INTO identity.firm (id, state, restricted_administration, time_zone)
+  VALUES ('${String(firm)}', 'active', false, 'America/New_York'), ('${String(other)}', 'active', false, 'America/New_York');
 INSERT INTO identity.account (id, firm_id, kind, state)
   VALUES ('0193a000-0000-7000-8000-0000000000c1', '${String(firm)}', 'firm_user', 'active');
 INSERT INTO identity.session

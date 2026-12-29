@@ -10,6 +10,7 @@ import { migrationsFolder, readExceptions } from './files.ts';
 import { migrate } from './migrate.ts';
 import { logins, owners } from './roles.ts';
 import { connected, inTransaction } from './test-support/client.ts';
+import { beforeTimeZones } from './test-support/samples.ts';
 import { opens, openerSql } from './test-support/scope.ts';
 
 const server = startServer();
@@ -26,7 +27,7 @@ const widest = `${'a'.repeat(32)}.${'b'.repeat(20)}.${'c'.repeat(9)}`;
 const tooWide = `${widest}c`;
 
 const people = `
-INSERT INTO identity.firm (id, state, restricted_administration) VALUES ('${firm}', 'active', false);
+INSERT INTO identity.firm (id, state, restricted_administration, time_zone) VALUES ('${firm}', 'active', false, 'America/New_York');
 INSERT INTO identity.account (id, firm_id, kind, state) VALUES ('${person}', '${firm}', 'firm_user', 'active');
 INSERT INTO identity.job
   (id, firm_id, started_by, purpose, all_practices, practice_count, practices_resolved, state)
@@ -115,7 +116,7 @@ test('purpose: a longer name that is there already ends the release before anyth
       server.sql(database, renderBootstrap(owners, logins));
       const url = server.url(database, 'rcm_migration');
       await migrate({ url, folder });
-      server.sql(database, people);
+      server.sql(database, beforeTimeZones(people));
       const state = (): string =>
         server.sql(
           database,

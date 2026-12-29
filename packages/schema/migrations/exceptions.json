@@ -308,5 +308,15 @@
     "file": "20261229050450_upload_bytes_awaited.sql",
     "rule": "definer",
     "reason": "The function that counts what all open uploads of the firm still bring, of which a person sees their own alone, and lets one begin of a firm in at a time (ST-P4-006). It takes the firm from the scope, is declared in functions.ts, and its definition is pinned."
+  },
+  {
+    "file": "20261229060100_firm_time_zone_stated.sql",
+    "rule": "removal",
+    "reason": "The default that the file before gave the new column goes: it filled the firms that were there, and a firm made from now on states its zone (LD 206). No released program makes a firm, so none relies on it."
+  },
+  {
+    "file": "20261229061100_firm_dates.sql",
+    "rule": "definer",
+    "reason": "The two functions that say today and midnight for the firm of the scope read its time zone, on which the logins of the jobs hold no right (record 038, LD 206). They take no firm, are declared in functions.ts, and their definitions are pinned."
   }
 ]

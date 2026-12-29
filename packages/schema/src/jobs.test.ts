@@ -14,6 +14,7 @@ import { migrate } from './migrate.ts';
 import { logins, owners } from './roles.ts';
 import { tables } from './tables.ts';
 import { connected, inTransaction } from './test-support/client.ts';
+import { beforeTimeZones } from './test-support/samples.ts';
 
 const server = startServer();
 after(() => {
@@ -98,8 +99,8 @@ const insertion = (table: Name, row: object): { text: string; values: unknown[] 
 };
 
 const people = `
-INSERT INTO identity.firm (id, state, restricted_administration)
-VALUES ('${firmA}', 'active', false), ('${firmB}', 'active', false);
+INSERT INTO identity.firm (id, state, restricted_administration, time_zone)
+VALUES ('${firmA}', 'active', false, 'America/New_York'), ('${firmB}', 'active', false, 'America/New_York');
 INSERT INTO identity.practice (id, firm_id, state)
 VALUES ('${a1}', '${firmA}', 'active'), ('${a2}', '${firmA}', 'active'), ('${b1}', '${firmB}', 'active');
 INSERT INTO identity.account (id, firm_id, kind, state)
@@ -197,7 +198,7 @@ test('jobs: the migration goes on an empty database and on one of the release be
     const url = server.url(database, 'rcm_migration');
     const earlier = tables.filter(({ name }) => !(six as readonly string[]).includes(name));
     await migrate({ url, folder, tables: earlier });
-    server.sql(database, people);
+    server.sql(database, beforeTimeZones(people));
     // The release: the roles first, then what is new.
     server.sql(database, renderBootstrap(owners, logins));
     await migrate({ url, folder: migrationsFolder });
@@ -1160,7 +1161,7 @@ test('jobs: a firm with a job, a step or a turn is not removed, and nothing goes
   const firm = uuid('0c');
   server.sql(
     database,
-    `INSERT INTO identity.firm (id, state, restricted_administration) VALUES ('${firm}', 'active', false)`,
+    `INSERT INTO identity.firm (id, state, restricted_administration, time_zone) VALUES ('${firm}', 'active', false, 'America/New_York')`,
   );
   await connected(server.url(database), (client) =>
     inTransaction(client, async () => {
