@@ -37,6 +37,10 @@ test('key target: each database knows the roles of the other, all of them and no
     'rcm_migration',
     'rcm_application',
     'rcm_emergency',
+    'rcm_queue',
+    'rcm_job_interactive',
+    'rcm_job_normal',
+    'rcm_job_bulk',
   ]);
   assert.deepEqual([keyTarget.owners, keyTarget.logins], [keyOwners, keyLogins]);
   assert.deepEqual([productTarget.database, keyTarget.database], ['rcm', 'rcm_keys']);

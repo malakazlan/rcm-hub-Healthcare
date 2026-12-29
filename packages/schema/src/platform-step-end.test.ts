@@ -1747,7 +1747,7 @@ const names = [
   'platform_step_retry',
 ];
 
-test('platform step end: no login and no other owner ends, removes or settles anything [ADR-014, ADR-003, SR-P2-014, LD-198]', async () => {
+test('platform step end: the taker settles, and no other login or owner ends, removes or settles anything [ADR-014, ADR-003, SR-P2-014, LD-198]', async () => {
   await eachSort(async (of, database, client) => {
     const step = await one(client, database, of);
     const calls = [
@@ -1760,10 +1760,13 @@ test('platform step end: no login and no other owner ends, removes or settles an
       return given;
     };
     const refused = calls.map(() => notPermitted);
+    // The settling is the last of them.
+    const settles = [...refused.slice(0, -1), 1];
+    const expected = (name: string) => (name === 'rcm_queue' ? settles : refused);
     for (const { name } of [...logins, ...owners].filter((role) => role.name !== queueOwner)) {
       await inTransaction(client, async () => {
         await client.query(`SET LOCAL ROLE ${name}`);
-        assert.deepEqual(await answers(client), refused, name);
+        assert.deepEqual(await answers(client), expected(name), name);
       });
     }
     // The logins themselves, too, and not only a superuser that takes their name.
@@ -1771,7 +1774,7 @@ test('platform step end: no login and no other owner ends, removes or settles an
       await connected(server.url(database, name), (login) =>
         inTransaction(login, async () => {
           await login.query('SET TRANSACTION READ WRITE');
-          assert.deepEqual(await answers(login), refused, name);
+          assert.deepEqual(await answers(login), expected(name), name);
         }),
       );
     }
@@ -1794,7 +1797,7 @@ test('platform step end: no login and no other owner ends, removes or settles an
         .map((name) => {
           const isSettling = name === 'platform_job_settle';
           return [
-            `${name}: ${isSettling ? 'integer' : 'text'} v true {${queueOwner}=X/${queueOwner}} search_path=pg_catalog, pg_temp`,
+            `${name}: ${isSettling ? 'integer' : 'text'} v true {${queueOwner}=X/${queueOwner}${isSettling ? `,rcm_queue=X/${queueOwner}` : ''}} search_path=pg_catalog, pg_temp`,
             'enable_seqscan=off',
             ...(isSettling ? ['enable_sort=off'] : []),
             'plan_cache_mode=force_custom_plan',
@@ -1812,7 +1815,7 @@ test('platform step end: no login and no other owner ends, removes or settles an
       .sort(),
     [
       `queue.platform_job_drop uuid bytea ${queueOwner} true`,
-      `queue.platform_job_settle integer ${queueOwner} true`,
+      `queue.platform_job_settle integer ${queueOwner} true rcm_queue`,
       `queue.platform_step_fail uuid bytea ${queueOwner} true`,
       `queue.platform_step_finish uuid bytea ${queueOwner} true`,
       `queue.platform_step_retry uuid bytea integer boolean ${queueOwner} true`,

@@ -45,7 +45,15 @@ const build = 'a1b2c3d4e5f6';
 const databaseName = 'rcm-database';
 const poolerName = 'rcm-pooler';
 /** The image's own user, and numbers that hold the certificates of the other roles. */
-const numbers = { rcm_application: 1000, rcm_emergency: 2002, rcm_key_service: 2005 };
+const numbers = {
+  rcm_application: 1000,
+  rcm_emergency: 2002,
+  rcm_queue: 2006,
+  rcm_job_interactive: 2007,
+  rcm_job_normal: 2008,
+  rcm_job_bulk: 2009,
+  rcm_key_service: 2005,
+};
 const health = ['node', '/usr/local/lib/rcm-health.mjs'];
 
 let context: string;

@@ -43,10 +43,8 @@ let db: StepDatabase;
 before(async () => {
   name = await productDatabase(server);
   server.sql(name, fixture);
-  // A long wait, so that no test depends on how fast a busy machine comes to its end.
-  server.sql(name, `ALTER ROLE ${role} IN DATABASE ${name} SET lock_timeout = '10s'`);
   pooler = await productPooler(server, (login) =>
-    login.name === role ? { ...login, connections: 2 } : login,
+    login.name === role ? { ...login, connections: 2, pool: { wait: 10_000, clients: 60 } } : login,
   );
   db = openDatabase({
     connectionString: pooler.url(name, role),

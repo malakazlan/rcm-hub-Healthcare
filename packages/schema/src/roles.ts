@@ -51,6 +51,29 @@ const screen: Limits = {
   deadlock: 100,
 };
 
+/** The limits of what runs in the background, in steps (`03` table 6.4, record 055). */
+const background: Limits = {
+  statement: seconds(30),
+  idleInTransaction: seconds(5),
+  transaction: seconds(60),
+  lockWait: seconds(10),
+  deadlock: seconds(1),
+};
+
+/**
+ * One group of the processes that run the steps of firms' jobs. A step opens for the login that
+ * its kind is registered to and for no other: `platform.scope_begin_step` holds the same names.
+ */
+const jobLogin = (name: string, connections: number): Login => ({
+  name,
+  connections,
+  limits: background,
+  readOnly: false,
+  actsAsOwners: false,
+  // A step that finds no connection goes back to its queue (record 031 point 5).
+  pool: { wait: seconds(10), clients: 2 * connections },
+});
+
 /**
  * The first owns the schemas and every table of the product. The second owns the key of
  * the scope and the functions that sign and read one (record 002), so the first cannot
@@ -108,4 +131,17 @@ export const logins: Login[] = [
     actsAsOwners: false,
     pool: { wait: seconds(2), clients: 4 },
   },
+  // Hands out the steps of the queue and sweeps after them. What it cannot do now it asks for
+  // again at its next round, so it waits neither long for a lock nor for a connection.
+  {
+    name: 'rcm_queue',
+    connections: 3,
+    limits: { ...background, lockWait: seconds(2) },
+    readOnly: false,
+    actsAsOwners: false,
+    pool: { wait: seconds(2), clients: 6 },
+  },
+  jobLogin('rcm_job_interactive', 6),
+  jobLogin('rcm_job_normal', 4),
+  jobLogin('rcm_job_bulk', 4),
 ];

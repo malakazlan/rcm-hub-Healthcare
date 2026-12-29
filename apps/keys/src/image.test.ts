@@ -41,7 +41,15 @@ after(() => {
 const build = 'a1b2c3d4e5f6';
 const [databaseName, poolerName] = ['rcm-database', 'rcm-pooler'];
 /** The number of the key service holds its certificate for the pooler, and its root. */
-const numbers = { rcm_application: 2001, rcm_emergency: 2002, rcm_key_service: 2003 };
+const numbers = {
+  rcm_application: 2001,
+  rcm_emergency: 2002,
+  rcm_queue: 2004,
+  rcm_job_interactive: 2005,
+  rcm_job_normal: 2006,
+  rcm_job_bulk: 2007,
+  rcm_key_service: 2003,
+};
 const files = '/run/rcm/keys';
 const authority = shop.authority();
 const own = authority.issue('/CN=localhost');
