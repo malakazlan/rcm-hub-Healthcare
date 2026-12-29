@@ -1,0 +1,15 @@
+{
+  "name": "@rcm/key-client",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The way of a process to the key service: its keys, held for a limited time",
+  "license": "UNLICENSED",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@rcm/logger": "workspace:*"
+  },
+  "rcm": {
+    "kind": "core"
+  }
+}
