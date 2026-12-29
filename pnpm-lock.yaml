@@ -44,9 +44,15 @@ importers:
       '@rcm/dispatcher':
         specifier: workspace:*
         version: link:../../packages/dispatcher
+      '@rcm/file-service':
+        specifier: workspace:*
+        version: link:../../packages/file-service
       '@rcm/logger':
         specifier: workspace:*
         version: link:../../packages/logger
+      '@rcm/object-store':
+        specifier: workspace:*
+        version: link:../../packages/object-store
       '@rcm/schema':
         specifier: workspace:*
         version: link:../../packages/schema

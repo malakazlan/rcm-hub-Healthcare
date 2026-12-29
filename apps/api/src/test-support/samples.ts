@@ -13,7 +13,7 @@ import type { FastifyRequest } from 'fastify';
 import * as z from 'zod';
 
 const uuid = (tail: string): string => `0193b000-0000-7000-8000-0000000000${tail}`;
-const [firmA, firmB] = [uuid('0a'), uuid('0b')];
+export const [firmA, firmB] = [uuid('0a'), uuid('0b')];
 /** Two practices of the first firm, and one of the second. */
 export const [a1, a2, b1] = [uuid('a1'), uuid('a2'), uuid('b1')] as const;
 /** A note of each practice, and the id of none. */
