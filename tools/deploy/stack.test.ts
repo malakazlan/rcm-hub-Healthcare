@@ -52,7 +52,13 @@ test('stack: the file is what the data gives, and says nothing that the data doe
   ) as Record<string, string>;
   assert.equal(listed['deploy/compose.yaml'], writer, 'the commit hook asks how it is made');
 
-  assert.doesNotMatch(text, /latest|password|secret|token|ports|privileged|docker\.sock/i);
+  // The secret of the proofs is told by its place: where it is made, and where it is read.
+  const named = /RCM_PROOF_SECRET_FILE: |\/run\/rcm\/identity\/proof\.secret|'--proof-secret'/g;
+  assert.equal(text.match(named)?.length, 3);
+  assert.doesNotMatch(
+    text.replaceAll(named, ''),
+    /latest|password|secret|token|ports|privileged|docker\.sock/i,
+  );
   // An image is named once a service, and only by a value that is given.
   const images = text.match(/^ {4}image: .*$/gm) ?? [];
   assert.equal(images.length, 19);
@@ -129,7 +135,11 @@ test('stack: Compose reads in the file what the data says, and nothing more [LD-
   assert.deepEqual(Object.keys(rest), ['name']);
 
   const filled = (text: string): string =>
-    text.replace(/\$\{(\w+):\?[^}]*\}/g, (_, name: string) => right[name as keyof typeof right]);
+    text
+      .replace(/\$\{(\w+):\?[^}]*\}/g, (_, name: string) => right[name as keyof typeof right])
+      // What was not given is what stands after the sign, or nothing where it says what if it is.
+      .replace(/\$\{\w+:-([^}]*)\}/g, '$1')
+      .replace(/\$\{\w+:\+[^}]*\}/g, '');
   const bytesOf = (limit: string): string => String(Number(limit.replace(/m$/, '')) * 1024 ** 2);
   /** The data in the words that Compose answers with. */
   const understood = (service: Service): object => {
@@ -189,6 +199,27 @@ test('stack: Compose reads in the file what the data says, and nothing more [LD-
     'rcm-keys',
     'rcm-pooler',
     'rcm-taker',
+  ]);
+});
+
+test('stack: the sessions are on when our origin is given, and off without it [LD-215]', () => {
+  const settingsWith = (values: Values): (string | undefined)[] => {
+    const { status, stdout } = compose({ ...right, ...values }, 'config', '--format=json');
+    assert.equal(status, 0);
+    const { services } = JSON.parse(stdout) as {
+      services: Record<string, { environment: Record<string, string> }>;
+    };
+    const environment = services['rcm-api']?.environment ?? {};
+    return ['RCM_ORIGIN', 'RCM_PROOF_SECRET_FILE', 'RCM_PROXY_HOPS'].map((one) => environment[one]);
+  };
+  for (const none of [{}, { RCM_ORIGIN: '', RCM_PROXY_HOPS: '' }]) {
+    assert.deepEqual(settingsWith(none), ['', '', '0']);
+  }
+  const RCM_ORIGIN = 'https://hub.invented.example';
+  assert.deepEqual(settingsWith({ RCM_ORIGIN, RCM_PROXY_HOPS: '2' }), [
+    RCM_ORIGIN,
+    '/run/rcm/identity/proof.secret',
+    '2',
   ]);
 });
 

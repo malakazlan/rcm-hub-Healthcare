@@ -574,6 +574,65 @@ test("image: the server is ready through the pooler's door, and a scoped read wo
   await stopped(server);
 });
 
+test('image: with our origin and the secret of the certificates it lets a page of ours in, and without them nobody [SR-P1-002, LD-215]', async () => {
+  const proofs = makeVolume('proofs');
+  const made = once(
+    ['--user=root', '--network=none', `--volume=${proofs}:/certificates`],
+    databaseImage,
+    ['rcm-certificates', '/certificates', '--pooler-names', poolerName].concat(
+      Object.entries(numbers).flatMap(([role, number]) => ['--owner', `${role}=${String(number)}`]),
+      ['--identity', 'api=1000', '--proof-secret', 'api'],
+    ),
+  );
+  assert.equal(made.status, 0, made.stderr);
+  const call = async (
+    server: string,
+    headers: Record<string, string>,
+  ): Promise<[number, unknown]> => {
+    const url = `http://127.0.0.1:${String(portOf(server, 4100))}/api/op/any.thing`;
+    const answer = await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...headers },
+      body: '{}',
+    });
+    return [answer.status, ((await answer.json()) as { answer: string }).answer];
+  };
+  const page = { 'sec-fetch-site': 'same-origin', cookie: `__Host-sid=${token}` };
+
+  const gated = start(
+    'gated',
+    [
+      ...connectedAs('rcm_application'),
+      `--mount=type=volume,src=${proofs},dst=/run/rcm/identity,volume-subpath=id_api,readonly`,
+      '--env=RCM_ORIGIN=https://hub.invented.example',
+      '--env=RCM_PROOF_SECRET_FILE=/run/rcm/identity/proof.secret',
+      published,
+    ],
+    image,
+  );
+  await until('the server is ready', 30, async () => (await isReady(gated)) === 200);
+  const address = `http://127.0.0.1:${String(portOf(gated, 4100))}/api/session/proof`;
+  const given = await fetch(address, { headers: page });
+  const { proof } = (await given.json()) as { proof: string };
+  assert.match(proof, /^[\w-]{43}$/);
+  // `fetch` sends neither of the two headers by itself.
+  assert.deepEqual(await call(gated, { cookie: page.cookie, 'x-request-proof': proof }), [
+    403,
+    'refused',
+  ]);
+  assert.deepEqual(await call(gated, page), [403, 'proof_stale']);
+  // The dispatcher alone knows that there is no such operation, and says it to a live session.
+  const whole = { ...page, 'x-request-proof': proof };
+  assert.deepEqual(await call(gated, whole), [404, 'not_found']);
+  for (const kept of [token, proof]) assert.equal(logOf(gated).includes(kept), false);
+  await stopped(gated);
+
+  const plain = start('plain', [...connectedAs('rcm_application'), published], image);
+  await until('the server is ready', 30, async () => (await isReady(plain)) === 200);
+  assert.deepEqual(await call(plain, whole), [401, 'signed_out']);
+  await stopped(plain);
+});
+
 test('image: as the first process of its container it answers, and stops when told [ADR-001]', async () => {
   const { status, seconds, log } = await asDeployed(
     'deployed',
