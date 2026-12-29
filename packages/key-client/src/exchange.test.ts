@@ -109,3 +109,19 @@ test('key client: only a connection that ends before the first byte was not answ
     await ended;
   }
 });
+
+test('key client: what comes in the same turn after an answer ends its connection [ADR-021]', async () => {
+  for (const [more, isEnded] of [
+    ['', false],
+    ['x', true],
+  ] as const) {
+    const { socket } = wire();
+    const never = new AbortController().signal;
+    const asked = exchange(socket, newBytes(), 'request', never, (body) => body.toString());
+    await new Promise(setImmediate);
+    socket.emit('data', Buffer.from(`${head(4)}read`));
+    if (more !== '') socket.emit('data', Buffer.from(more));
+    assert.deepEqual(await asked, { answer: 'read', isKept: true });
+    assert.equal(socket.destroyed, isEnded);
+  }
+});

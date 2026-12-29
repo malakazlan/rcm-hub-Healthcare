@@ -47,16 +47,15 @@ export function takeKeys(body: Buffer): (value: unknown) => KeyObject | undefine
   if (body.includes(byteOf('\\'))) throw defect('body');
   for (let at = body.indexOf(memberName); at !== -1; at = body.indexOf(memberName, at)) {
     const start = at + memberName.length + 2;
-    const end = start + encodedLength;
     const isText = body[start - 2] === byteOf(':') && body[start - 1] === byteOf('"');
-    if (!isText || body[end] !== byteOf('"')) throw defect('body');
-    const encoded = body.subarray(start, end);
+    if (!isText) throw defect('body');
+    const encoded = body.subarray(start, start + encodedLength);
     const key = decoded(encoded);
     if (key === undefined) throw defect('body');
     const mark = markOf(keys.size);
     encoded.set(Buffer.from(mark));
     keys.set(mark, key);
-    at = end;
+    at = start + encodedLength;
   }
   return (value) => keys.get(value);
 }

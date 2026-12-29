@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { createSecretKey, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { createServer as createPlainServer, type AddressInfo, type Socket } from 'node:net';
 import { after, before, test, type TestContext } from 'node:test';
 import { setTimeout as pause } from 'node:timers/promises';
-import { createServer, type TLSSocket } from 'node:tls';
+import { createServer, type TlsOptions, type TLSSocket } from 'node:tls';
 import { inspect } from 'node:util';
 import { openKeyClient, type KeyClient, type KeyClientOptions } from '@rcm/key-client';
 import { hashOf, purpose } from '@rcm/keyed-hash';
@@ -177,13 +179,14 @@ async function standIn(
   t: TestContext,
   reply: (request: string, socket: TLSSocket) => string | undefined,
   pair: Pair = own,
+  options: TlsOptions = {},
 ): Promise<StandIn> {
   const requests: string[] = [];
   const open = new Set<Socket>();
   let [most, all] = [0, 0];
   const door = createServer({
     ...{ cert: pair.cert, key: pair.key, ca: authority.cert },
-    ...{ requestCert: true, rejectUnauthorized: true },
+    ...{ requestCert: true, rejectUnauthorized: true, ...options },
   });
   door.on('connection', (socket: Socket) => {
     open.add(socket);
@@ -573,6 +576,9 @@ test('key client: no key stands in the bytes, the values or the lines of a call 
   const { client } = opened(t, door.port);
   const alloc = t.mock.method(Buffer, 'alloc');
   const from = given.length;
+  // The names that others imported from the module follow the mock only so.
+  const readFile = t.mock.method(fs, 'readFileSync');
+  syncBuiltinESMExports();
   const answers: unknown[] = [
     await client.leafKeys(firmA),
     await client.newKey(fileOf('75')),
@@ -581,6 +587,12 @@ test('key client: no key stands in the bytes, the values or the lines of a call 
   // The buffer of the connection, which had all of it, and the decoded keys.
   const buffers = alloc.mock.calls.flatMap(({ result }) => result ?? []);
   alloc.mock.restore();
+  readFile.mock.restore();
+  syncBuiltinESMExports();
+  // The key of its certificate, which the runtime has a copy of.
+  const read = readFile.mock.calls.filter(({ arguments: [path] }) => path === files.key);
+  assert.equal(read.length, 1);
+  assert.ok((read[0]?.result as Buffer).every((byte) => byte === 0));
   for (const [length, count] of [
     [4096 + 8192, 1],
     [32, 3],
@@ -686,7 +698,8 @@ test('key client: bytes that come after an answer end the connection, and are no
   });
   const { client } = opened(t, door.port);
   assert.deepEqual(await client.createFirm(firmA), { ok: true });
-  await until('the end of the connection', () => door.open.size === 0);
+  // Long before it would end for being idle.
+  await until('the end of the connection', () => door.open.size === 0, 2);
   assert.deepEqual(await client.createFirm(firmA), { ok: true });
 });
 
@@ -708,9 +721,11 @@ test('key client: it believes one authority and one name, and shows a certificat
   ];
   const doorOf = (pair: Pair): Promise<StandIn> => standIn(t, () => saying({ ok: true }), pair);
   const good = await doorOf(own);
+  const old = await standIn(t, () => saying({ ok: true }), own, { maxVersion: 'TLSv1.2' });
   const cases: [what: string, door: StandIn, why: string, more?: Partial<KeyClientOptions>][] = [
     ['another authority', await doorOf(foreign), 'UNABLE_TO_VERIFY_LEAF_SIGNATURE'],
     ['ended', await doorOf(ended), 'CERT_HAS_EXPIRED'],
+    ['TLS 1.2', old, 'ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION'],
     ['another name', good, 'ERR_TLS_CERT_ALTNAME_INVALID', { serverName: 'other' }],
     ['a file that is no key', good, 'files', { key: shop.write('none.key', 'none') }],
     [
@@ -780,11 +795,17 @@ test('key client: after its end there is no connection, no timer and no answer b
   const started = performance.now();
   for (const answer of await Promise.all(hanging)) assert.deepEqual(answer, unavailable);
   assert.ok(performance.now() - started < 500);
-  await until('the end of every connection', () => door.open.size === 0);
+  await until('the end of every connection', () => door.open.size === 0, 2);
   await until('nothing left', () => running() <= before);
   assert.deepEqual(await client.leafKeys(firmA), unavailable);
   assert.deepEqual(await client.createFirm(firmA), unavailable);
   assert.equal(door.all(), 16);
+  // One that rests between two calls ends too.
+  const resting = opened(t, door.port).client;
+  assert.ok((await resting.leafKeys(firmA)).ok);
+  assert.equal(door.open.size, 1);
+  resting.close();
+  await until('its end', () => door.open.size === 0, 2);
   // Its own end is no trouble that the log has to tell of.
   assert.deepEqual(lines(), []);
 });

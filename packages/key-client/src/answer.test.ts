@@ -71,7 +71,7 @@ test('key client: a refusal is the word of the door [ADR-021]', () => {
   assert.deepEqual(readMade(bodyOf({ ok: true })), { ok: true });
 });
 
-test('key client: what is not exactly an answer of the door is none [ADR-021, NFR-KEY-09]', () => {
+test('key client: what is not exactly an answer of the door is none [ADR-021, NFR-KEY-09]', (t) => {
   const key = text(randomBytes(32));
   const own = { version: 1, key };
   const half = { newest: 1, keys: [own] };
@@ -128,6 +128,7 @@ test('key client: what is not exactly an answer of the door is none [ADR-021, NF
     ['more in a half', { ...half, more: 1 }],
     ['nothing', null],
   ];
+  const parse = t.mock.method(JSON, 'parse');
   const isNone = (what: string, read: () => unknown): void => {
     assert.throws(read, (error) => {
       assert.ok(error instanceof NoAnswer, what);
@@ -135,6 +136,10 @@ test('key client: what is not exactly an answer of the door is none [ADR-021, NF
       assert.ok(!inspect(error, { showHidden: true }).includes(key.slice(1, 20)), what);
       return true;
     });
+    // Nor was a text made of the key on the way.
+    for (const { arguments: given } of parse.mock.calls) {
+      assert.ok(!given[0].includes(key.slice(1, 20)), what);
+    }
   };
   assert.ok(readOpenedKey(Buffer.from(good)).ok);
   for (const [what, body] of opened) isNone(what, () => readOpenedKey(Buffer.from(body)));
