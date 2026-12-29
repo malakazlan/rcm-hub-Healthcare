@@ -239,6 +239,50 @@ test('taker: a runner that could do nothing with a step waits a second for the n
   }
 });
 
+test('taker: steps of an earlier connection keep their places, whatever a late beat says [ADR-014, LD-204]', async (t) => {
+  const name = database();
+  queued(server, name, kinds.normal, { count: 8 });
+  // Four places, of which two hold steps that an earlier taker sent.
+  const { runner } = await bench(
+    t,
+    (line) => {
+      line.say(hello);
+      line.say(beat(2));
+    },
+    { name, more: { RCM_TAKER_FIRM_CAPS: 'normal=1000' } },
+  );
+  await waitFor('two steps', () => runner.lines.length > 0 && last(runner).steps().length === 2);
+  const line = last(runner);
+  // Said before the two had come.
+  line.say(beat(2));
+  await pause(1500);
+  assert.equal(line.steps().length, 2);
+  // Every step is over, and every place can be had.
+  line.say(end(line.steps()[0]?.id ?? '', 3));
+  line.say(end(line.steps()[1]?.id ?? '', 4));
+  await waitFor('four more', () => line.steps().length === 6);
+  await pause(1500);
+  assert.equal(line.steps().length, 6);
+});
+
+test('taker: nothing is taken for a runner before its first beat [LD-204]', async (t) => {
+  const name = database();
+  const { job } = queued(server, name, kinds.normal);
+  const { runner } = await bench(
+    t,
+    (line) => {
+      line.say(hello);
+    },
+    { name },
+  );
+  await waitFor('its connection', () => runner.lines.length === 1);
+  await pause(2000);
+  assert.equal(last(runner).steps().length, 0);
+  assert.equal(crashesOf(name, job), '0');
+  last(runner).say(beat(4));
+  await waitFor('the step', () => last(runner).steps().length === 1);
+});
+
 test('taker: two classes of one runner share its places, and neither waits behind the other for ever [LD-204]', async (t) => {
   const name = database();
   queued(server, name, kinds.normal, { count: 30 });
@@ -419,7 +463,7 @@ test('taker: what a runner may not say closes the connection, by its reason [LD-
       'a flood',
       (line) => {
         line.say(hello);
-        for (let at = 0; at < 300; at += 1) line.say(beat(4));
+        for (let at = 0; at < 2100; at += 1) line.say(beat(4));
       },
       'too_many',
     ],
@@ -467,6 +511,29 @@ test('taker: it sweeps, and settles the jobs whose steps are over [ADR-014, LD-2
     'the end of the job',
     () => server.sql(name, `SELECT state FROM identity.job WHERE id = '${job}'`) === 'failed',
   );
+});
+
+test('taker: it settles the runs of the platform, a hundred at a time and at once while there are more [ADR-014, LD-204]', async (t) => {
+  const name = database();
+  // Each run has one step, which has failed: nothing but the settling is left to do.
+  server.sql(
+    name,
+    `WITH run AS (
+       INSERT INTO identity.platform_job (purpose, run_key, concerned_firm_id, state, recurring)
+       SELECT 'metering', sha256(uuid_send(gen_random_uuid())), NULL, 'queued', false
+         FROM generate_series(1, 350) RETURNING id)
+     INSERT INTO queue.platform_step
+       (platform_job_id, class, runtime, step_kind, subject_kind, subject_id, step_key, priority, due_at,
+        crashes, failures, max_crashes, max_failures, state, failed_code, failed_at)
+     SELECT id, 'normal', 'none', 'sample.platform', 'sample', uuidv7(), sha256(uuid_send(gen_random_uuid())),
+            5, now(), 5, 0, 5, 3, 'failed', 'crashes_used_up', now() FROM run`,
+  );
+  await bench(t, greeting(), { name });
+  const settled = (): number =>
+    Number(server.sql(name, `SELECT count(*) FROM identity.platform_job WHERE state = 'failed'`));
+  await waitFor('the first', () => settled() > 0);
+  // Before the next round of five seconds.
+  await waitFor('all of them', () => settled() === 350, 4);
 });
 
 test('taker: a lock and a connection that are not had in time cost a round and not the taker [ADR-055, LD-204]', async (t) => {

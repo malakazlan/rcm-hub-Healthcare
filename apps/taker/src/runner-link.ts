@@ -99,6 +99,11 @@ export function linkTo({ at, queue, calls, kinds, firmCaps, log }: LinkOptions):
     let hello: Hello | undefined;
     const line = {
       isOpen: true,
+      /**
+       * How many steps of an earlier connection may still run there, at the most: nobody
+       * says which, and nothing is known before the first word of the runner.
+       */
+      old: Infinity,
       /** The number of the runner, less what it was sent since it said it. */
       free: 0,
       /** Whether the next round asks for every class, whenever it is due. */
@@ -162,6 +167,7 @@ export function linkTo({ at, queue, calls, kinds, firmCaps, log }: LinkOptions):
         line.atOnce = true;
       }
       line.free = message.free;
+      line.old = Math.min(line.old, hello.free - message.free);
       // The first beat says how many of its places are free: before it nothing is taken.
       if (message.t === 'beat') rounds ??= taking(askedFor(hello.kinds), hello.free);
       stir();
@@ -173,7 +179,7 @@ export function linkTo({ at, queue, calls, kinds, firmCaps, log }: LinkOptions):
       if (!line.isOpen) return 0;
       let running = 0;
       for (const times of sent.values()) running += times;
-      return Math.min(line.free, places - running);
+      return Math.min(line.free, places - running - line.old);
     };
 
     function hand({ id, token }: TakenStep): void {
