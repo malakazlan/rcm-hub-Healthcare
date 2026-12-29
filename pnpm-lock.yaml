@@ -457,6 +457,8 @@ importers:
         specifier: workspace:*
         version: link:../test-db
 
+  packages/time: {}
+
   packages/ui: {}
 
   packages/work-channel:

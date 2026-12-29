@@ -88,6 +88,10 @@ RESET ROLE;
 
 /** The firms the sample rows of a test belong to: a row of a firm needs its firm. */
 export const firmsSql = (...firms: string[]): string =>
-  `INSERT INTO identity.firm (id, state, restricted_administration) VALUES ${firms
-    .map((firm) => `('${firm}', 'active', false)`)
+  `INSERT INTO identity.firm (id, state, restricted_administration, time_zone) VALUES ${firms
+    .map((firm) => `('${firm}', 'active', false, 'America/New_York')`)
     .join(', ')};`;
+
+/** The same rows for a database of a release whose firms had no time zone yet. */
+export const beforeTimeZones = (sql: string): string =>
+  sql.replaceAll(', time_zone)', ')').replaceAll(`, 'America/New_York')`, ')');

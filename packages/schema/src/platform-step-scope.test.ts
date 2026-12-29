@@ -645,6 +645,19 @@ const judged: Record<
       none: notPermitted,
       run: notPermitted,
     },
+  // A run of the platform is of no one firm's day, also when it concerns a firm (LD 206).
+  'platform.firm_midnight(date)': {
+    verdict: 'refuses',
+    call: `platform.firm_midnight('2027-01-15')`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'platform.firm_today()': {
+    verdict: 'refuses',
+    call: 'platform.firm_today()',
+    none: notPermitted,
+    run: notPermitted,
+  },
   'platform.holiday_day(text,date[],date)': {
     verdict: 'asks no scope',
     call: `(SELECT count(*) FROM platform.holiday_day('invented', '{2026-01-01}', '2026-01-01'))`,
