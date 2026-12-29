@@ -485,7 +485,8 @@ export const tables: Table[] = [
   {
     ...shipped,
     name: 'identity.permission_key',
-    kind: 'fact',
+    // Its group is that of the version in force: the release step follows it.
+    kind: 'key',
     text: { name: 'code', permission_group: 'code' },
   },
   {

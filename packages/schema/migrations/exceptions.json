@@ -428,5 +428,10 @@
     "file": "20261229110600_session_functions.sql",
     "rule": "definer",
     "reason": "The three functions by which a person lists and ends sessions, whose table no role that logs in holds a right on (record 004, SR-P2-020). Each takes the firm and the person from the scope, asks that a person of the staff opened it, is declared in functions.ts, and its definition is pinned."
+  },
+  {
+    "file": "20261229130000_permission_versions.sql",
+    "rule": "removal",
+    "reason": "The table is empty on every server: no release has written a permission yet, so no row is read and nobody waits. Its check of 400 characters is exchanged for one of 600, its key of name and release for one of name and version, and the reference by name and group for one by name. No program writes the table, and the openers that read it read none of these."
   }
 ]
