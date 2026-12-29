@@ -1,5 +1,5 @@
 import { defineOperation, type Operation } from '@rcm/catalogue';
-import type { HandlerContext } from '@rcm/dispatcher';
+import { RefusedWith, type HandlerContext } from '@rcm/dispatcher';
 import * as z from 'zod';
 import type { UploadPorts } from './ports.ts';
 import { chunkText, uploads } from './uploads.ts';
@@ -39,7 +39,7 @@ const targetOf = ({ practice, upload }: Named) => ({
   records: [{ type: 'upload', id: upload }],
 });
 
-/** The operations by which a person brings a file, for the registry of a server. */
+/** The operations by which a person brings a file and a job checks it, for a registry. */
 export function fileOperations(ports: UploadPorts): readonly unknown[] {
   const handle = uploads(ports);
   return [
@@ -138,6 +138,26 @@ export function fileOperations(ports: UploadPorts): readonly unknown[] {
       output: z.object({ outcome: z.literal('cancelled') }),
       audit: { action: 'file.upload.cancelled' },
       handler: (input, context: HandlerContext) => handle.cancel(input, context),
+    }),
+    defineOperation({
+      ...shared(),
+      name: 'file.check',
+      kind: 'change',
+      callers: ['job'],
+      // A received file is of the firm: its parts can be of several practices.
+      target: () => ({ firm: true }),
+      idempotency: 'step_key',
+      input: z.strictObject({
+        subject: z.strictObject({ kind: z.literal('received_file'), id: z.uuid() }),
+      }),
+      output: z.object({ outcome: z.enum(['sealed', 'refused']) }),
+      audit: { action: 'file.checked' },
+      // The check has work outside a transaction, which the one that runs a step in a single
+      // transaction cannot do: such a runner has taken a step that is not its own.
+      handler: () => {
+        ports.logger.warn('file.check.wrong_runner', { op: 'file.check' });
+        throw new RefusedWith('conflict');
+      },
     }),
   ];
 }
