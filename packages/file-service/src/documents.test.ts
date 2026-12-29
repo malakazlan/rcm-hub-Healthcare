@@ -644,6 +644,8 @@ test('kind_propose: a step alone proposes, for a part of its firm and its practi
 test('kind_decide: a proposed kind is confirmed, or corrected to another, with who and when [FR-P4-013, SR-P4-043]', async () => {
   const part = placed();
   await proposed(part, 'clinical_note', 0.7);
+  // Nothing but the kind that was proposed can be confirmed.
+  assert.deepEqual(await decided('ordinary', part, 'denial_letter', 'confirmed'), no('conflict'));
   const answer = await decided('ordinary', part, 'clinical_note', 'confirmed');
   assert.deepEqual(answer, { answer: 'ok', output: { kind: 'clinical_note', restricted: false } });
   const row = kindRow(part);
@@ -797,6 +799,8 @@ test('kind_decide: only one who may, of a document that they see, under the prac
   assert.deepEqual(await decided('contracts', note, 'other', 'corrected'), no('not_found'));
   assert.deepEqual(await decided('ordinary', other, 'other', 'corrected'), no('not_found'));
   assert.deepEqual(await decided('manager', note, 'other', 'corrected'), no('refused'));
+  // One who works for every practice names the wrong one.
+  assert.deepEqual(await decided('sorter', other, 'other', 'corrected'), no('not_found'));
   const ask = (part: string, decision = 'corrected'): string =>
     `SELECT outcome FROM files.kind_decide('${part}', 'other', '${decision}')`;
   const holds = { permissions: ['file.view', 'file.classify.confirm'] };
@@ -814,6 +818,12 @@ test('kind_decide: only one who may, of a document that they see, under the prac
       /a kind is decided by a person who may/,
     );
   }
+  const everywhere = { ...holds, all: true, practices: [] };
+  assert.equal(under('rcm_application', everywhere, ask(note)), 'corrected');
+  assert.throws(
+    () => under('rcm_application', { ...everywhere, firm: firmB }, ask(note)),
+    /ERROR: {2}not_found/,
+  );
   for (const id of [contract, note, other]) assert.equal(kindRow(id), undefined);
   // The same call again is the same decision, and no second one.
   const key = randomUUID();

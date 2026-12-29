@@ -59,6 +59,14 @@ export const readers = {
     mark: 'firm',
     permissions: ['file.view'],
   },
+  /** Sorts the documents of every practice. */
+  sorter: {
+    account: uuid('ea'),
+    firm: firmA,
+    practice: null,
+    mark: 'firm',
+    permissions: ['file.view', 'file.classify.confirm'],
+  },
   /** Works for every practice, and may open no document. */
   administrator: {
     account: uuid('e7'),
