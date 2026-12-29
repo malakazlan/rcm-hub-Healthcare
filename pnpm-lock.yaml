@@ -329,6 +329,8 @@ importers:
 
   packages/logger: {}
 
+  packages/mail: {}
+
   packages/notices:
     dependencies:
       '@rcm/time':

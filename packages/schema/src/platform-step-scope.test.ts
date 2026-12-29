@@ -654,6 +654,39 @@ const judged: Record<
     none: notPermitted,
     run: notPermitted,
   },
+  // The kind of a document is decided by a person, and proposed by a step of a job of its firm.
+  'files.kind_decide(uuid,text,text)': {
+    verdict: 'refuses',
+    call: `(SELECT outcome FROM files.kind_decide('${uuid(1)}', 'other', 'corrected'))`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'files.kind_propose(uuid,text,numeric)': {
+    verdict: 'refuses',
+    as: 'rcm_job_normal',
+    call: `(SELECT outcome FROM files.kind_propose('${uuid(1)}', 'other', 0.5))`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  // Documents are shown to the staff of a firm, and here is none.
+  'files.part_open(uuid)': {
+    verdict: 'passes',
+    call: `(SELECT count(*) FROM files.part_open('${uuid(1)}'))`,
+    none: '0',
+    run: '0',
+  },
+  'files.parts_count(uuid,text[],text[])': {
+    verdict: 'passes',
+    call: 'files.parts_count(NULL, NULL, NULL)',
+    none: '0',
+    run: '0',
+  },
+  'files.parts_list(uuid,text[],text[],uuid,integer)': {
+    verdict: 'passes',
+    call: '(SELECT count(*) FROM files.parts_list(NULL, NULL, NULL, NULL, 10))',
+    none: '0',
+    run: '0',
+  },
   // A file is received from a person, and here is none.
   'files.receive_file(uuid,uuid,uuid,bytea,bytea,bigint,text)': {
     verdict: 'refuses',
