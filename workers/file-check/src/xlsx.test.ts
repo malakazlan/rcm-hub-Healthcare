@@ -50,6 +50,9 @@ test('check: an XLSX with a macro part, with a DOCTYPE and with an external enti
       [{ 'xl/_rels/workbook.xml.rels': link("TargetMode = 'External'") }, 'xlsx_external_link'],
       [{ 'xl/_rels/workbook.xml.rels': link('TargetMode="&#x45;xternal"') }, 'xlsx_external_link'],
       [{ 'xl/externalLinks/externalLink1.xml': '<x/>' }, 'xlsx_external_link'],
+      [{ 'xl/connections.xml': '<x/>' }, 'xlsx_external_link'],
+      [{ [contentTypes]: '<x y="application/x.macro&#69;nabled.main+xml"/>' }, 'xlsx_macro'],
+      [{ [contentTypes]: '<x y="application/x.macro&#x45;nabled.main+xml"/>' }, 'xlsx_macro'],
     ];
     for (const [parts, expected] of cases) {
       assert.equal(await verdict(xlsx(parts)), expected, Object.keys(parts).join());
@@ -65,6 +68,57 @@ test('check: an XLSX with a macro part, with a DOCTYPE and with an external enti
     server.close();
   }
   assert.deepEqual(requests, []);
+});
+
+const kinds = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
+const web = 'Target="https://example.test/?a=1&amp;b=2" TargetMode="External"';
+const related = (text: string, name = 'Relationship'): string =>
+  `<Relationships><${name} Id="r1" ${text}/></Relationships>`;
+const ofRelations = (text: string): Promise<string> =>
+  verdict(xlsx({ 'xl/worksheets/_rels/sheet1.xml.rels': text }));
+
+test('check: a workbook that names a page of the web is accepted, and one that takes data from elsewhere is refused [SR-P4-011]', async () => {
+  const accepted = [
+    related(`Type="${kinds}hyperlink" ${web}`),
+    related(`TargetMode='External' Target='a>b' Type='${kinds}hyperlink'`),
+    related(`Type="${kinds}hyperlink" ${web}`, 'r:Relationship'),
+    related(`Type="http://purl.oclc.org/ooxml/officeDocument/relationships/hyperlink" ${web}`),
+    related(`Type="${kinds}worksheet" Target="sheet1.xml"`),
+    // Wherever the end of a piece cuts it.
+    ...[1, 20, 60, 100, 150, 200].map(
+      (cut) => filler(65_536 - cut) + related(`Type="${kinds}hyperlink" ${web}`),
+    ),
+  ];
+  for (const text of accepted) assert.equal(await ofRelations(text), 'accepted xlsx', text);
+
+  const refused = [
+    ...['externalLink', 'externalLinkPath', 'oleObject', 'connections', 'queryTable', 'image'].map(
+      (kind) => related(`Type="${kinds}${kind}" ${web}`),
+    ),
+    // These take data from elsewhere, or hold a program, through a part of the file.
+    ...['externalLink', 'oleObject', 'connections', 'queryTable'].map((kind) =>
+      related(`Type="${kinds}${kind}" Target="x.xml"`),
+    ),
+    related(
+      `Type="http://schemas.microsoft.com/office/2006/relationships/xlExternalLinkPath/xlPathMissing" ${web}`,
+    ),
+    related(web),
+    related(`Type="${kinds}image" TargetMode="x"`),
+    related(`Type="${kinds}oleO&#98;ject" Target="x.bin"`),
+    // The word stands in another place than the kind.
+    related(`Type="${kinds}image" Target=" Type='${kinds}hyperlink'" TargetMode="External"`),
+    related(`Type="${kinds}hyperlink" Type="${kinds}image" ${web}`),
+    related(`Type="${kinds}hyperlink/oleObject" ${web}`),
+    `<x Type="${kinds}hyperlink" ${web}/>`,
+    // Too long to be read as one, and one that never ends.
+    related(`Type="${kinds}hyperlink" Target="${filler(200_000)}" TargetMode="External"`),
+    `<Relationship Type="${kinds}hyperlink" ${web}`,
+    related(`Type="${kinds}oleObject" Target="${filler(200_000)}"`),
+    related(`Target="${filler(200_000)}" Type="${kinds}oleO&#98;ject"`),
+  ];
+  for (const text of refused) {
+    assert.equal(await ofRelations(text), 'xlsx_external_link', text.slice(0, 300));
+  }
 });
 
 test('check: a workbook protected by a password is refused as that [FR-P4-002]', async () => {
