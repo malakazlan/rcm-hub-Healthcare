@@ -55,8 +55,14 @@ export async function call(
   return promise;
 }
 
+/** The `id` of every request here that a test does not give one of its own: 22 letters. */
+export const callId = 'a-call-of-the-tests-00';
+/** The text of a request, and of the answer to it that says no more than this. */
+export const requestOf = (asked: object): string => JSON.stringify({ ...asked, id: callId });
+export const answerOf = (answer: object): string => JSON.stringify({ ...answer, id: callId });
+
 export const ask = (place: Place, pair: Pair | undefined, asked: object): Promise<Answered> =>
-  call(place, pair, JSON.stringify(asked));
+  call(place, pair, requestOf(asked));
 
 export interface Line {
   socket: TLSSocket;
@@ -96,6 +102,6 @@ export const head = (length: number, ...more: string[]): string =>
     ...[`Content-Length: ${String(length)}`, ...more],
   ].join('\r\n') + '\r\n\r\n';
 export const message = (asked: object): string => {
-  const text = JSON.stringify(asked);
+  const text = requestOf(asked);
   return head(Buffer.byteLength(text)) + text;
 };

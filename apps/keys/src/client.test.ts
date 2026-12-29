@@ -141,7 +141,7 @@ async function realDoor(t: TestContext): Promise<RealDoor> {
         key: Buffer.from(own.key),
         authority: Buffer.from(authority.cert),
       },
-      identities: { ...mayAll, ...identities },
+      identities,
       service: {
         async serve(identity, request) {
           asked.push(request as Line);
@@ -174,6 +174,10 @@ interface StandIn {
   /** How many connections there were in all. */
   all: () => number;
 }
+/** Stands in an answer where the door says the name of the request that it answers. */
+const anyId = '~'.repeat(22);
+const idIn = (request: string): string => /"id":"([^"]+)"/.exec(request)?.[1] ?? anyId;
+
 /** A door that says what a test has it say, with a certificate of ours or another. */
 async function standIn(
   t: TestContext,
@@ -197,6 +201,11 @@ async function standIn(
   });
   door.on('secureConnection', (socket) => {
     let text = '';
+    /** That of the last request; before the first nobody knows one. */
+    let id = anyId;
+    const write = socket.write.bind(socket) as (...given: unknown[]) => boolean;
+    socket.write = (chunk: unknown, ...more: unknown[]) =>
+      write(typeof chunk === 'string' ? chunk.replaceAll(anyId, id) : chunk, ...more);
     socket.on('error', () => undefined);
     greet(socket);
     socket.on('data', (chunk: Buffer) => {
@@ -207,6 +216,7 @@ async function standIn(
       requests.push(text);
       const asked = text;
       text = '';
+      id = idIn(asked);
       const answer = reply(asked, socket);
       if (answer !== undefined) socket.write(answer);
     });
@@ -222,10 +232,9 @@ async function standIn(
 }
 const headOf = (length: number | string, ...more: string[]): string =>
   ['HTTP/1.1 200 OK', `Content-Length: ${String(length)}`, ...more, '', ''].join('\r\n');
-const saying = (value: unknown): string => {
-  const text = JSON.stringify(value);
-  return headOf(text.length) + text;
-};
+const nameOn = (value: object): string => JSON.stringify({ ...value, id: anyId });
+const whole = (body: string): string => headOf(body.length) + body;
+const saying = (value: object): string => whole(nameOn(value));
 /** The keys of a firm as a door says them. */
 const newKey = (): string => {
   const key = randomBytes(32);
@@ -417,7 +426,9 @@ test('key client: only what has no effect is asked again, once, when the connect
   assert.ok((await client.leafKeys(firmA)).ok);
   assert.ok((await client.leafKeys(firmB)).ok);
   assert.deepEqual([door.requests.length, door.all()], [4, 4]);
-  assert.equal(door.requests[0], door.requests[1]);
+  const [first = '', again = ''] = door.requests;
+  assert.notEqual(idIn(first), idIn(again));
+  assert.equal(first.replace(idIn(first), idIn(again)), again);
   assert.deepEqual(lines(), []);
 
   const closing = await standIn(t, (_request, socket) => void socket.destroy());
@@ -475,19 +486,26 @@ test('key client: through an outage the keys stay 2 hours, and a client that sta
 });
 
 test('key client: when its identity goes off the table, the next refresh empties it [ADR-021]', async (t) => {
-  const door = await realDoor(t);
-  const { client, clock } = opened(t, door.port);
-  assert.ok((await client.leafKeys(firmA)).ok);
-  await door.stop();
-  await door.start({ api: { operations: ['firm.create'], leaf: [] } });
-  clock.now = 5 * minute;
-  await client.leafKeys(firmA);
-  await until('the refresh', () => door.asked.length === 2);
-  await pause(100);
-  assert.deepEqual(await client.leafKeys(firmA), no('not_allowed'));
-  // And no silence after it brings the keys back.
-  await door.stop();
-  assert.deepEqual(await client.leafKeys(firmA), unavailable);
+  // It may do less, which the service says; or it is not there, which the door says by itself.
+  for (const table of [{ api: { operations: ['firm.create'], leaf: [] } }, {}] satisfies Record<
+    string,
+    Grant
+  >[]) {
+    const door = await realDoor(t);
+    const { client, clock, lines } = opened(t, door.port);
+    assert.ok((await client.leafKeys(firmA)).ok);
+    await door.stop();
+    await door.start(table);
+    clock.now = 5 * minute;
+    // The refresh is behind this answer, which is the last with keys.
+    assert.ok((await client.leafKeys(firmA)).ok);
+    await until('the keys are gone', async () => !(await client.leafKeys(firmA)).ok);
+    assert.deepEqual(await client.leafKeys(firmA), no('not_allowed'));
+    assert.deepEqual(lines(), []);
+    // And no silence after it brings the keys back.
+    await door.stop();
+    assert.deepEqual(await client.leafKeys(firmA), unavailable);
+  }
 });
 
 test('key client: a version that was made at the store is known after a refresh, or when it is asked for [ADR-021]', async (t) => {
@@ -663,6 +681,99 @@ test('key client: a door that says more than it was asked gives nobody the keys 
   }
 });
 
+test('key client: an answer that was sent before the request was read is of no use [LD-208]', async (t) => {
+  const key = newKey();
+  const half = { newest: 1, keys: [{ version: 1, key }] };
+  // Whole, right in every part, and of another firm. It names a request, as every answer does.
+  const answer = (): string =>
+    saying({ ok: true, data: half, hash: half }).replace(
+      anyId,
+      randomBytes(16).toString('base64url'),
+    );
+  let count = 0;
+  const door = await standIn(
+    t,
+    () => undefined,
+    own,
+    {},
+    (socket) => {
+      count += 1;
+      // From at once to when the request has long been sent, and is there unread.
+      setTimeout(() => socket.write(answer()), count % 6);
+      socket.pause();
+    },
+  );
+  const { client, lines } = opened(t, door.port);
+  const check = async (firm: string): Promise<void> => {
+    assert.deepEqual(await client.leafKeys(firm), unavailable);
+  };
+  for (let at = 0; at < 200; at += 1) await check(uuid(`7${String(at).padStart(3, '0')}`));
+  const more = Array.from({ length: 40 }, (_, at) => uuid(`8${String(at).padStart(3, '0')}`));
+  await Promise.all(more.map(check));
+  assert.equal(door.all(), 240);
+  // Some were refused because the request was not yet sent, and the others by their name alone.
+  const codes = lines().map(({ code }) => code);
+  assert.equal(codes.length, 240);
+  const byName = codes.filter((code) => code === 'key_client.wrong_id').length;
+  assert.ok(byName > 100, String(byName));
+});
+
+test('key client: a second try has a name of its own, and an answer to the first is not believed [LD-208]', async (t) => {
+  const key = newKey();
+  let isLate = true;
+  const door: StandIn = await standIn(t, (_request, socket) => {
+    if (door.requests.length % 2 === 1) return void socket.destroy();
+    const [first = ''] = door.requests.slice(-2);
+    const answer = saying({ ok: true, key });
+    return isLate ? answer.replace(anyId, idIn(first)) : answer;
+  });
+  const { client, lines } = opened(t, door.port);
+  const wanted = { ...fileOf('71'), reference: uuid('1') };
+  assert.deepEqual(await client.openKey(wanted), unavailable);
+  assert.equal(door.requests.length, 2);
+  // The line has the firm, and neither name.
+  assert.deepEqual(lines(), [{ code: 'key_client.wrong_id', op: 'object.open', firm: firmA }]);
+  isLate = false;
+  assert.ok((await client.openKey(wanted)).ok);
+  assert.equal(new Set(door.requests.map(idIn)).size, 4);
+});
+
+test('key client: without its name an answer can only refuse, and gives no key [LD-208, ADR-021]', async (t) => {
+  const key = newKey();
+  const half = { newest: 1, keys: [{ version: 1, key }] };
+  const [refusal, good] = [no('not_allowed'), { ok: true, data: half, hash: half }].map((value) =>
+    whole(JSON.stringify(value)),
+  ) as [string, string];
+  const cases: [what: string, said: string[], answer: object][] = [
+    ['the refusal alone', [refusal], no('not_allowed')],
+    ['keys after it', [refusal, good], unavailable],
+    [
+      'keys with a name after it',
+      [refusal, saying({ ok: true, data: half, hash: half })],
+      unavailable,
+    ],
+    ['keys before it', [good, refusal], unavailable],
+    ['keys', [good], unavailable],
+    ...['not_found', 'exists', 'destroyed', 'unavailable', 'bad_request'].map(
+      (reason): [string, string[], object] => [
+        reason,
+        [whole(JSON.stringify(no(reason)))],
+        unavailable,
+      ],
+    ),
+  ];
+  let said: string[] = [];
+  const door = await standIn(t, () => said.join(''));
+  const { client, lines } = opened(t, door.port);
+  let told = 0;
+  for (const [what, words, answer] of cases) {
+    said = words;
+    assert.deepEqual(await client.leafKeys(firmA), answer, what);
+    if (answer === unavailable) told += 1;
+    assert.equal(lines().length, told, what);
+  }
+});
+
 test('key client: no head of an answer holds the thread [ADR-021]', async (t) => {
   let answer = '';
   const door = await standIn(t, () => answer);
@@ -733,8 +844,7 @@ test('key client: calls that were given up while they waited leave no trace [ADR
 
 test('key client: what no door of ours says is no answer, and is told each time [ADR-021, NFR-KEY-09]', async (t) => {
   const key = newKey();
-  const good = JSON.stringify({ ok: true, key });
-  const whole = (body: string): string => headOf(body.length) + body;
+  const good = nameOn({ ok: true, key });
   const first = 'HTTP/1.1 200 OK\r\n';
   const length = `Content-Length: ${String(good.length)}`;
   const wrongs: [what: string, answer: string, line: object][] = [
@@ -773,21 +883,17 @@ test('key client: what no door of ours says is no answer, and is told each time 
       { reason: 'encoding' },
     ],
     ['bytes after the body', `${whole(good)}x`, { reason: 'length' }],
-    ['one member more', whole(JSON.stringify({ ok: true, key, more: 1 })), { reason: 'body' }],
-    [
-      'a key of 43 letters',
-      whole(JSON.stringify({ ok: true, key: key.slice(1) })),
-      { reason: 'body' },
-    ],
+    ['one member more', whole(nameOn({ ok: true, key, more: 1 })), { reason: 'body' }],
+    ['a key of 43 letters', whole(nameOn({ ok: true, key: key.slice(1) })), { reason: 'body' }],
     [
       'a key of no base64',
-      whole(JSON.stringify({ ok: true, key: `!${key.slice(1)}` })),
+      whole(nameOn({ ok: true, key: `!${key.slice(1)}` })),
       { reason: 'body' },
     ],
-    ['two keys', whole(`{"ok":true,"key":"${key}","key":"${key}"}`), { reason: 'body' }],
+    ['two keys', whole(good.replace(',"id"', `,"key":"${key}","id"`)), { reason: 'body' }],
     ['cut short', whole(good.slice(0, -1)), { reason: 'body' }],
-    ['no ok', whole(JSON.stringify({ key })), { reason: 'body' }],
-    ['the request was bad', whole(JSON.stringify(no('bad_request'))), { reason: 'bad_request' }],
+    ['no ok', whole(nameOn({ key })), { reason: 'body' }],
+    ['the request was bad', whole(nameOn(no('bad_request'))), { reason: 'bad_request' }],
   ];
   let answer = whole(good);
   const door = await standIn(t, () => answer);
@@ -816,7 +922,10 @@ test('key client: what no door of ours says is no answer, and is told each time 
 test('key client: the head of a request holds nothing that a caller gave [ADR-021]', async (t) => {
   const door = await standIn(t, () => saying({ ok: true }));
   await opened(t, door.port).client.createPractice(firmA, a1);
-  const body = JSON.stringify({ operation: 'practice.create', firm: firmA, practice: a1 });
+  const asked = { operation: 'practice.create', firm: firmA, practice: a1 };
+  const id = idIn(door.requests[0] ?? '');
+  assert.match(id, /^[A-Za-z0-9_-]{22}$/);
+  const body = JSON.stringify({ ...asked, id });
   assert.deepEqual(door.requests, [
     'POST /v1 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\n' +
       `Content-Length: ${String(body.length)}\r\n\r\n${body}`,
