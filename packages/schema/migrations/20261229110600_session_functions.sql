@@ -50,7 +50,7 @@ BEGIN
     SELECT s.id, s.started_at, s.last_activity_at, s.last_authenticated_at, s.sign_in_method,
            s.device_type, s.approximate_location
       FROM identity.session AS s
-     WHERE s.firm_id = platform.scope_firm() AND s.account_id = platform.scope_account()
+     WHERE s.firm_id = (SELECT platform.scope_firm()) AND s.account_id = (SELECT platform.scope_account())
        AND s.state = 'active'
        AND platform.session_limit(s.started_at, s.last_activity_at, listing.moment) IS NULL
        -- As the opener: a time that has not come yet, but for a clock that was set back.
@@ -81,8 +81,8 @@ BEGIN
   END IF;
   SELECT s.state, s.started_at, s.last_activity_at INTO held
     FROM identity.session AS s
-   WHERE s.id = session_end.which AND s.firm_id = platform.scope_firm()
-     AND s.account_id = platform.scope_account()
+   WHERE s.id = session_end.which AND s.firm_id = (SELECT platform.scope_firm())
+     AND s.account_id = (SELECT platform.scope_account())
      FOR NO KEY UPDATE;
   IF NOT FOUND THEN
     RETURN 'not_found';
@@ -114,7 +114,7 @@ BEGIN
   END IF;
   WITH held AS (
     SELECT s.id FROM identity.session AS s
-     WHERE s.firm_id = platform.scope_firm() AND s.account_id = sessions_end_of.account
+     WHERE s.firm_id = (SELECT platform.scope_firm()) AND s.account_id = sessions_end_of.account
        AND s.state = 'active'
      ORDER BY s.id
        FOR NO KEY UPDATE
@@ -126,7 +126,7 @@ BEGIN
   )
   SELECT (SELECT count(*) FROM done) INTO ended
     FROM identity.account AS a
-   WHERE a.firm_id = platform.scope_firm() AND a.id = sessions_end_of.account;
+   WHERE a.firm_id = (SELECT platform.scope_firm()) AND a.id = sessions_end_of.account;
   RETURN ended;
 END
 $$;

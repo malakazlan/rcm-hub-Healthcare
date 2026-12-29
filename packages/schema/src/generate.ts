@@ -49,6 +49,9 @@ function condition(shape: Table['shape']): string | null {
   return rows === null ? null : `${rows} and (select ${scope}.scope_is_of_staff())`;
 }
 
+/** Stands for a practice where a scope of every practice is asked about one: no row has it. */
+const anyPractice = '00000000-0000-0000-0000-000000000000';
+
 /**
  * The rows of a shape. Every scope reader stands in a sub-select: it then runs once a
  * statement and its result can be an index condition. The list of practices is cast to an
@@ -63,7 +66,16 @@ function rowsOf(shape: Table['shape']): string | null {
     const ofFirm = shape.firmRows === true ? `${column} is null or ` : '';
     return `${firm} and (${ofFirm}(select ${scope}.scope_all()) or ${column} = any((select ${scope}.scope_practices())::uuid[]))`;
   }
-  if (shape.by === 'firm') return `${firm} and (select ${scope}.scope_has('${shape.permission}'))`;
+  if (shape.by === 'firm') {
+    const reaches = (place: string): string =>
+      `(select ${scope}.scope_reaches('${shape.permission}', ${place}))`;
+    if (shape.practice === undefined) return `${firm} and ${reaches('null')}`;
+    // Held for assigned practices it reaches each one that the scope holds, and is asked of one
+    // of them. A scope of every practice lists none, and there any will do.
+    const oneHeld = `coalesce((${scope}.scope_practices())[1], '${anyPractice}')`;
+    const isHeld = `((select ${scope}.scope_all()) or ${shape.practice} = any((select ${scope}.scope_practices())::uuid[]))`;
+    return `${firm} and (${reaches('null')} or (${shape.practice} is not null and ${reaches(oneHeld)} and ${isHeld}))`;
+  }
   if (shape.by === 'account')
     return `${firm} and ${shape.column} = (select ${scope}.scope_account())`;
   return null;
@@ -225,6 +237,7 @@ export function declarationProblems(
       ...ownerUpdates.flatMap((one) => one.columns),
       ...(shape.by === 'account' ? [shape.column] : []),
       ...(shape.by === 'practice' && shape.column !== undefined ? [shape.column] : []),
+      ...(shape.by === 'firm' && shape.practice !== undefined ? [shape.practice] : []),
       ...(monthly ? [monthly.key] : []),
     ];
     const rights = Object.entries(table.rights);

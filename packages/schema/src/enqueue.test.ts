@@ -20,6 +20,8 @@ import { logins, owners } from './roles.ts';
 import { attempt, connected, inTransaction } from './test-support/client.ts';
 import {
   kinds as scopeKinds,
+  carrierNames,
+  carrierSettings,
   openerSql,
   opens,
   origins,
@@ -351,6 +353,63 @@ test('job_open: each refusal in its order, with its word, and nothing written [A
   // One of the permissions is enough, whichever it is.
   await opened(shared, { ...personA, permissions: ['sample.note.manage'] });
   await opened(shared, personA);
+});
+
+test('job_open: a permission opens a job as far as its mark reaches, and else it is not_allowed [FR-P2-022, FR-P2-067, SR-P2-014, SR-P2-057]', async () => {
+  const marked = (mark: string, more: Partial<Stated> = {}): Stated => ({
+    ...personA,
+    permissions: ['sample.note.read'],
+    marks: [mark],
+    ...more,
+  });
+  const everywhere = { all: true, practices: [] };
+  const wholeFirm = { all_practices: true, practices: [] };
+  await writesNothing(shared, async () => {
+    for (const [scope, more] of [
+      // For assigned practices: not one that is not assigned, alone or beside one that is.
+      [marked('assigned'), { practices: [a3] }],
+      [marked('assigned'), { practices: [a1, a3] }],
+      [marked('assigned', { practices: [] }), { practices: [a1] }],
+      // Nor the firm, also with every practice in it.
+      [marked('assigned'), wholeFirm],
+      [marked('assigned', everywhere), wholeFirm],
+      [marked('assigned', everywhere), { practices: [b1] }],
+      // The mark of the firm belongs to a permission that the operation does not ask for.
+      [
+        marked('own', {
+          permissions: ['sample.note.read', 'sample.other'],
+          marks: ['own', 'firm'],
+        }),
+        {},
+      ],
+      [marked('own'), {}],
+      [marked('team'), {}],
+      [marked('own', everywhere), wholeFirm],
+      // What an operation asks for besides is told only to one whose permission reaches.
+      [marked('own'), { purpose: 'sample.no_proof' }],
+      [marked('own'), { purpose: 'sample.no_proof', practices: [] }],
+      [marked('own'), { purpose: 'sample.no_proof', practices: null }],
+      [marked('assigned'), { purpose: 'sample.no_proof', practices: [a1, a3] }],
+      [marked('assigned', everywhere), { purpose: 'sample.no_proof', ...wholeFirm }],
+    ] as [Stated, Changed<typeof opening>][]) {
+      assert.deepEqual(
+        await under(shared, scope, (client) => jobOpen(client, more)),
+        { answer: 'not_allowed', job: null },
+        JSON.stringify([scope.marks, scope.practices, more]),
+      );
+    }
+  });
+  await opened(shared, marked('assigned'), { practices: [a1] });
+  await opened(shared, marked('assigned'), { practices: [a1, a2] });
+  await opened(shared, marked('assigned', everywhere), { practices: [a3, a1] });
+  await opened(shared, marked('firm'), { practices: [a2] });
+  await opened(shared, marked('firm', everywhere), wholeFirm);
+  // Of two that the operation asks for, the one that reaches is enough.
+  const both = {
+    permissions: ['sample.note.read', 'sample.note.manage'],
+    marks: ['own', 'assigned'],
+  };
+  await opened(shared, marked('own', both));
 });
 
 test('job_open: a word besides "none" is answered not_yet, whatever a later check admits [LD-189]', async () => {
@@ -927,37 +986,38 @@ test('queue functions: what they write is of the transaction of their caller [AD
 
 test('job_open: a head that is forged, changed or of another transaction opens nothing [SR-P2-014, ADR-002]', async () => {
   const carried = await under(shared, personA, async (client) => {
-    const { rows } = await client.query<Record<string, string>>(
-      `SELECT current_setting('rcm.scope_head') AS head, current_setting('rcm.scope_practices') AS practices,
-              current_setting('rcm.scope_permissions') AS permissions`,
+    const { rows } = await client.query<{ name: string; value: string }>(
+      'SELECT name, current_setting(name) AS value FROM unnest($1::text[]) AS s (name)',
+      [carrierNames],
     );
-    return rows[0] ?? {};
+    return rows;
   });
   const job = await opened(shared, personA);
   await writesNothing(shared, async () => {
     const set = (client: Client, name: string, value: string) =>
-      client.query('SELECT set_config($1, $2, true)', [`rcm.scope_${name}`, value]);
+      client.query('SELECT set_config($1, $2, true)', [name, value]);
     const refuses = async (client: Client): Promise<void> => {
       assert.deepEqual(await jobOpen(client), { answer: 'not_allowed', job: null });
       assert.equal(await enqueue(client, job, { due_at: later }), 'not_allowed');
     };
     // The right scope of a transaction that is over.
     await under(shared, null, async (client) => {
-      for (const [name, value] of Object.entries(carried)) await set(client, name, value);
+      assert.equal(carried.length, 5);
+      for (const { name, value } of carried) await set(client, name, value);
       await refuses(client);
     });
     // This transaction's own, with one byte of the head changed: the account.
     await under(shared, personA, async (client) => {
       const { rows } = await client.query<{ head: string }>(
-        "SELECT current_setting('rcm.scope_head') AS head",
+        `SELECT current_setting('${carrierSettings.head}') AS head`,
       );
       const head = rows[0]?.head ?? '';
-      await set(client, 'head', `${head.slice(0, 74)}2${head.slice(75)}`);
+      await set(client, carrierSettings.head, `${head.slice(0, 74)}2${head.slice(75)}`);
       await refuses(client);
       // As it was, it opens again; with a practice more in the list beside it, it does not.
-      await set(client, 'head', head);
+      await set(client, carrierSettings.head, head);
       assert.equal(await enqueue(client, job), 'there');
-      await set(client, 'practices', `${a1},${a2},${b1}`);
+      await set(client, carrierSettings.practices, `${a1},${a2},${b1}`);
       await refuses(client);
     });
   });

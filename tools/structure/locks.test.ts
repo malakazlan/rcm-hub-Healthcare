@@ -53,7 +53,7 @@ const allowed: Record<string, string[]> = {
   // A document is held while its kind is proposed or decided, before the row of the kind.
   'packages/schema/migrations/20261229080400_document_gate.sql': ['FOR NO KEY UPDATE'],
   // The end of a session, or of those of a user by their key: rows of this table alone.
-  'packages/schema/migrations/20261229090600_session_functions.sql': ['FOR NO KEY UPDATE'],
+  'packages/schema/migrations/20261229110600_session_functions.sql': ['FOR NO KEY UPDATE'],
   'packages/schema/schema.sql': ['FOR NO KEY UPDATE', 'FOR SHARE', 'pg_advisory'],
   'packages/key-store/bootstrap.sql': ['pg_advisory'],
   // The scanner names what it looks for.

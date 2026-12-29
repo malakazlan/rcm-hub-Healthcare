@@ -11,6 +11,8 @@ import { keptContexts, writeSizedContext } from './test-support/kept-contexts.ts
 
 /** Many times what a test here takes, so that one that is stuck is ended and named. */
 const limit = { timeout: 600_000 };
+/** With the time that each of the eight suites that are cut off may take on a busy machine. */
+const limitOfCut = { timeout: 1_800_000 };
 const one = containers('rcm-app');
 const other = containers('rcm-app');
 after(() => {
@@ -193,7 +195,7 @@ exec sleep 60
 
 test(
   'db: what appears only after the suite that asked for it was interrupted is removed as well',
-  limit,
+  limitOfCut,
   async () => {
     const left: string[] = [];
     const cases = [
@@ -234,7 +236,7 @@ test(
         await until('it is asked for', 30, () => existsSync(join(folder, 'asked')));
         if (how === 'its output is cut') suite.stdout.destroy();
         else process.kill(-pid, how);
-        await endOf(suite, 'the suite that is cut off', 90);
+        await endOf(suite, 'the suite that is cut off', 240);
         await until('it is made', 30, isMade);
         // The identifier of a container, or the name of a volume: so it was there.
         const made = readFileSync(join(folder, 'made'), 'utf8').trim();

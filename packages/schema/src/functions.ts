@@ -40,7 +40,7 @@ const audit = 'rcm_owner_audit';
 const queue = 'rcm_owner_queue';
 const files = 'rcm_owner_files';
 const sessions = 'rcm_owner_session';
-const opening = ['uuid', 'uuid', 'text', 'text', 'boolean', 'uuid[]', 'text[]', 'text'];
+const opening = ['uuid', 'uuid', 'text', 'text', 'boolean', 'uuid[]', 'text[]', 'text[]', 'text'];
 
 /** How the call that queues a step ends: its subject, when it is due and its priority. */
 const ofAStep = ['text', 'uuid', 'timestamp with time zone', 'smallint'] as const;
@@ -139,6 +139,8 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
   reader('scope_all', [], [audit, queue, files]),
   reader('scope_practices', [], [audit, queue, files]),
   reader('scope_has', ['text'], [queue, files]),
+  // The one to ask at a gate: how far a permission reaches, and not only that it is held.
+  reader('scope_reaches', ['text', 'uuid'], [queue, files]),
   reader('scope_purpose'),
   reader('scope_is_of_staff', [], [files]),
   // Local dates (record 038): the two converters, which read no table, and the two that ask for

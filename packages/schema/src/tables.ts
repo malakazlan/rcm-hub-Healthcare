@@ -21,8 +21,12 @@ export type Shape =
    * rights go.
    */
   | { by: 'practice'; column?: string; firmRows?: true }
-  /** The firm of the scope, for a user who holds the named permission. */
-  | { by: 'firm'; permission: string }
+  /**
+   * The firm of the scope, for a user whose permission reaches the row: its practice, where
+   * `practice` names the column that holds one, or else the firm as a whole. A row whose
+   * practice is empty is of the firm too.
+   */
+  | { by: 'firm'; permission: string; practice?: string }
   /** The user's own row: the named column holds the account. */
   | { by: 'account'; column: string }
   /** No login role: only functions of an owner read or write it. */
@@ -535,7 +539,7 @@ export const tables: Table[] = [
     ...ofAFirm,
     name: 'identity.practice_assignment',
     kind: 'editable',
-    shape: { by: 'firm', permission: 'practice.assign' },
+    shape: { by: 'firm', permission: 'practice.assign', practice: 'practice_id' },
     rights: { rcm_application: ['SELECT'] },
     ownerReads: [
       {
@@ -549,7 +553,7 @@ export const tables: Table[] = [
     ...ofAFirm,
     name: 'identity.location_setting',
     kind: 'versioned',
-    shape: { by: 'firm', permission: 'firm.location.manage' },
+    shape: { by: 'firm', permission: 'firm.location.manage', practice: 'practice_id' },
     rights: { rcm_application: ['SELECT'] },
     ownerReads: [
       {

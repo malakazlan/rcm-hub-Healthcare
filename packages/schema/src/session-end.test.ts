@@ -45,7 +45,7 @@ INSERT INTO identity.account (id, firm_id, kind, state) VALUES
   ('${elsewhere}', '${firmB}', 'firm_user', 'active');`;
 
 /** The first file of this change: a database before it holds none of the files from here on. */
-const firstFile = '20261229090000';
+const firstFile = '20261229110000';
 
 let database: string;
 before(() => {
@@ -491,17 +491,13 @@ test('session rights: without the wall of the table the functions themselves kee
     const mine = await session(client);
     await session(client, { account: elsewhere });
     const before = await everything(client);
-    const walls = async (condition: string): Promise<void> => {
-      for (const [name, table] of [
-        ['update', 'session'],
-        ['select', 'account'],
-      ] as const) {
-        await client.query(
-          `ALTER POLICY rcm_owner_session_${name} ON identity.${table} USING (${condition})`,
-        );
-      }
-    };
-    await walls('true');
+    const { rows: walls } = await client.query<{ wall: string; stood: string }>(
+      `SELECT format('ALTER POLICY %I ON %I.%I USING ', policyname, schemaname, tablename) AS wall, qual AS stood
+         FROM pg_policies WHERE (policyname, tablename) IN
+              (('rcm_owner_session_update', 'session'), ('rcm_owner_session_select', 'account'))`,
+    );
+    assert.equal(walls.length, 2);
+    for (const { wall } of walls) await client.query(`${wall}(true)`);
     try {
       await asPeople(async (login) => {
         const abroad: Stated = { firm: firmB, account: me };
@@ -510,9 +506,71 @@ test('session rights: without the wall of the table the functions themselves kee
         assert.equal(await endOf(login, elsewhere), null);
       });
     } finally {
-      await walls('firm_id = (select platform.scope_firm())');
+      // As they stood, whatever that was.
+      for (const { wall, stood } of walls) await client.query(`${wall}(${stood})`);
     }
     assert.equal(await everything(client), before);
+  });
+});
+
+test('session rights: the scope is asked once a statement and never once a row [ADR-002, NF-P1-02]', async () => {
+  await asSuperuser(async (client) => {
+    /** How often a call asked who the scope is of, with so many sessions there. */
+    const askedBy = async (count: number, call: string): Promise<Record<string, number>> => {
+      await forget(client);
+      for (let at = 0; at < count; at += 1) await session(client);
+      // A connection of its own: what the view counts is of a connection, not of a call.
+      return await connected(server.url(database), (own) =>
+        inTransaction(own, async () => {
+          await own.query("SET LOCAL track_functions = 'all'");
+          // Every row is looked at: a search by an index would hide what is asked of each.
+          for (const way of ['indexscan', 'indexonlyscan', 'bitmapscan']) {
+            await own.query(`SET LOCAL enable_${way} = off`);
+          }
+          await own.query(opens(ofMe));
+          await own.query('SET LOCAL ROLE rcm_application');
+          await own.query(call);
+          await own.query('RESET ROLE');
+          const { rows } = await own.query<{ name: string; calls: number }>(
+            `SELECT funcname AS name, calls::integer FROM pg_stat_xact_user_functions
+              WHERE funcname IN ('scope_firm', 'scope_account') ORDER BY 1`,
+          );
+          return Object.fromEntries(rows.map(({ name, calls }) => [name, calls]));
+        }),
+      );
+    };
+    for (const call of [
+      'SELECT * FROM platform.sessions_of_self()',
+      `SELECT platform.sessions_end_of('${me}')`,
+    ]) {
+      const few = await askedBy(1, call);
+      assert.ok((few.scope_firm ?? 0) > 0, call);
+      assert.deepEqual(await askedBy(40, call), few, call);
+    }
+    // And what the policies of the owner add of themselves, where nothing else asks.
+    await inTransaction(client, async () => {
+      await client.query(opens(ofMe));
+      await client.query('SET LOCAL ROLE rcm_owner_session');
+      for (const statement of [
+        'SELECT id FROM identity.account',
+        `UPDATE identity.session SET state = 'ended', ended_at = now(), end_cause = 'signed_out'`,
+      ]) {
+        const { rows } = await client.query<{ 'QUERY PLAN': unknown }>(
+          `EXPLAIN (ANALYZE, VERBOSE, FORMAT JSON) ${statement}`,
+        );
+        const plan = JSON.stringify(rows);
+        const conditions = [...plan.matchAll(/"(?:[A-Za-z]+ )*(?:Cond|Filter)":"([^"]*)"/g)];
+        assert.ok(
+          conditions.some(([, text]) => text?.includes('firm_id = ')),
+          plan,
+        );
+        for (const [, text] of conditions) assert.doesNotMatch(text ?? '', /scope_/, statement);
+        assert.match(
+          plan,
+          /"Parent Relationship":"InitPlan"[^{}]*"Actual Loops":1[^{}]*scope_firm/,
+        );
+      }
+    });
   });
 });
 
