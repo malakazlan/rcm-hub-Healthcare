@@ -106,6 +106,32 @@ test('authorize: a permission counts by the marks of its own name alone [SR-P2-0
   assert.deepEqual(as({ permissions: both.toReversed() }, anyOf), allowed);
 });
 
+test('authorize: for one of several permissions the marks of those held are united, and what they unite is all that is said [SR-P2-050, FR-P2-061]', () => {
+  // It is the rule: whoever holds one of them for the firm passes for the firm, also when the
+  // other is held for assigned practices alone. Which of the two a record needs is asked where
+  // the record is, of the scope, and not here.
+  const permissions = [
+    { name: 'sample.note.edit', mark: 'assigned' },
+    { name: 'sample.note.read', mark: 'firm' },
+  ];
+  const elsewhere = { practices: ['practice-3'] };
+  for (const held of [permissions, permissions.toReversed()]) {
+    assert.deepEqual(as({ permissions: held }, { ...anyOf, target: { firm: true } }), allowed);
+    assert.deepEqual(as({ permissions: held }, { ...anyOf, target: elsewhere }), allowed);
+  }
+  // A mark of a permission that the operation does not ask for is not among them.
+  for (const target of [{ firm: true }, elsewhere]) {
+    const other = [
+      { name: 'sample.note.edit', mark: 'assigned' },
+      { name: 'sample.note.add', mark: 'firm' },
+    ];
+    assert.deepEqual(as({ permissions: other }, { ...anyOf, target }), refusedFor.scope);
+    // Two that are held for assigned practices do not make the firm together.
+    const both = permissions.map(({ name }) => ({ name, mark: 'assigned' }));
+    assert.deepEqual(as({ permissions: both }, { ...anyOf, target }), refusedFor.scope);
+  }
+});
+
 test('authorize: a target outside the scope is answered as one that does not exist [SR-P2-030]', () => {
   const outside = on({ target: { practices: ['practice-3'] } });
   const nowhere = on({ target: { practices: ['no such practice'] } });
