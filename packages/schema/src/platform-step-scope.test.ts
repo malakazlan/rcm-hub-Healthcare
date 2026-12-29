@@ -633,10 +633,10 @@ const judged: Record<
     none: notPermitted,
     run: notPermitted,
   },
-  'files.check_refuse(uuid,text,bytea)': {
+  'files.check_refuse(uuid,text)': {
     verdict: 'refuses',
     as: 'rcm_job_normal',
-    call: `(SELECT outcome FROM files.check_refuse('${uuid(1)}', 'failed_scan', ''))`,
+    call: `(SELECT outcome FROM files.check_refuse('${uuid(1)}', 'failed_scan'))`,
     none: notPermitted,
     run: notPermitted,
   },

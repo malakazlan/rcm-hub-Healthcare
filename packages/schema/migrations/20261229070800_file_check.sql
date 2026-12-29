@@ -118,23 +118,31 @@ BEGIN
 END
 $$;
 
--- Refuses the file: its record is all that is left, and the same bytes can be received again.
+-- Refuses the file for what it is: its record is all that is left, with the keyed hash that its
+-- live key held, and the same bytes can be received again. A reason that is not of the file
+-- itself, as a scanner that is down, never comes to this.
 -- It answers the object, whose bytes and key the caller discards after the commit.
-CREATE FUNCTION files.check_refuse(received_file uuid, reason text, keyed_hash bytea)
+CREATE FUNCTION files.check_refuse(received_file uuid, reason text)
   RETURNS TABLE (outcome text, object uuid)
   LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
   held constant files.received_file := files.check_held(received_file, true);
+  keyed_hash bytea;
 BEGIN
-  INSERT INTO files.refused_file_record (firm_id, content_hash, size, reason, account_id)
-  VALUES (held.firm_id, keyed_hash, held.size, check_refuse.reason, held.origin_account_id);
+  IF (check_refuse.reason IN ('not_a_kind', 'kind_not_yet_accepted', 'over_limit', 'failed_scan',
+                              'scan_partial')) IS NOT TRUE THEN
+    RAISE EXCEPTION 'a file is not refused for this reason' USING ERRCODE = 'check_violation';
+  END IF;
   -- A later receipt of the same bytes names this one as the earlier, which is gone now.
   UPDATE files.received_file AS f
      SET earlier_receipt_id = NULL, version = f.version + 1
    WHERE f.firm_id = held.firm_id AND f.earlier_receipt_id = held.receipt_id;
   DELETE FROM files.received_file AS f WHERE f.firm_id = held.firm_id AND f.id = held.id;
-  DELETE FROM files.received_file_live_key AS k WHERE k.firm_id = held.firm_id AND k.id = held.receipt_id;
+  DELETE FROM files.received_file_live_key AS k WHERE k.firm_id = held.firm_id AND k.id = held.receipt_id
+    RETURNING k.content_hash INTO keyed_hash;
+  INSERT INTO files.refused_file_record (firm_id, content_hash, size, reason, account_id)
+  VALUES (held.firm_id, keyed_hash, held.size, check_refuse.reason, held.origin_account_id);
   outcome := 'refused';
   object := held.object;
   RETURN NEXT;
@@ -157,6 +165,14 @@ BEGIN
     RAISE EXCEPTION 'a file is sealed with its kind and one part at the least'
       USING ERRCODE = 'check_violation';
   END IF;
+  -- The object of a part is of that part alone. With the bytes of the file, or of another part,
+  -- it would lose them when that one is erased.
+  IF EXISTS (SELECT FROM jsonb_to_recordset(parts) AS p (id uuid, object uuid)
+              WHERE NOT EXISTS (SELECT FROM files.stored_object AS s
+                                 WHERE s.firm_id = held.firm_id AND s.id = p.object AND s.practice_id = practice
+                                   AND s.owner_type = 'part' AND s.owner_id = p.id)) THEN
+    RAISE EXCEPTION 'a part has no object of its own' USING ERRCODE = 'check_violation';
+  END IF;
   INSERT INTO files.part (id, firm_id, practice_id, receipt_id, received_file_id, number, origin,
                           origin_account_id, received_at, received_file_hash, content_hash, byte_ranges,
                           page_count, file_name, retention_start, reason, object, state)
@@ -168,10 +184,6 @@ BEGIN
            id uuid, number integer, object uuid, content_hash bytea, received_file_hash bytea,
            byte_ranges jsonb, page_count integer, file_name text);
   GET DIAGNOSTICS made = ROW_COUNT;
-  IF EXISTS (SELECT FROM files.part AS p
-              WHERE p.firm_id = held.firm_id AND p.received_file_id = held.id AND p.object IS NULL) THEN
-    RAISE EXCEPTION 'a part has no object' USING ERRCODE = 'check_violation';
-  END IF;
   UPDATE files.received_file AS f
      SET state = 'sealed', file_kind = kind, version = f.version + 1
    WHERE f.firm_id = held.firm_id AND f.id = held.id;
@@ -185,7 +197,7 @@ GRANT EXECUTE ON FUNCTION
   files.check_begin(uuid),
   files.check_wait(uuid, text),
   files.check_fail(uuid, text),
-  files.check_refuse(uuid, text, bytea),
+  files.check_refuse(uuid, text),
   files.check_seal(uuid, text, jsonb)
   TO rcm_job_normal;
 -- migrate:down

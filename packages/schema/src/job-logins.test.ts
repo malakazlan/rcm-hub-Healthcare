@@ -65,7 +65,7 @@ const ofAJob = [
 const ofTheCheck = [
   'files.check_begin(uuid)',
   'files.check_fail(uuid,text)',
-  'files.check_refuse(uuid,text,bytea)',
+  'files.check_refuse(uuid,text)',
   'files.check_seal(uuid,text,jsonb)',
   'files.check_wait(uuid,text)',
 ];

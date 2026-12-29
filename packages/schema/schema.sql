@@ -243,24 +243,30 @@ $$;
 ALTER FUNCTION files.check_practice(held files.received_file) OWNER TO rcm_owner_files;
 
 --
--- Name: check_refuse(uuid, text, bytea); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+-- Name: check_refuse(uuid, text); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
 --
 
-CREATE FUNCTION files.check_refuse(received_file uuid, reason text, keyed_hash bytea) RETURNS TABLE(outcome text, object uuid)
+CREATE FUNCTION files.check_refuse(received_file uuid, reason text) RETURNS TABLE(outcome text, object uuid)
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
 DECLARE
   held constant files.received_file := files.check_held(received_file, true);
+  keyed_hash bytea;
 BEGIN
-  INSERT INTO files.refused_file_record (firm_id, content_hash, size, reason, account_id)
-  VALUES (held.firm_id, keyed_hash, held.size, check_refuse.reason, held.origin_account_id);
+  IF (check_refuse.reason IN ('not_a_kind', 'kind_not_yet_accepted', 'over_limit', 'failed_scan',
+                              'scan_partial')) IS NOT TRUE THEN
+    RAISE EXCEPTION 'a file is not refused for this reason' USING ERRCODE = 'check_violation';
+  END IF;
   -- A later receipt of the same bytes names this one as the earlier, which is gone now.
   UPDATE files.received_file AS f
      SET earlier_receipt_id = NULL, version = f.version + 1
    WHERE f.firm_id = held.firm_id AND f.earlier_receipt_id = held.receipt_id;
   DELETE FROM files.received_file AS f WHERE f.firm_id = held.firm_id AND f.id = held.id;
-  DELETE FROM files.received_file_live_key AS k WHERE k.firm_id = held.firm_id AND k.id = held.receipt_id;
+  DELETE FROM files.received_file_live_key AS k WHERE k.firm_id = held.firm_id AND k.id = held.receipt_id
+    RETURNING k.content_hash INTO keyed_hash;
+  INSERT INTO files.refused_file_record (firm_id, content_hash, size, reason, account_id)
+  VALUES (held.firm_id, keyed_hash, held.size, check_refuse.reason, held.origin_account_id);
   outcome := 'refused';
   object := held.object;
   RETURN NEXT;
@@ -268,7 +274,7 @@ END
 $$;
 
 
-ALTER FUNCTION files.check_refuse(received_file uuid, reason text, keyed_hash bytea) OWNER TO rcm_owner_files;
+ALTER FUNCTION files.check_refuse(received_file uuid, reason text) OWNER TO rcm_owner_files;
 
 --
 -- Name: check_seal(uuid, text, jsonb); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
@@ -286,6 +292,14 @@ BEGIN
     RAISE EXCEPTION 'a file is sealed with its kind and one part at the least'
       USING ERRCODE = 'check_violation';
   END IF;
+  -- The object of a part is of that part alone. With the bytes of the file, or of another part,
+  -- it would lose them when that one is erased.
+  IF EXISTS (SELECT FROM jsonb_to_recordset(parts) AS p (id uuid, object uuid)
+              WHERE NOT EXISTS (SELECT FROM files.stored_object AS s
+                                 WHERE s.firm_id = held.firm_id AND s.id = p.object AND s.practice_id = practice
+                                   AND s.owner_type = 'part' AND s.owner_id = p.id)) THEN
+    RAISE EXCEPTION 'a part has no object of its own' USING ERRCODE = 'check_violation';
+  END IF;
   INSERT INTO files.part (id, firm_id, practice_id, receipt_id, received_file_id, number, origin,
                           origin_account_id, received_at, received_file_hash, content_hash, byte_ranges,
                           page_count, file_name, retention_start, reason, object, state)
@@ -297,10 +311,6 @@ BEGIN
            id uuid, number integer, object uuid, content_hash bytea, received_file_hash bytea,
            byte_ranges jsonb, page_count integer, file_name text);
   GET DIAGNOSTICS made = ROW_COUNT;
-  IF EXISTS (SELECT FROM files.part AS p
-              WHERE p.firm_id = held.firm_id AND p.received_file_id = held.id AND p.object IS NULL) THEN
-    RAISE EXCEPTION 'a part has no object' USING ERRCODE = 'check_violation';
-  END IF;
   UPDATE files.received_file AS f
      SET state = 'sealed', file_kind = kind, version = f.version + 1
    WHERE f.firm_id = held.firm_id AND f.id = held.id;
@@ -5854,6 +5864,13 @@ CREATE POLICY rcm_owner_files_select ON files.refused_file_record FOR SELECT TO 
 
 
 --
+-- Name: stored_object rcm_owner_files_select; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_select ON files.stored_object FOR SELECT TO rcm_owner_files USING (true);
+
+
+--
 -- Name: upload rcm_owner_files_select; Type: POLICY; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -6485,11 +6502,11 @@ REVOKE ALL ON FUNCTION files.check_practice(held files.received_file) FROM PUBLI
 
 
 --
--- Name: FUNCTION check_refuse(received_file uuid, reason text, keyed_hash bytea); Type: ACL; Schema: files; Owner: rcm_owner_files
+-- Name: FUNCTION check_refuse(received_file uuid, reason text); Type: ACL; Schema: files; Owner: rcm_owner_files
 --
 
-REVOKE ALL ON FUNCTION files.check_refuse(received_file uuid, reason text, keyed_hash bytea) FROM PUBLIC;
-GRANT ALL ON FUNCTION files.check_refuse(received_file uuid, reason text, keyed_hash bytea) TO rcm_job_normal;
+REVOKE ALL ON FUNCTION files.check_refuse(received_file uuid, reason text) FROM PUBLIC;
+GRANT ALL ON FUNCTION files.check_refuse(received_file uuid, reason text) TO rcm_job_normal;
 
 
 --
@@ -7523,10 +7540,18 @@ GRANT SELECT ON TABLE files.stored_object TO rcm_application;
 
 
 --
+-- Name: COLUMN stored_object.id; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(id) ON TABLE files.stored_object TO rcm_owner_files;
+
+
+--
 -- Name: COLUMN stored_object.firm_id; Type: ACL; Schema: files; Owner: rcm_owner_tables
 --
 
 GRANT INSERT(firm_id) ON TABLE files.stored_object TO rcm_application;
+GRANT SELECT(firm_id) ON TABLE files.stored_object TO rcm_owner_files;
 
 
 --
@@ -7534,6 +7559,7 @@ GRANT INSERT(firm_id) ON TABLE files.stored_object TO rcm_application;
 --
 
 GRANT INSERT(practice_id) ON TABLE files.stored_object TO rcm_application;
+GRANT SELECT(practice_id) ON TABLE files.stored_object TO rcm_owner_files;
 
 
 --
@@ -7541,6 +7567,7 @@ GRANT INSERT(practice_id) ON TABLE files.stored_object TO rcm_application;
 --
 
 GRANT INSERT(owner_type) ON TABLE files.stored_object TO rcm_application;
+GRANT SELECT(owner_type) ON TABLE files.stored_object TO rcm_owner_files;
 
 
 --
@@ -7548,6 +7575,7 @@ GRANT INSERT(owner_type) ON TABLE files.stored_object TO rcm_application;
 --
 
 GRANT INSERT(owner_id) ON TABLE files.stored_object TO rcm_application;
+GRANT SELECT(owner_id) ON TABLE files.stored_object TO rcm_owner_files;
 
 
 --

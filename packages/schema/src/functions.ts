@@ -353,7 +353,7 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
       ['check_begin', 'uuid'],
       ['check_wait', 'uuid', 'text'],
       ['check_fail', 'uuid', 'text'],
-      ['check_refuse', 'uuid', 'text', 'bytea'],
+      ['check_refuse', 'uuid', 'text'],
       ['check_seal', 'uuid', 'text', 'jsonb'],
     ] as const
   ).map(([name, ...types]) => ({

@@ -121,7 +121,7 @@ const calls = {
   begin: 'SELECT * FROM files.check_begin($1)',
   wait: 'SELECT files.check_wait($1, $2) AS outcome',
   fail: 'SELECT * FROM files.check_fail($1, $2)',
-  refuse: 'SELECT * FROM files.check_refuse($1, $2, $3)',
+  refuse: 'SELECT * FROM files.check_refuse($1, $2)',
   seal: 'SELECT * FROM files.check_seal($1, $2, $3)',
 };
 type Name = keyof typeof calls;
@@ -154,13 +154,14 @@ async function refusal(work: Promise<unknown>): Promise<string> {
   }
 }
 const placed = (wanted: WantedFile = {}): TestFile => newFile(server, name, wanted);
-const part = (number: number, more: Row = {}): Row => partOf(server, name, number, more);
+const part = (number: number, more: Row = {}, practice?: string): Row =>
+  partOf(server, name, number, more, practice);
 const sealing = (...parts: Row[]): unknown[] => ['pdf', JSON.stringify(parts)];
 /** What each function that ends a check is given beside the file. */
 const right: Record<Exclude<Name, 'begin'>, () => unknown[]> = {
   wait: () => ['scanner_down'],
   fail: () => ['worker_failed'],
-  refuse: () => ['failed_scan', keyedHash(9)],
+  refuse: () => ['failed_scan'],
   seal: () => sealing(part(1)),
 };
 const ends = Object.keys(right) as (keyof typeof right)[];
@@ -221,8 +222,17 @@ test('stages: received, checking, sealed, failed with its reason and waiting wit
     ['wait', [null]],
     ['fail', ['scanner_down']],
     ['fail', [null]],
-    ['refuse', ['made_up', keyedHash(9)]],
-    ['refuse', [null, keyedHash(9)]],
+    ['refuse', ['made_up']],
+    ['refuse', [null]],
+    // A file that these are said of is good, or nobody knows yet: it is never destroyed.
+    ['refuse', ['scanner_down']],
+    ['refuse', ['signatures_old']],
+    ['refuse', ['over_plan_limit']],
+    ['refuse', ['reader_down']],
+    ['refuse', ['worker_failed']],
+    ['refuse', ['card_data']],
+    ['refuse', ['failed_later_scan']],
+    ['refuse', ['confidence_low']],
   ] as const) {
     assert.match(
       await refusal(ask(of, other.file, [...given])),
@@ -231,6 +241,13 @@ test('stages: received, checking, sealed, failed with its reason and waiting wit
     );
   }
   assert.deepEqual(stageOf(other.file), ['checking', 0, null, 1]);
+  assert.deepEqual(rowsOf('refused_file_record'), []);
+  const refusals = ['not_a_kind', 'kind_not_yet_accepted', 'over_limit', 'failed_scan'];
+  for (const reason of [...refusals, 'scan_partial']) {
+    const { file: bad } = placed({ state: 'checking' });
+    assert.equal((await ask('refuse', bad, [reason])).outcome, 'refused', reason);
+    assert.equal(fileRow(bad), undefined);
+  }
 });
 
 test('stages: check_begin begins what is received, waiting or failed fewer than 3 times, and nothing else [FR-P4-010, ST-P4-010]', async () => {
@@ -275,9 +292,11 @@ test('stages: three failures leave the file to a person [ST-P4-010]', async () =
 });
 
 test('stages: check_refuse leaves the refused-file record with the keyed hash, the size and the uploader, and the row and the live key are gone [FR-P4-035]', async () => {
-  const refused = placed({ state: 'checking' });
+  const refused = placed({ state: 'checking', bytes: 99 });
   const other = placed();
-  assert.deepEqual(await ask('refuse', refused.file, ['failed_scan', keyedHash(99)]), {
+  const live = rowsOf('received_file_live_key').find(({ id }) => id === refused.key);
+  assert.equal(live?.content_hash, keyedHash(99));
+  assert.deepEqual(await ask('refuse', refused.file, ['failed_scan']), {
     outcome: 'refused',
     object: refused.object,
   });
@@ -310,23 +329,27 @@ test('stages: after a refusal the row of the object stays, owned by nothing, and
   assert.ok(row);
   const location = String(row.location);
   await store.put(location, Readable.from([Uint8Array.of(1, 2, 3)]));
-  const { object: answered } = await ask('refuse', file, ['not_a_kind', keyedHash(1)]);
+  const { object: answered } = await ask('refuse', file, ['not_a_kind']);
   const released: string[] = [];
-  await discardObject(
-    {
-      store,
-      keys: {
-        release: ({ reference }) => (released.push(reference), Promise.resolve({ ok: true })),
+  const discard = (): Promise<void> =>
+    discardObject(
+      {
+        store,
+        keys: {
+          release: ({ reference }) => (released.push(reference), Promise.resolve({ ok: true })),
+        },
       },
-    },
-    {
-      firm: firmA,
-      practice: null,
-      objectToken: String(row.object_token),
-      reference: String(row.key_reference),
-      actor: { user: people.biller.account },
-    },
-  );
+      {
+        firm: firmA,
+        practice: null,
+        objectToken: String(row.object_token),
+        reference: String(row.key_reference),
+        actor: { user: people.biller.account },
+      },
+    );
+  await discard();
+  // Whoever is not sure that it was done does it again.
+  await discard();
   assert.equal(answered, object);
   assert.deepEqual(
     rowsOf('stored_object').map(({ id }) => id),
@@ -334,17 +357,14 @@ test('stages: after a refusal the row of the object stays, owned by nothing, and
   );
   assert.deepEqual(rowsOf('received_file'), []);
   assert.deepEqual(await store.list(), []);
-  assert.deepEqual(released, [row.key_reference]);
+  assert.deepEqual(released, [row.key_reference, row.key_reference]);
 });
 
 test('stages: the refusal of one of two receipts of the same bytes takes its own key and leaves the other [FR-P4-035, FR-P4-040]', async () => {
   const first = placed({ state: 'checking', bytes: 500, isLive: false });
   const second = placed({ bytes: 500, earlier: first.key });
   assert.equal(fileRow(second.file)?.earlier_receipt_id, first.key);
-  assert.equal(
-    (await ask('refuse', first.file, ['failed_scan', keyedHash(500)])).outcome,
-    'refused',
-  );
+  assert.equal((await ask('refuse', first.file, ['failed_scan'])).outcome, 'refused');
   assert.deepEqual(
     rowsOf('received_file_live_key').map(({ id, is_live }) => [id, is_live]),
     [[second.key, true]],
@@ -356,7 +376,7 @@ test('stages: the refusal of one of two receipts of the same bytes takes its own
 
 test("stages: check_seal with two parts makes two rows of the upload's practice, each waiting for the reader, and the file sealed with its kind [FR-P4-050]", async () => {
   const { file, key } = placed({ state: 'checking', practice: a2, who: 'neighbour' });
-  const [one, two] = [part(1), part(2, { page_count: null, file_name: null })];
+  const [one, two] = [part(1, {}, a2), part(2, { page_count: null, file_name: null }, a2)];
   assert.deepEqual(
     await ask('seal', file, ['zip', JSON.stringify([two, one])], {
       who: 'neighbour',
@@ -424,10 +444,14 @@ test("stages: check_seal with two parts makes two rows of the upload's practice,
 });
 
 test('stages: a seal is of parts that are there, of the firm and each of its own number, or it is not made [FR-P4-050, NFR-ISO]', async () => {
-  const { file } = placed({ state: 'checking' });
-  const ofB = randomUUID();
+  const { file, object: ofTheFile } = placed({ state: 'checking' });
   const twice = part(3);
-  server.sql(name, objectSql(ofB, 'part', randomUUID(), firmB));
+  /** A part whose object is another than its own, as the arguments of its row say. */
+  const withObject = (type: string, firm: string, practice: string | null, owner?: string) => {
+    const [id, object] = [randomUUID(), randomUUID()];
+    server.sql(name, objectSql(object, type, owner ?? id, firm, practice));
+    return sealing(part(1, { id, object }));
+  };
   for (const [given, said] of [
     [sealing(), 'check 23514'],
     [['pdf', null], 'check 23514'],
@@ -435,10 +459,20 @@ test('stages: a seal is of parts that are there, of the firm and each of its own
     [sealing(part(1), part(1)), 'unique 23505 part_number_once'],
     [sealing(part(0)), 'check 23514 part_number'],
     [sealing(part(1, { number: null })), 'check 23502'],
-    [sealing(part(1, { object: ofB })), 'reference 23503 part_stored_object'],
-    [sealing(part(1, { object: randomUUID() })), 'reference 23503 part_stored_object'],
+    [sealing(part(1, { object: randomUUID() })), 'check 23514'],
     [sealing(part(1, { object: null })), 'check 23514'],
-    [sealing(twice, { ...twice, id: randomUUID(), number: 4 }), 'unique 23505 part_object_once'],
+    [sealing(part(1, { id: null })), 'check 23514'],
+    // The object of a part is its own: with the bytes of the file, or of another part, it
+    // would lose them when that one is erased.
+    [sealing(part(1, { object: ofTheFile })), 'check 23514'],
+    [sealing(part(1, { id: file, object: ofTheFile })), 'check 23514'],
+    [sealing(part(1), part(2, { object: part(3).object })), 'check 23514'],
+    [sealing(twice, { ...twice, id: randomUUID(), number: 4 }), 'check 23514'],
+    [withObject('part', firmA, a1, randomUUID()), 'check 23514'],
+    [withObject('received_file', firmA, a1), 'check 23514'],
+    [withObject('part', firmA, a2), 'check 23514'],
+    [withObject('part', firmA, null), 'check 23514'],
+    [withObject('part', firmB, null), 'check 23514'],
     [sealing(part(1, { byte_ranges: null })), 'check 23514 part_place'],
     [sealing(part(1, { page_count: 2001 })), 'check 23514 part_page_count'],
     [sealing(part(1, { file_name: 'x'.repeat(256) })), 'check 23514 part_file_name'],
@@ -675,6 +709,33 @@ test('stages: no login role writes files.part or files.refused_file_record; the 
   );
 });
 
+test('stages: the owner of the functions reads whose an object is, and nothing that opens or finds it [SR-P4-029, NFR-ISO]', () => {
+  const { object } = placed();
+  const read = (columns: string): string =>
+    server.sql(name, `SET ROLE rcm_owner_files; SELECT ${columns} FROM files.stored_object`);
+  assert.equal(
+    read(
+      `id = '${object}', firm_id = '${firmA}', practice_id IS NULL, owner_type, owner_id IS NULL`,
+    ),
+    't|t|t|received_file|f',
+  );
+  for (const column of [
+    ...['object_token', 'content_hash', 'location', 'key_reference', 'wrapped_by', 'size'],
+    ...['stored_at', 'last_checked_at', 'state', '*'],
+  ]) {
+    assert.throws(() => read(column), /permission denied for table stored_object/, column);
+  }
+  for (const change of [
+    'UPDATE files.stored_object SET owner_id = owner_id',
+    'DELETE FROM files.stored_object',
+  ]) {
+    assert.throws(
+      () => server.sql(name, `SET ROLE rcm_owner_files; ${change}`),
+      /permission denied for table stored_object/,
+    );
+  }
+});
+
 test('stages: every function raises on a state that Table 6 does not allow, and the data package maps it to conflict [ST-P4-024]', async () => {
   for (const [state, attempts] of [
     ['received', 0],
@@ -718,7 +779,7 @@ test('stages: the functions serve the scope of a step, and no other [SR-P4-029, 
     begin: `files.check_begin('${file}')`,
     wait: `files.check_wait('${checking.file}', 'scanner_down')`,
     fail: `files.check_fail('${checking.file}', 'worker_failed')`,
-    refuse: `files.check_refuse('${checking.file}', 'failed_scan', '${keyedHash(9)}')`,
+    refuse: `files.check_refuse('${checking.file}', 'failed_scan')`,
     seal: `files.check_seal('${checking.file}', 'pdf', '${parts}')`,
   };
   // The scope of the biller in every way, but of this kind. A superuser writes it.

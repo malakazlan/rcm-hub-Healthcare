@@ -68,9 +68,15 @@ export function newFile(
   return { file, upload, key, object };
 }
 
-export const objectSql = (id: string, type: string, owner: string, firm: string = firmA): string =>
-  `INSERT INTO files.stored_object (id, firm_id, owner_type, owner_id, object_token, size, content_hash, key_reference)
-   VALUES ('${id}', '${firm}', '${type}', '${owner}', gen_random_uuid(), 131, '${plainHash(1)}', gen_random_uuid())`;
+export const objectSql = (
+  id: string,
+  type: string,
+  owner: string,
+  firm: string = firmA,
+  practice: string | null = null,
+): string =>
+  `INSERT INTO files.stored_object (id, firm_id, practice_id, owner_type, owner_id, object_token, size, content_hash, key_reference)
+   VALUES ('${id}', '${firm}', ${practice === null ? 'NULL' : `'${practice}'`}, '${type}', '${owner}', gen_random_uuid(), 131, '${plainHash(1)}', gen_random_uuid())`;
 
 /** A part as the caller of `files.check_seal` states it, with its object in the database. */
 export function partOf(
@@ -78,9 +84,10 @@ export function partOf(
   database: string,
   number: number,
   more: Record<string, unknown> = {},
+  practice: string = a1,
 ): Record<string, unknown> {
   const [id, object] = [randomUUID(), randomUUID()];
-  server.sql(database, objectSql(object, 'part', id));
+  server.sql(database, objectSql(object, 'part', id, firmA, practice));
   return {
     id,
     number,
