@@ -101,10 +101,8 @@ export function simulator(parts: {
   /** How many events the reader of the cursor has had. */
   function countOf(cursor: string | undefined): number {
     if (cursor === undefined) return 0;
-    const [of, count = ''] = cursor.split('.');
-    // Written again, it is the same only if it is one that was given.
-    if (cursor !== `${name}.${String(Number(count))}` || of !== name) throw new WrongCursor();
-    if (Number(count) > eventCount) throw new WrongCursor();
+    const [, of, count] = /^([0-9a-f]{32})\.(0|[1-9][0-9]*)$/.exec(cursor) ?? [];
+    if (of !== name || Number(count) > eventCount) throw new WrongCursor();
     return Number(count);
   }
 

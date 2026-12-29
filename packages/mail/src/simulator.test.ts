@@ -201,6 +201,9 @@ test('mail: events are read on from a cursor, and one of another simulator is re
     'a',
     first.cursor.replace(/\d+$/, '9'),
     first.cursor.replace(/\d+$/, '-1'),
+    first.cursor.replace(/\d+$/, '0.5'),
+    first.cursor.replace(/\d+$/, 'NaN'),
+    first.cursor.replace(/\d+$/, '01'),
     first.cursor.replace(/\d+$/, ''),
   ];
   for (const cursor of wrong) {
