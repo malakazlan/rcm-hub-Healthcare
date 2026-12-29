@@ -1,0 +1,143 @@
+import { defineOperation, type Operation } from '@rcm/catalogue';
+import type { HandlerContext } from '@rcm/dispatcher';
+import * as z from 'zod';
+import type { UploadPorts } from './ports.ts';
+import { chunkText, uploads } from './uploads.ts';
+
+/** 200 MB: the most that a file may hold. */
+const mostBytes = 209_715_200;
+
+/** What is the same for each. Lists of their own: a registry freezes what it is given. */
+const shared = () =>
+  ({
+    context: 'files',
+    permission: 'file.upload',
+    callers: ['session'],
+    runsIn: ['active'],
+    freshness: 'none',
+    activity: true,
+    proof: 'none',
+    secondPerson: 'none',
+    locks: [],
+    tableUses: 'unbounded',
+    access: [],
+    ports: [],
+    agentText: [],
+    inverse: 'none',
+    agent: 'never',
+    limit: 'none',
+  }) satisfies Partial<Operation>;
+
+/** What each operation of an upload that is there names. */
+interface Named {
+  practice: string;
+  upload: string;
+}
+const named = { practice: z.uuid(), upload: z.uuid() };
+const targetOf = ({ practice, upload }: Named) => ({
+  practices: [practice],
+  records: [{ type: 'upload', id: upload }],
+});
+
+/** The operations by which a person brings a file, for the registry of a server. */
+export function fileOperations(ports: UploadPorts): readonly unknown[] {
+  const handle = uploads(ports);
+  return [
+    defineOperation({
+      ...shared(),
+      name: 'file.upload.begin',
+      kind: 'change',
+      target: ({ practice }) => ({ practices: [practice] }),
+      idempotency: 'client_key',
+      input: z.strictObject({
+        practice: z.uuid(),
+        declared_size: z.int().min(1).max(mostBytes),
+      }),
+      output: z.object({
+        outcome: z.enum(['begun', 'refused']),
+        upload: z.uuid().optional(),
+        expires_at: z.iso.datetime().optional(),
+        reason: z.literal('storage_full').optional(),
+      }),
+      audit: { action: 'file.upload.begun' },
+      handler: (input, context: HandlerContext) => handle.begin(input, context),
+    }),
+    defineOperation({
+      ...shared(),
+      name: 'file.upload.chunk',
+      kind: 'change',
+      target: targetOf,
+      idempotency: 'client_key',
+      input: z.strictObject({
+        ...named,
+        offset: z
+          .int()
+          .min(0)
+          .max(mostBytes - 1),
+        // The bytes as base64: the key of a change stands for an input that JSON can carry.
+        bytes: z.string().max(chunkText.mostLength).refine(chunkText.isRight),
+      }),
+      output: z.object({
+        outcome: z.enum(['stored', 'cancelled', 'expired']),
+        bytes_stored: z.int().optional(),
+        reason: z.literal('over_declared_size').optional(),
+      }),
+      audit: { none: 'upload_chunk' },
+      handler: (input, context: HandlerContext) => handle.chunk(input, context),
+    }),
+    defineOperation({
+      ...shared(),
+      name: 'file.upload.view',
+      kind: 'read',
+      target: targetOf,
+      idempotency: 'none',
+      input: z.strictObject(named),
+      output: z.object({
+        state: z.enum(['open', 'complete', 'expired', 'cancelled']),
+        bytes_stored: z.int(),
+        declared_size: z.int(),
+        expires_at: z.iso.datetime(),
+        received_file: z.uuid().nullable(),
+      }),
+      audit: { action: 'file.upload.viewed' },
+      handler: (input, context: HandlerContext) => handle.view(input, context),
+    }),
+    defineOperation({
+      ...shared(),
+      name: 'file.upload.complete',
+      kind: 'change',
+      target: targetOf,
+      idempotency: 'client_key',
+      input: z.strictObject({
+        ...named,
+        file_name: z
+          .string()
+          .min(1)
+          .max(255)
+          // What the database cannot hold: half a character, and the character of nought.
+          .refine((name) => name.isWellFormed() && !name.includes('\0')),
+      }),
+      output: z.object({
+        outcome: z.enum(['received', 'duplicate', 'not_accepted', 'expired']),
+        received_file: z.uuid().optional(),
+        /** Of a duplicate, for one who holds the practice of the earlier file. */
+        received_at: z.iso.datetime().optional(),
+        by: z.uuid().optional(),
+        reason: z.literal('not_demonstration_file').optional(),
+      }),
+      audit: { action: 'file.received' },
+      handler: (input, context: HandlerContext) => handle.complete(input, context),
+    }),
+    defineOperation({
+      ...shared(),
+      name: 'file.upload.cancel',
+      kind: 'change',
+      target: targetOf,
+      idempotency: 'client_key',
+      input: z.strictObject(named),
+      output: z.object({ outcome: z.literal('cancelled') }),
+      audit: { action: 'file.upload.cancelled' },
+      handler: (input, context: HandlerContext) => handle.cancel(input, context),
+    }),
+  ];
+}

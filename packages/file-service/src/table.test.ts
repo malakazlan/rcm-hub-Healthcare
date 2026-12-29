@@ -231,7 +231,7 @@ test('stored object table: its declaration and its rights [FR-P4-020, NFR-ISO, A
       `SELECT string_agg(grantee || ' ' || privilege_type || ' ' || columns, E'\\n' ORDER BY grantee, privilege_type)
          FROM (SELECT grantee, privilege_type, string_agg(column_name, ',' ORDER BY column_name) AS columns
                  FROM information_schema.column_privileges
-                WHERE table_schema = 'files' AND grantee <> 'rcm_owner_tables'
+                WHERE table_schema = 'files' AND table_name = 'stored_object' AND grantee <> 'rcm_owner_tables'
                 GROUP BY grantee, privilege_type) t`,
     ),
     [

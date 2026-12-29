@@ -232,6 +232,20 @@ const keptBy = (
   [whole]: `CREATE TRIGGER ${whole} BEFORE TRUNCATE ON ${table} FOR EACH STATEMENT EXECUTE FUNCTION platform.${kept}()`,
 });
 
+/** The owner of the functions of received files (SR-P4-029). */
+const filesOwner = 'rcm_owner_files';
+
+/** A table of received files: the functions of one owner are the only door. */
+const ofReceivedFiles = {
+  kind: 'editable',
+  shape: { by: 'none' },
+  rights: {},
+  ownerReads: [{ owner: filesOwner, columns: 'all' }],
+  ownerChanges: [filesOwner],
+  dataClass: 'C4',
+  erase: { with: 'firm' },
+} satisfies Partial<Table>;
+
 export const tables: Table[] = [
   {
     name: 'platform.schema_migration',
@@ -676,6 +690,39 @@ export const tables: Table[] = [
       state: 'code',
     },
     lockPlace: { place: 5, within: 9 },
+  },
+  // Data file 03. An upload in progress, of the one who began it: another user of the firm
+  // sees none of it. What has arrived so far and how it ended are all that changes. The
+  // owner of received files asks whose it is and whether all of it is there.
+  {
+    ...ofAFirm,
+    name: 'files.upload',
+    kind: 'editable',
+    shape: { by: 'account', column: 'account_id' },
+    rights: { rcm_application: ['SELECT', 'INSERT', 'UPDATE'] },
+    writableColumns: ['firm_id', 'account_id', 'practice_id', 'declared_size'],
+    updatableColumns: ['bytes_stored', 'state', 'ended_at', 'received_file_id'],
+    ownerReads: [{ owner: filesOwner, columns: 'all' }],
+    export: { not: 'an upload in progress is of the working of the server' },
+    text: { state: 'code' },
+    lockPlace: { place: 5, within: 0 },
+  },
+  // One row for each receipt, which outlives the file: its hash says whether the firm holds
+  // the same bytes already.
+  {
+    ...ofReceivedFiles,
+    name: 'files.received_file_live_key',
+    export: { not: 'a keyed hash of the working of the server' },
+    text: { content_hash: 'secret' },
+    lockPlace: { place: 5, within: 1 },
+  },
+  // A file as it arrived, whole. It is of no practice, because its parts can be of several.
+  {
+    ...ofReceivedFiles,
+    name: 'files.received_file',
+    export: { not: 'the sealed file is not exported; its parts are' },
+    text: { content_hash: 'code', file_name: 'patient', origin: 'code', state: 'code' },
+    lockPlace: { place: 5, within: 2 },
   },
   // Data file 02, the audit trail (record 005). The operator's twins come with its roles.
   {
