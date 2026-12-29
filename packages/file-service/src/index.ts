@@ -5,6 +5,7 @@ export {
   type FileService,
   type FileServicePorts,
   type ObjectToStore,
+  type ObjectWriting,
   type Stored,
 } from './file-service.ts';
 export type { KeyName, KeyRefusal, ObjectKeys, Why } from './keys.ts';
