@@ -21,8 +21,12 @@ export type Shape =
    * rights go.
    */
   | { by: 'practice'; column?: string; firmRows?: true }
-  /** The firm of the scope, for a user who holds the named permission. */
-  | { by: 'firm'; permission: string }
+  /**
+   * The firm of the scope, for a user whose permission reaches the row: its practice, where
+   * `practice` names the column that holds one, or else the firm as a whole. A row whose
+   * practice is empty is of the firm too.
+   */
+  | { by: 'firm'; permission: string; practice?: string }
   /** The user's own row: the named column holds the account. */
   | { by: 'account'; column: string }
   /** No login role: only functions of an owner read or write it. */
@@ -65,9 +69,10 @@ export interface Table {
   /**
    * The owners whose functions read the table, each with its columns or 'all'. On a table
    * with row security the owner gets a policy that shows every row: the condition of the
-   * function is then the wall, so each entry is one line of record 002 point 9.
+   * function is then the wall, so each entry is one line of record 002 point 9. With `within`
+   * the policy shows the rows of the firm of the scope alone.
    */
-  ownerReads?: { owner: string; columns: string[] | 'all' }[];
+  ownerReads?: { owner: string; columns: string[] | 'all'; within?: 'firm' }[];
   /**
    * The owners whose functions add rows to the table. Each gets the right to insert and a
    * policy that holds the new row to the firm of the scope: whatever the function's body
@@ -80,6 +85,13 @@ export interface Table {
    * whole table, no role that logs in holds a right on it, and its kind allows all three.
    */
   ownerChanges?: string[];
+  /**
+   * The owners whose functions update rows of the table and add and remove none, each with the
+   * columns it may write. Such an owner gets a policy that holds the row, before and after, to
+   * the firm of the scope: whatever the function's body says, it changes a row of no other
+   * firm. Only for a table that holds `firm_id`, of which the owner reads a column.
+   */
+  ownerUpdates?: { owner: string; columns: string[] }[];
   /** The data class of `04`: C4 is health data. */
   dataClass: 'C1' | 'C2' | 'C3' | 'C4';
   /** With what its rows are erased, or why they are kept. */
@@ -234,6 +246,9 @@ const keptBy = (
 
 /** The owner of the functions of received files (SR-P4-029). */
 const filesOwner = 'rcm_owner_files';
+
+/** The owner of the functions that list and end sessions (record 004). */
+const sessionOwner = 'rcm_owner_session';
 
 /** A table of files: the functions of one owner are the only door. */
 const ofReceivedFiles = {
@@ -407,7 +422,11 @@ export const tables: Table[] = [
     kind: 'editable',
     shape: { by: 'account', column: 'id' },
     rights: { rcm_application: ['SELECT'] },
-    ownerReads: [{ owner: scopeOwner, columns: ['id', 'firm_id', 'kind', 'state'] }],
+    ownerReads: [
+      { owner: scopeOwner, columns: ['id', 'firm_id', 'kind', 'state'] },
+      // Whether an account is a user of the firm.
+      { owner: sessionOwner, columns: ['id', 'firm_id'], within: 'firm' },
+    ],
     text: { kind: 'code', state: 'code' },
     lockPlace: { place: 1, within: 3 },
   },
@@ -432,9 +451,36 @@ export const tables: Table[] = [
           'state',
         ],
       },
+      {
+        // Not the hash of the token, nor that of the device.
+        owner: sessionOwner,
+        columns: [
+          'id',
+          'firm_id',
+          'account_id',
+          'started_at',
+          'last_activity_at',
+          'last_authenticated_at',
+          'state',
+          'sign_in_method',
+          'device_type',
+          'approximate_location',
+        ],
+      },
     ],
+    ownerUpdates: [{ owner: sessionOwner, columns: ['state', 'ended_at', 'end_cause'] }],
     export: { not: 'it is of the working of the server, and its hash is a secret' },
-    text: { identifier_hash: 'secret', state: 'code' },
+    text: {
+      identifier_hash: 'secret',
+      state: 'code',
+      sign_in_method: 'code',
+      source_address: 'person',
+      device_type: 'code',
+      device_hash: 'secret',
+      approximate_location: 'person',
+      end_cause: 'code',
+    },
+    lockPlace: { place: 7, within: 5 },
   },
   {
     ...shipped,
@@ -493,7 +539,7 @@ export const tables: Table[] = [
     ...ofAFirm,
     name: 'identity.practice_assignment',
     kind: 'editable',
-    shape: { by: 'firm', permission: 'practice.assign' },
+    shape: { by: 'firm', permission: 'practice.assign', practice: 'practice_id' },
     rights: { rcm_application: ['SELECT'] },
     ownerReads: [
       {
@@ -507,7 +553,7 @@ export const tables: Table[] = [
     ...ofAFirm,
     name: 'identity.location_setting',
     kind: 'versioned',
-    shape: { by: 'firm', permission: 'firm.location.manage' },
+    shape: { by: 'firm', permission: 'firm.location.manage', practice: 'practice_id' },
     rights: { rcm_application: ['SELECT'] },
     ownerReads: [
       {

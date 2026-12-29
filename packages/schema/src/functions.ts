@@ -39,7 +39,8 @@ const taker = 'rcm_queue';
 const audit = 'rcm_owner_audit';
 const queue = 'rcm_owner_queue';
 const files = 'rcm_owner_files';
-const opening = ['uuid', 'uuid', 'text', 'text', 'boolean', 'uuid[]', 'text[]', 'text'];
+const sessions = 'rcm_owner_session';
+const opening = ['uuid', 'uuid', 'text', 'text', 'boolean', 'uuid[]', 'text[]', 'text[]', 'text'];
 
 /** How the call that queues a step ends: its subject, when it is due and its priority. */
 const ofAStep = ['text', 'uuid', 'timestamp with time zone', 'smallint'] as const;
@@ -129,14 +130,17 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
   },
   // The function of audit events reads who acts and where from these (LD 159), and the
   // functions of the queue who opens a job or queues a step, and for what (record 014). The
-  // functions of files read whose file it is, and which documents its caller may see.
-  reader('scope_firm', [], [audit, queue, files]),
-  reader('scope_account', [], [audit, queue, files]),
-  reader('scope_kind', [], [audit, queue, files]),
-  reader('scope_origin', [], [audit, queue]),
+  // functions of files read whose file it is, and which documents its caller may see; those of
+  // sessions whose they are, and that a person asks.
+  reader('scope_firm', [], [audit, queue, files, sessions]),
+  reader('scope_account', [], [audit, queue, files, sessions]),
+  reader('scope_kind', [], [audit, queue, files, sessions]),
+  reader('scope_origin', [], [audit, queue, sessions]),
   reader('scope_all', [], [audit, queue, files]),
   reader('scope_practices', [], [audit, queue, files]),
   reader('scope_has', ['text'], [queue, files]),
+  // The one to ask at a gate: how far a permission reaches, and not only that it is held.
+  reader('scope_reaches', ['text', 'uuid'], [queue, files]),
   reader('scope_purpose'),
   reader('scope_is_of_staff', [], [files]),
   // Local dates (record 038): the two converters, which read no table, and the two that ask for
@@ -167,6 +171,29 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     definer: true,
     execute: ['rcm_application'],
   },
+  // What a person does with sessions (record 004), and what the three share: who may ask, and
+  // the limits of a session.
+  ...(
+    [['sessions_of_self'], ['session_end', 'uuid', 'text'], ['sessions_end_of', 'uuid']] as const
+  ).map(([name, ...types]) => ({
+    name: `platform.${name}`,
+    arguments: [...types],
+    owner: sessions,
+    definer: true,
+    execute: runtime,
+  })),
+  ...(
+    [
+      ['session_scope_checked'],
+      ['session_limit', ...Array<string>(3).fill('timestamp with time zone')],
+    ] as const
+  ).map(([name, ...types]) => ({
+    name: `platform.${name}`,
+    arguments: [...types],
+    owner: sessions,
+    definer: false,
+    execute: [],
+  })),
   // The opener of a firm's step: it takes the raw token of a lease, and opens a step for the one
   // login that its kind is registered to (record 014).
   {

@@ -117,6 +117,7 @@ export async function catalogueDifferences(
         ...(shape.by === 'tenant' ? ['id'] : []),
         ...(shape.by === 'practice' ? [practiceColumn(shape)] : []),
         ...(shape.by === 'account' ? [shape.column] : []),
+        ...(shape.by === 'firm' && shape.practice !== undefined ? [shape.practice] : []),
       ];
       const lacking = needed.filter((column) => !has(column));
       const owner = declaration.owner ?? names.tablesOwner;

@@ -980,7 +980,7 @@ test('take, extend, sweep: what is not of its form is an error and changes nothi
 /** A scope of the first firm that no opener derived, as a superuser alone can write it. */
 const writeScope = (client: Client, kind: string) =>
   client.query(
-    `SELECT platform.scope_write('${firm(1)}', NULL, '${kind}', 'platform', true, '{}', '{}', 'sample.run')`,
+    `SELECT platform.scope_write('${firm(1)}', NULL, '${kind}', 'platform', true, '{}', '{}', '{}', 'sample.run')`,
   );
 
 test('take, sweep: with a scope open nothing is handed out, ended, read or waited for, whatever its kind [ADR-014, ADR-002, SR-P2-014, LD-202]', async () => {

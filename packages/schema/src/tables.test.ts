@@ -333,7 +333,7 @@ test('policies: each shape gives its generated text; a reader stands only inside
     },
   ]);
   const [, , update] = generate(sample('firm_setting')).policies;
-  const byPermission = `${firm} and (select platform.scope_has('settings.manage')) and ${ofStaff}`;
+  const byPermission = `${firm} and (select platform.scope_reaches('settings.manage', null)) and ${ofStaff}`;
   assert.deepEqual([update?.using, update?.check], [byPermission, byPermission]);
   assert.deepEqual(generate(sample('signing_key')), { isForced: true, grants: [], policies: [] });
 
@@ -431,11 +431,27 @@ test('policies: the firm’s own row, a named column and an owner’s reading gi
     ownerReads: [{ owner: 'rcm_owner_scope', columns: 'all' }],
   });
   assert.deepEqual(render(both).split('\n').slice(1), [
-    `CREATE POLICY rcm_application_select ON sample.grant FOR SELECT TO rcm_application USING (${firm} and (select platform.scope_has('user.role.assign')) and ${ofStaff});`,
+    `CREATE POLICY rcm_application_select ON sample.grant FOR SELECT TO rcm_application USING (${firm} and (select platform.scope_reaches('user.role.assign', null)) and ${ofStaff});`,
     'CREATE POLICY rcm_owner_scope_select ON sample.grant FOR SELECT TO rcm_owner_scope USING (true);',
     'GRANT SELECT ON sample.grant TO rcm_application;',
     'GRANT SELECT ON sample.grant TO rcm_owner_scope;',
   ]);
+  // Rows that may be of a practice: whoever holds the permission for the firm reads them all;
+  // who holds it for assigned practices, which is asked of one that the scope holds, reads
+  // the rows of those. Every question stands in a sub-select, so none is asked for a row.
+  const byPractice = `${firm} and ((select platform.scope_reaches('practice.assign', null)) or (of_practice is not null and (select platform.scope_reaches('practice.assign', coalesce((platform.scope_practices())[1], '00000000-0000-0000-0000-000000000000'))) and ((select platform.scope_all()) or of_practice = any((select platform.scope_practices())::uuid[])))) and ${ofStaff}`;
+  const ofPractice = core('assignment', {
+    shape: { by: 'firm', permission: 'practice.assign', practice: 'of_practice' },
+    rights: { rcm_application: ['SELECT', 'UPDATE'] },
+    writableColumns: ['note'],
+  });
+  assert.deepEqual(
+    generate(ofPractice).policies.map(({ using, check }) => [using, check]),
+    [
+      [byPractice, null],
+      [byPractice, byPractice],
+    ],
+  );
   assert.equal(
     render({
       ...migrationRecord,
@@ -464,6 +480,10 @@ test('policies: the firm’s own row, a named column and an owner’s reading gi
     }),
     ['sample.one: rcm_owner_scope reads as an owner twice'],
   );
+  const permission = 'practice.assign';
+  assert.deepEqual(problems({ shape: { by: 'firm', permission, practice: 'x) or (true' } }), [
+    'sample.one: "x) or (true" is not a plain name',
+  ]);
   assert.deepEqual(problems({ shape: { by: 'practice', column: 'the id' } }), [
     'sample.one: "the id" is not a plain name',
   ]);
@@ -562,7 +582,7 @@ test('policies: an owner that writes gets the right to insert and a wall at the 
       .split('\n')
       .slice(1),
     [
-      `CREATE POLICY rcm_application_select ON sample.trail FOR SELECT TO rcm_application USING (${firm} and (select platform.scope_has('audit.view')) and ${ofStaff});`,
+      `CREATE POLICY rcm_application_select ON sample.trail FOR SELECT TO rcm_application USING (${firm} and (select platform.scope_reaches('audit.view', null)) and ${ofStaff});`,
       'CREATE POLICY rcm_owner_audit_select ON sample.trail FOR SELECT TO rcm_owner_audit USING (true);',
       `CREATE POLICY rcm_owner_audit_insert ON sample.trail FOR INSERT TO rcm_owner_audit WITH CHECK (${firm});`,
       'GRANT SELECT ON sample.trail TO rcm_application;',
@@ -643,6 +663,16 @@ test('catalogue: a change to what an owner writes is reported [ADR-005]', async 
   assert.deepEqual(await differences(other, [...all, loose]), [
     'sample.loose: its shape needs the column firm_id, which is not there',
   ]);
+  const setting = sample('firm_setting');
+  const ofPractice: Table = {
+    ...setting,
+    shape: { by: 'firm', permission: 'settings.manage', practice: 'of_practice' },
+  };
+  assert.ok(
+    (
+      await differences(other, [...all.filter(({ name }) => name !== setting.name), ofPractice])
+    ).includes('sample.firm_setting: its shape needs the column of_practice, which is not there'),
+  );
 });
 
 test('policies: an owner that changes rows gets the three rights and sees every row [ADR-014]', () => {
@@ -738,6 +768,124 @@ test('catalogue: a change to what an owner may change is reported [ADR-014]', as
       'sample.step: rcm_owner_scope UPDATE is held and not declared',
       'sample.step: the policy rcm_owner_audit_delete is missing',
       'sample.step: the policy rcm_owner_audit_update differs from the generated one',
+    ]),
+  );
+});
+
+test('policies: an owner that updates gets the named columns alone and a wall at the firm of the scope [ADR-004, FR-P2-001]', () => {
+  const visit = (more: Partial<Table>): Table => ({
+    ...sample('signing_key'),
+    name: 'sample.visit',
+    ownerReads: [{ owner: 'rcm_owner_audit', columns: ['id', 'firm_id', 'state'] }],
+    ownerUpdates: [{ owner: 'rcm_owner_audit', columns: ['state', 'ended_at'] }],
+    ...more,
+  });
+  const firm = 'firm_id = (select platform.scope_firm())';
+  assert.equal(
+    render(visit({})),
+    [
+      'ALTER TABLE sample.visit ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;',
+      'CREATE POLICY rcm_owner_audit_select ON sample.visit FOR SELECT TO rcm_owner_audit USING (true);',
+      `CREATE POLICY rcm_owner_audit_update ON sample.visit FOR UPDATE TO rcm_owner_audit USING (${firm}) WITH CHECK (${firm});`,
+      'GRANT SELECT (id, firm_id, state) ON sample.visit TO rcm_owner_audit;',
+      'GRANT UPDATE (state, ended_at) ON sample.visit TO rcm_owner_audit;',
+    ].join('\n'),
+  );
+
+  const problems = (more: Partial<Table>): string[] => declarationProblems([visit(more)]);
+  const updates = (owner: string, columns = ['state']): Partial<Table> => ({
+    ownerReads: [{ owner, columns: ['id'] }],
+    ownerUpdates: [{ owner, columns }],
+  });
+  assert.deepEqual(problems({}), []);
+  assert.deepEqual(problems({ ...updates('rcm_application'), ownerReads: [] }), [
+    'sample.visit: rcm_application updates as an owner and is not an owner of roles.ts',
+    'sample.visit: rcm_application updates as an owner and reads no column to find its row by',
+  ]);
+  assert.deepEqual(problems(updates('rcm_owner_tables')), [
+    'sample.visit: rcm_owner_tables owns the table and needs no reading of its own',
+    'sample.visit: rcm_owner_tables owns the table and needs no updating of its own',
+  ]);
+  const one = { owner: 'rcm_owner_audit', columns: ['state'] };
+  assert.deepEqual(problems({ ownerUpdates: [one, one] }), [
+    'sample.visit: rcm_owner_audit updates as an owner twice',
+  ]);
+  assert.deepEqual(problems(updates('rcm_owner_audit', [])), [
+    'sample.visit: rcm_owner_audit updates as an owner and no column is named',
+  ]);
+  assert.deepEqual(problems(updates('rcm_owner_audit', ['state', 'state'])), [
+    'sample.visit: rcm_owner_audit updates a column twice',
+  ]);
+  assert.deepEqual(problems(updates('rcm_owner_audit', ['state; DROP'])), [
+    'sample.visit: "state; DROP" is not a plain name',
+  ]);
+  // The firm is the wall: a row that could be given to another firm would have none.
+  assert.deepEqual(problems(updates('rcm_owner_audit', ['firm_id'])), [
+    'sample.visit: no owner updates the firm of a row',
+  ]);
+  assert.deepEqual(
+    problems({
+      ownerReads: [{ owner: 'rcm_owner_audit', columns: 'all' }],
+      ownerChanges: ['rcm_owner_audit'],
+    }),
+    ['sample.visit: rcm_owner_audit updates as an owner and changes every row with that'],
+  );
+  for (const kind of ['fact', 'derived', 'operated', 'key'] as const) {
+    assert.deepEqual(
+      problems({ kind }),
+      [`sample.visit: no owner updates a table of the kind "${kind}"`],
+      kind,
+    );
+  }
+  for (const kind of ['editable', 'versioned', 'cache'] as const) {
+    assert.deepEqual(problems({ kind }), []);
+  }
+  assert.deepEqual(problems({ shape: { by: 'tenant' } }), [
+    'sample.visit: an owner writes only a table that holds firm_id',
+  ]);
+  assert.deepEqual(problems({ owner: 'rcm_owner_scope' }), [
+    'sample.visit: a table with an owner of its own is read by no other owner',
+  ]);
+});
+
+test('policies: an owner that reads for the firm of the scope alone sees no row of another [ADR-004, FR-P2-001]', () => {
+  const visit = (more: Partial<Table>): Table => ({
+    ...sample('signing_key'),
+    name: 'sample.visit',
+    ownerReads: [
+      { owner: 'rcm_owner_audit', columns: ['id', 'firm_id'], within: 'firm' },
+      { owner: 'rcm_owner_scope', columns: ['id'] },
+    ],
+    ...more,
+  });
+  assert.deepEqual(render(visit({})).split('\n').slice(1), [
+    'CREATE POLICY rcm_owner_audit_select ON sample.visit FOR SELECT TO rcm_owner_audit USING (firm_id = (select platform.scope_firm()));',
+    'CREATE POLICY rcm_owner_scope_select ON sample.visit FOR SELECT TO rcm_owner_scope USING (true);',
+    'GRANT SELECT (id, firm_id) ON sample.visit TO rcm_owner_audit;',
+    'GRANT SELECT (id) ON sample.visit TO rcm_owner_scope;',
+  ]);
+  assert.deepEqual(declarationProblems([visit({})]), []);
+  assert.deepEqual(declarationProblems([visit({ shape: { by: 'tenant' } })]), [
+    'sample.visit: an owner reads for a firm only of a table that holds firm_id',
+  ]);
+});
+
+test('catalogue: a change to what an owner may update is reported [ADR-004]', async () => {
+  const name = database();
+  asOwner(
+    name,
+    `REVOKE UPDATE (end_cause) ON identity.session FROM rcm_owner_session;
+     GRANT UPDATE (account_id) ON identity.session TO rcm_owner_session;
+     GRANT SELECT (identifier_hash) ON identity.session TO rcm_owner_session;
+     ALTER POLICY rcm_owner_session_update ON identity.session USING (true);`,
+  );
+  assert.deepEqual(
+    await differences(name),
+    sorted([
+      'identity.session: rcm_owner_session SELECT(identifier_hash) is held and not declared',
+      'identity.session: rcm_owner_session UPDATE(account_id) is held and not declared',
+      'identity.session: rcm_owner_session UPDATE(end_cause) is declared and not held',
+      'identity.session: the policy rcm_owner_session_update differs from the generated one',
     ]),
   );
 });

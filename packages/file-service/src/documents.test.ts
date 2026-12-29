@@ -185,18 +185,27 @@ interface Stated {
   all?: boolean;
   practices?: string[];
   permissions?: string[];
+  /** The mark of each permission, in their order; the whole firm when left out. */
+  marks?: string[];
   firm?: string;
 }
 const under = (
   role: string,
-  { kind = 'staff', all = false, practices = [a1], permissions = [], firm = firmA }: Stated,
+  {
+    kind = 'staff',
+    all = false,
+    practices = [a1],
+    permissions = [],
+    marks = permissions.map(() => 'firm'),
+    firm = firmA,
+  }: Stated,
   sql: string,
 ): string =>
   server.sql(
     name,
     `BEGIN;
      DO $$ BEGIN PERFORM platform.scope_write('${firm}', '${people.biller.account}', '${kind}', 'person',
-       ${String(all)}, '{${practices.join(',')}}', '{${permissions.join(',')}}', 'file.check'); END $$;
+       ${String(all)}, '{${practices.join(',')}}', '{${permissions.join(',')}}', '{${marks.join(',')}}', 'file.check'); END $$;
      SET LOCAL ROLE ${role};
      ${sql};
      ROLLBACK;`,
@@ -441,6 +450,42 @@ test('gate: a holder of playbook.view with the mark assigned opens no reference 
   assert.deepEqual(await listed('assistant', { practice: null }), no('not_found'));
   const { output } = await listed('assistant');
   assert.deepEqual(output, { parts: [], count: 0 });
+});
+
+test('gate: a permission held for assigned practices opens nothing of the firm or of another practice, whatever the mark of file.view [FR-P4-130, FR-P4-153, FR-P2-022, SR-P2-057]', async () => {
+  const contract = placed({ kind: 'insurer_contract' });
+  const note = placed({ kind: 'clinical_note' });
+  const other = placed({ kind: 'insurer_contract', practice: a2 });
+  const manual = placed({ practice: null, kind: 'insurer_reference_document' });
+  // The door is open to all four: file.view is held for the whole firm.
+  assert.equal((await opened('bounded', note)).answer, 'ok');
+  assert.equal((await opened('bounded', contract)).answer, 'ok');
+  assert.deepEqual(idsOf(await listed('bounded')), [note, contract]);
+  assert.deepEqual(await opened('bounded', other, a2), no('not_found'));
+  assert.deepEqual(await listed('bounded', { practice: a2 }), no('not_found'));
+  // The manual is of the firm: this is what their mark on playbook.view does not reach.
+  assert.deepEqual((await listed('bounded', { practice: null })).output, { parts: [], count: 0 });
+  assert.deepEqual(await opened('bounded', manual, null), no('not_found'));
+});
+
+test('gate: with every practice assigned, playbook.view for assigned practices still opens nothing of the firm [FR-P4-153, FR-P2-022, SR-P2-057]', async () => {
+  const note = placed({ kind: 'clinical_note' });
+  const manual = placed({ practice: null, kind: 'insurer_reference_document' });
+  // The door is open to both: file.view is held for the whole firm.
+  assert.equal((await opened('steward', note)).answer, 'ok');
+  assert.deepEqual(await opened('steward', manual, null), no('not_found'));
+  assert.deepEqual((await listed('steward', { practice: null })).output, { parts: [], count: 0 });
+  assert.deepEqual(idsOf(await listed('playbook', { practice: null })), [manual]);
+});
+
+test('gate: a permission held for a team or for oneself opens no document [FR-P4-130, FR-P2-022, SR-P2-057]', async () => {
+  const note = placed({ kind: 'clinical_note' });
+  const contract = placed({ kind: 'insurer_contract' });
+  const answered = placed({ kind: 'coverage_answer' });
+  assert.equal((await opened('apprentice', note)).answer, 'ok');
+  assert.deepEqual((await listed('apprentice')).output?.count, 1);
+  assert.deepEqual(await opened('apprentice', contract), no('not_found'));
+  assert.deepEqual(await opened('apprentice', answered), no('not_found'));
 });
 
 test('gate: a document of a practice is never a reference document, and one that says so is hidden from everyone [FR-P4-130, FR-P4-153]', async () => {
@@ -892,6 +937,37 @@ test('kind_decide: only one who may, of a document that they see, under the prac
     made: { part: note },
   });
   assert.equal(kindRow(note)?.version, 1);
+});
+
+test('kind_decide: one who may decide for assigned practices decides none of the firm or of another practice [FR-P4-130, FR-P2-022, SR-P2-057]', () => {
+  const [note, other] = [
+    placed({ kind: 'clinical_note' }),
+    placed({ practice: a2, kind: 'clinical_note' }),
+  ];
+  const manual = placed({ practice: null, kind: 'insurer_reference_document' });
+  const decides = (part: string, mark: string, more: Stated = {}): string =>
+    under(
+      'rcm_application',
+      {
+        permissions: ['file.view', 'playbook.view', 'file.classify.confirm'],
+        marks: ['firm', 'firm', mark],
+        ...more,
+      },
+      `SELECT outcome FROM files.kind_decide('${part}', 'other', 'corrected')`,
+    );
+  const mayNot = /a kind is decided by a person who may/;
+  assert.equal(decides(note, 'assigned'), 'corrected');
+  // They see the manual, and it is of the firm.
+  assert.throws(() => decides(manual, 'assigned'), mayNot);
+  assert.throws(() => decides(manual, 'assigned', { all: true, practices: [] }), mayNot);
+  assert.throws(() => decides(manual, 'firm'), /ERROR: {2}conflict/);
+  for (const mark of ['team', 'own']) assert.throws(() => decides(note, mark), mayNot);
+  // What they do not see is not there, whatever they may.
+  for (const part of [other, randomUUID()]) {
+    for (const mark of ['assigned', 'firm', 'own']) {
+      assert.throws(() => decides(part, mark), /ERROR: {2}not_found/, mark);
+    }
+  }
 });
 
 test('kind_decide: the kind of a document of the firm is confirmed, and no other kind is put in its place [FR-P4-013, FR-P4-153, SR-P4-043]', async () => {

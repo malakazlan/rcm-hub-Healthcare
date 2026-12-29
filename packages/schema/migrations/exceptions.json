@@ -358,5 +358,75 @@
     "file": "20261229080600_kind_guard.sql",
     "rule": "not-listed",
     "reason": "The trigger that closes the way out of a restricted kind of a document without a request that two people agreed to (FR-P4-133). It is declared in tables.ts and its function in functions.ts."
+  },
+  {
+    "file": "20261229100000_scope_marks.sql",
+    "rule": "definer",
+    "reason": "The reader of the purpose and the three openers, replaced with the same arguments, owner, settings and rights, and one new reader, which says whether a permission reaches a practice or the firm (records 002 and 004, LD 213). They read a key and rows that no role that logs in may read. Each is declared in functions.ts and its definition is pinned."
+  },
+  {
+    "file": "20261229100000_scope_marks.sql",
+    "rule": "function-replaced",
+    "reason": "The one verification of the scope, replaced with the same arguments, owner and rights: it asks for the four signed lists of the new format of the head (LD 213). A scope lives for one transaction, and what writes it changes in the same file, so nothing has two forms to meet but a transaction under way at that moment, which reads nothing more."
+  },
+  {
+    "file": "20261229100000_scope_marks.sql",
+    "rule": "removal",
+    "reason": "The writer of the scope with its old arguments, which wrote a head without the marks. Only the three openers called it, no other role could, and the same file has them call the new one."
+  },
+  {
+    "file": "20261229100100_role_grant_by_mark.sql",
+    "rule": "not-listed",
+    "reason": "ALTER POLICY on identity.role_grant: the condition asks whether the permission reaches the row and not only whether it is held, so it lets through no row that it did not before (LD 213). It is one statement and locks one table; the check of the catalogue compares the policy with the generated one."
+  },
+  {
+    "file": "20261229100101_practice_assignment_by_mark.sql",
+    "rule": "not-listed",
+    "reason": "ALTER POLICY on identity.practice_assignment: the condition asks whether the permission reaches the row and not only whether it is held, so it lets through no row that it did not before (LD 213). It is one statement and locks one table; the check of the catalogue compares the policy with the generated one."
+  },
+  {
+    "file": "20261229100102_location_setting_by_mark.sql",
+    "rule": "not-listed",
+    "reason": "ALTER POLICY on identity.location_setting: the condition asks whether the permission reaches the row and not only whether it is held, so it lets through no row that it did not before (LD 213). It is one statement and locks one table; the check of the catalogue compares the policy with the generated one."
+  },
+  {
+    "file": "20261229100200_document_gate_by_mark_begin.sql",
+    "rule": "grant",
+    "reason": "The right to make things in the schema of files, for the owner of its functions and for the one file that replaces the gate of the documents (20261229100300): the file after it takes the right away, and the check of the catalogue reports it where it is still held."
+  },
+  {
+    "file": "20261229100300_document_gate_by_mark.sql",
+    "rule": "function-replaced",
+    "reason": "The gate of the documents, replaced with the same arguments, owner and rights: it asks whether the permission reaches the document's practice, so it opens no document that it did not before (LD 213, FR-P4-130). Its definition is pinned."
+  },
+  {
+    "file": "20261229100310_kind_decided_by_mark.sql",
+    "rule": "definer",
+    "reason": "The function by which a person decides the kind of a document, replaced with the same arguments, owner and rights: the permission has to reach the document's practice and not only be held (LD 213). It is declared in functions.ts and its definition is pinned."
+  },
+  {
+    "file": "20261229100500_job_open_by_mark_begin.sql",
+    "rule": "grant",
+    "reason": "The right to make things in the schema of the queue, for the owner of its functions and for the one file that replaces the opener of jobs (20261229100510): the file after it takes the right away, and the check of the catalogue reports it where it is still held."
+  },
+  {
+    "file": "20261229100510_job_open_by_mark.sql",
+    "rule": "definer",
+    "reason": "The function by which a person opens a job, replaced with the same arguments, owner and rights: a permission of the operation has to reach what the job names and not only be held (LD 213). It is declared in functions.ts and its definition is pinned."
+  },
+  {
+    "file": "20261229110100_session_ended_before_causes.sql",
+    "rule": "type-change",
+    "reason": "The sessions that have ended already get the word before_causes, and the active ones nothing (LD 211): a default would fill both, and row security, which is forced, shows the owner no row to update. The type stays what it is, and the column was added empty by the file before. No released program opens a session, so the table that is written anew is empty or small."
+  },
+  {
+    "file": "20261229110500_session_read_by_its_owner.sql",
+    "rule": "rows",
+    "reason": "The kind of record that the events of a session name is a new row of a list that ships with a release (audit.record_type): no old row is changed."
+  },
+  {
+    "file": "20261229110600_session_functions.sql",
+    "rule": "definer",
+    "reason": "The three functions by which a person lists and ends sessions, whose table no role that logs in holds a right on (record 004, SR-P2-020). Each takes the firm and the person from the scope, asks that a person of the staff opened it, is declared in functions.ts, and its definition is pinned."
   }
 ]
