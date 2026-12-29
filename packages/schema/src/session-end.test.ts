@@ -440,6 +440,28 @@ test('session rights: under the scope of a firm the owner updates no session of 
   });
 });
 
+test('session rights: without the wall of the table the functions themselves keep to the firm of the scope [FR-P2-001, ADR-002]', async () => {
+  await asSuperuser(async (client) => {
+    await forget(client);
+    const mine = await session(client);
+    await session(client, { account: elsewhere });
+    const before = await everything(client);
+    const wall = 'ALTER POLICY rcm_owner_session_update ON identity.session USING';
+    await client.query(`${wall} (true)`);
+    try {
+      await asPeople(async (login) => {
+        const abroad: Stated = { firm: firmB, account: me };
+        assert.equal(await end(login, mine, 'signed_out', abroad), 'not_found');
+        assert.equal(await endOf(login, me, abroad), 0);
+        assert.equal(await endOf(login, elsewhere), 0);
+      });
+    } finally {
+      await client.query(`${wall} (firm_id = (select platform.scope_firm()))`);
+    }
+    assert.equal(await everything(client), before);
+  });
+});
+
 test('session list: it gives the active sessions of the person in the firm of the scope, the newest activity first [FR-P1-023]', async () => {
   await asSuperuser(async (client) => {
     await forget(client);
