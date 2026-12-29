@@ -76,6 +76,12 @@ const asked = [
   'platform.answering_version(text,date,date)',
   'platform.holiday_day(text,date[],date)',
 ];
+/** What a person does with sessions. */
+const ofSessions = [
+  'platform.session_end(uuid,text)',
+  'platform.sessions_end_of(uuid)',
+  'platform.sessions_of_self()',
+];
 const mayExecute: Record<string, string[]> = {
   rcm_migration: ['platform.scope_key_renew()'],
   rcm_application: [
@@ -94,10 +100,11 @@ const mayExecute: Record<string, string[]> = {
     ...readers,
     ...asked,
     'platform.scope_begin(text)',
+    ...ofSessions,
     enqueues,
     'queue.job_open(text,boolean,uuid[],text,text,uuid,timestamp with time zone,smallint)',
   ],
-  rcm_emergency: [...dates, ...readers, ...asked],
+  rcm_emergency: [...dates, ...readers, ...asked, ...ofSessions],
   rcm_queue: ofTheTaker,
   rcm_job_interactive: ofAJob,
   rcm_job_normal: [...ofTheCheck, ...ofTheReader, ...ofAJob],

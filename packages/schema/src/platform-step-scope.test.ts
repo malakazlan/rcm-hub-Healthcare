@@ -848,6 +848,25 @@ const judged: Record<
     none: null,
     run: 'metering',
   },
+  // Those of sessions ask for a person of the staff.
+  'platform.session_end(uuid,text)': {
+    verdict: 'refuses',
+    call: `platform.session_end('${uuid(1)}', 'signed_out')`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'platform.sessions_end_of(uuid)': {
+    verdict: 'refuses',
+    call: `platform.sessions_end_of('${uuid(1)}')`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'platform.sessions_of_self()': {
+    verdict: 'refuses',
+    call: '(SELECT count(*) FROM platform.sessions_of_self())',
+    none: notPermitted,
+    run: notPermitted,
+  },
   // These two ask for a member of the staff.
   [enqueue]: {
     verdict: 'refuses',
