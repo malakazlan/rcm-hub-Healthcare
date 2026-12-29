@@ -7,7 +7,7 @@ import { renderBootstrap } from './bootstrap.ts';
 import { catalogueDifferences, functionBodies } from './check-catalogue.ts';
 import { bodiesFile, readFunctions } from './functions.ts';
 import { migrate } from './migrate.ts';
-import { changedSinceMain, otherThanOnMain } from './migrations-on-main.ts';
+import { changedSinceMain, otherThanOnMain } from './test-support/migrations-on-main.ts';
 import { logins, owners } from './roles.ts';
 
 const packageFolder = resolve(import.meta.dirname, '..');

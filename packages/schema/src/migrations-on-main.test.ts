@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { changedSinceMain, otherThanOnMain } from './migrations-on-main.ts';
+import { changedSinceMain, otherThanOnMain } from './test-support/migrations-on-main.ts';
 
 const folder = 'packages/schema/migrations';
 const first = `${folder}/20260101000000_first.sql`;
