@@ -363,10 +363,10 @@ $$;
 ALTER FUNCTION files.end_live_key(receipt uuid) OWNER TO rcm_owner_files;
 
 --
--- Name: file_give_up(uuid, text); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+-- Name: file_give_up(uuid, uuid, text); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
 --
 
-CREATE FUNCTION files.file_give_up(received_file uuid, reason text) RETURNS uuid
+CREATE FUNCTION files.file_give_up(practice uuid, received_file uuid, reason text) RETURNS uuid
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
@@ -378,14 +378,16 @@ BEGIN
   -- The receipt of a file never changes, so it is the one that is read before the lock.
   held := files.receipt_held((SELECT f.receipt_id FROM files.received_file AS f
                                WHERE f.firm_id = firm AND f.id = file_give_up.received_file));
-  IF held.id IS NULL THEN
+  -- The practice is asked as of a document that failed: the gate without its kind.
+  IF held.id IS NULL OR files.check_practice(held) IS DISTINCT FROM practice
+     OR files.part_in_scope('failed', true, NULL, practice) IS NOT TRUE THEN
     RAISE EXCEPTION 'not_found' USING ERRCODE = 'check_violation', CONSTRAINT = 'not_found';
   END IF;
   IF held.state <> 'failed' OR held.given_up_at IS NOT NULL THEN
     RAISE EXCEPTION 'conflict' USING ERRCODE = 'check_violation', CONSTRAINT = 'conflict';
   END IF;
-  INSERT INTO files.removal AS r (firm_id, received_file_id, reason_code, state_before, removed_by, state)
-  VALUES (firm, held.id, file_give_up.reason, 'failed', platform.scope_account(), 'hidden')
+  INSERT INTO files.removal AS r (firm_id, practice_id, received_file_id, reason_code, state_before, removed_by, state)
+  VALUES (firm, practice, held.id, file_give_up.reason, 'failed', platform.scope_account(), 'hidden')
   RETURNING r.id INTO made;
   UPDATE files.received_file AS f SET given_up_at = clock_timestamp(), version = f.version + 1
    WHERE f.firm_id = firm AND f.id = held.id;
@@ -395,7 +397,7 @@ END
 $$;
 
 
-ALTER FUNCTION files.file_give_up(received_file uuid, reason text) OWNER TO rcm_owner_files;
+ALTER FUNCTION files.file_give_up(practice uuid, received_file uuid, reason text) OWNER TO rcm_owner_files;
 
 --
 -- Name: kind_decide(uuid, text, text); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
@@ -7331,11 +7333,11 @@ REVOKE ALL ON FUNCTION files.end_live_key(receipt uuid) FROM PUBLIC;
 
 
 --
--- Name: FUNCTION file_give_up(received_file uuid, reason text); Type: ACL; Schema: files; Owner: rcm_owner_files
+-- Name: FUNCTION file_give_up(practice uuid, received_file uuid, reason text); Type: ACL; Schema: files; Owner: rcm_owner_files
 --
 
-REVOKE ALL ON FUNCTION files.file_give_up(received_file uuid, reason text) FROM PUBLIC;
-GRANT ALL ON FUNCTION files.file_give_up(received_file uuid, reason text) TO rcm_application;
+REVOKE ALL ON FUNCTION files.file_give_up(practice uuid, received_file uuid, reason text) FROM PUBLIC;
+GRANT ALL ON FUNCTION files.file_give_up(practice uuid, received_file uuid, reason text) TO rcm_application;
 
 
 --
