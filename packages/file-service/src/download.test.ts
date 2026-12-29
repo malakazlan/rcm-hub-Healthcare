@@ -239,9 +239,12 @@ test('ticket: a second use is refused; after its time refused; another account r
   // Another account of the same practice, and one of another firm: neither uses it up.
   assert.deepEqual(await taken('lead', ticket), refusedBy('unknown'));
   assert.deepEqual(await taken('outsider', ticket, b1), refusedBy('unknown'));
-  // Under no other practice than its own.
-  assert.deepEqual(await taken('keeper', ticket, a2), refusedBy('unknown'));
   assert.equal(tickets()[0]?.state, 'issued');
+  // One who works for every practice uses it under no other practice than its own.
+  const wide = await ticketFor('keeper', one.part);
+  assert.deepEqual(await taken('keeper', wide, a2), refusedBy('unknown'));
+  assert.equal((await taken('keeper', wide)).output?.outcome, 'taken');
+  server.sql(name, `DELETE FROM files.ticket WHERE account_id = '${readers.keeper.account}'`);
 
   const first = await taken('ordinary', ticket);
   assert.equal(first.output?.outcome, 'taken');
@@ -422,11 +425,29 @@ test('the functions of a ticket ask for themselves: the staff, the right and the
     ['manager', part, 0],
     ['ordinary', contract, 0],
     ['ordinary', part, 1],
+    // One who works for all of another firm.
+    ['outsider', part, 0],
   ] as const) {
     const found = await db.inScope(readerToken(who), (tx) =>
       tx.query('SELECT * FROM files.part_download($1)', [of]),
     );
     assert.equal(found.opened && found.value.length, count, who);
+  }
+  await assert.rejects(ask('outsider', issue(part)), no('not_found'));
+  // Every other kind of scope, whose rights are those of the staff. A superuser writes it.
+  const seenBy = (kind: string): string =>
+    server.sql(
+      name,
+      `BEGIN;
+       DO $$ BEGIN PERFORM platform.scope_write('${firmA}', '${readers.ordinary.account}', '${kind}', 'person',
+         true, '{}', '{file.view,file.download}', 'sample.run'); END $$;
+       SET LOCAL ROLE rcm_application;
+       SELECT count(*) FROM files.part_download('${part}');
+       ROLLBACK;`,
+    );
+  assert.equal(seenBy('staff'), '1');
+  for (const kind of ['portal', 'operator', 'job', 'platform', 'link']) {
+    assert.equal(seenBy(kind), '0', kind);
   }
 });
 
