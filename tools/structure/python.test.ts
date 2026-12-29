@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { licenceProblems, type LicenceList } from './licences.ts';
 import { gitFiles, readText, root } from './repo-files.ts';
 
 interface Worker {
@@ -146,9 +147,8 @@ test('python toolchain: each package has the licence that was read [ADR-001]', (
   assert.equal(build, 8216);
 
   // The list names every library that comes inside tesserocr, with the licence of each.
-  const { python } = JSON.parse(readText('tools/structure/licences.json')) as {
-    python: { package: string; version: string; licence: string; bundled: object }[];
-  };
+  const list = JSON.parse(readText('tools/structure/licences.json')) as PythonLicences;
+  const { python } = list;
   const inside = readdirSync(join(root, 'workers/page-read', installed, 'tesserocr.libs')).map(
     (file) => file.replace(/-[0-9a-f]{8}\.so.*$/, ''),
   );
@@ -156,6 +156,54 @@ test('python toolchain: each package has the licence that was read [ADR-001]', (
     python.map(({ bundled, ...rest }) => ({ ...rest, bundled: Object.keys(bundled) })),
     [{ package: 'tesserocr', version: '2.13.0', licence: 'MIT', bundled: inside.sort() }],
   );
+});
+
+interface PythonLicences extends LicenceList {
+  exceptions: (LicenceList['exceptions'][number] & { library?: string; licence?: string })[];
+  python: { package: string; version: string; licence: string; bundled: Record<string, string> }[];
+}
+
+/** An exception holds for one library of one package, with the licence it names and no other. */
+const problemsInside = (list: PythonLicences, today: Date): string[] =>
+  list.python.flatMap(({ package: name, version, bundled }) =>
+    Object.entries(bundled).flatMap(([library, licence]) =>
+      licenceProblems(
+        [{ name: `${name}/${library}`, version, licence }],
+        {
+          allowed: list.allowed,
+          exceptions: list.exceptions
+            .filter(
+              (one) => one.package === name && one.library === library && one.licence === licence,
+            )
+            .map((one) => ({ ...one, package: `${name}/${library}` })),
+        },
+        today,
+      ),
+    ),
+  );
+
+test('python toolchain: each library inside a package has an allowed licence or an exception of its own [NFR-MNT-06]', () => {
+  const list = JSON.parse(readText('tools/structure/licences.json')) as PythonLicences;
+  assert.deepEqual(problemsInside(list, new Date()), []);
+
+  const [tesserocr] = list.python;
+  assert.ok(tesserocr);
+  const changed = (library: string, licence: string): string[] =>
+    problemsInside(
+      {
+        ...list,
+        python: [{ ...tesserocr, bundled: { ...tesserocr.bundled, [library]: licence } }],
+      },
+      new Date(),
+    );
+  assert.match(
+    changed('libtiff', 'AGPL-3.0-only').join('\n'),
+    /^tesserocr\/libtiff@.*AGPL-3\.0-only/,
+  );
+  // The exception is for libjbig alone, and for its licence of today.
+  assert.equal(changed('libtiff', 'GPL-2.0-or-later').length, 1);
+  assert.equal(changed('libjbig', 'AGPL-3.0-only').length, 1);
+  assert.equal(problemsInside({ ...list, exceptions: [] }, new Date()).length, 1);
 });
 
 test('python toolchain: the engine and its two models are the pinned ones, from the repository and by their hashes [ADR-009]', () => {

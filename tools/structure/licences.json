@@ -8,9 +8,21 @@
     "Apache-2.0",
     "PostgreSQL",
     "MPL-2.0",
-    "BlueOak-1.0.0"
+    "BlueOak-1.0.0",
+    "IJG",
+    "Zlib",
+    "Libpng",
+    "libtiff"
   ],
-  "exceptions": [],
+  "exceptions": [
+    {
+      "package": "tesserocr",
+      "library": "libjbig",
+      "licence": "GPL-2.0-or-later",
+      "reason": "a separate program that reads raw points from a file and writes words to a file; JBIG is TIFF compression, which the child never uses; the founder may ask for a wheel without it (F-46)",
+      "until": "2027-03-29"
+    }
+  ],
   "python": [
     {
       "package": "tesserocr",
