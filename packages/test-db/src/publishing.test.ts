@@ -164,10 +164,12 @@ test('db: a suite that is interrupted while it publishes leaves no image, regist
     );
     program.stdout.resume();
     const ended = once(program, 'exit');
+    // At its registry, as it names them. All of them take long to list.
+    const images = [`--filter=reference=*/own/${prefix}*/*`, '--format={{.Repository}}:{{.Tag}}'];
     const found = (): string[] =>
       [
         ...suite.run(['ps', '--all', '--format={{.Names}}']).split('\n'),
-        ...suite.run(['image', 'ls', '--format={{.Repository}}:{{.Tag}}']).split('\n'),
+        ...suite.run(['image', 'ls', ...images]).split('\n'),
         ...readdirSync(tmpdir()),
       ].filter((name) => name.includes(prefix));
     /** The programs that stand in a folder of the suite, or in one that was. */
