@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import type { Socket } from 'node:net';
+import { BlockList, isIP, isIPv6, type Socket } from 'node:net';
 import type { Logger } from '@rcm/logger';
 import fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import { downloadRoute } from './download-route.ts';
 import { operationRoute, type Operations } from './operation-route.ts';
+import { markAnswer, proofRoute, sessionGate, type SessionSettings } from './session-gate.ts';
 import { uploadRoute } from './upload-route.ts';
 
 declare module 'fastify' {
@@ -20,6 +21,13 @@ export interface AppOptions {
   operations?: Operations;
   /** Whether the bytes of an upload have their route beside that of the operations. */
   uploads?: boolean;
+  /**
+   * With it, the interface is for a page of our own with the cookie of a session and its proof,
+   * and nothing else says who calls.
+   */
+  sessions?: SessionSettings | null;
+  /** How many proxies of ours stand before the server, which say whose request it is. */
+  proxyHops?: number;
   /** The directory of the downloads. Without one there is no route by which a file leaves. */
   downloads?: string | null;
   /** How long a request has to arrive, in milliseconds; its headers have half of it. */
@@ -37,12 +45,15 @@ export function createApp(
     isReady = () => Promise.resolve(false),
     operations,
     uploads = true,
+    sessions = null,
+    proxyHops = 0,
     downloads = null,
     timeLimit = 10_000,
   }: AppOptions = {},
 ): FastifyInstance {
   const app = fastify({
     logger: false,
+    trustProxy: (address, hop) => hop < proxyHops && (hop > 0 || isInside(address)),
     requestTimeout: timeLimit,
     // As long as a connection is kept for a next request.
     keepAliveTimeout: timeLimit,
@@ -59,6 +70,7 @@ export function createApp(
       // Its type is that of a route not yet known.
       const answer = reply as FastifyReply;
       if (isUnread(request)) answer.header('connection', 'close');
+      if (isGated(request)) markAnswer(answer);
       answer.code(404).send(notFound);
       logRequest(request, answer);
     },
@@ -88,8 +100,16 @@ export function createApp(
     logRequest(request, reply);
     done();
   });
+  app.addHook('onRequest', (request, reply, next) => {
+    // Before its body: no gate stands where no route is, and nobody is to be read there.
+    if (request.is404 && isGated(request)) {
+      markAnswer(reply);
+      reply.code(404).send(notFound);
+    } else next();
+  });
   app.setNotFoundHandler((_request, reply) => reply.code(404).send(notFound));
   app.setErrorHandler((error, request, reply) => {
+    if (isGated(request)) markAnswer(reply);
     const status = callersMistake(error, request);
     if (status !== null) return reply.code(status).send({ error: 'bad_request' });
     log.error('error.unhandled', error, { op: nameOf(request), request: request.id });
@@ -104,13 +124,30 @@ export function createApp(
     return { status: ready ? 'ready' : 'unavailable' };
   });
   if (operations !== undefined) {
-    void app.register(operationRoute(operations));
-    if (uploads) void app.register(uploadRoute(operations));
-    if (downloads !== null) {
-      void app.register(downloadRoute({ ...operations, directory: downloads, log }));
-    }
+    void app.register((routes, _options, done) => {
+      let behind = operations;
+      if (sessions !== null) {
+        const gate = sessionGate(sessions);
+        // Hooks of its own scope: they run before and after what each route in it asks itself.
+        routes.addHook('onRequest', gate.onRequest);
+        routes.addHook('preParsing', gate.preParsing);
+        void routes.register(proofRoute(gate));
+        behind = { ...operations, tokenOf: gate.tokenOf, isProven: gate.isProven };
+      }
+      void routes.register(operationRoute(behind));
+      if (uploads) void routes.register(uploadRoute(behind));
+      if (downloads !== null) {
+        void routes.register(downloadRoute({ ...behind, directory: downloads, log }));
+      }
+      done();
+    });
   }
   return app;
+
+  /** Whether it is under the path of the interface, whichever route it finds there, or none. */
+  function isGated(request: FastifyRequest): boolean {
+    return sessions !== null && request.url.startsWith('/api/');
+  }
 
   /** Never the address, which can hold a ticket: a route is told by its name (SR-P3-025). */
   function logRequest(request: FastifyRequest, reply: FastifyReply): void {
@@ -122,6 +159,22 @@ export function createApp(
     });
   }
 }
+
+/** The networks that a proxy of ours can be on. Nobody outside has an address of one. */
+const inside = new BlockList();
+for (const [network, prefix] of [
+  ['127.0.0.0', 8],
+  ['10.0.0.0', 8],
+  ['172.16.0.0', 12],
+  ['192.168.0.0', 16],
+] as const) {
+  inside.addSubnet(network, prefix);
+}
+inside.addAddress('::1', 'ipv6');
+inside.addSubnet('fc00::', 7, 'ipv6');
+/** One that is gone has no address, whatever the type says. */
+const isInside = (address: string): boolean =>
+  isIP(address) !== 0 && inside.check(address, isIPv6(address) ? 'ipv6' : 'ipv4');
 
 const notFound = { error: 'not_found' };
 
