@@ -41,6 +41,8 @@ export interface PermissionRow {
   dataClass: string;
   grantable: string;
   agent: boolean;
+  /** Whether a role that holds it is given by two people alone. */
+  secondPerson: boolean;
   allows: string;
 }
 
@@ -339,6 +341,7 @@ function permissionOf({
   dataClass,
   grantable,
   agent,
+  secondPerson,
   allows,
 }: Record<string, unknown>): PermissionRow | string {
   if (!has(forms.permissionName, name)) {
@@ -348,8 +351,9 @@ function permissionOf({
   if (!has(forms.dataClass, dataClass)) return 'its dataClass is not of 1 to 10 characters';
   if (!has(forms.grantable, grantable)) return 'its grantable is not yes, role_only or no';
   if (typeof agent !== 'boolean') return 'its agent is not a yes or no';
+  if (typeof secondPerson !== 'boolean') return 'its secondPerson is not a yes or no';
   if (!has(forms.allows, allows)) return 'its allows is not of 1 to 600 characters';
-  return { name, group, dataClass, grantable, agent, allows };
+  return { name, group, dataClass, grantable, agent, secondPerson, allows };
 }
 
 function roleOf({ code, side, name }: Record<string, unknown>): RoleRow | string {
@@ -515,7 +519,7 @@ async function heldAccess(client: Client): Promise<HeldAccess> {
   );
   const { rows: permissions } = await client.query<MeasuredPermission>(
     `SELECT name, permission_group AS "group", data_class AS "dataClass", grantable, agent, allows,
-            widest_scope AS widest
+            second_person AS "secondPerson", widest_scope AS widest
        FROM identity.permission WHERE state = 'in_force'`,
   );
   const { rows: roles } = await client.query<HeldAccess['roles'][number]>(
@@ -558,6 +562,7 @@ const isSamePermission = (one: MeasuredPermission, other: MeasuredPermission): b
   one.dataClass === other.dataClass &&
   one.grantable === other.grantable &&
   one.agent === other.agent &&
+  one.secondPerson === other.secondPerson &&
   one.allows === other.allows &&
   one.widest === other.widest;
 
@@ -775,11 +780,11 @@ async function applyAccess(
   }
   await client.query(
     `INSERT INTO identity.permission
-            (name, version, allows, permission_group, data_class, grantable, widest_scope, agent, release, state)
+            (name, version, allows, permission_group, data_class, grantable, widest_scope, agent, second_person, release, state)
      SELECT name, (SELECT coalesce(max(old.version), 0) + 1 FROM identity.permission AS old
                     WHERE old.name = given.name),
-            allows, "group", "dataClass", grantable, widest, agent, $2, 'in_force'
-       FROM ${given('name text, allows text, "group" text, "dataClass" text, grantable text, widest text, agent boolean')}`,
+            allows, "group", "dataClass", grantable, widest, agent, "secondPerson", $2, 'in_force'
+       FROM ${given('name text, allows text, "group" text, "dataClass" text, grantable text, widest text, agent boolean, "secondPerson" boolean')}`,
     [JSON.stringify(written), release],
   );
 

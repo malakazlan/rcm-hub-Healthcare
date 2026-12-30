@@ -5,6 +5,7 @@ import {
   access,
   accessList,
   AccessRefused,
+  secondPersonPermissions,
   type Access,
   type RoleCell,
   type ScopeMark,
@@ -117,6 +118,33 @@ test('roles: every role of a firm reads its manuals, and two roles remove a file
   assert.deepEqual(holdersOf('user.role.assign'), ['firm_administrator firm of two']);
 });
 
+test('permissions: those that one administrator gives to nobody are the list of the requirements [FR-P2-128, SR-P2-052, LD-226]', () => {
+  // Counted in the note of the requirements under its table of two people.
+  const names = permissions.filter(({ secondPerson }) => secondPerson).map(({ name }) => name);
+  assert.equal(secondPersonPermissions.length, 66);
+  assert.deepEqual([...names].sort(), secondPersonPermissions);
+  assert.equal(
+    createHash('sha256').update(secondPersonPermissions.join('\n')).digest('hex'),
+    'c84deb9013753c384ad58fe418e77a900c84c8ac04a9ab49beeb96b4a4c46c7d',
+  );
+  // No operator is among them, whose rules of two people are their own; and every one of the
+  // matrix that a role of a firm holds with a second person is.
+  assert.ok(
+    permissions.every(({ group, secondPerson }) => !(group === 'operator' && secondPerson)),
+  );
+  const sideOf = new Map(roles.map(({ code, side }) => [code, side]));
+  const ofTwo = new Set(
+    cells
+      .filter(({ role, secondPerson }) => secondPerson && sideOf.get(role) !== 'operator')
+      .map(({ permission }) => permission),
+  );
+  assert.equal(ofTwo.size, 39);
+  assert.deepEqual(
+    [...ofTwo].filter((name) => !secondPersonPermissions.includes(name)),
+    [],
+  );
+});
+
 test('roles: a list that does not hold together is refused, with every problem [FR-P2-020, FR-P2-021]', () => {
   assert.equal(accessList(access), access);
   const refused = (given: Partial<Access>, ...problems: string[]): void => {
@@ -156,6 +184,17 @@ test('roles: a list that does not hold together is refused, with every problem [
     refused(permission({ dataClass }), ofSample('its class is not of 1 to 10 characters'));
   }
   taken(permission({ allows: 'a'.repeat(600) }));
+  // One that a role of a firm holds with a second person says so itself; an operator's does not.
+  const ofTwo = (role: string, secondPerson: boolean): Partial<Access> => ({
+    ...permission({ secondPerson }),
+    cells: [...cells, { role, permission: sample, mark: 'own', secondPerson: true }],
+  });
+  taken(ofTwo('biller', true));
+  taken(ofTwo('support', false));
+  refused(
+    ofTwo('biller', false),
+    `cell biller ${sample}: it asks for a second person, and its permission is not on that list`,
+  );
   for (const allows of ['', 'a'.repeat(601)]) {
     refused(permission({ allows }), ofSample('what it allows is not of 1 to 600 characters'));
   }

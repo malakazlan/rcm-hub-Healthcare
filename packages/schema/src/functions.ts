@@ -211,6 +211,28 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     definer: true,
     execute: ['rcm_application'],
   })),
+  // And the only writers of who holds which role, with what both ask and the row they hold.
+  ...(['role_give', 'role_end'] as const).map((name) => ({
+    name: `platform.${name}`,
+    arguments: ['uuid', 'text'],
+    owner: access,
+    definer: true,
+    execute: ['rcm_application'],
+  })),
+  {
+    name: 'platform.role_change_checked',
+    arguments: ['uuid', 'text'],
+    owner: access,
+    definer: false,
+    execute: [],
+  },
+  {
+    name: 'platform.role_holder_held',
+    arguments: ['uuid'],
+    owner: access,
+    definer: false,
+    execute: [],
+  },
   {
     name: 'platform.assignee_held',
     arguments: ['uuid'],

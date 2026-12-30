@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { after, before, test, type TestContext } from 'node:test';
-import { catalogue, rows } from '@rcm/catalogue';
+import { access, catalogue, rows } from '@rcm/catalogue';
 import { startServer, type Pooler } from '@rcm/test-db';
 import { bringRows, productPooler, releasedDatabase, type Released } from '@rcm/test-product';
 import { actions, actionsWith } from './actions.ts';
@@ -26,11 +26,16 @@ let other: { firm: string; practice: string; user: Someone };
 /** Holds no role: what they see is what is given to them here. */
 const user = (practices: readonly string[] = []): Someone => released.person(firm, [], practices);
 
-before(async () => {
-  released = await releasedDatabase(server);
+/** The rows of this build, as a release brings them. */
+function shipped(): ReturnType<typeof rows> {
   const registry = catalogue(operations, actions);
   assert.ok(registry.ok);
-  await bringRows(server, released.database, rows(registry));
+  return rows(registry);
+}
+
+before(async () => {
+  released = await releasedDatabase(server);
+  await bringRows(server, released.database, { ...shipped(), access: withHelper });
   // Requests at once wait for each other here, however long a slow machine takes to a commit: the
   // login ends a wait for a lock after 300 ms. Before the pooler connects.
   sql(`ALTER ROLE rcm_application IN DATABASE ${released.database} SET lock_timeout = '10s'`);
@@ -549,5 +554,419 @@ test('practice operations: a token of nobody is signed out, and a firm that may 
     sql(`UPDATE identity.firm SET state = '${state}' WHERE id = '${id}'`);
     const { said } = await ask(give, by, { user_account: whom.account, all: true });
     assert.equal(said.answer, answer, state);
+  }
+});
+
+const [giveRole, endRole] = ['user.role.give', 'user.role.end'];
+const administrator = 'firm_administrator';
+/** The nine roles of a firm, by hand: a role more is a line more here. */
+const nine = [
+  ...['biller', 'payment_poster', 'coder', 'quality_auditor', 'client_account_manager'],
+  ...['team_lead', 'manager', administrator, 'compliance_reviewer'],
+];
+/**
+ * Those of them that one person gives: none. Each holds a permission that only two people give
+ * (FR-P2-128), so one administrator gives no role that the product brings until a second can
+ * confirm it.
+ */
+const ofOnePerson: string[] = [];
+
+/** A permission and a role that the release of these tests brings, and that one person may give. */
+const harmless = {
+  ...{ name: 'sample.note.read', group: 'read', dataClass: 'C2', grantable: 'yes' },
+  ...{ agent: false, secondPerson: false, allows: 'Invented' },
+};
+const helper = 'sample_helper';
+const ofHelper = (secondPerson = false) => [
+  { role: helper, permission: harmless.name, mark: 'firm', secondPerson: false },
+  { role: helper, permission: 'practice.view', mark: 'assigned', secondPerson },
+];
+const withHelper = {
+  permissions: [...access.permissions, harmless],
+  roles: [...access.roles, { code: helper, side: 'firm', name: 'Helper' }],
+  cells: [...access.cells, ...ofHelper()],
+};
+
+/** The grant that a call answered with, and whether it wrote it. */
+function granted({ status, said }: Answered): { role_grant: string; changed: boolean } {
+  assert.deepEqual([status, said.answer], [200, 'ok'], JSON.stringify(said));
+  return said.output as { role_grant: string; changed: boolean };
+}
+/** The grants of a user, oldest first. */
+const grantsOf = ({ account }: Someone): string[] => {
+  const said = sql(
+    `SELECT string_agg(concat_ws(' ', id, role_code, state, version, given_by, catalogue_release), E'\\n'
+              ORDER BY given_at, id) FROM identity.role_grant WHERE account_id = '${account}'`,
+  );
+  return said === '' ? [] : said.split('\n');
+};
+/** What a person may at their next request, each with how far it reaches, as the opener says. */
+const maysOf = ({ token }: Someone): string[] =>
+  sql(
+    `BEGIN; SELECT 'may ' || p || ' ' || m FROM platform.scope_begin('${token}') s, unnest(s.permissions, s.marks) AS u (p, m); ROLLBACK;`,
+  )
+    .split('\n')
+    .filter((line) => line.startsWith('may '))
+    .map((line) => line.slice(4))
+    .sort();
+const cellsOf = (role: string): string[] =>
+  access.cells
+    .filter((cell) => cell.role === role)
+    .map(({ permission, mark }) => `${permission} ${mark}`)
+    .sort();
+/** Why the log says that calls were refused, in their order. */
+const reasonsIn = (output: string): unknown[] =>
+  output
+    .split('\n')
+    .filter((line) => line.includes('operation.refused'))
+    .map((line) => (JSON.parse(line) as { reason?: unknown }).reason ?? null);
+
+test('role operations: both are declared, with files and without, and each as its rule says [FR-P2-029, FR-P2-085, ADR-006]', () => {
+  for (const [some, theirs] of [
+    [operationsWith(null), actionsWith(false)],
+    [operations, actions],
+  ] as const) {
+    const registry = catalogue(some, theirs);
+    assert.ok(registry.ok);
+    for (const [name, action] of [
+      [giveRole, 'user.role.given'],
+      [endRole, 'user.role.ended'],
+    ] as const) {
+      const entry = registry.find(name);
+      assert.ok(entry);
+      assert.deepEqual(
+        [entry.kind, entry.permission, entry.audit, entry.activity, entry.idempotency],
+        ['change', 'user.role.assign', { action }, true, 'client_key'],
+      );
+      const { account: id } = other.user;
+      assert.deepEqual(entry.target({ user_account: id, user_role: 'coder' }), {
+        firm: true,
+        records: [{ type: 'account', id }],
+      });
+      assert.deepEqual(
+        [entry.runsIn, entry.callers],
+        [['setup', 'active', 'suspended_contract'], ['session']],
+      );
+      assert.deepEqual(
+        [entry.freshness, entry.secondPerson, entry.proof, entry.agent],
+        ['none', 'none', 'none', 'never'],
+      );
+    }
+  }
+});
+
+test('user.role.give: the user holds the cells of the role at the next request, and the event names both [FR-P2-027, FR-P2-029, SR-P2-054, FR-P3-003]', async (t) => {
+  const { ask } = await running(t);
+  const [by, whom] = [newAdmin(), user()];
+  assert.deepEqual(maysOf(whom), []);
+  const { role_grant: id, changed } = granted(
+    await ask(giveRole, by, { user_account: whom.account, user_role: helper }),
+  );
+  assert.equal(changed, true);
+  assert.deepEqual(grantsOf(whom), [`${id} ${helper} in_force 1 ${by.account} a1b2c3d`]);
+  assert.deepEqual(maysOf(whom), ['practice.view assigned', 'sample.note.read firm']);
+  const event = (word: string, detail: string): string =>
+    `user.role.${word} done account ${whom.account} ${detail}`;
+  assert.deepEqual(eventsBy(by), [event('given', '{"role": "sample_helper", "changed": true}')]);
+  assert.equal(
+    sql(
+      `SELECT DISTINCT actor_roles FROM audit.event WHERE action = 'user.role.given' AND outcome = 'done'`,
+    ),
+    '{firm_administrator}',
+  );
+  // What stands is answered with its row; taken away, and given again, it is another.
+  const input = { user_account: whom.account, user_role: helper };
+  assert.deepEqual(granted(await ask(giveRole, by, input)), { role_grant: id, changed: false });
+  assert.deepEqual(granted(await ask(endRole, by, input)), { role_grant: id, changed: true });
+  assert.deepEqual(maysOf(whom), []);
+  assert.deepEqual(await ask(endRole, by, input), notFound);
+  const again = granted(await ask(giveRole, by, input));
+  assert.notEqual(again.role_grant, id);
+  assert.deepEqual(grantsOf(whom), [
+    `${id} ${helper} ended 2 ${by.account} a1b2c3d`,
+    `${again.role_grant} ${helper} in_force 1 ${by.account} a1b2c3d`,
+  ]);
+  assert.deepEqual(eventsBy(by).slice(1), [
+    event('given', '{"role": "sample_helper", "changed": false}'),
+    event('ended', '{"role": "sample_helper", "changed": true}'),
+    `user.role.ended refused account ${whom.account}`,
+    event('given', '{"role": "sample_helper", "changed": true}'),
+  ]);
+});
+
+test('user.role.give: of the nine roles one person gives none, for each holds what only two people give [FR-P2-029, FR-P2-128, SR-P2-057, LD-226]', async (t) => {
+  const { ask, output } = await running(t);
+  const by = newAdmin();
+  assert.deepEqual(
+    access.roles.filter(({ side }) => side === 'firm').map(({ code }) => code),
+    nine,
+  );
+  // Role by role from the released cells and permissions, beside what the database answers.
+  const ofTwo = new Set(
+    withHelper.permissions.filter(({ secondPerson }) => secondPerson).map(({ name }) => name),
+  );
+  const mayBeGiven = (role: string): boolean =>
+    role !== administrator &&
+    withHelper.cells
+      .filter((cell) => cell.role === role)
+      .every(({ permission, secondPerson }) => !secondPerson && !ofTwo.has(permission));
+  assert.deepEqual(nine.filter(mayBeGiven), ofOnePerson);
+  // Four of them by the list alone: no cell of theirs asks for a second person.
+  assert.deepEqual(
+    nine.filter((role) => !access.cells.some((cell) => cell.role === role && cell.secondPerson)),
+    ['payment_poster', 'coder', 'quality_auditor', 'client_account_manager'],
+  );
+  for (const role of [...nine, helper]) {
+    const whom = user();
+    const said = await ask(giveRole, by, { user_account: whom.account, user_role: role });
+    if (mayBeGiven(role)) {
+      assert.equal(granted(said).changed, true, role);
+    } else {
+      assert.deepEqual(said, refused, role);
+      assert.deepEqual([grantsOf(whom), maysOf(whom)], [[], []], role);
+      assert.equal(eventsBy(by).at(-1), `user.role.given refused account ${whom.account}`);
+    }
+  }
+  assert.deepEqual(reasonsIn(output()), Array(9).fill('second_person'));
+  assert.equal(sql(`SELECT count(*) FROM audit.event e WHERE e::text LIKE '%second_person%'`), '0');
+});
+
+test('user.role.give: a role that a release makes one of two people is given by nobody alone from then on [FR-P2-029, FR-P2-128, FR-P2-131]', async (t) => {
+  const { ask } = await running(t);
+  const [by, before] = [newAdmin(), user()];
+  const input = (whom: Someone) => ({ user_account: whom.account, user_role: helper });
+  granted(await ask(giveRole, by, input(before)));
+  const [stands] = grantsOf(before);
+  for (const next of [
+    // By a cell of the role, or by what is said of a permission that it holds.
+    { ...withHelper, cells: [...access.cells, ...ofHelper(true)] },
+    { ...withHelper, permissions: [...access.permissions, { ...harmless, secondPerson: true }] },
+  ]) {
+    await bringRows(server, released.database, { ...shipped(), access: next });
+    try {
+      const later = user();
+      assert.deepEqual(await ask(giveRole, by, input(later)), refused);
+      // What was given before stands.
+      assert.deepEqual([grantsOf(before), grantsOf(later)], [[stands], []]);
+      assert.ok(maysOf(before).includes('sample.note.read firm'));
+    } finally {
+      await bringRows(server, released.database, { ...shipped(), access: withHelper });
+    }
+  }
+  granted(await ask(giveRole, by, input(user())));
+});
+
+test('user.role.end: one person takes away each of the nine roles, and the next request has none of its permissions [FR-P2-128, ST-P2-007, SR-P2-054]', async (t) => {
+  const { ask } = await running(t);
+  const by = newAdmin();
+  // One who stays, so that two do.
+  newAdmin();
+  const { account, token } = released.person(firm, nine, []);
+  const whom = { account, token };
+  for (const [at, role] of nine.entries()) {
+    assert.equal(
+      granted(await ask(endRole, by, { user_account: account, user_role: role })).changed,
+      true,
+    );
+    const left = nine.slice(at + 1);
+    assert.deepEqual(
+      new Set(maysOf(whom).map((may) => may.split(' ')[0])),
+      new Set(left.flatMap(cellsOf).map((may) => may.split(' ')[0])),
+      role,
+    );
+  }
+  assert.deepEqual(
+    eventsBy(by),
+    nine.map(
+      (role) => `user.role.ended done account ${account} {"role": "${role}", "changed": true}`,
+    ),
+  );
+});
+
+test('user.role.end: of the administrators of a firm the last two stay, and only the log says why [FR-P1-032]', async (t) => {
+  const { ask, output } = await running(t);
+  const { id } = released.firm();
+  const [one, two, three] = [1, 2, 3].map(() => released.person(id, [administrator], [])) as [
+    Someone,
+    Someone,
+    Someone,
+  ];
+  const ends = (by: Someone, whom: Someone) =>
+    ask(endRole, by, { user_account: whom.account, user_role: administrator });
+  assert.equal(granted(await ends(one, three)).changed, true);
+  assert.deepEqual(await ends(one, two), refused);
+  // Whoever lost the role takes nothing away any more.
+  assert.deepEqual(await ends(three, two), refused);
+  sql(`UPDATE identity.firm SET state = 'setup' WHERE id = '${id}'`);
+  assert.equal(granted(await ends(one, two)).changed, true);
+  assert.deepEqual(reasonsIn(output()), ['last_administrators', 'permission']);
+  const done = '{"role": "firm_administrator", "changed": true}';
+  assert.deepEqual(eventsBy(one), [
+    `user.role.ended done account ${three.account} ${done}`,
+    `user.role.ended refused account ${two.account}`,
+    `user.role.ended done account ${two.account} ${done}`,
+  ]);
+});
+
+test('role operations: nobody changes their own, also where three administer the firm, and only the log says why [FR-P2-085]', async (t) => {
+  const { ask, output } = await running(t);
+  const { id } = released.firm();
+  const by = released.person(id, [administrator, 'coder'], []);
+  for (let beside = 0; beside < 2; beside += 1) released.person(id, [administrator], []);
+  const before = grantsOf(by);
+  const asked = [
+    [giveRole, 'payment_poster'],
+    [giveRole, 'coder'],
+    [giveRole, administrator],
+    [endRole, 'coder'],
+    [endRole, administrator],
+  ] as const;
+  for (const [operation, role] of asked) {
+    // In whatever letters the account is written.
+    for (const user_account of [by.account, by.account.toUpperCase()]) {
+      assert.deepEqual(await ask(operation, by, { user_account, user_role: role }), refused, role);
+    }
+  }
+  assert.deepEqual(grantsOf(by), before);
+  assert.deepEqual(reasonsIn(output()), Array(10).fill('own_rights'));
+  assert.deepEqual(
+    eventsBy(by),
+    asked.flatMap(([operation]) =>
+      Array<string>(2).fill(
+        `user.role.${operation === giveRole ? 'given' : 'ended'} refused account ${by.account}`,
+      ),
+    ),
+  );
+});
+
+test('role operations: whoever is no user of the firm, and what is no role of one, are one answer [FR-P2-001, FR-P2-090]', async (t) => {
+  const { ask } = await running(t);
+  const [by, whom] = [newAdmin(), user()];
+  const [client, gone, nobody] = [randomUUID(), randomUUID(), randomUUID()];
+  sql(`INSERT INTO identity.account (id, firm_id, kind, state) VALUES
+         ('${client}', '${firm}', 'client_user', 'active'), ('${gone}', '${firm}', 'firm_user', 'deactivated')`);
+  const before = sql('SELECT count(*) FROM identity.role_grant');
+  const asked = [
+    ...[other.user.account, client, gone, nobody].map((id) => [id, 'coder'] as const),
+    ...['no_such_role', 'client_user', 'support'].map((role) => [whom.account, role] as const),
+  ];
+  for (const [user_account, role] of asked) {
+    for (const operation of [giveRole, endRole]) {
+      assert.deepEqual(await ask(operation, by, { user_account, user_role: role }), notFound, role);
+    }
+  }
+  assert.equal(sql('SELECT count(*) FROM identity.role_grant'), before);
+  assert.deepEqual(
+    eventsBy(by),
+    asked.flatMap(([id]) =>
+      ['given', 'ended'].map((word) => `user.role.${word} refused account ${id}`),
+    ),
+  );
+});
+
+test('role operations: without the permission they are refused, whoever is named [FR-P2-029, SR-P2-050]', async (t) => {
+  const { ask, output } = await running(t);
+  const whom = released.person(firm, ['coder'], []);
+  const before = grantsOf(whom);
+  for (const roles of [['manager', 'team_lead'], ['compliance_reviewer'], []]) {
+    const by = released.person(firm, roles, 'every');
+    for (const user_account of [whom.account, by.account, other.user.account]) {
+      for (const operation of [giveRole, endRole]) {
+        assert.deepEqual(await ask(operation, by, { user_account, user_role: 'coder' }), refused);
+      }
+    }
+  }
+  assert.deepEqual(grantsOf(whom), before);
+  assert.deepEqual(reasonsIn(output()), Array(18).fill('permission'));
+});
+
+test('role operations: a user and a role are named, and nothing else is taken [SR-P2-010]', async (t) => {
+  const { ask } = await running(t);
+  const [by, whom] = [newAdmin(), user()];
+  const named = { user_account: whom.account };
+  for (const operation of [giveRole, endRole]) {
+    for (const input of [
+      named,
+      { ...named, user_role: null },
+      { ...named, user_role: '' },
+      { ...named, user_role: 'c'.repeat(41) },
+      { ...named, user_role: 'Coder' },
+      { ...named, user_role: 'coder ' },
+      { ...named, user_role: 'coder\n' },
+      { ...named, user_role: ['coder'] },
+      { ...named, role: 'coder' },
+      { user_account: 'nobody', user_role: 'coder' },
+      { user_role: 'coder' },
+      { ...named, user_role: 'coder', given_by: by.account },
+    ]) {
+      const { status, said } = await ask(operation, by, input);
+      assert.deepEqual([status, said.answer], [400, 'invalid_input'], JSON.stringify(input));
+    }
+    // As long as a code may be.
+    assert.deepEqual(await ask(operation, by, { ...named, user_role: 'c'.repeat(40) }), notFound);
+  }
+  assert.deepEqual([grantsOf(whom), eventsBy(by).length], [[], 2]);
+});
+
+test('role operations: a change that is sent again is answered as it was, and its event says so [FR-P2-027, ADR-040]', async (t) => {
+  const { ask } = await running(t);
+  const [by, whom] = [newAdmin(), user()];
+  const input = { user_account: whom.account, user_role: helper };
+  const keys = [randomUUID(), randomUUID()];
+  const { role_grant } = granted(await ask(giveRole, by, input, keys[0]));
+  const again: Answered = {
+    status: 200,
+    said: { answer: 'ok', replayed: true, made: { role_grant } },
+  };
+  assert.deepEqual(await ask(giveRole, by, input, keys[0]), again);
+  granted(await ask(endRole, by, input, keys[1]));
+  assert.deepEqual(await ask(endRole, by, input, keys[1]), again);
+  // The first key again gives nothing back that was taken away since.
+  assert.deepEqual(await ask(giveRole, by, input, keys[0]), again);
+  assert.deepEqual(grantsOf(whom), [`${role_grant} ${helper} ended 2 ${by.account} a1b2c3d`]);
+  assert.equal(eventsBy(by).filter((line) => line.endsWith(' {"replay": true}')).length, 3);
+  assert.equal(eventsBy(by).length, 5);
+});
+
+test('role operations: requests at once give what one after the other would, 20 times [FR-P2-027, FR-P1-032, ADR-055]', async (t) => {
+  const { ask } = await running(t);
+  const [one, two] = [newAdmin(), newAdmin()];
+  for (let round = 0; round < 20; round += 1) {
+    const whom = user();
+    const input = { user_account: whom.account, user_role: helper };
+    const both = (await Promise.all([one, two].map((by) => ask(giveRole, by, input)))).map(granted);
+    assert.deepEqual(both.map(({ changed }) => changed).sort(), [false, true], String(round));
+    assert.equal(both[0]?.role_grant, both[1]?.role_grant);
+    assert.equal(grantsOf(whom).length, 1);
+
+    // Two of the three administrators of a firm take the role from each other.
+    const { id } = released.firm();
+    const [a, b] = [1, 2, 3].map(() => released.person(id, [administrator], [])) as [
+      Someone,
+      Someone,
+    ];
+    const said = await Promise.all([
+      ask(endRole, a, { user_account: b.account, user_role: administrator }),
+      ask(endRole, b, { user_account: a.account, user_role: administrator }),
+    ]);
+    assert.deepEqual(said.map(({ status }) => status).sort(), [200, 403], JSON.stringify(said));
+  }
+});
+
+test('role operations: a firm that may not run them says so [FR-P2-029, ST-P2-007]', async (t) => {
+  const { ask } = await running(t);
+  const { id } = released.firm();
+  const [by, whom] = [released.person(id, [administrator], []), released.person(id, [], [])];
+  for (const [state, answer] of [
+    ['setup', 'ok'],
+    ['suspended_contract', 'ok'],
+    ['suspended_security', 'firm_state'],
+    ['leaving', 'firm_state'],
+  ] as const) {
+    sql(`UPDATE identity.firm SET state = '${state}' WHERE id = '${id}'`);
+    for (const operation of [giveRole, endRole]) {
+      const { said } = await ask(operation, by, { user_account: whom.account, user_role: helper });
+      assert.equal(said.answer, answer, state);
+    }
   }
 });

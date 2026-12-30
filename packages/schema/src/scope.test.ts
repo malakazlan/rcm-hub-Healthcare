@@ -751,7 +751,8 @@ test('scope: no login role can sign, read the key, or call the writer [ADR-002]'
   );
   // What a runtime role may execute of ours: the readers, the staff opener, the opener of
   // this test, the writer of audit events, the two readers of shipped tables, the four
-  // functions of local dates, the three of sessions, the four of assignments and that of notices.
+  // functions of local dates, the three of sessions, the four of assignments, the two of roles and
+  // that of notices.
   assert.equal(
     server.sql(
       shared,
@@ -773,6 +774,8 @@ test('scope: no login role can sign, read the key, or call the writer [ADR-002]'
       'platform.practice_unassign(uuid,uuid)',
       'platform.practices_assign_all(uuid)',
       'platform.practices_unassign_all(uuid)',
+      'platform.role_end(uuid,text)',
+      'platform.role_give(uuid,text)',
       'platform.scope_account()',
       'platform.scope_all()',
       'platform.scope_begin(text)',
@@ -1439,14 +1442,16 @@ test('functions: the scope readers take no firm or account, and one takes a prac
   // And scope_reaches is asked about a practice: it says whether the scope reaches it.
   // And the two that end sessions, which name a session or a user inside the scope's own
   // person or firm (session-end.test.ts). And the four that say who may see which practice,
-  // which name a user and a practice of that firm (practice-assignment.test.ts). And the one that
+  // which name a user and a practice of that firm (practice-assignment.test.ts). And the two that
+  // say who holds which role, which name a user of it (role-grant.test.ts). And the one that
   // raises a notice, which names what it tells of and never who is told (notice-raise.test.ts).
   assert.equal(
     server.sql(
       database(),
       `SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
         WHERE n.nspname = 'platform' AND p.proname NOT IN ('scope_open_for_test', 'audit_append', 'scope_reaches', 'session_end', 'sessions_end_of',
-                                'practice_assign', 'practice_unassign', 'practices_assign_all', 'practices_unassign_all', 'notice_raise')
+                                'practice_assign', 'practice_unassign', 'practices_assign_all', 'practices_unassign_all',
+                                'role_give', 'role_end', 'notice_raise')
           AND (has_function_privilege('rcm_application', p.oid, 'EXECUTE')
                OR has_function_privilege('rcm_emergency', p.oid, 'EXECUTE'))
           AND p.proargtypes::oid[] && ARRAY['uuid'::regtype::oid, 'uuid[]'::regtype::oid]`,

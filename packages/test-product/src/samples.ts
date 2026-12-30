@@ -175,6 +175,10 @@ export const samples: Samples = {
   'notice.kind_recipient': {
     kind_code: () => 'NT-01',
   },
+  'identity.role_grant': {
+    // As with a practice.
+    given_by: () => null,
+  },
   'identity.practice_assignment': {
     // The one account of the place holds it, and nobody gives their own.
     given_by: () => null,

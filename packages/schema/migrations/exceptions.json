@@ -575,6 +575,16 @@
     "reason": "The two functions replaced with the same arguments, owner, settings and rights. The seal of a file asks for the pages of each part, and no program checks a file yet; the download of a document is refused in one more case, with a page that is masked, and allows nothing that it did not allow (FR-P4-143). Both read tables that no role that logs in holds a right on (SR-P4-029), are declared in functions.ts, and their definitions are pinned."
   },
   {
+    "file": "20261231000310_role_grant_one_index.sql",
+    "rule": "removal",
+    "reason": "An index whose two columns are the first two of the unique index made just before it, for the same rows. The opener and the writer of audit events, which read by it, read by that one, and a test holds both to one read of an index. No row goes, the lock lasts for the change of the list of indexes alone, and the table is empty on every server."
+  },
+  {
+    "file": "20261231000500_role_grant_functions.sql",
+    "rule": "definer",
+    "reason": "The two functions by which a role of the firm is given to a user and taken away, on a table that no role that logs in may write (record 003, FR-P2-029, FR-P1-032). Each takes the firm and who gives from the scope, asks that a person of the staff opened it whose permission reaches the firm and that nobody changes their own, is declared in functions.ts, and its definition is pinned."
+  },
+  {
     "file": "20261231010400_notice_raise.sql",
     "rule": "definer",
     "reason": "The one writer of notices and of who is told of each, on tables that no role that logs in may read or write (FR-P5-005, LD 224). It takes the firm and who did it from the scope, works out itself who is told, from the released rules of the kind and the roles of that firm, and has no argument that names a reader. It is declared in functions.ts and its definition is pinned."
