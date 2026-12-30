@@ -57,7 +57,8 @@ BEGIN
      WHERE m.firm_id = NEW.firm_id AND m.id = NEW.replaces_id AND m.page_id = NEW.page_id
        AND m.state IN ('proposed', 'in_force');
     IF was.id IS NULL THEN
-      RAISE EXCEPTION 'page_mask_replaces' USING ERRCODE = 'check_violation', CONSTRAINT = 'page_mask_replaces';
+      RAISE EXCEPTION 'no mask of the page to replace: constraint "page_mask_replaces"'
+        USING ERRCODE = 'check_violation', CONSTRAINT = 'page_mask_replaces';
     END IF;
   ELSE
     was := OLD;
