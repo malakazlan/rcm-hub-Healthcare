@@ -13,6 +13,8 @@
     "@rcm/file-service": "workspace:*",
     "@rcm/key-client": "workspace:*",
     "@rcm/logger": "workspace:*",
+    "@rcm/notice-store": "workspace:*",
+    "@rcm/notices": "workspace:*",
     "@rcm/object-store": "workspace:*",
     "@rcm/schema": "workspace:*",
     "@rcm/work-channel": "workspace:*",

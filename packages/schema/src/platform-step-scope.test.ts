@@ -955,6 +955,13 @@ const judged: Record<
     none: notPermitted,
     run: notPermitted,
   },
+  // It serves a person of the staff and a job of the firm, and no run of the platform.
+  'platform.notice_raise(text,uuid,text,uuid,integer,date,text)': {
+    verdict: 'refuses',
+    call: `platform.notice_raise('NT-04', NULL, 'account', '${uuid(1)}', 1, NULL, 'one')`,
+    none: notPermitted,
+    run: notPermitted,
+  },
   // As do those that say who may see which practice.
   'platform.practice_assign(uuid,uuid)': {
     verdict: 'refuses',

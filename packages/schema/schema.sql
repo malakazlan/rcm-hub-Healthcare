@@ -44,6 +44,15 @@ CREATE SCHEMA identity;
 ALTER SCHEMA identity OWNER TO rcm_owner_tables;
 
 --
+-- Name: notice; Type: SCHEMA; Schema: -; Owner: rcm_owner_tables
+--
+
+CREATE SCHEMA notice;
+
+
+ALTER SCHEMA notice OWNER TO rcm_owner_tables;
+
+--
 -- Name: platform; Type: SCHEMA; Schema: -; Owner: rcm_owner_tables
 --
 
@@ -2296,6 +2305,81 @@ $$;
 
 
 ALTER FUNCTION platform.job_practice_kept() OWNER TO rcm_owner_tables;
+
+--
+-- Name: notice_raise(text, uuid, text, uuid, integer, date, text); Type: FUNCTION; Schema: platform; Owner: rcm_owner_notice
+--
+
+CREATE FUNCTION platform.notice_raise(kind text, practice uuid, subject_type text, subject_id uuid, event_count integer, event_date date, source_key text) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  firm constant uuid := platform.scope_firm();
+  scope constant text := platform.scope_kind();
+  -- Nobody in the step of a job: who started it did not do what the step finds.
+  actor constant uuid := CASE WHEN scope = 'staff' THEN platform.scope_account() END;
+  rules smallint[];
+  recipients text[];
+  raised uuid;
+BEGIN
+  IF (scope = 'job' OR (scope = 'staff' AND platform.scope_origin() = 'person')) IS NOT TRUE THEN
+    RAISE EXCEPTION 'a notice is raised by a person of the staff or by a job'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  -- Read once: a release that ends beside this changes nothing of it halfway.
+  SELECT array_agg(r.rule_no), array_agg(r.recipient) INTO rules, recipients
+    FROM notice.kind_recipient AS r
+   WHERE r.kind_code = notice_raise.kind AND r.state = 'in_force';
+  -- Neither of the two is something that its caller could put right: each is a defect.
+  IF rules IS NULL THEN
+    RAISE EXCEPTION 'the kind of notice is not ready'
+      USING ERRCODE = 'object_not_in_prerequisite_state', CONSTRAINT = 'notice_not_ready';
+  END IF;
+  IF 'user' = ANY (recipients) AND notice_raise.subject_type IS DISTINCT FROM 'account' THEN
+    RAISE EXCEPTION 'the kind of notice tells the user that it is about'
+      USING ERRCODE = 'data_exception', CONSTRAINT = 'notice_user';
+  END IF;
+
+  INSERT INTO notice.notification AS n
+    (firm_id, practice_id, kind_code, subject_type, subject_id, event_count, event_date, source_key)
+  VALUES (firm, notice_raise.practice, notice_raise.kind, notice_raise.subject_type, notice_raise.subject_id,
+          notice_raise.event_count, notice_raise.event_date, notice_raise.source_key)
+  ON CONFLICT ON CONSTRAINT notification_once DO NOTHING
+  RETURNING n.id INTO raised;
+  IF raised IS NULL THEN
+    SELECT n.id INTO raised FROM notice.notification AS n
+     WHERE n.firm_id = firm AND n.kind_code = notice_raise.kind AND n.source_key = notice_raise.source_key;
+    RETURN raised;
+  END IF;
+
+  -- One statement, so that who holds a role is of one moment. A suspension keeps nobody from a
+  -- notice (FR-P5-022).
+  INSERT INTO notice.delivery (firm_id, notification_id, account_id, rule_no)
+  SELECT firm, raised, a.id, min(named.rule_no)
+    FROM (SELECT r.rule_no, notice_raise.subject_id AS account_id, false AS by_role
+            FROM unnest(rules, recipients) AS r (rule_no, recipient)
+           WHERE r.recipient = 'user'
+          UNION ALL
+          SELECT r.rule_no, g.account_id, true
+            FROM unnest(rules, recipients) AS r (rule_no, recipient)
+            JOIN identity.role_grant AS g
+              ON g.role_code = CASE r.recipient
+                   WHEN 'firm_administrators' THEN 'firm_administrator'
+                   WHEN 'other_firm_administrators' THEN 'firm_administrator'
+                   WHEN 'compliance_reviewers' THEN 'compliance_reviewer' END
+           WHERE g.firm_id = firm AND g.state = 'in_force'
+             AND (r.recipient <> 'other_firm_administrators' OR g.account_id IS DISTINCT FROM actor)
+         ) AS named
+    JOIN identity.account AS a ON a.id = named.account_id
+   WHERE a.firm_id = firm AND a.state <> 'deactivated' AND (a.kind = 'firm_user' OR NOT named.by_role)
+   GROUP BY a.id;
+  RETURN raised;
+END
+$$;
+
+
+ALTER FUNCTION platform.notice_raise(kind text, practice uuid, subject_type text, subject_id uuid, event_count integer, event_date date, source_key text) OWNER TO rcm_owner_notice;
 
 --
 -- Name: operator_table_release(text, integer, uuid, text); Type: FUNCTION; Schema: platform; Owner: rcm_owner_tables
@@ -5847,6 +5931,84 @@ ALTER TABLE ONLY identity.session FORCE ROW LEVEL SECURITY;
 ALTER TABLE identity.session OWNER TO rcm_owner_tables;
 
 --
+-- Name: delivery; Type: TABLE; Schema: notice; Owner: rcm_owner_tables
+--
+
+CREATE TABLE notice.delivery (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    firm_id uuid NOT NULL,
+    notification_id uuid NOT NULL,
+    account_id uuid NOT NULL,
+    rule_no smallint NOT NULL,
+    channel text DEFAULT 'in_app'::text NOT NULL,
+    queued_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
+    opened_at timestamp with time zone,
+    state text DEFAULT 'listed'::text NOT NULL,
+    version integer DEFAULT 1 NOT NULL,
+    CONSTRAINT delivery_channel CHECK ((channel = 'in_app'::text)),
+    CONSTRAINT delivery_opened CHECK (((state = 'opened'::text) = (opened_at IS NOT NULL))),
+    CONSTRAINT delivery_rule_no CHECK (((rule_no >= 1) AND (rule_no <= 20))),
+    CONSTRAINT delivery_state CHECK ((state = ANY (ARRAY['listed'::text, 'opened'::text]))),
+    CONSTRAINT delivery_version CHECK ((version > 0))
+);
+
+ALTER TABLE ONLY notice.delivery FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE notice.delivery OWNER TO rcm_owner_tables;
+
+--
+-- Name: kind_recipient; Type: TABLE; Schema: notice; Owner: rcm_owner_tables
+--
+
+CREATE TABLE notice.kind_recipient (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    kind_code text NOT NULL,
+    rule_no smallint NOT NULL,
+    recipient text NOT NULL,
+    release text NOT NULL,
+    state text NOT NULL,
+    CONSTRAINT kind_recipient_kind_code CHECK ((kind_code ~ '^NT-[0-9]{2,3}$'::text)),
+    CONSTRAINT kind_recipient_recipient CHECK ((recipient = ANY (ARRAY['user'::text, 'other_firm_administrators'::text, 'firm_administrators'::text, 'compliance_reviewers'::text]))),
+    CONSTRAINT kind_recipient_release CHECK ((release ~ '^[0-9a-f]{7,40}$'::text)),
+    CONSTRAINT kind_recipient_rule_no CHECK (((rule_no >= 1) AND (rule_no <= 20))),
+    CONSTRAINT kind_recipient_state CHECK ((state = ANY (ARRAY['in_force'::text, 'withdrawn'::text])))
+);
+
+
+ALTER TABLE notice.kind_recipient OWNER TO rcm_owner_tables;
+
+--
+-- Name: notification; Type: TABLE; Schema: notice; Owner: rcm_owner_tables
+--
+
+CREATE TABLE notice.notification (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    firm_id uuid NOT NULL,
+    practice_id uuid,
+    kind_code text NOT NULL,
+    subject_type text NOT NULL,
+    subject_id uuid NOT NULL,
+    event_count integer NOT NULL,
+    event_date date,
+    source_key text NOT NULL,
+    raised_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
+    state text DEFAULT 'raised'::text NOT NULL,
+    version integer DEFAULT 1 NOT NULL,
+    CONSTRAINT notification_event_count CHECK ((event_count > 0)),
+    CONSTRAINT notification_kind_code CHECK ((kind_code ~ '^NT-[0-9]{2,3}$'::text)),
+    CONSTRAINT notification_source_key CHECK (((length(source_key) >= 1) AND (length(source_key) <= 120))),
+    CONSTRAINT notification_state CHECK ((state = ANY (ARRAY['raised'::text, 'delivered'::text, 'closed'::text, 'expired'::text]))),
+    CONSTRAINT notification_subject_type CHECK (((subject_type ~ '^[a-z][a-z0-9_]*$'::text) AND ((length(subject_type) >= 3) AND (length(subject_type) <= 40)))),
+    CONSTRAINT notification_version CHECK ((version > 0))
+);
+
+ALTER TABLE ONLY notice.notification FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE notice.notification OWNER TO rcm_owner_tables;
+
+--
 -- Name: operation; Type: TABLE; Schema: platform; Owner: rcm_owner_tables
 --
 
@@ -6684,6 +6846,54 @@ ALTER TABLE ONLY identity.session
 
 
 --
+-- Name: delivery delivery_once; Type: CONSTRAINT; Schema: notice; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY notice.delivery
+    ADD CONSTRAINT delivery_once UNIQUE (firm_id, notification_id, account_id, channel);
+
+
+--
+-- Name: delivery delivery_pkey; Type: CONSTRAINT; Schema: notice; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY notice.delivery
+    ADD CONSTRAINT delivery_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: kind_recipient kind_recipient_pkey; Type: CONSTRAINT; Schema: notice; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY notice.kind_recipient
+    ADD CONSTRAINT kind_recipient_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: notification notification_of_firm; Type: CONSTRAINT; Schema: notice; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY notice.notification
+    ADD CONSTRAINT notification_of_firm UNIQUE (firm_id, id);
+
+
+--
+-- Name: notification notification_once; Type: CONSTRAINT; Schema: notice; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY notice.notification
+    ADD CONSTRAINT notification_once UNIQUE (firm_id, kind_code, source_key);
+
+
+--
+-- Name: notification notification_pkey; Type: CONSTRAINT; Schema: notice; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY notice.notification
+    ADD CONSTRAINT notification_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: holiday_list_day holiday_list_day_pkey; Type: CONSTRAINT; Schema: platform; Owner: rcm_owner_tables
 --
 
@@ -7096,6 +7306,13 @@ CREATE UNIQUE INDEX role_in_force ON identity.role USING btree (code) WHERE (sta
 --
 
 CREATE INDEX session_active ON identity.session USING btree (firm_id, account_id) WHERE (state = 'active'::text);
+
+
+--
+-- Name: kind_recipient_in_force; Type: INDEX; Schema: notice; Owner: rcm_owner_tables
+--
+
+CREATE UNIQUE INDEX kind_recipient_in_force ON notice.kind_recipient USING btree (kind_code, rule_no, recipient) WHERE (state = 'in_force'::text);
 
 
 --
@@ -8010,6 +8227,46 @@ ALTER TABLE ONLY identity.session
 
 
 --
+-- Name: delivery delivery_account; Type: FK CONSTRAINT; Schema: notice; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY notice.delivery
+    ADD CONSTRAINT delivery_account FOREIGN KEY (firm_id, account_id) REFERENCES identity.account(firm_id, id);
+
+
+--
+-- Name: delivery delivery_firm_id_fkey; Type: FK CONSTRAINT; Schema: notice; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY notice.delivery
+    ADD CONSTRAINT delivery_firm_id_fkey FOREIGN KEY (firm_id) REFERENCES identity.firm(id);
+
+
+--
+-- Name: delivery delivery_notification; Type: FK CONSTRAINT; Schema: notice; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY notice.delivery
+    ADD CONSTRAINT delivery_notification FOREIGN KEY (firm_id, notification_id) REFERENCES notice.notification(firm_id, id);
+
+
+--
+-- Name: notification notification_firm_id_fkey; Type: FK CONSTRAINT; Schema: notice; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY notice.notification
+    ADD CONSTRAINT notification_firm_id_fkey FOREIGN KEY (firm_id) REFERENCES identity.firm(id);
+
+
+--
+-- Name: notification notification_practice; Type: FK CONSTRAINT; Schema: notice; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY notice.notification
+    ADD CONSTRAINT notification_practice FOREIGN KEY (firm_id, practice_id) REFERENCES identity.practice(firm_id, id);
+
+
+--
 -- Name: holiday_list_day holiday_list_day_holiday_list_fkey; Type: FK CONSTRAINT; Schema: platform; Owner: rcm_owner_tables
 --
 
@@ -8814,6 +9071,20 @@ CREATE POLICY rcm_owner_audit_select ON identity.role_grant FOR SELECT TO rcm_ow
 
 
 --
+-- Name: account rcm_owner_notice_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_notice_select ON identity.account FOR SELECT TO rcm_owner_notice USING ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
+
+
+--
+-- Name: role_grant rcm_owner_notice_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_notice_select ON identity.role_grant FOR SELECT TO rcm_owner_notice USING ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
+
+
+--
 -- Name: job rcm_owner_queue_delete; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
 --
 
@@ -9020,6 +9291,46 @@ ALTER TABLE identity.role_grant ENABLE ROW LEVEL SECURITY;
 --
 
 ALTER TABLE identity.session ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: delivery; Type: ROW SECURITY; Schema: notice; Owner: rcm_owner_tables
+--
+
+ALTER TABLE notice.delivery ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: notification; Type: ROW SECURITY; Schema: notice; Owner: rcm_owner_tables
+--
+
+ALTER TABLE notice.notification ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: delivery rcm_owner_notice_insert; Type: POLICY; Schema: notice; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_notice_insert ON notice.delivery FOR INSERT TO rcm_owner_notice WITH CHECK ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
+
+
+--
+-- Name: notification rcm_owner_notice_insert; Type: POLICY; Schema: notice; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_notice_insert ON notice.notification FOR INSERT TO rcm_owner_notice WITH CHECK ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
+
+
+--
+-- Name: delivery rcm_owner_notice_select; Type: POLICY; Schema: notice; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_notice_select ON notice.delivery FOR SELECT TO rcm_owner_notice USING ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
+
+
+--
+-- Name: notification rcm_owner_notice_select; Type: POLICY; Schema: notice; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_notice_select ON notice.notification FOR SELECT TO rcm_owner_notice USING ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
+
 
 --
 -- Name: request_key rcm_application_insert; Type: POLICY; Schema: platform; Owner: rcm_owner_tables
@@ -9231,6 +9542,14 @@ GRANT USAGE ON SCHEMA identity TO rcm_owner_audit;
 GRANT USAGE ON SCHEMA identity TO rcm_owner_queue;
 GRANT USAGE ON SCHEMA identity TO rcm_owner_session;
 GRANT USAGE ON SCHEMA identity TO rcm_owner_access;
+GRANT USAGE ON SCHEMA identity TO rcm_owner_notice;
+
+
+--
+-- Name: SCHEMA notice; Type: ACL; Schema: -; Owner: rcm_owner_tables
+--
+
+GRANT USAGE ON SCHEMA notice TO rcm_owner_notice;
 
 
 --
@@ -9243,6 +9562,7 @@ GRANT ALL ON SCHEMA platform TO rcm_owner_queue;
 GRANT ALL ON SCHEMA platform TO rcm_owner_files;
 GRANT ALL ON SCHEMA platform TO rcm_owner_session;
 GRANT ALL ON SCHEMA platform TO rcm_owner_access;
+GRANT ALL ON SCHEMA platform TO rcm_owner_notice;
 GRANT USAGE ON SCHEMA platform TO rcm_migration;
 GRANT USAGE ON SCHEMA platform TO rcm_application;
 GRANT USAGE ON SCHEMA platform TO rcm_emergency;
@@ -9292,6 +9612,7 @@ GRANT ALL ON LANGUAGE plpgsql TO rcm_owner_queue;
 GRANT ALL ON LANGUAGE plpgsql TO rcm_owner_files;
 GRANT ALL ON LANGUAGE plpgsql TO rcm_owner_session;
 GRANT ALL ON LANGUAGE plpgsql TO rcm_owner_access;
+GRANT ALL ON LANGUAGE plpgsql TO rcm_owner_notice;
 
 
 --
@@ -9520,6 +9841,7 @@ GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_job_bulk;
 GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_owner_files;
 GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_owner_session;
 GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_owner_access;
+GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_owner_notice;
 
 
 --
@@ -10152,6 +10474,17 @@ REVOKE ALL ON FUNCTION platform.job_practice_kept() FROM PUBLIC;
 
 
 --
+-- Name: FUNCTION notice_raise(kind text, practice uuid, subject_type text, subject_id uuid, event_count integer, event_date date, source_key text); Type: ACL; Schema: platform; Owner: rcm_owner_notice
+--
+
+REVOKE ALL ON FUNCTION platform.notice_raise(kind text, practice uuid, subject_type text, subject_id uuid, event_count integer, event_date date, source_key text) FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.notice_raise(kind text, practice uuid, subject_type text, subject_id uuid, event_count integer, event_date date, source_key text) TO rcm_application;
+GRANT ALL ON FUNCTION platform.notice_raise(kind text, practice uuid, subject_type text, subject_id uuid, event_count integer, event_date date, source_key text) TO rcm_job_interactive;
+GRANT ALL ON FUNCTION platform.notice_raise(kind text, practice uuid, subject_type text, subject_id uuid, event_count integer, event_date date, source_key text) TO rcm_job_normal;
+GRANT ALL ON FUNCTION platform.notice_raise(kind text, practice uuid, subject_type text, subject_id uuid, event_count integer, event_date date, source_key text) TO rcm_job_bulk;
+
+
+--
 -- Name: FUNCTION operator_table_release(table_code text, version_number integer, second_person uuid, seen_sha256 text); Type: ACL; Schema: platform; Owner: rcm_owner_tables
 --
 
@@ -10270,6 +10603,7 @@ GRANT ALL ON FUNCTION platform.scope_account() TO rcm_job_bulk;
 GRANT ALL ON FUNCTION platform.scope_account() TO rcm_owner_files;
 GRANT ALL ON FUNCTION platform.scope_account() TO rcm_owner_session;
 GRANT ALL ON FUNCTION platform.scope_account() TO rcm_owner_access;
+GRANT ALL ON FUNCTION platform.scope_account() TO rcm_owner_notice;
 
 
 --
@@ -10312,6 +10646,7 @@ GRANT ALL ON FUNCTION platform.scope_firm() TO rcm_job_bulk;
 GRANT ALL ON FUNCTION platform.scope_firm() TO rcm_owner_files;
 GRANT ALL ON FUNCTION platform.scope_firm() TO rcm_owner_session;
 GRANT ALL ON FUNCTION platform.scope_firm() TO rcm_owner_access;
+GRANT ALL ON FUNCTION platform.scope_firm() TO rcm_owner_notice;
 
 
 --
@@ -10370,6 +10705,7 @@ GRANT ALL ON FUNCTION platform.scope_origin() TO rcm_job_normal;
 GRANT ALL ON FUNCTION platform.scope_origin() TO rcm_job_bulk;
 GRANT ALL ON FUNCTION platform.scope_origin() TO rcm_owner_session;
 GRANT ALL ON FUNCTION platform.scope_origin() TO rcm_owner_access;
+GRANT ALL ON FUNCTION platform.scope_origin() TO rcm_owner_notice;
 
 
 --
@@ -11163,6 +11499,7 @@ GRANT SELECT ON TABLE identity.account TO rcm_application;
 GRANT SELECT(id) ON TABLE identity.account TO rcm_owner_scope;
 GRANT SELECT(id) ON TABLE identity.account TO rcm_owner_session;
 GRANT SELECT(id) ON TABLE identity.account TO rcm_owner_access;
+GRANT SELECT(id) ON TABLE identity.account TO rcm_owner_notice;
 
 
 --
@@ -11172,6 +11509,7 @@ GRANT SELECT(id) ON TABLE identity.account TO rcm_owner_access;
 GRANT SELECT(firm_id) ON TABLE identity.account TO rcm_owner_scope;
 GRANT SELECT(firm_id) ON TABLE identity.account TO rcm_owner_session;
 GRANT SELECT(firm_id) ON TABLE identity.account TO rcm_owner_access;
+GRANT SELECT(firm_id) ON TABLE identity.account TO rcm_owner_notice;
 
 
 --
@@ -11180,6 +11518,7 @@ GRANT SELECT(firm_id) ON TABLE identity.account TO rcm_owner_access;
 
 GRANT SELECT(kind) ON TABLE identity.account TO rcm_owner_scope;
 GRANT SELECT(kind) ON TABLE identity.account TO rcm_owner_access;
+GRANT SELECT(kind) ON TABLE identity.account TO rcm_owner_notice;
 
 
 --
@@ -11188,6 +11527,7 @@ GRANT SELECT(kind) ON TABLE identity.account TO rcm_owner_access;
 
 GRANT SELECT(state) ON TABLE identity.account TO rcm_owner_scope;
 GRANT SELECT(state) ON TABLE identity.account TO rcm_owner_access;
+GRANT SELECT(state) ON TABLE identity.account TO rcm_owner_notice;
 
 
 --
@@ -11562,6 +11902,7 @@ GRANT SELECT(id) ON TABLE identity.role_grant TO rcm_owner_access;
 GRANT SELECT(firm_id) ON TABLE identity.role_grant TO rcm_owner_scope;
 GRANT SELECT(firm_id) ON TABLE identity.role_grant TO rcm_owner_audit;
 GRANT SELECT(firm_id) ON TABLE identity.role_grant TO rcm_owner_access;
+GRANT SELECT(firm_id) ON TABLE identity.role_grant TO rcm_owner_notice;
 
 
 --
@@ -11571,6 +11912,7 @@ GRANT SELECT(firm_id) ON TABLE identity.role_grant TO rcm_owner_access;
 GRANT SELECT(account_id) ON TABLE identity.role_grant TO rcm_owner_scope;
 GRANT SELECT(account_id) ON TABLE identity.role_grant TO rcm_owner_audit;
 GRANT SELECT(account_id) ON TABLE identity.role_grant TO rcm_owner_access;
+GRANT SELECT(account_id) ON TABLE identity.role_grant TO rcm_owner_notice;
 
 
 --
@@ -11587,6 +11929,7 @@ GRANT SELECT(account_kind) ON TABLE identity.role_grant TO rcm_owner_scope;
 GRANT SELECT(role_code) ON TABLE identity.role_grant TO rcm_owner_scope;
 GRANT SELECT(role_code) ON TABLE identity.role_grant TO rcm_owner_audit;
 GRANT SELECT(role_code) ON TABLE identity.role_grant TO rcm_owner_access;
+GRANT SELECT(role_code) ON TABLE identity.role_grant TO rcm_owner_notice;
 
 
 --
@@ -11603,6 +11946,7 @@ GRANT SELECT(role_side) ON TABLE identity.role_grant TO rcm_owner_scope;
 GRANT SELECT(state) ON TABLE identity.role_grant TO rcm_owner_scope;
 GRANT SELECT(state) ON TABLE identity.role_grant TO rcm_owner_audit;
 GRANT SELECT(state),UPDATE(state) ON TABLE identity.role_grant TO rcm_owner_access;
+GRANT SELECT(state) ON TABLE identity.role_grant TO rcm_owner_notice;
 
 
 --
@@ -11766,6 +12110,27 @@ GRANT SELECT(approximate_location) ON TABLE identity.session TO rcm_owner_sessio
 --
 
 GRANT UPDATE(end_cause) ON TABLE identity.session TO rcm_owner_session;
+
+
+--
+-- Name: TABLE delivery; Type: ACL; Schema: notice; Owner: rcm_owner_tables
+--
+
+GRANT SELECT,INSERT ON TABLE notice.delivery TO rcm_owner_notice;
+
+
+--
+-- Name: TABLE kind_recipient; Type: ACL; Schema: notice; Owner: rcm_owner_tables
+--
+
+GRANT SELECT ON TABLE notice.kind_recipient TO rcm_owner_notice;
+
+
+--
+-- Name: TABLE notification; Type: ACL; Schema: notice; Owner: rcm_owner_tables
+--
+
+GRANT SELECT,INSERT ON TABLE notice.notification TO rcm_owner_notice;
 
 
 --
@@ -12125,6 +12490,13 @@ ALTER DEFAULT PRIVILEGES FOR ROLE rcm_owner_audit REVOKE ALL ON FUNCTIONS FROM P
 --
 
 ALTER DEFAULT PRIVILEGES FOR ROLE rcm_owner_files REVOKE ALL ON FUNCTIONS FROM PUBLIC;
+
+
+--
+-- Name: DEFAULT PRIVILEGES FOR FUNCTIONS; Type: DEFAULT ACL; Schema: -; Owner: rcm_owner_notice
+--
+
+ALTER DEFAULT PRIVILEGES FOR ROLE rcm_owner_notice REVOKE ALL ON FUNCTIONS FROM PUBLIC;
 
 
 --

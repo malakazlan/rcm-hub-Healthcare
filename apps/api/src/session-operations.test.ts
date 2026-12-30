@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { after, before, test, type TestContext } from 'node:test';
 import { catalogue, rows } from '@rcm/catalogue';
+import { notices, recipientRules } from '@rcm/notices';
 import { startServer, type Pooler } from '@rcm/test-db';
 import { bringRows, productDatabase, productPooler } from '@rcm/test-product';
 import { actions, actionsWith } from './actions.ts';
@@ -25,6 +26,10 @@ const accounts = {
   colleague: { id: uuid('c3'), firm: firmA },
   /** Holds the same right in the second firm. */
   adminB: { id: uuid('d1'), firm: firmB },
+  /** The administrators of the first firm, beside the first, and one of the second. */
+  second: { id: uuid('c4'), firm: firmA },
+  third: { id: uuid('c5'), firm: firmA },
+  otherB: { id: uuid('d2'), firm: firmB },
 } as const;
 type Person = keyof typeof accounts;
 const nobody = uuid('ff');
@@ -43,18 +48,24 @@ before(async () => {
      INSERT INTO identity.permission
        (name, allows, permission_group, data_class, grantable, widest_scope, agent, release, state)
      VALUES ('user.session.end', 'invented', 'administration', 'C3', 'role_only', 'firm', false, 'r1', 'in_force');
-     INSERT INTO identity.role_key (code, side) VALUES ('session_ender', 'firm');
+     INSERT INTO identity.role_key (code, side) VALUES ('session_ender', 'firm'), ('firm_administrator', 'firm');
      INSERT INTO identity.role (code, name, version, release, state)
      VALUES ('session_ender', 'session ender', 1, 'r1', 'in_force');
      INSERT INTO identity.role_permission (role_id, permission_id, scope_mark, second_person)
      SELECT r.id, p.id, 'firm', false FROM identity.role r, identity.permission p;
      INSERT INTO identity.role_grant (firm_id, account_id, account_kind, role_code, role_side, state)
      VALUES ('${firmA}', '${accounts.admin.id}', 'firm_user', 'session_ender', 'firm', 'in_force'),
-            ('${firmB}', '${accounts.adminB.id}', 'firm_user', 'session_ender', 'firm', 'in_force');`,
+            ('${firmB}', '${accounts.adminB.id}', 'firm_user', 'session_ender', 'firm', 'in_force'),
+            ${[accounts.admin, accounts.second, accounts.third, accounts.adminB, accounts.otherB]
+              .map(
+                ({ id, firm }) =>
+                  `('${firm}', '${id}', 'firm_user', 'firm_administrator', 'firm', 'in_force')`,
+              )
+              .join(', ')};`,
   );
   const registry = catalogue(operations, actions);
   assert.ok(registry.ok);
-  await bringRows(server, name, rows(registry));
+  await bringRows(server, name, { ...rows(registry), recipients: recipientRules(notices) });
   // Requests at once wait for each other here, however long a slow machine takes to a commit: the
   // login ends a wait for a lock after 300 ms. Before the pooler connects.
   server.sql(name, `ALTER ROLE rcm_application IN DATABASE ${name} SET lock_timeout = '10s'`);
@@ -391,6 +402,45 @@ test('user.sessions.end: every session of the user ends, and nobody else’s [FR
     `user.sessions.ended done account ${account} {"count": 3}`,
     `user.sessions.ended done account ${account} {"count": 0}`,
   ]);
+});
+
+test('user.sessions.end: the user and the other administrators are told when a session was ended, and nobody otherwise [FR-P1-033, FR-P1-176, FR-P5-005, LD-224]', async (t) => {
+  const { ask } = await running(t);
+  const here = signedIn('admin');
+  const { colleague, second, third, otherB } = accounts;
+  signedIn('colleague');
+  /** Every notice: its kind, whom it is about, of which event of this session, and its readers. */
+  const told = (): string[] => {
+    const said = server.sql(
+      name,
+      `SELECT string_agg(concat_ws(' ', n.kind_code, n.subject_type, n.subject_id, e.action,
+                  (SELECT string_agg(right(d.account_id::text, 2), ',' ORDER BY d.account_id)
+                     FROM notice.delivery AS d WHERE d.notification_id = n.id)), E'\\n' ORDER BY n.kind_code)
+         FROM notice.notification AS n JOIN audit.event AS e ON e.id::text = n.source_key
+        WHERE e.session_id = '${here.id}'`,
+    );
+    return said === '' ? [] : said.split('\n');
+  };
+  const end = (account: string, key?: string): Promise<Answered> =>
+    ask('user.sessions.end', here, { user_account: account }, key);
+  for (const other of [otherB.id, uuid('fe')]) assert.deepEqual(await end(other), notFound);
+  assert.deepEqual(told(), []);
+
+  const key = randomUUID();
+  assert.equal((await end(colleague.id, key)).status, 200);
+  const both = [
+    `NT-02 account ${colleague.id} user.sessions.ended c3`,
+    `NT-04 account ${colleague.id} user.sessions.ended c4,c5`,
+  ];
+  assert.deepEqual(told(), both);
+  assert.deepEqual(
+    [second.id, third.id].map((id) => id.slice(-2)),
+    ['c4', 'c5'],
+  );
+  // Sent again, and with no session left to end, it tells nobody.
+  assert.equal((await end(colleague.id, key)).said.replayed, true);
+  assert.deepEqual(await end(colleague.id), done({ ended: 0 }));
+  assert.deepEqual(told(), both);
 });
 
 test('user.sessions.end: a user of another firm and one of nobody are not found, and the trail names the two alike [FR-P1-151, FR-P2-001, FR-P3-040, LD-220]', async (t) => {

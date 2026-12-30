@@ -1,5 +1,10 @@
 import type { Case, Chain, Channel, Moment, NoticeClass, RecipientCode } from './lists.ts';
-import type { EmailTemplate, InAppTemplate } from './template.ts';
+import {
+  emailTemplate,
+  inAppTemplate,
+  type EmailTemplate,
+  type InAppTemplate,
+} from './template.ts';
 
 export interface Recipient {
   readonly who: RecipientCode;
@@ -45,6 +50,15 @@ const rule = (chain: Chain | null, ...to: (RecipientCode | Recipient)[]): Recipi
   chain,
 });
 
+/** The wording of a kind that goes to users alone, in both channels. */
+const forUsers = (
+  inApp: Parameters<typeof inAppTemplate>[0],
+  email: { subject: string; text: string },
+): Wording => ({
+  inApp: inAppTemplate(inApp),
+  email: emailTemplate({ reader: 'user', ...email }),
+});
+
 /**
  * Every kind of the product, by its row in the table of kinds. A row number is never used
  * again. The tests pin the whole list: a change here follows a change of the table.
@@ -69,6 +83,16 @@ export const noticeKinds: readonly NoticeKind[] = [
     sent: ['at_event'],
     class: 'security',
     mayTurnOff: false,
+    wording: forUsers(
+      {
+        title: 'Your sessions were ended',
+        line: 'An administrator ended your sessions on {date}. Sign in again to go on.',
+      },
+      {
+        subject: 'Your sessions were ended',
+        text: 'An administrator ended your sessions on {date}. Sign in again to go on: {link}',
+      },
+    ),
   },
   {
     code: 'NT-03',
@@ -89,6 +113,16 @@ export const noticeKinds: readonly NoticeKind[] = [
     sent: ['at_event'],
     class: 'security',
     mayTurnOff: false,
+    wording: forUsers(
+      {
+        title: 'An administrator acted',
+        line: 'An administrator made a change to a user of your firm on {date}.',
+      },
+      {
+        subject: 'An administrator acted in your firm',
+        text: 'An administrator made a change to a user of your firm on {date}. Sign in to see it: {link}',
+      },
+    ),
   },
   {
     code: 'NT-05',
@@ -146,6 +180,16 @@ export const noticeKinds: readonly NoticeKind[] = [
     sent: ['at_event'],
     class: 'security',
     mayTurnOff: false,
+    wording: forUsers(
+      {
+        title: 'Access changed',
+        line: 'A role or a practice assignment in your firm changed on {date}.',
+      },
+      {
+        subject: 'Access changed in your firm',
+        text: 'A role or a practice assignment in your firm changed on {date}. Sign in to see it: {link}',
+      },
+    ),
   },
   {
     code: 'NT-10',
