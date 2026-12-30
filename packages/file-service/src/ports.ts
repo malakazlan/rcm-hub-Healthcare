@@ -1,7 +1,9 @@
 import type { KeyObject } from 'node:crypto';
 import type { Logger } from '@rcm/logger';
 import type { DiscardPorts } from './discard-object.ts';
+import type { Child, Sandbox } from '@rcm/sandbox';
 import type { FileServicePorts } from './file-service.ts';
+import type { PageCache } from './page-cache.ts';
 
 /** The hash keys of a firm, for the hash by which the firm knows bytes it holds already. */
 export interface FirmHashKeys {
@@ -33,6 +35,16 @@ export type Place = 'us' | 'abroad' | 'unknown';
  */
 export const placeNotKnown = (): Place => 'unknown';
 
+/** What the pictures of pages are drawn with, and where they stand. */
+export interface PagePorts {
+  cache: PageCache;
+  /** The directory of the runner, under which the clear bytes of a drawing stand too. */
+  sandboxRoot: string;
+  /** The program of the child that draws pages, and the sandbox of a child in Python. */
+  child: Child;
+  sandbox: Sandbox;
+}
+
 /** What the operations of files work with. */
 export interface UploadPorts extends FileServicePorts {
   /** Without `release` the bytes of an object go and its key stays, which is logged. */
@@ -46,5 +58,7 @@ export interface UploadPorts extends FileServicePorts {
   acceptedHashes: ReadonlySet<string> | null;
   /** Where the call comes from that runs: a document leaves for the United States alone. */
   whereFrom: () => Place;
+  /** Without them no page is shown. */
+  pages?: PagePorts | null;
   logger: Logger;
 }

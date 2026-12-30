@@ -662,6 +662,19 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     definer: true,
     execute: ['rcm_application'],
   })),
+  // The picture of a page, and the image that is kept of a masked one (FR-P4-142, FR-P4-144).
+  ...(
+    [
+      ['page_open', 'uuid'],
+      ['page_keep_masked', 'uuid', 'integer', 'uuid', 'bytea'],
+    ] as const
+  ).map(([name, ...types]) => ({
+    name: `files.${name}`,
+    arguments: [...types],
+    owner: files,
+    definer: true,
+    execute: ['rcm_application'],
+  })),
   // The removals (FR-P4-025, FR-P4-124, FR-P4-157): what a member of the staff takes out of use,
   // brings back and sees of it, and what these share.
   ...(

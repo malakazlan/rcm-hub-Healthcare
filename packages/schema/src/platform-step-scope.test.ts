@@ -46,6 +46,7 @@ const scopeOwner = 'rcm_owner_scope';
 const notPermitted = '42501';
 const alreadyUnderWay = '25001';
 const notInTime = '55P03';
+const notReady = '55000';
 const changedMeanwhile = '40001';
 const nowhere = uuid(999_999);
 /** A run that names a firm, and one that names none. */
@@ -774,6 +775,18 @@ const judged: Record<
     call: `(SELECT count(*) FROM files.part_download('${uuid(1)}'))`,
     none: '0',
     run: '0',
+  },
+  'files.page_open(uuid)': {
+    verdict: 'passes',
+    call: `(SELECT count(*) FROM files.page_open('${uuid(1)}'))`,
+    none: '0',
+    run: '0',
+  },
+  'files.page_keep_masked(uuid,integer,uuid,bytea)': {
+    verdict: 'refuses',
+    call: `files.page_keep_masked('${uuid(1)}', 1, '${uuid(2)}', sha256('a'))`,
+    none: notReady,
+    run: notReady,
   },
   'files.part_open(uuid)': {
     verdict: 'passes',
