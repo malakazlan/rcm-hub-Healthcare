@@ -428,6 +428,31 @@ test('dispatchStep: a step runs the operation that its job names, and its effect
   assert.deepEqual([outcomesOf(of), stands(of)], [['done', 'done'], 'of done']);
 });
 
+test('dispatchStep: an event names the roles of the person of the job as they are at its moment [FR-P3-003, FR-P3-163, LD-219]', async () => {
+  const firm = newFirm(server, name);
+  sql(`INSERT INTO identity.role_key (code, side) VALUES ('biller', 'firm') ON CONFLICT DO NOTHING;
+       INSERT INTO identity.role_grant (firm_id, account_id, account_kind, role_code, role_side, state)
+       VALUES ('${firm.firm}', '${firm.person}', 'firm_user', 'biller', 'firm', 'in_force')`);
+  const of = leased(server, name, firm, { count: 2 });
+  const runs = sample(async (input, context) => {
+    const row = await runNote(input, context, `the note ${String(runs.ran())}`);
+    await context.audit();
+    return row;
+  });
+  assert.deepEqual(await runs.run(of), { outcome: 'finished' });
+  sql(`UPDATE identity.role_grant SET state = 'ended', ended_at = now()
+        WHERE account_id = '${firm.person}' AND role_code = 'biller';
+       UPDATE queue.step SET lease_until = now() - interval '1 second' WHERE job_id = '${of.job}'`);
+  const next = taken(server, name, of.job);
+  assert.deepEqual(await runs.run(next), { outcome: 'job_done' });
+  assert.deepEqual(
+    JSON.parse(
+      sql(`SELECT json_agg(actor_roles ORDER BY id) FROM audit.event WHERE job_id = '${of.job}'`),
+    ),
+    [['biller', 'note_keeper'], ['note_keeper']],
+  );
+});
+
 test('dispatchStep: a read runs, and leaves an event only when it declares one [ADR-006, LD-201]', async () => {
   const firm = newFirm(server, name);
   // A read that writes keeps nothing of it: its entry says that it changes nothing.
