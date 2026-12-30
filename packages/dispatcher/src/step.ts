@@ -24,6 +24,7 @@ import {
   kindOf,
   NotAuthorized,
   retryOf,
+  type HandlerReason,
   type RefusalAnswer,
   type Retry,
 } from './refusal.ts';
@@ -65,7 +66,7 @@ export interface StepsOptions {
 type Plan =
   | { run: Operation; input: unknown; target: Target }
   /** With what the log says of it. */
-  | { not: Exclude<FailedFor, 'used_up'>; answer: RefusalAnswer; reason?: Reason };
+  | { not: Exclude<FailedFor, 'used_up'>; answer: RefusalAnswer; reason?: Reason | HandlerReason };
 
 /** What is known of a step by now, for its second transaction and for the log. */
 interface Known {
