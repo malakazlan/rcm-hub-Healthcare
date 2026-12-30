@@ -1005,3 +1005,332 @@ test('role operations: a firm that may not run them says so [FR-P2-029, ST-P2-00
     }
   }
 });
+
+const [invite, inviteAgain, revoke] = [
+  'user.invite',
+  'user.invite.again',
+  'user.invite.revoke',
+] as const;
+
+/** The invitation that a call answered with. */
+function invited({ status, said }: Answered): string {
+  assert.deepEqual([status, said.answer], [200, 'ok'], JSON.stringify(said));
+  const { invitation, ...more } = said.output as { invitation: string };
+  assert.deepEqual(more, {});
+  return invitation;
+}
+/** An administrator of a firm of their own, whose day and addresses are no other test's. */
+const administratorOf = (id = released.firm().id): Someone & { firm: string } => ({
+  ...released.person(id, [administrator], []),
+  firm: id,
+});
+/** The invitations of a firm, oldest first. */
+const invitationsOf = (id: string): string[] => {
+  const said = sql(
+    `SELECT string_agg(concat_ws(' ', id, email_address, coalesce(role_code, 'none'), state, version, invited_by,
+              CASE WHEN token_hash IS NULL AND code_hash IS NULL THEN 'unsent' ELSE 'sent' END), E'\\n' ORDER BY invited_at, id)
+       FROM identity.invitation WHERE firm_id = '${id}'`,
+  );
+  return said === '' ? [] : said.split('\n');
+};
+const conflict: Answered = {
+  status: 409,
+  said: { answer: 'conflict', words: 'This does not fit what is stored now.' },
+};
+
+test('invitation operations: all three are declared, with files and without, and each as its rule says [FR-P1-004, FR-P1-006, ADR-006]', () => {
+  for (const [some, theirs] of [
+    [operationsWith(null), actionsWith(false)],
+    [operations, actions],
+  ] as const) {
+    const registry = catalogue(some, theirs);
+    assert.ok(registry.ok);
+    const id = randomUUID();
+    const ofOne = { firm: true, records: [{ type: 'invitation', id }] };
+    for (const [name, action, input, target] of [
+      [invite, 'invitation.made', { email_address: 'a@sample.example' }, { firm: true }],
+      [inviteAgain, 'invitation.sent_again', { invitation: id }, ofOne],
+      [revoke, 'invitation.revoked', { invitation: id }, ofOne],
+    ] as const) {
+      const entry = registry.find(name);
+      assert.ok(entry);
+      assert.deepEqual(
+        [entry.kind, entry.permission, entry.audit, entry.activity, entry.idempotency],
+        ['change', 'user.invite', { action }, true, 'client_key'],
+      );
+      assert.deepEqual(entry.target(input), target);
+      assert.deepEqual(
+        [entry.runsIn, entry.callers],
+        [['setup', 'active', 'suspended_contract'], ['session']],
+      );
+      assert.deepEqual(
+        [entry.freshness, entry.secondPerson, entry.proof, entry.agent],
+        ['none', 'none', 'none', 'never'],
+      );
+    }
+  }
+});
+
+test('user.invite: a person is invited by an address in lower case, with a role or none, and the event names no address [FR-P1-003, FR-P1-006, SR-P1-012]', async (t) => {
+  const { ask, output } = await running(t);
+  const by = administratorOf();
+  const without = invited(await ask(invite, by, { email_address: 'A.Whom+One@Sample.Example' }));
+  // One that two people give is carried by its name alone.
+  const withRole = invited(
+    await ask(invite, by, { email_address: 'next@sample.example', user_role: administrator }),
+  );
+  const own = invited(await ask(invite, by, { email_address: 'own@xn--sample-9ua.example' }));
+  assert.deepEqual(invitationsOf(by.firm), [
+    `${without} a.whom+one@sample.example none pending 1 ${by.account} unsent`,
+    `${withRole} next@sample.example ${administrator} pending 1 ${by.account} unsent`,
+    `${own} own@xn--sample-9ua.example none pending 1 ${by.account} unsent`,
+  ]);
+  assert.deepEqual(eventsBy(by), [
+    `invitation.made done invitation ${without} {}`,
+    `invitation.made done invitation ${withRole} {"role": "${administrator}"}`,
+    `invitation.made done invitation ${own} {}`,
+  ]);
+  // Neither the trail nor the log knows whom.
+  for (const word of ['whom+', 'sample.example', 'xn--']) {
+    assert.equal(sql(`SELECT count(*) FROM audit.event e WHERE e::text ILIKE '%${word}%'`), '0');
+    assert.ok(!output().toLowerCase().includes(word), word);
+  }
+  // Nobody has an account or a role by it.
+  assert.equal(sql(`SELECT count(*) FROM identity.account WHERE firm_id = '${by.firm}'`), '1');
+});
+
+test('user.invite.again and user.invite.revoke: each works while the invitation is open, and the events tell its end [FR-P1-003, FR-P1-004]', async (t) => {
+  const { ask } = await running(t);
+  const by = administratorOf();
+  const address = { email_address: 'a@sample.example' };
+  const first = invited(await ask(invite, by, address));
+  const input = { invitation: first };
+  assert.equal(invited(await ask(inviteAgain, by, input)), first);
+  assert.equal(invited(await ask(inviteAgain, by, { invitation: first.toUpperCase() })), first);
+  // A second open one of the address is not made, whatever letters it is written in.
+  assert.deepEqual(await ask(invite, by, address), conflict);
+  assert.deepEqual(await ask(invite, by, { email_address: 'A@SAMPLE.example' }), conflict);
+  assert.equal(invited(await ask(revoke, by, input)), first);
+  for (const operation of [inviteAgain, revoke]) {
+    assert.deepEqual(await ask(operation, by, input), notFound);
+  }
+  const next = invited(await ask(invite, by, address));
+  // Past its time it is open to neither, and another takes its place.
+  sql(`UPDATE identity.invitation SET expires_at = now() WHERE id = '${next}'`);
+  assert.deepEqual(await ask(inviteAgain, by, { invitation: next }), notFound);
+  const last = invited(await ask(invite, by, address));
+  const ofBy = `${by.account} unsent`;
+  assert.deepEqual(invitationsOf(by.firm), [
+    `${first} a@sample.example none revoked 4 ${ofBy}`,
+    `${next} a@sample.example none expired 2 ${ofBy}`,
+    `${last} a@sample.example none pending 1 ${ofBy}`,
+  ]);
+  assert.deepEqual(eventsBy(by), [
+    `invitation.made done invitation ${first} {}`,
+    `invitation.sent_again done invitation ${first} {}`,
+    `invitation.sent_again done invitation ${first} {}`,
+    ...Array<string>(2).fill('invitation.made refused'),
+    `invitation.revoked done invitation ${first} {}`,
+    `invitation.sent_again refused invitation ${first}`,
+    `invitation.revoked refused invitation ${first}`,
+    `invitation.made done invitation ${next} {}`,
+    `invitation.sent_again refused invitation ${next}`,
+    `invitation.expired done invitation ${next} {"by": "making"}`,
+    `invitation.made done invitation ${last} {}`,
+  ]);
+});
+
+test('invitation operations: one of another firm, one of nobody and a role of no firm are one answer [FR-P2-001, FR-P1-006, FR-P2-090]', async (t) => {
+  const { ask } = await running(t);
+  const [by, theirs] = [administratorOf(), administratorOf()];
+  const ofOthers = invited(await ask(invite, theirs, { email_address: 'a@sample.example' }));
+  const before = invitationsOf(theirs.firm);
+  const nobody = randomUUID();
+  for (const id of [ofOthers, nobody]) {
+    for (const operation of [inviteAgain, revoke]) {
+      assert.deepEqual(await ask(operation, by, { invitation: id }), notFound);
+    }
+  }
+  for (const role of ['no_such_role', 'client_user', 'support']) {
+    const input = { email_address: 'a@sample.example', user_role: role };
+    assert.deepEqual(await ask(invite, by, input), notFound, role);
+  }
+  assert.deepEqual([invitationsOf(theirs.firm), invitationsOf(by.firm)], [before, []]);
+  assert.deepEqual(eventsBy(by), [
+    ...[ofOthers, nobody].flatMap((id) =>
+      ['sent_again', 'revoked'].map((word) => `invitation.${word} refused invitation ${id}`),
+    ),
+    ...Array<string>(3).fill('invitation.made refused'),
+  ]);
+});
+
+test('user.invite: an address that another firm has invited, or whose user has an account there, is answered as each other [FR-P1-100, ST-P1-009]', async (t) => {
+  const { ask, output } = await running(t);
+  const [by, theirs] = [administratorOf(), administratorOf()];
+  // No account holds an address yet: the accepted invitation stands in for one that does.
+  const accepted = invited(await ask(invite, theirs, { email_address: 'used@sample.example' }));
+  sql(
+    `UPDATE identity.invitation SET state = 'accepted', account_id = '${theirs.account}' WHERE id = '${accepted}'`,
+  );
+  const open = invited(await ask(invite, theirs, { email_address: 'open@sample.example' }));
+  const logged = output().length;
+  const made: string[] = [];
+  for (const name of ['unused', 'used', 'open']) {
+    const answered = await ask(invite, by, { email_address: `${name}@sample.example` });
+    const invitation = invited(answered);
+    assert.deepEqual(answered, { status: 200, said: { answer: 'ok', output: { invitation } } });
+    made.push(invitation);
+  }
+  assert.deepEqual(
+    invitationsOf(by.firm),
+    ['unused', 'used', 'open'].map(
+      (name, at) => `${made[at] ?? ''} ${name}@sample.example none pending 1 ${by.account} unsent`,
+    ),
+  );
+  // The other firm sees no difference either.
+  assert.ok(
+    invitationsOf(theirs.firm).includes(
+      `${open} open@sample.example none pending 1 ${theirs.account} unsent`,
+    ),
+  );
+  assert.deepEqual(reasonsIn(output().slice(logged)), []);
+});
+
+test('user.invite: the hundredth of a day is made and one more is refused, and only the log says why [ST-P1-020]', async (t) => {
+  const { ask, output } = await running(t);
+  const by = administratorOf();
+  sql(
+    `INSERT INTO identity.invitation (firm_id, email_address, account_kind, invited_by, state, expires_at)
+     SELECT '${by.firm}', 'n' || n || '@sample.example', 'firm_user', '${by.account}', 'pending', now() + interval '72 hours'
+       FROM generate_series(1, 98) n`,
+  );
+  invited(await ask(invite, by, { email_address: 'one@sample.example' }));
+  // Two at once for the last place: one is made.
+  const both = await Promise.all(
+    ['two', 'three'].map((name) => ask(invite, by, { email_address: `${name}@sample.example` })),
+  );
+  assert.deepEqual(both.map(({ status }) => status).sort(), [200, 403], JSON.stringify(both));
+  assert.deepEqual(await ask(invite, by, { email_address: 'four@sample.example' }), refused);
+  assert.equal(invitationsOf(by.firm).length, 100);
+  assert.deepEqual(reasonsIn(output()), ['limit', 'limit']);
+  assert.equal(
+    sql(
+      `SELECT count(*) FROM audit.event e WHERE e.firm_id = '${by.firm}' AND e::text LIKE '%limit%'`,
+    ),
+    '0',
+  );
+});
+
+test('invitation operations: without the permission they are refused, whatever is named [FR-P1-006, SR-P2-050]', async (t) => {
+  const { ask, output } = await running(t);
+  const admin = administratorOf();
+  const id = invited(await ask(invite, admin, { email_address: 'a@sample.example' }));
+  const before = invitationsOf(admin.firm);
+  for (const roles of [['manager', 'team_lead'], ['compliance_reviewer'], []]) {
+    const by = released.person(admin.firm, roles, 'every');
+    for (const [operation, input] of [
+      [invite, { email_address: 'b@sample.example' }],
+      [inviteAgain, { invitation: id }],
+      [revoke, { invitation: id }],
+      [revoke, { invitation: randomUUID() }],
+    ] as const) {
+      assert.deepEqual(await ask(operation, by, input), refused, String(roles));
+    }
+  }
+  assert.deepEqual(invitationsOf(admin.firm), before);
+  assert.deepEqual(reasonsIn(output()), Array(12).fill('permission'));
+});
+
+test('invitation operations: an address is of the form of one, and nothing else is taken [FR-P1-003, SR-P2-010]', async (t) => {
+  const { ask } = await running(t);
+  const by = administratorOf();
+  const at = '@sample.example';
+  const longest = `${'a'.repeat(64)}@${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(61)}`;
+  const invalid = async (operation: string, input: unknown): Promise<void> => {
+    const { status, said } = await ask(operation, by, input);
+    assert.deepEqual([status, said.answer], [400, 'invalid_input'], JSON.stringify(input));
+  };
+  for (const address of [
+    ...['', 'a', at, 'a@', 'a@sample', 'a@sample.', `a@b${at}`, `a@${at}`, 'sample.example'],
+    ...[`${longest}d`, ` a${at}`, `a${at} `, `a b${at}`, `a\t${at}`, `a\u0000${at}`, `a${at}\n`],
+    ...[`a\u007f${at}`, `a\u00a0b${at}`, `\u00e9${at}`, 'a@s\u00e4mple.example', null, [`a${at}`]],
+    // Another way to write one mailbox, or what the head of a mail could read as another.
+    ...['b@x.example.', 'b@x.example..', '<b@x.example>', 'b@x.example>', 'a,b@x.example'],
+    ...['b@x.example,c', 'b@x.example;c', 'b@x.example?bcc=z', '"b"@x.example', "b'c@x.example"],
+    ...['(b)@x.example', '[b]@x.example', 'b\\c@x.example', 'b:c@x.example', 'b@[127.0.0.1]'],
+    ...['b@127.0.0.1', 'b@x.123', '.b@x.example', 'b.@x.example', 'a..b@x.example', 'b@x..example'],
+    ...['b@-x.example', 'b@x-.example', 'b@x_y.example', 'b\n@x.example', '\u212a@x.example'],
+    ...[`${'a'.repeat(65)}${at}`, `b@${'b'.repeat(64)}.example`, `b@x.${'e'.repeat(64)}`],
+  ]) {
+    await invalid(invite, { email_address: address });
+  }
+  const named = { email_address: `a${at}` };
+  for (const input of [
+    {},
+    { ...named, user_role: null },
+    { ...named, user_role: 'Coder' },
+    { ...named, user_role: '' },
+    { ...named, role: 'coder' },
+    { ...named, firm: other.firm },
+    { ...named, invited_by: other.user.account },
+    { ...named, expires_at: '2099-01-01T00:00:00Z' },
+  ]) {
+    await invalid(invite, input);
+  }
+  for (const operation of [inviteAgain, revoke]) {
+    for (const input of [{}, { invitation: 'none' }, { invitation: randomUUID(), ...named }]) {
+      await invalid(operation, input);
+    }
+  }
+  assert.deepEqual([invitationsOf(by.firm), eventsBy(by)], [[], []]);
+  // As many as the database takes, and what stands in both.
+  for (const address of [longest, `First.Last+a%_-1${at}`, 'b@XN--sample-9ua.a-b.3x', `7${at}`]) {
+    invited(await ask(invite, by, { email_address: address }));
+  }
+});
+
+test('invitation operations: a change that is sent again is answered as it was, and its event says so [FR-P1-003, ADR-040]', async (t) => {
+  const { ask } = await running(t);
+  const by = administratorOf();
+  const input = { email_address: 'a@sample.example' };
+  const keys = [randomUUID(), randomUUID(), randomUUID()];
+  const invitation = invited(await ask(invite, by, input, keys[0]));
+  const again: Answered = {
+    status: 200,
+    said: { answer: 'ok', replayed: true, made: { invitation } },
+  };
+  assert.deepEqual(await ask(invite, by, input, keys[0]), again);
+  invited(await ask(inviteAgain, by, { invitation }, keys[1]));
+  assert.deepEqual(await ask(inviteAgain, by, { invitation }, keys[1]), again);
+  invited(await ask(revoke, by, { invitation }, keys[2]));
+  assert.deepEqual(await ask(revoke, by, { invitation }, keys[2]), again);
+  // The first key again makes no other.
+  assert.deepEqual(await ask(invite, by, input, keys[0]), again);
+  assert.deepEqual(invitationsOf(by.firm), [
+    `${invitation} a@sample.example none revoked 3 ${by.account} unsent`,
+  ]);
+  assert.deepEqual(
+    eventsBy(by).filter((line) => line.includes('replay')),
+    [
+      'invitation.made done {"replay": true}',
+      `invitation.sent_again done invitation ${invitation} {"replay": true}`,
+      `invitation.revoked done invitation ${invitation} {"replay": true}`,
+      'invitation.made done {"replay": true}',
+    ],
+  );
+});
+
+test('invitation operations: a firm that is being set up invites, and one that may not run them says so [FR-P1-006, ST-P2-007]', async (t) => {
+  const { ask } = await running(t);
+  const by = administratorOf();
+  for (const [state, answer] of [
+    ['setup', 'ok'],
+    ['suspended_contract', 'ok'],
+    ['suspended_security', 'firm_state'],
+    ['leaving', 'firm_state'],
+  ] as const) {
+    sql(`UPDATE identity.firm SET state = '${state}' WHERE id = '${by.firm}'`);
+    const { said } = await ask(invite, by, { email_address: `${state}@sample.example` });
+    assert.equal(said.answer, answer, state);
+  }
+});

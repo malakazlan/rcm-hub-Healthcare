@@ -21,6 +21,8 @@ const handlerReasons = Object.freeze([
   'second_person',
   // Fewer than two active administrators would be left to the firm (FR-P1-032).
   'last_administrators',
+  // More in a day than the firm may (ST-P1-020).
+  'limit',
 ] as const);
 export type HandlerReason = (typeof handlerReasons)[number];
 

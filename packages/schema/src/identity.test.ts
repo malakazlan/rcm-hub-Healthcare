@@ -772,6 +772,8 @@ test('tables: the scope owner reads the opener’s columns and no other [ADR-002
       'identity.role_grant rcm_owner_notice firm_id,account_id,role_code,state',
       'identity.practice_assignment rcm_owner_scope firm_id,account_id,all_practices,practice_id,state',
       'identity.practice_assignment rcm_owner_access id,firm_id,account_id,all_practices,practice_id,state,version',
+      'identity.invitation rcm_owner_access id,firm_id,email_address,state,expires_at,invited_at,version',
+      'identity.invitation rcm_owner_scope token_hash',
       'identity.location_setting rcm_owner_scope firm_id,level,practice_id,matter,allowed,state',
       // The queue is written by functions of its owner, and the scope of a job is read.
       'identity.job rcm_owner_queue all',
@@ -1032,7 +1034,11 @@ test('isolation: each mark over each set of practices reads the rows written her
 
 test('isolation: no runtime role writes a core table [ADR-003]', async () => {
   // The jobs are here for what they declare; that nobody reads them either is in jobs.test.ts.
-  const all = [...customerTables, 'session', ...lists, 'job', 'job_practice', 'platform_job'];
+  // And who reads an invitation is in invitation.test.ts.
+  const all = [
+    ...[...customerTables, 'invitation', 'session', ...lists],
+    ...['job', 'job_practice', 'platform_job'],
+  ];
   /** A column every row has, where the table has no state. */
   const columnOf: Record<string, string> = {
     permission_key: 'name',
@@ -1079,6 +1085,7 @@ test('isolation: no runtime role writes a core table [ADR-003]', async () => {
       'role_permission C2 kept here stays - ',
       'role_grant C3 exported erased with the firm - ',
       'practice_assignment C3 exported erased with the firm - ',
+      'invitation C3 exported erased with the firm - token_hash,code_hash',
       'location_setting C3 exported erased with the firm - ',
       'job C3 kept here erased with the firm 8/0 ',
       'job_practice C3 kept here erased with the firm - ',
