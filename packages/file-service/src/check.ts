@@ -12,6 +12,7 @@ import {
 } from '@rcm/data';
 import type { Entry } from '@rcm/file-child-contract';
 import type { Code, Fields, Logger } from '@rcm/logger';
+import type { FailedRun } from '@rcm/sandbox';
 import type { Scanner } from '@rcm/scanner';
 import { refusalOf, runFileCheck, type ChildPorts } from './check-child.ts';
 import { bytesOf, clearFiles, type ClearFiles } from './clear-files.ts';
@@ -25,8 +26,15 @@ import {
   type Sealed,
 } from './file-service.ts';
 import type { ObjectKeys, Why } from './keys.ts';
+import {
+  hasPages,
+  refusalOfSurvey,
+  runSurvey,
+  type SurveyedPage,
+  type SurveyPorts,
+} from './survey-child.ts';
 
-export interface CheckPorts extends FileServicePorts, ChildPorts {
+export interface CheckPorts extends FileServicePorts, ChildPorts, SurveyPorts {
   keys: ObjectKeys & DiscardPorts['keys'];
   scanner: Scanner;
   /** The directory of the runner under which each run has one of its own for clear bytes. */
@@ -149,13 +157,18 @@ type Begun = { step: Step } & (
 /** One part to be: where its clear bytes are, and what its row says of them. */
 interface Part {
   number: number;
+  kind: string;
   path: string;
   /** The hash of what the scanner read and called clean. */
   scanned: Buffer;
   name: string;
-  pages: number | null;
   method: Entry['method'];
   range: [start: number, end: number];
+}
+/** The same with its pages, each at the size that it is drawn at. A table has none. */
+interface PagedPart extends Part {
+  pages: SurveyedPage[];
+  drawingVersion: string | null;
 }
 
 /** The first half: takes the file under a check. */
@@ -202,8 +215,9 @@ async function beginning(tx: StepTransaction): Promise<Begun> {
 
 /**
  * Checks one received file (ADR 042): the scanner reads it before any other program does, a
- * child without rights says what it is, the scanner reads each entry of an archive, and only
- * then is anything of it sealed as a part. Every other end leaves nothing that can be read.
+ * child without rights says what it is, the scanner reads each entry of an archive, another
+ * child finds the pages of each part, and only then is anything of it sealed as a part. Every
+ * other end leaves nothing that can be read.
  */
 export async function checkFile(
   ports: CheckPorts,
@@ -253,7 +267,7 @@ interface Work {
 
 async function checked(work: Work): Promise<CheckOutcome> {
   const { ports, step, received, ends } = work;
-  const sealed: (Part & Sealed)[] = [];
+  const sealed: (PagedPart & Sealed)[] = [];
   const undo = async (): Promise<void> => {
     for (const { objectToken, keyReference } of sealed.splice(0)) {
       await ends.discard({ practice: received.practice, objectToken, keyReference });
@@ -339,7 +353,7 @@ async function underLease<T>({ halves }: Work, run: () => Promise<T>): Promise<T
 }
 
 /** What a file is and the parts that it gives, or how its check ends without any. */
-type Content = { kind: string; parts: Part[] } | Ending;
+type Content = { kind: string; parts: PagedPart[] } | Ending;
 interface Ending {
   end: () => Promise<CheckOutcome>;
 }
@@ -359,36 +373,64 @@ async function contentOf(work: Work): Promise<Content> {
     await files.write(open());
     return runFileCheck(ports, files, size);
   });
-  if (!run.ok) {
-    ports.logger.warn('file.check.failed', { ...step.log, reason: run.reason });
-    return { end: () => ends.failed() };
-  }
+  if (!run.ok) return childFailed(work, run.reason);
   const { answer } = run;
   if (answer.outcome === 'refused') {
     const { reason, cause } = refusalOf(answer.reason);
     return { end: () => ends.refused(received, reason, cause) };
   }
 
-  const { kind, pages = null, entries } = answer;
+  const { kind, entries } = answer;
   if (entries === undefined) {
     const whole: Part = {
-      ...{ number: 1, path: files.file, scanned: first.scanned, name, pages },
+      ...{ number: 1, kind, path: files.file, scanned: first.scanned, name },
       ...{ method: 'stored', range: [0, size] },
     };
-    return { kind, parts: [whole] };
+    return pagedOf(work, kind, [whole]);
   }
   const parts: Part[] = [];
-  for (const { number, name: ofEntry, size: unpacked, method, start, packedSize } of entries) {
+  for (const entry of entries) {
+    const { number, size: unpacked, method, start, packedSize } = entry;
     const path = files.entry(number);
     const scan = await underLease(work, () => scanEnd(work, bytesOf(path), unpacked));
     if ('end' in scan) return scan;
     parts.push({
-      ...{ number, path, scanned: scan.scanned, name: ofEntry, pages: null },
+      ...{ number, kind: entry.kind, path, scanned: scan.scanned, name: entry.name },
       ...{ method, range: [start, start + packedSize] },
     });
   }
-  // Here, before any key is made, is the place of whatever else looks at the pages of an entry.
-  return { kind, parts };
+  return pagedOf(work, kind, parts);
+}
+
+/**
+ * The parts with their pages, once the scanner has called all of them clean and before any key
+ * is made. A part whose pages cannot be drawn ends the check of the whole file.
+ */
+async function pagedOf(work: Work, kind: string, parts: readonly Part[]): Promise<Content> {
+  const { ports, received, ends } = work;
+  const paged: PagedPart[] = [];
+  for (const part of parts) {
+    const { kind: ofPart, path } = part;
+    if (!hasPages(ofPart)) {
+      paged.push({ ...part, pages: [], drawingVersion: null });
+      continue;
+    }
+    const run = await underLease(work, () => runSurvey(ports, path, ofPart));
+    if (!run.ok) return childFailed(work, run.reason);
+    const { answer } = run;
+    if (answer.outcome === 'refused') {
+      const { reason, cause } = refusalOfSurvey(answer);
+      return { end: () => ends.refused(received, reason, cause, answer.page) };
+    }
+    paged.push({ ...part, pages: answer.pages, drawingVersion: answer.drawingVersion });
+  }
+  return { kind, parts: paged };
+}
+
+/** A child of ours that did not do its work says nothing of the file: the check has failed. */
+function childFailed({ ports, step, ends }: Work, reason: FailedRun): Ending {
+  ports.logger.warn('file.check.failed', { ...step.log, reason });
+  return { end: () => ends.failed() };
 }
 
 /** The hash of bytes that the scanner calls clean, or how the check of the whole file ends. */
@@ -586,12 +628,13 @@ function endsOf({ store, keys, logger }: CheckPorts, halves: Halves, step: Step)
       );
     },
 
-    refused: async ({ size, object }: Received, reason: string, cause: string) => {
+    refused: async ({ size, object }: Received, reason: string, cause: string, page?: number) => {
       const outcome = await stored(
         'file.refused',
         async (tx) => {
           await tx.query('SELECT outcome FROM files.check_refuse($1, $2)', [file, reason]);
-          await tx.audit({ ...about, detail: { reason, size, cause } });
+          const detail = { reason, size, cause, ...(page !== undefined && { page }) };
+          await tx.audit({ ...about, detail });
           return { value: null, end: 'finish' };
         },
         () => ({ outcome: 'refused', reason }),
@@ -600,7 +643,7 @@ function endsOf({ store, keys, logger }: CheckPorts, halves: Halves, step: Step)
       return outcome;
     },
 
-    sealed: (kind: string, made: readonly (Part & Sealed)[], keyedHash: Uint8Array) =>
+    sealed: (kind: string, made: readonly (PagedPart & Sealed)[], keyedHash: Uint8Array) =>
       stored(
         'file.checked',
         async (tx) => {
@@ -617,12 +660,13 @@ function endsOf({ store, keys, logger }: CheckPorts, halves: Halves, step: Step)
               content_hash: bytea(contentHash),
               received_file_hash: bytea(keyedHash),
               byte_ranges: { method: part.method, ranges: [part.range] },
-              ...{ page_count: part.pages, file_name: part.name },
+              ...{ pages: part.pages, drawing_version: part.drawingVersion, file_name: part.name },
             });
           }
           const sealing = [file, kind, JSON.stringify(rows)];
           await tx.query('SELECT outcome FROM files.check_seal($1, $2, $3)', sealing);
-          await tx.audit({ ...about, detail: { kind, parts: rows.length } });
+          const pages = made.reduce((sum, part) => sum + part.pages.length, 0);
+          await tx.audit({ ...about, detail: { kind, parts: rows.length, pages } });
           return { value: rows.length, end: 'finish' };
         },
         (parts) => ({ outcome: 'sealed', parts }),

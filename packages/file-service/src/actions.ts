@@ -14,12 +14,12 @@ export const fileActions: readonly Action[] = [
     detailKeys: ['size', 'outcome', 'hash_key_version', 'replay'],
   }),
   defineAction({ code: 'file.upload.cancelled', class: 'change', detailKeys: ['replay'] }),
-  defineAction({ code: 'file.checked', class: 'change', detailKeys: ['kind', 'parts'] }),
+  defineAction({ code: 'file.checked', class: 'change', detailKeys: ['kind', 'parts', 'pages'] }),
   // How else a check ends. Each goes with the function of the database that ends it so.
   defineAction({
     code: 'file.refused',
     class: 'change',
-    detailKeys: ['reason', 'size', 'cause'],
+    detailKeys: ['reason', 'size', 'cause', 'page'],
     writtenBy: 'function',
   }),
   defineAction({

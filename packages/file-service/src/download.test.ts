@@ -94,7 +94,8 @@ beforeEach(() => {
   whileKeysAreAsked = () => undefined;
   server.sql(
     name,
-    `DELETE FROM files.ticket; DELETE FROM files.classification_and_link; DELETE FROM files.part;
+    `DELETE FROM files.page_mask; DELETE FROM files.page;
+     DELETE FROM files.ticket; DELETE FROM files.classification_and_link; DELETE FROM files.part;
      DELETE FROM files.received_file; DELETE FROM files.received_file_live_key; DELETE FROM files.stored_object;
      DELETE FROM audit.event_unsealed; DELETE FROM audit.event_record; DELETE FROM audit.event;`,
   );
@@ -412,6 +413,52 @@ test('take: a document hidden or no longer ready between the two steps is not do
     server.sql(name, `UPDATE files.part SET ${change} WHERE id = '${part}'`);
     assert.deepEqual(await taken('ordinary', ticket), refusedBy('hidden'), change);
     assert.deepEqual(await taken('ordinary', ticket), refusedBy('used'), change);
+  }
+});
+
+test('ticket: a document of which a page is masked, or is to be, or shows a cheque or a card, gives no ticket, and one that was issued before gives no byte [FR-P4-023, FR-P4-143, FR-P3-148]', async () => {
+  /** Gives the document two pages, of which the second is as this says. */
+  const paged = (part: string, second: string, mask = ''): void => {
+    const pages = [`(1, 'none', NULL)`, `(2, ${second})`].join(', ');
+    server.sql(
+      name,
+      `INSERT INTO files.page (firm_id, practice_id, part_id, file_page_number, part_page_number, width, height,
+                               drawing_version, mask_state, page_kind)
+       SELECT '${firmA}', '${a1}', '${part}', number, number, 1700, 2200, 'pd1-pdfium7000-pil13.0.0', mask, kind
+         FROM (VALUES ${pages}) AS p (number, mask, kind);
+       ${mask}`,
+    );
+  };
+  /** A mask that its page does not tell of. */
+  const masked = (part: string, state: string): string =>
+    `INSERT INTO files.page_mask (firm_id, practice_id, page_id, whole_page, reason, proposed_by_code, state)
+     SELECT firm_id, practice_id, id, true, 'cheque', true, '${state}' FROM files.page
+      WHERE part_id = '${part}' AND part_page_number = 2`;
+  for (const [second, state] of [
+    [`'proposed', NULL`],
+    [`'in_force', NULL`],
+    [`'none', 'cheque'`],
+    [`'none', 'card'`],
+    [`'none', NULL`, 'proposed'],
+    [`'none', NULL`, 'in_force'],
+  ]) {
+    const { part } = await placed();
+    const ticket = await ticketFor('ordinary', part);
+    paged(part, second ?? '', state && masked(part, state));
+    const what = [second, state].join(' ');
+    assert.deepEqual(await taken('ordinary', ticket), refusedBy('hidden'), what);
+    assert.deepEqual(await issued('ordinary', part), { answer: 'conflict' }, what);
+  }
+  // A page of nothing to hide does not stop its document, nor does a mask that is over.
+  for (const [second, state] of [
+    [`'none', 'blank_or_separator'`],
+    [`'none', NULL`, 'removed'],
+    [`'none', NULL`, 'replaced'],
+  ]) {
+    const { part, bytes } = await placed();
+    paged(part, second ?? '', state && masked(part, state));
+    const answer = await taken('ordinary', await ticketFor('ordinary', part));
+    assert.ok((await bytesOf(answer)).equals(bytes));
   }
 });
 

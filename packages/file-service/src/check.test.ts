@@ -20,6 +20,8 @@ import { dispatcher, unrecordedTo, type Dispatcher } from '@rcm/dispatcher';
 import { limits, refusals, type RefusalReason } from '@rcm/file-child-contract';
 import { createLogger } from '@rcm/logger';
 import { directoryStore, ObjectStoreError, type ObjectStore } from '@rcm/object-store';
+import { refusals as surveyRefusals } from '@rcm/page-child-contract';
+import { jpeg, pageDrawChild, pdf, png, slowPage, tiff } from '@rcm/page-child-test';
 import { plainSandbox, type Child, type Sandbox } from '@rcm/sandbox';
 import { testSignature, type ScanAnswer, type Scanner } from '@rcm/scanner';
 import { startServer } from '@rcm/test-db';
@@ -30,6 +32,7 @@ import {
   fileCheckLimits,
   fileOperations,
   placeNotKnown,
+  surveyLimits,
   type CheckOutcome,
   type CheckPorts,
   type KeyName,
@@ -88,6 +91,7 @@ const fileCheckChild: Child = {
   program: ['node', '--disable-wasm-trap-handler', '--disable-proto=throw', worker],
   code: [],
 };
+const surveyChild = pageDrawChild();
 /** A child whose program is this text, with its two directories as `input` and `output`. */
 function childOf(text: string): Child {
   const path = join(programs, `${randomUUID()}.mjs`);
@@ -135,12 +139,12 @@ before(async () => {
   dispatch = dispatcher({ registry, database: db, logger }).dispatch;
   await container.start();
 });
-beforeEach(() => {
-  lines.length = 0;
+/** As if nothing had ever been received. */
+function emptied(): void {
   keys = freshKeys();
   server.sql(
     name,
-    `DELETE FROM files.part; DELETE FROM files.refused_file_record;
+    `DELETE FROM files.page; DELETE FROM files.part; DELETE FROM files.refused_file_record;
      DELETE FROM files.received_file; DELETE FROM files.received_file_live_key;
      DELETE FROM files.upload; DELETE FROM files.stored_object;
      DELETE FROM queue.step; DELETE FROM identity.job_practice; DELETE FROM identity.job;
@@ -148,6 +152,10 @@ beforeEach(() => {
   );
   rmSync(storeRoot, { recursive: true, force: true });
   mkdirSync(storeRoot);
+}
+beforeEach(() => {
+  lines.length = 0;
+  emptied();
 });
 /** The files under these directories that hold the marker (SR-P4-006). */
 const clearCopies = (...directories: string[]): string => {
@@ -234,6 +242,8 @@ async function received(bytes: Buffer, file_name = 'an invented name.pdf'): Prom
 const portsWith = (more: Partial<CheckPorts> = {}): CheckPorts => ({
   ...{ store, keys, logger, sandboxRoot, fileCheckChild, childLimits },
   ...{ scanner: container.client, sandbox: plain, now: () => new Date() },
+  ...{ pythonSandbox: plain, pageDrawChild: surveyChild },
+  surveyLimits: { ...surveyLimits, processes: 4096 },
   ...more,
 });
 const calm = (): ScannerCounters => ({ sinceCanary: 0, wasDown: false });
@@ -266,7 +276,7 @@ async function opened(object: unknown): Promise<Buffer> {
 }
 /** Whatever a check left behind of a file that it did not seal. */
 const nothingSealed = async (left: 'the file' | 'nothing'): Promise<void> => {
-  assert.deepEqual(rowsOf('part'), []);
+  assert.deepEqual([rowsOf('part'), rowsOf('page')], [[], []]);
   assert.equal((await store.list()).length, left === 'the file' ? 1 : 0);
   assert.equal(keys.held.length, left === 'the file' ? 1 : 0);
   assert.equal(rowsOf('stored_object').length, 1);
@@ -287,8 +297,8 @@ test("stages: a PDF gives one part of the upload's practice, a ZIP of three entr
   const file = await received(bytes);
   const halves = halvesFor(file);
   assert.deepEqual(await check(file, {}, calm(), halves), { outcome: 'sealed', parts: 1 });
-  // Before the scan, before the child and before the part is sealed.
-  assert.equal(halves.extensions, 3);
+  // Before the scan, before each of the two children and before the part is sealed.
+  assert.equal(halves.extensions, 4);
   assert.deepEqual(stageOf(file), ['sealed', 0, null, 'pdf']);
   const [part, ...others] = rowsOf('part');
   assert.ok(part);
@@ -303,7 +313,7 @@ test("stages: a PDF gives one part of the upload's practice, a ZIP of three entr
   assert.equal(part.received_file_hash, live?.content_hash);
   assert.deepEqual(await opened(part.object), bytes);
   assert.notEqual(part.object, rowsOf('received_file')[0]?.object);
-  assert.deepEqual(events(), [['file.checked', 'done', file, { kind: 'pdf', parts: 1 }]]);
+  assert.deepEqual(events(), [['file.checked', 'done', file, { kind: 'pdf', parts: 1, pages: 3 }]]);
   assert.equal(server.sql(name, 'SELECT count(*) FROM queue.step'), '0');
   assert.equal(jobOf(), 'done');
   assert.deepEqual(lines, []);
@@ -354,7 +364,7 @@ test('stages: a part rebuilt from its byte ranges and method equals its stored b
   );
   const references = rowsOf('stored_object').map((row) => row.key_reference);
   assert.equal(new Set(references).size, 4);
-  assert.deepEqual(events(), [['file.checked', 'done', file, { kind: 'zip', parts: 3 }]]);
+  assert.deepEqual(events(), [['file.checked', 'done', file, { kind: 'zip', parts: 3, pages: 3 }]]);
 });
 
 test('stages: a ZIP of 50 entries gives 50 parts [FR-P4-050, SR-P4-009]', async () => {
@@ -690,7 +700,7 @@ test('stages: with the scanner stopped the file is waiting with its reason and t
   container.age(60);
   assert.deepEqual(
     events().map((event) => (event as unknown[])[3]),
-    [{ reason: 'scanner_down' }, { reason: 'signatures_old' }, { kind: 'pdf', parts: 1 }],
+    [{ reason: 'scanner_down' }, { reason: 'signatures_old' }, { kind: 'pdf', parts: 1, pages: 3 }],
   );
 });
 
@@ -930,6 +940,383 @@ test('stages: an answer that tells of an entry that cannot be is a failure of th
   );
   const answer = await check(file, { fileCheckChild, scanner: scannerSaying() });
   assert.deepEqual(answer, { outcome: 'sealed', parts: 1 });
+});
+
+/** What the event says of the last file. */
+const lastDetail = (): Row => (events().at(-1) as [string, string, string, Row])[3];
+/** The pages of each part of a file, by the numbers of both: `<width>x<height>`. */
+const sizesOf = (file: string): string[][] =>
+  rowsOf('part', 'number')
+    .filter((row) => row.received_file_id === file)
+    .map(({ id }) =>
+      rowsOf('page', 'part_page_number')
+        .filter((row) => row.part_id === id)
+        .map(({ width, height }) => `${String(width)}x${String(height)}`),
+    );
+const pageCounts = (): unknown[] => rowsOf('part', 'number').map(({ page_count }) => page_count);
+const letter = '0 0 612 792';
+/** A PDF of pages of these boxes, which holds the marker. */
+const boxes = (...pages: string[]): Buffer =>
+  pdf({ pages: pages.map((box) => ({ box, content: `% ${marker}` })) });
+const small = { box: '0 0 72 72' };
+/** One page more than a file may have, of which it says that there are three. */
+const tooMany = pdf({
+  pages: Array.from({ length: 2_001 }, () => small),
+  ...{ count: 3, catalogue: `/Title(${marker})` },
+});
+
+test("pages: a sealed PDF of three pages has three page rows under its part, numbered 1 to 3, of the part's practice [FR-P4-050]", async () => {
+  const file = await received(boxes(letter, letter, letter));
+  assert.deepEqual(await check(file), { outcome: 'sealed', parts: 1 });
+  const [part] = rowsOf('part');
+  assert.equal(part?.page_count, 3);
+  const pages = rowsOf('page', 'part_page_number');
+  assert.deepEqual(
+    pages.map((row) => [row.part_id, row.practice_id, row.received_file_id, row.firm_id]),
+    Array(3).fill([part.id, a1, file, firmA]),
+  );
+  assert.deepEqual(
+    pages.map((row) => [row.file_page_number, row.part_page_number]),
+    [
+      [1, 1],
+      [2, 2],
+      [3, 3],
+    ],
+  );
+  assert.deepEqual(sizesOf(file), [['1700x2200', '1700x2200', '1700x2200']]);
+  assert.deepEqual(events(), [['file.checked', 'done', file, { kind: 'pdf', parts: 1, pages: 3 }]]);
+  assert.deepEqual(lines, []);
+});
+
+test("pages: a Letter page's row says 1,700 by 2,200 and the drawing version of the child; a PNG's row says its own pixel size [FR-P4-082]", async () => {
+  const frame = { width: 8, height: 1, data: Buffer.of(0xff) };
+  const picture = png({
+    width: 2,
+    height: 3,
+    colourType: 0,
+    rows: [
+      [0, 0],
+      [0, 0],
+      [0, 0],
+    ],
+  });
+  const cases: [what: string, bytes: Buffer, sizes: string[]][] = [
+    ['a Letter page', boxes(letter), ['1700x2200']],
+    [
+      'pages of several sizes',
+      boxes(letter, '0 0 2592 2592', '0 0 1 1'),
+      ['1700x2200', '7200x7200', '3x3'],
+    ],
+    // As it is shown.
+    ['a page on its side', pdf({ pages: [{ box: letter, more: '/Rotate 90' }] }), ['2200x1700']],
+    ['a PNG', picture, ['2x3']],
+    [
+      'a JPEG',
+      jpeg({
+        blocks: [
+          [
+            [128, 128, 128],
+            [128, 128, 128],
+          ],
+        ],
+      }),
+      ['16x8'],
+    ],
+    [
+      'a TIFF of two frames',
+      tiff([frame, { width: 3, height: 2, bits: 8, data: Buffer.alloc(6) }]),
+      ['8x1', '3x2'],
+    ],
+  ];
+  for (const [what, bytes, sizes] of cases) {
+    const file = await received(bytes);
+    assert.deepEqual(await check(file), { outcome: 'sealed', parts: 1 }, what);
+    assert.deepEqual(sizesOf(file), [sizes], what);
+    assert.equal(lastDetail().pages, sizes.length, what);
+  }
+  for (const row of rowsOf('page')) {
+    assert.match(String(row.drawing_version), /^pd\d+-pdfium[\d.]+-pil[\d.]+$/);
+    // What the child tells is the size as it is shown: nothing is turned on top of that.
+    assert.deepEqual([row.turn_corrected, row.tilt_corrected], [0, 0]);
+  }
+
+  emptied();
+  const archive = await received(
+    zipOf([
+      { name: 'letter.pdf', data: boxes(letter, letter), deflate: true },
+      { name: 'picture.png', data: picture },
+      { name: 'table.csv', data: theirCsv() },
+    ]),
+  );
+  assert.deepEqual(await check(archive), { outcome: 'sealed', parts: 3 });
+  assert.deepEqual(sizesOf(archive), [['1700x2200', '1700x2200'], ['2x3'], []]);
+  assert.deepEqual(pageCounts(), [2, 1, null]);
+  assert.deepEqual(lastDetail(), { kind: 'zip', parts: 3, pages: 3 });
+});
+
+test('pages: a file without pages is not surveyed [FR-P4-050]', async () => {
+  const file = await received(theirCsv());
+  const pythonSandbox: Sandbox = { run: () => assert.fail('it was surveyed') };
+  assert.deepEqual(await check(file, { pythonSandbox }), { outcome: 'sealed', parts: 1 });
+  assert.deepEqual([sizesOf(file), pageCounts()], [[[]], [null]]);
+  assert.deepEqual(lastDetail(), { kind: 'csv', parts: 1, pages: 0 });
+});
+
+test("pages: a PDF of 2,001 real pages is refused with over_limit and the limit's name, and so is a page that draws to 101 megapixels; nothing of either stays [FR-P4-003]", async () => {
+  // A square of 101 megapixels has sides of 10,050 points, which are 3,618 of a PDF.
+  for (const [bytes, told] of [
+    [tooMany, { cause: 'pages' }],
+    [boxes('0 0 3618 3618'), { cause: 'megapixels', page: 1 }],
+    // One row of points more than the limit.
+    [boxes(letter, '0 0 3600.36 3600'), { cause: 'megapixels', page: 2 }],
+  ] as const) {
+    const file = await received(bytes);
+    assert.deepEqual(await check(file), { outcome: 'refused', reason: 'over_limit' });
+    assert.deepEqual(lastDetail(), { reason: 'over_limit', size: bytes.length, ...told });
+    // Neither the rows, nor the object, nor its key, and none was made for a part.
+    assert.deepEqual([rowsOf('part'), rowsOf('page'), await store.list()], [[], [], []]);
+    assert.deepEqual([rowsOf('received_file'), rowsOf('received_file_live_key')], [[], []]);
+    assert.deepEqual(keys.held, []);
+  }
+  assert.ok(keys.requests.every(({ named }) => named.practice === null));
+  // To the point.
+  const most = await received(boxes('0 0 3600 3600'));
+  assert.deepEqual(await check(most), { outcome: 'sealed', parts: 1 });
+  assert.deepEqual(sizesOf(most), [['10000x10000']]);
+});
+
+test('pages: a PDF that the first child takes and the survey finds broken is refused with the word of the child [FR-P4-002, SR-P4-007]', async () => {
+  const catalogue = `/Title(${marker})`;
+  for (const bytes of [
+    // A sound outline whose page objects are not there.
+    pdf({ pages: [small], kids: '9 0 R 8 0 R', catalogue }),
+    // It says that it has a page more than it has.
+    pdf({ pages: [small, small], count: 3, catalogue }),
+  ]) {
+    const file = await received(bytes);
+    assert.deepEqual(await check(file), { outcome: 'refused', reason: 'not_a_kind' });
+    const told = { reason: 'not_a_kind', size: bytes.length, cause: 'broken' };
+    assert.deepEqual(events().at(-1), ['file.refused', 'done', file, told]);
+    assert.deepEqual([stageOf(file), rowsOf('part'), await store.list()], [[], [], []]);
+  }
+});
+
+/** A child of the survey that answers this. */
+const surveySaying = (said: Row): Child =>
+  childOf(`answer(${JSON.stringify({ version: 1, ...said })})`);
+const surveyed = {
+  ...{ outcome: 'surveyed', kind: 'pdf', drawingVersion: 'pd1-pdfium1-pil1' },
+  pages: [{ number: 1, width: 2, height: 3 }],
+};
+
+test('pages: the survey adds no state: a refused survey is a refusal of Table 6 and a failed one a failure [ST-P4-024]', async () => {
+  const ends: Record<(typeof surveyRefusals)[number], [reason: string, cause: string] | null> = {
+    broken: ['not_a_kind', 'broken'],
+    password_protected: ['not_a_kind', 'password_protected'],
+    kind_mismatch: ['not_a_kind', 'kind_mismatch'],
+    over_pages: ['over_limit', 'pages'],
+    over_megapixels: ['over_limit', 'megapixels'],
+    // No answer to a survey: the child is wrong, and not the file.
+    page_missing: null,
+    over_draw_limit: null,
+  };
+  const limitOf: Row = {
+    ...{ over_pages: 'pages', over_megapixels: 'megapixels', over_draw_limit: 'drawMegapixels' },
+  };
+  for (const word of surveyRefusals) {
+    const file = await received(theirPdf(1, word));
+    const limit = limitOf[word];
+    const said = { outcome: 'refused', reason: word, ...(limit ? { limit } : {}) };
+    const ports = { pageDrawChild: surveySaying(said), scanner: scannerSaying() };
+    const [reason, cause] = ends[word] ?? [];
+    if (reason === undefined) {
+      assert.deepEqual(await check(file, ports), { outcome: 'failed', isLast: false }, word);
+      assert.deepEqual(stageOf(file), ['failed', 1, 'worker_failed', null], word);
+      assert.deepEqual(lastDetail(), { reason: 'worker_failed', attempt: 1 }, word);
+    } else {
+      assert.deepEqual(await check(file, ports), { outcome: 'refused', reason }, word);
+      assert.deepEqual([lastDetail().reason, lastDetail().cause], [reason, cause], word);
+      assert.deepEqual(stageOf(file), [], word);
+    }
+    assert.deepEqual([rowsOf('part'), rowsOf('page')], [[], []]);
+  }
+  // Three failures, and a person has to look at it.
+  const file = await received(theirPdf());
+  const pageDrawChild = childOf('process.exit(1)');
+  for (const isLast of [false, false, true]) {
+    assert.deepEqual(await check(file, { pageDrawChild }), { outcome: 'failed', isLast });
+  }
+  assert.deepEqual(stageOf(file), ['failed', 3, 'worker_failed', null]);
+  assert.deepEqual(await check(await received(theirPdf(2))), { outcome: 'sealed', parts: 1 });
+});
+
+test('pages: a survey child that crashes, that is killed at its time and that answers nonsense each leave the file failed with worker_failed and no part, no page [SR-P4-007]', async () => {
+  const short = { surveyLimits: { ...surveyLimits, processes: 4096, seconds: 1 } };
+  const drawnPage = { number: 1, width: 2, height: 1, channels: 3, bytes: 6 };
+  const [page] = surveyed.pages;
+  const cases: [what: string, pageDrawChild: Child, reason: string, more?: Partial<CheckPorts>][] =
+    [
+      ['a crash', childOf('process.exit(1)'), 'crashed'],
+      ['no end', childOf('setInterval(() => undefined, 1000)'), 'timed_out', short],
+      ['no answer', childOf(''), 'no_answer'],
+      ['no words', childOf(`writeFileSync(output + '/answer.json', '{')`), 'answer_malformed'],
+      ['an empty answer', childOf('answer({})'), 'answer_malformed'],
+      [
+        'a drawing',
+        surveySaying({ ...surveyed, outcome: 'drawn', kind: undefined, pages: [drawnPage] }),
+        'answer_malformed',
+      ],
+      ['a survey of another kind', surveySaying({ ...surveyed, kind: 'png' }), 'answer_malformed'],
+      [
+        'pages that do not run from 1',
+        surveySaying({ ...surveyed, pages: [{ ...page, number: 2 }] }),
+        'answer_malformed',
+      ],
+      ['no page', surveySaying({ ...surveyed, pages: [] }), 'answer_malformed'],
+      ['another word', surveySaying({ outcome: 'refused', reason: 'unknown' }), 'answer_malformed'],
+      // The system stops the child at that size of a file.
+      ['too long an answer', childOf(`answer('x'.repeat(131_071))`), 'crashed'],
+    ];
+  for (const [what, pageDrawChild, reason, more = {}] of cases) {
+    emptied();
+    lines.length = 0;
+    const file = await received(theirPdf(1, what));
+    const made = keys.requests.length;
+    const answer = await check(file, { pageDrawChild, scanner: scannerSaying(), ...more });
+    assert.deepEqual(answer, { outcome: 'failed', isLast: false }, what);
+    assert.deepEqual(stageOf(file), ['failed', 1, 'worker_failed', null], what);
+    assert.equal(stepsOf(file), 'ready 1 later', what);
+    const [line, ...others] = lines.map((text) => JSON.parse(text) as Row);
+    assert.deepEqual([line?.code, line?.reason, others], ['file.check.failed', reason, []], what);
+    assert.deepEqual(lastDetail(), { reason: 'worker_failed', attempt: 1 }, what);
+    // The key of the file alone was asked for.
+    assert.deepEqual(
+      keys.requests.slice(made).map(({ asked }) => asked),
+      ['open'],
+    );
+    await nothingSealed('the file');
+  }
+  // The child of the pages itself, on a page that would take it minutes to draw.
+  const slow = await received(pdf({ pages: [slowPage], catalogue: `/Title(${marker})` }));
+  assert.deepEqual(await check(slow), { outcome: 'sealed', parts: 1 });
+  assert.deepEqual(sizesOf(slow), [['10000x10000']]);
+});
+
+test('pages: an archive whose second entry has 2,001 pages is refused whole, before any key is made for the first [FR-P4-003, SR-P4-009]', async () => {
+  const archive = zipOf([
+    { name: 'a.pdf', data: boxes(letter) },
+    { name: 'b.pdf', data: tooMany, deflate: true },
+    { name: 'c.pdf', data: boxes(letter) },
+  ]);
+  const file = await received(archive);
+  const made = keys.requests.length;
+  let surveys = 0;
+  const pythonSandbox: Sandbox = { run: (...given) => ((surveys += 1), plain.run(...given)) };
+  assert.deepEqual(await check(file, { pythonSandbox }), {
+    ...{ outcome: 'refused', reason: 'over_limit' },
+  });
+  assert.equal(surveys, 2);
+  assert.deepEqual(lastDetail(), { reason: 'over_limit', size: archive.length, cause: 'pages' });
+  assert.deepEqual(
+    keys.requests.slice(made).map(({ asked }) => asked),
+    ['open'],
+  );
+  await nothingSealed('nothing');
+});
+
+test('pages: two surveys of one file give equal sizes and the same drawing version [LD-F-26]', async () => {
+  const bytes = boxes(letter, '0 0 100.3 200.7');
+  const found: unknown[] = [];
+  for (const time of [1, 2]) {
+    emptied();
+    const file = await received(bytes);
+    assert.deepEqual(await check(file), { outcome: 'sealed', parts: 1 }, String(time));
+    const pages = rowsOf('page', 'part_page_number');
+    found.push(pages.map((row) => [row.width, row.height, row.drawing_version]));
+  }
+  assert.equal((found[0] as unknown[]).length, 2);
+  assert.deepEqual(found[1], found[0]);
+});
+
+test("pages: the survey runs in the sandbox of Python on a copy of the clear bytes under the step's directory, after every scan and before any key, and the directory holds nothing after the step [SR-P4-006]", async () => {
+  const file = await received(
+    zipOf([
+      { name: 'a.pdf', data: boxes(letter) },
+      { name: 'b.png', data: pngOf(3, 4) },
+      { name: 'c.csv', data: theirCsv() },
+    ]),
+  );
+  const step = server.sql(name, 'SELECT id FROM queue.step');
+  keys.requests.length = 0;
+  const seen: string[] = [];
+  const scanner: Scanner = {
+    ...container.client,
+    scan: (...given) => (seen.push('scan'), container.client.scan(...given)),
+  };
+  const pythonSandbox: Sandbox = {
+    run: (child, run, read) => {
+      const { path, request } = run.input;
+      assert.match(path, new RegExp(`^${sandboxRoot}/${step}/[0-9a-f-]{36}/entries/000[12]$`));
+      assert.equal(child, surveyChild);
+      assert.equal(run.limits.seconds, 120);
+      seen.push(`survey ${path.slice(-4)} ${JSON.stringify(request)}`);
+      assert.deepEqual(
+        keys.requests.map(({ asked }) => asked),
+        ['open'],
+      );
+      return plain.run(child, run, async (output) => {
+        // It read a file of its own, of the same bytes.
+        assert.ok(readFileSync(join(output, '../in/file')).equals(readFileSync(path)));
+        return read(output);
+      });
+    },
+  };
+  assert.deepEqual(await check(file, { scanner, pythonSandbox }), { outcome: 'sealed', parts: 3 });
+  assert.deepEqual(seen, [
+    ...['scan', 'scan', 'scan', 'scan'],
+    'survey 0001 {"version":1,"mode":"survey","kind":"pdf"}',
+    'survey 0002 {"version":1,"mode":"survey","kind":"png"}',
+  ]);
+  assert.deepEqual(readdirSync(sandboxRoot), []);
+  // And none where the survey refuses or fails.
+  for (const pageDrawChild of [
+    surveySaying({ outcome: 'refused', reason: 'broken' }),
+    childOf('process.exit(1)'),
+  ]) {
+    await check(await received(theirPdf(1, pageDrawChild.program.join())), { pageDrawChild });
+    assert.deepEqual(readdirSync(sandboxRoot), []);
+  }
+});
+
+test('pages: the lease is kept while a survey takes its time, and one that ended there ends the work before any key [LD-F-31]', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const file = await received(theirPdf());
+  const halves = halvesFor(file);
+  keys.requests.length = 0;
+  const pythonSandbox: Sandbox = {
+    run: (...given) => {
+      halves.endLease();
+      t.mock.timers.tick(30_000);
+      return plain.run(...given);
+    },
+  };
+  assert.deepEqual(await check(file, { pythonSandbox }, calm(), halves), {
+    ...{ outcome: 'not_stored', because: 'gone' },
+  });
+  // One before each of the scan, the child and the survey, and one in the survey.
+  assert.equal(halves.extensions, 4);
+  assert.deepEqual(
+    keys.requests.map(({ asked }) => asked),
+    ['open'],
+  );
+  await nothingSealed('the file');
+});
+
+test('pages: a survey has two minutes, 2 GiB, four processes and an answer of 128 KiB [LD-F-32]', () => {
+  assert.deepEqual(surveyLimits, {
+    ...{ seconds: 120, memoryBytes: 2_147_483_648, processes: 4 },
+    ...{ outputBytes: 131_072, answerBytes: 131_072 },
+  });
 });
 
 test('stages: a key service that is down, for the file or for one of its parts, leaves nothing sealed, and the step comes again uncounted [SR-P4-007]', async () => {
