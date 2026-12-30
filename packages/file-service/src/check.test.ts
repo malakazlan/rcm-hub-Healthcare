@@ -32,13 +32,13 @@ import {
   fileCheckLimits,
   fileOperations,
   placeNotKnown,
-  surveyLimits,
   type CheckOutcome,
   type CheckPorts,
   type KeyName,
   type ScannerCounters,
 } from './index.ts';
 import { unsealed } from './file-service.ts';
+import { surveyLimits } from './survey-child.ts';
 import { pdfOf, pngOf, zipOf, type Packed } from './test-support/content.ts';
 import { halvesOf, type TestHalves } from './test-support/halves.ts';
 import { memoryKeys, type MemoryKeys } from './test-support/memory-keys.ts';
