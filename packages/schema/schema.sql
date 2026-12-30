@@ -210,6 +210,10 @@ BEGIN
   IF NOT FOUND THEN
     RAISE EXCEPTION 'the file is not one of the firm' USING ERRCODE = 'insufficient_privilege';
   END IF;
+  IF (platform.scope_all() OR files.check_practice(held) = ANY (platform.scope_practices())) IS NOT TRUE THEN
+    RAISE EXCEPTION 'the file is not one of the practices of the scope'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
   IF checking AND held.state <> 'checking' THEN
     RAISE EXCEPTION 'the file is not being checked' USING ERRCODE = 'check_violation';
   END IF;

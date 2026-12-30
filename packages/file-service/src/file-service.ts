@@ -8,6 +8,7 @@ import {
   type Binding,
   type SealedObjectReason,
 } from '@rcm/sealed-object';
+import type { DiscardPorts } from './discard-object.ts';
 import { FileServiceError, type FileServiceReason } from './error.ts';
 import type { KeyRefusal, ObjectKeys, Why } from './keys.ts';
 
@@ -168,7 +169,12 @@ async function* verified(
  * write one afterwards discards the object.
  */
 export async function sealToStore(
-  { store, keys }: FileServicePorts,
+  {
+    store,
+    keys,
+  }: Omit<FileServicePorts, 'keys'> & {
+    keys: ObjectKeys & Partial<DiscardPorts['keys']>;
+  },
   { firm, practice, actor }: Pick<Binding, 'firm' | 'practice'> & Pick<Why, 'actor'>,
   source: AsyncIterable<Uint8Array>,
 ): Promise<Sealed> {
@@ -187,6 +193,8 @@ export async function sealToStore(
     const contentHash = hash.digest();
     return { objectToken, location, size, contentHash, keyReference: made.reference };
   } catch (error) {
+    // Its key opens nothing, for a caller that may release one. The error is the one to tell.
+    await keys.release?.({ ...binding, actor, reference: made.reference }).catch(() => undefined);
     throw told(error);
   }
 }

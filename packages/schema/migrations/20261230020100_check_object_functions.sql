@@ -1,7 +1,45 @@
 -- owner: rcm_owner_files
 -- migrate:up
 -- What the step that checks a file needs of the store. `files.check_held` is the wall of each:
--- the scope of a step, a file of its firm, and here one that is under a check.
+-- the scope of a step, a file of its firm and of a practice of the scope, and here one that is
+-- under a check.
+
+-- As before, and the practice of the file is one of the scope: a job may have fewer than its
+-- firm has.
+CREATE OR REPLACE FUNCTION files.check_held(received_file uuid, checking boolean) RETURNS files.received_file
+  LANGUAGE plpgsql VOLATILE SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  firm constant uuid := platform.scope_firm();
+  held files.received_file;
+BEGIN
+  IF platform.scope_kind() IS DISTINCT FROM 'job' OR firm IS NULL THEN
+    RAISE EXCEPTION 'a file is checked under the scope of a step'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  -- The key of a file never changes, so it is the one that is read before the lock.
+  PERFORM FROM files.received_file_live_key AS k
+    WHERE k.firm_id = firm
+      AND k.id = (SELECT f.receipt_id FROM files.received_file AS f
+                   WHERE f.firm_id = firm AND f.id = check_held.received_file)
+      FOR NO KEY UPDATE;
+  SELECT f.* INTO held FROM files.received_file AS f
+    WHERE f.firm_id = firm AND f.id = check_held.received_file
+      FOR NO KEY UPDATE;
+  -- One of another firm and one that is not there have one answer.
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'the file is not one of the firm' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF (platform.scope_all() OR files.check_practice(held) = ANY (platform.scope_practices())) IS NOT TRUE THEN
+    RAISE EXCEPTION 'the file is not one of the practices of the scope'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF checking AND held.state <> 'checking' THEN
+    RAISE EXCEPTION 'the file is not being checked' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN held;
+END
+$$;
 
 -- Begins a check as before, and one that is under a check too: a file has one step, and one
 -- lease of it at a time, so whoever began it last is gone. What that one still writes finds

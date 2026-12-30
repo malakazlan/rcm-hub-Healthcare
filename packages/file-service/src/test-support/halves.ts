@@ -18,6 +18,7 @@ export interface TestHalves extends Halves {
  * Stands in for the feeder until a transaction of a step can end with its lease kept. The first
  * half runs in a step of its own that is added to the job of the file, and the second in the
  * step that the upload queued: two leases, of one job and one subject, and so of one scope.
+ * The first is told that it runs in the second, so that two runs of a file are of one step.
  */
 export function halvesOf(
   server: Server,
@@ -60,7 +61,7 @@ export function halvesOf(
     extensions: 0,
     begin: async (work) => {
       const answer = await jobs.inStep(added.step, added.token, async (tx) => ({
-        value: await work(tx),
+        value: await work({ ...tx, principal: { ...tx.principal, stepId: own.step } }),
         end: 'finish',
       }));
       return 'value' in answer ? { answer: 'begun', value: answer.value } : answer;
@@ -68,7 +69,8 @@ export function halvesOf(
     extend: async () => {
       halves.extensions += 1;
       const [answered] = await jobs.extendLeases([own]);
-      return answered?.answer === 'extended' ? 'extended' : 'ended';
+      // Held is the lease of a step whose own transaction runs.
+      return answered?.answer === 'extended' || answered?.answer === 'held' ? 'extended' : 'ended';
     },
     store: (act, work, whenUsedUp) => jobs.actStep(own.step, own.token, act, work, whenUsedUp),
     endLease: () => {

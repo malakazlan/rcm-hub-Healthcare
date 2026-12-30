@@ -757,10 +757,11 @@ test('stages: check_object gives what opens the object of a file under a check, 
 });
 
 test('stages: object_record writes the row of the object of a part, of the firm and the practice of its file [LD-F-57]', async () => {
-  const { file } = placed({ state: 'checking', practice: a2 });
+  const by = { who: 'neighbour', practice: a2 } as const;
+  const { file } = placed({ state: 'checking', ...by });
   const [id, token, reference] = [randomUUID(), randomUUID(), randomUUID()];
   const hash = Buffer.alloc(32, 9);
-  const { object } = await ask('record', file, [id, token, 131, hash, reference]);
+  const { object } = await ask('record', file, [id, token, 131, hash, reference], by);
   const row = rowsOf('stored_object').find((one) => one.id === object);
   assert.deepEqual(
     [row?.firm_id, row?.practice_id, row?.owner_type, row?.owner_id, row?.object_token],
@@ -825,6 +826,28 @@ test('stages: a file of another firm, and one that is not there, is refused by e
   ]) {
     assert.throws(() => asB(call), /the file is not one of the firm/);
   }
+});
+
+test('stages: a file of a practice that the job of the step lacks is refused by every function [SR-P4-029, NFR-ISO, LD-F-61]', async () => {
+  const { file } = placed({ state: 'checking', practice: a2 });
+  const record = [randomUUID(), randomUUID(), 1, Buffer.alloc(32), randomUUID()];
+  const others = { begin: () => [], object: () => [], record: () => record };
+  for (const of of ['begin', 'object', 'record', ...ends] as const) {
+    const given = { ...others, ...right }[of]();
+    assert.equal(await refusal(ask(of, file, given, { practice: a1 })), 'denied 42501', of);
+  }
+  assert.deepEqual(stageOf(file), ['checking', 0, null, 1]);
+  // That one is said to be of the practice, and not of the firm; and with it they answer.
+  const under = (all: boolean, practices: string): string =>
+    server.sql(
+      name,
+      `BEGIN;
+       DO $$ BEGIN PERFORM platform.scope_write('${firmA}', '${people.biller.account}', 'job', 'person', ${String(all)}, '{${practices}}', '{}', '{}', NULL, 'file.check'); END $$;
+       SET LOCAL ROLE ${jobLogin}; SELECT state FROM files.check_object('${file}'); ROLLBACK;`,
+    );
+  assert.throws(() => under(false, a1), /the file is not one of the practices of the scope/);
+  assert.match(under(false, `${a1},${a2}`), /stored/);
+  assert.match(under(true, ''), /stored/);
 });
 
 test('stages: the functions serve the scope of a step, and no other [SR-P4-029, LD-202]', () => {

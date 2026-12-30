@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
@@ -9,7 +10,7 @@ import {
   type RefusalReason,
 } from '@rcm/file-child-contract';
 import type { Child, Limits, Outcome, Sandbox } from '@rcm/sandbox';
-import type { ClearFiles } from './clear-files.ts';
+import { bytesOf, type ClearFiles } from './clear-files.ts';
 
 export interface ChildPorts {
   sandbox: Sandbox;
@@ -61,8 +62,27 @@ async function answerIn(outputDir: string, files: ClearFiles, size: number): Pro
   for (const entry of answer.entries ?? []) {
     if (!isWithin(entry, size)) throw new Error('file.check.entry_not_within');
     await files.take(outputDir, entry.number, entry.size);
+    if (!(await isInItsRange(entry, files))) throw new Error('file.check.entry_not_in_range');
   }
   return answer;
+}
+
+/**
+ * Whether a stored entry is the bytes of its range. One that is deflated is taken at the word
+ * of the child: nothing unpacks it outside of a sandbox.
+ */
+async function isInItsRange(entry: Entry, files: ClearFiles): Promise<boolean> {
+  if (entry.method !== 'stored') return true;
+  const { start, packedSize, number } = entry;
+  // The last byte is one of the range.
+  const range = bytesOf(files.file, { start, end: start + packedSize - 1 });
+  return (await sha256Of(range)).equals(await sha256Of(bytesOf(files.entry(number))));
+}
+
+async function sha256Of(bytes: AsyncIterable<Uint8Array>): Promise<Buffer> {
+  const hash = createHash('sha256');
+  for await (const piece of bytes) hash.update(piece);
+  return hash.digest();
 }
 
 const isWithin = ({ method, start, packedSize, size }: Entry, whole: number): boolean =>

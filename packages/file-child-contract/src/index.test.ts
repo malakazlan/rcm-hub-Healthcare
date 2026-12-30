@@ -77,7 +77,9 @@ test('contract: an answer with an unknown word, an extra field or too many entri
   ]) {
     assert.ok(accepts(CheckAnswer, right), JSON.stringify(right));
   }
-  const many = Array.from({ length: 1_001 }, (_, at) => ({ ...entry, number: at + 1 }));
+  const many = Array.from({ length: 1_001 }, (_, at) => ({
+    ...{ ...entry, number: at + 1, start: at * entry.packedSize },
+  }));
   assert.ok(accepts(CheckAnswer, { ...zip, entries: many.slice(0, 1_000) }));
   for (const wrong of [
     {},
@@ -143,6 +145,29 @@ test('contract: an entry is held to its counts [SR-P4-009]', () => {
   ]) {
     assert.ok(!accepts(Entry, wrong), JSON.stringify(wrong).slice(0, 80));
   }
+});
+
+test('contract: the name of an entry holds no zero byte and no half of a character [SR-P4-004, SR-P4-007]', () => {
+  for (const name of ['a\0b.csv', '\0', 'half \ud83d.csv', '\ude00.csv']) {
+    assert.ok(!accepts(Entry, { ...entry, name }), JSON.stringify(name));
+  }
+  assert.ok(accepts(Entry, { ...entry, name: 'whole \ud83d\ude00.csv' }));
+});
+
+test('contract: no two entries share a byte of the archive [SR-P4-007, SR-P4-009]', () => {
+  const placed = (...places: [start: number, packedSize: number][]) => ({
+    ...zip,
+    entries: places.map(([start, packedSize], at) => ({
+      ...entry,
+      ...{ number: at + 1, start, packedSize },
+    })),
+  });
+  // They may follow each other in any order, without a gap.
+  assert.ok(accepts(CheckAnswer, placed([35, 5], [40, 5], [10, 25])));
+  assert.ok(!accepts(CheckAnswer, placed([35, 5], [39, 5])));
+  assert.ok(!accepts(CheckAnswer, placed([39, 5], [35, 5])));
+  assert.ok(!accepts(CheckAnswer, placed([35, 5], [35, 5])));
+  assert.ok(!accepts(CheckAnswer, placed([10, 50], [20, 5], [60, 1])));
 });
 
 test('contract: a refusal over a limit names it [FR-P4-003]', () => {

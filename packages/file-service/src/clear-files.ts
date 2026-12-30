@@ -1,10 +1,11 @@
+import { randomUUID } from 'node:crypto';
 import { constants, createWriteStream } from 'node:fs';
-import { chmod, lstat, mkdir, open, rename, rm } from 'node:fs/promises';
+import { chmod, lstat, mkdir, open, rename, rm, rmdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { entryFile, names } from '@rcm/file-child-contract';
 
-/** The clear bytes of one step: the received file, and the entries that its child unpacked. */
+/** The clear bytes of one run of a step: the received file, and the entries that its child unpacked. */
 export interface ClearFiles {
   file: string;
   entry: (number: number) => string;
@@ -15,13 +16,15 @@ export interface ClearFiles {
   remove: () => Promise<void>;
 }
 
-/** The directory of a step under the root of the runner, empty whatever an earlier run left. */
+/**
+ * A directory of this run alone, under that of its step. A run whose lease ended can still be
+ * at work when the next one starts: no run touches the directory of another.
+ */
 export async function clearFiles(root: string, step: string): Promise<ClearFiles> {
-  const folder = join(root, step);
-  const remove = (): Promise<void> => rm(folder, { recursive: true, force: true });
-  await remove();
-  await mkdir(folder, { mode: 0o700 });
-  await mkdir(join(folder, names.entries), { mode: 0o700 });
+  const ofStep = join(root, step);
+  const folder = join(ofStep, randomUUID());
+  // In one call: the last run before this one can take the directory of the step away.
+  await mkdir(join(folder, names.entries), { recursive: true, mode: 0o700 });
   const file = join(folder, names.input);
   const entry = (number: number): string => join(folder, entryFile(number));
   return {
@@ -36,15 +39,25 @@ export async function clearFiles(root: string, step: string): Promise<ClearFiles
       await rename(from, entry(number));
       await chmod(entry(number), 0o600);
     },
-    remove,
+    remove: async () => {
+      await rm(folder, { recursive: true, force: true });
+      // It goes with the last run in it.
+      await rmdir(ofStep).catch((error: unknown) => {
+        const { code } = error as NodeJS.ErrnoException;
+        if (code !== 'ENOTEMPTY' && code !== 'ENOENT') throw error;
+      });
+    },
   };
 }
 
-/** The bytes of a clear file, which is closed when the reading ends or is given up. */
-export async function* bytesOf(path: string): AsyncGenerator<Uint8Array> {
+/** The bytes of a clear file, or this range of them. It is closed when the reading ends. */
+export async function* bytesOf(
+  path: string,
+  range: { start?: number; end?: number } = {},
+): AsyncGenerator<Uint8Array> {
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
-    for await (const piece of file.createReadStream({ autoClose: false })) {
+    for await (const piece of file.createReadStream({ ...range, autoClose: false })) {
       yield piece as Uint8Array;
     }
   } finally {

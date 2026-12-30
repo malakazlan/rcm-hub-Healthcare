@@ -1,9 +1,10 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   DatabaseError,
   type Act,
   type ActStepTransaction,
   type StepEnd,
+  type StepPrincipal,
   type StepRecord,
   type StepRefusal,
   type StepResult,
@@ -28,7 +29,7 @@ import type { ObjectKeys, Why } from './keys.ts';
 export interface CheckPorts extends FileServicePorts, ChildPorts {
   keys: ObjectKeys & DiscardPorts['keys'];
   scanner: Scanner;
-  /** The directory of the runner under which each step has one of its own for clear bytes. */
+  /** The directory of the runner under which each run has one of its own for clear bytes. */
   sandboxRoot: string;
   now: () => Date;
   logger: Logger;
@@ -45,7 +46,7 @@ export interface Halves {
   begin: <T>(
     work: (tx: StepTransaction) => Promise<T>,
   ) => Promise<{ answer: 'begun'; value: T } | { answer: StepRefusal }>;
-  /** Keeps the lease, before each long call. */
+  /** Keeps the lease. `checkFile` asks for it itself, before each long call and during it. */
   extend: () => Promise<'extended' | 'ended'>;
   /** Runs work in the scope of the step and ends the step with it, as `actStep` does. */
   store: <T>(
@@ -72,6 +73,8 @@ export type CheckOutcome =
   | { outcome: 'again' }
   | { outcome: 'not_now' }
   | { outcome: 'needs_person' }
+  /** Whoever brought the file may not upload any more. The step has failed. */
+  | { outcome: 'denied' }
   /** The step did not open, or its end was not kept. */
   | { outcome: 'not_opened' | 'not_stored'; because: StepRefusal }
   /** What went wrong is in the log. The lease of the step runs out. */
@@ -82,12 +85,29 @@ type WaitReason = 'scanner_down' | 'signatures_old';
 /** A test of the scanner is due after so many files. */
 const filesToCanary = 100;
 const oldestSignatures = 72 * 3600;
+/** How often the lease is kept while a call takes its time. */
+const leaseKeptMs = 30_000;
 const waits = { needed: 300, failed: 60, firm: 900 };
 /** The longest word that the detail of an event takes. A signature can have a longer name. */
 const longestWord = 64;
 
 /** The lease ended while the work outside ran: nothing more is written of it. */
 class LeaseEnded extends Error {}
+
+type Bar = 'firm_state' | 'denied';
+/** The step opened for its end, and may not do what it came for. */
+class Barred extends Error {
+  readonly by: Bar;
+  constructor(by: Bar) {
+    super(by);
+    this.by = by;
+  }
+}
+/** Why a step may not check a file now. Both halves ask (ADR 014). */
+function barOf({ firmState, permissions }: StepPrincipal): Bar | null {
+  if (firmState !== 'active') return 'firm_state';
+  return permissions.some(({ name }) => name === 'file.upload') ? null : 'denied';
+}
 
 interface BegunRow {
   outcome: 'begun' | 'not_now' | 'needs_person';
@@ -123,13 +143,15 @@ interface Received {
   keyedHash: Uint8Array;
 }
 type Begun = { step: Step } & (
-  { state: 'begun'; received: Received } | { state: 'not_now' | 'needs_person' | 'firm_state' }
+  { state: 'begun'; received: Received } | { state: 'not_now' | 'needs_person' | Bar }
 );
 
 /** One part to be: where its clear bytes are, and what its row says of them. */
 interface Part {
   number: number;
   path: string;
+  /** The hash of what the scanner read and called clean. */
+  scanned: Buffer;
   name: string;
   pages: number | null;
   method: Entry['method'];
@@ -138,14 +160,15 @@ interface Part {
 
 /** The first half: takes the file under a check. */
 async function beginning(tx: StepTransaction): Promise<Begun> {
-  const { stepId, jobId, firmId: firm, subject, practices, firmState } = tx.principal;
+  const { stepId, jobId, firmId: firm, subject, practices } = tx.principal;
   const file = subject.id;
   const step = (practice = practices[0]): Step => ({
     ...{ id: stepId, file, firm, actor: { job: jobId } },
     about: { ...(practice && { practice }), record: { type: 'received_file', id: file } },
     log: { op: 'file.check', job: jobId },
   });
-  if (firmState !== 'active') return { state: 'firm_state', step: step() };
+  const bar = barOf(tx.principal);
+  if (bar !== null) return { state: bar, step: step() };
   const [begun] = await tx.query<BegunRow>(
     'SELECT outcome, size, practice, file_name FROM files.check_begin($1)',
     [file],
@@ -195,8 +218,9 @@ export async function checkFile(
     const { step } = began.value;
     log = step.log;
     const ends = endsOf(ports, halves, step);
-    if (began.value.state === 'firm_state') return await ends.again(waits.firm);
-    if (began.value.state !== 'begun') return await ends.nothingToDo(began.value.state);
+    const { state } = began.value;
+    if (state === 'firm_state' || state === 'denied') return await ends.barred(state);
+    if (state !== 'begun') return await ends.nothingToDo(state);
 
     const { received } = began.value;
     const down = await scannerFault(ports, counters, log);
@@ -238,25 +262,27 @@ async function checked(work: Work): Promise<CheckOutcome> {
   try {
     const read = await contentOf(work);
     if ('end' in read) return await read.end();
+    const { practice } = received;
     for (const part of read.parts) {
-      await extended(work);
-      const { practice } = received;
-      const source = bytesOf(part.path);
-      const made = await sealToStore(ports, { ...step, practice }, source);
-      sealed.push({ ...part, ...made });
+      const made = await underLease(work, async () => {
+        const object = await sealToStore(ports, { ...step, practice }, bytesOf(part.path));
+        // At once: when the lease ended meanwhile it is one to discard.
+        sealed.push({ ...part, ...object });
+        return object;
+      });
+      if (!part.scanned.equals(made.contentHash)) throw new FileServiceError('integrity');
     }
-    // A file that is its own part has the bytes that were received and scanned.
-    const isOther = sealed.some(
-      ({ path, contentHash }) =>
-        path === work.files.file && Buffer.compare(contentHash, received.object.contentHash) !== 0,
-    );
-    if (isOther) throw new FileServiceError('integrity');
-    const outcome = await ends.sealed(read.kind, sealed, received.keyedHash);
+    const outcome = await ends
+      .sealed(read.kind, sealed, received.keyedHash)
+      .catch((error: unknown) => {
+        // The answer of the commit was lost, and the rows can be there: the objects stay.
+        if (error instanceof DatabaseError && error.kind === 'gone') sealed.length = 0;
+        throw error;
+      });
     if (outcome.outcome !== 'sealed') await undo();
     return outcome;
   } catch (error) {
-    // When the answer of a commit was lost the rows can be there: then their objects stay.
-    if (!(error instanceof DatabaseError && error.kind === 'gone')) await undo();
+    await undo();
     const reason = error instanceof FileServiceError ? error.reason : null;
     switch (reason) {
       case 'keys_unavailable':
@@ -277,26 +303,62 @@ async function checked(work: Work): Promise<CheckOutcome> {
   }
 }
 
-const extended = async ({ halves }: Work): Promise<void> => {
+/**
+ * Runs a long call with the lease kept before it and while it runs. The call is waited for in
+ * any case, so that nothing of it goes on when its directory is removed.
+ */
+async function underLease<T>({ halves }: Work, run: () => Promise<T>): Promise<T> {
   if ((await halves.extend()) === 'ended') throw new LeaseEnded();
-};
+  const lease: { hasEnded: boolean; asked: Promise<void> | null } = {
+    ...{ hasEnded: false, asked: null },
+  };
+  const timer = setInterval(() => {
+    // Two at once would meet each other at the step.
+    lease.asked ??= halves
+      .extend()
+      .then(
+        (answer) => {
+          lease.hasEnded ||= answer === 'ended';
+        },
+        // Not known: the next one asks again, and the end of the step tests the lease itself.
+        () => undefined,
+      )
+      .finally(() => {
+        lease.asked = null;
+      });
+  }, leaseKeptMs);
+  let value: T;
+  try {
+    value = await run();
+  } finally {
+    clearInterval(timer);
+    await lease.asked;
+  }
+  if (lease.hasEnded) throw new LeaseEnded();
+  return value;
+}
 
 /** What a file is and the parts that it gives, or how its check ends without any. */
-type Content = { kind: string; parts: Part[] } | { end: () => Promise<CheckOutcome> };
+type Content = { kind: string; parts: Part[] } | Ending;
+interface Ending {
+  end: () => Promise<CheckOutcome>;
+}
 
 async function contentOf(work: Work): Promise<Content> {
   const { ports, counters, step, received, ends, files } = work;
   const { object, size, name } = received;
   if (received.isWithheld) throw new FileServiceError('withheld');
-  await extended(work);
-  const open = await unsealed(ports, object, step.actor);
-  counters.sinceCanary += 1;
-  const first = await scanEnd(work, open(), size);
-  if (first !== null) return { end: first };
+  const { open, first } = await underLease(work, async () => {
+    const opens = await unsealed(ports, object, step.actor);
+    counters.sinceCanary += 1;
+    return { open: opens, first: await scanEnd(work, opens(), size) };
+  });
+  if ('end' in first) return first;
 
-  await extended(work);
-  await files.write(open());
-  const run = await runFileCheck(ports, files, size);
+  const run = await underLease(work, async () => {
+    await files.write(open());
+    return runFileCheck(ports, files, size);
+  });
   if (!run.ok) {
     ports.logger.warn('file.check.failed', { ...step.log, reason: run.reason });
     return { end: () => ends.failed() };
@@ -310,34 +372,41 @@ async function contentOf(work: Work): Promise<Content> {
   const { kind, pages = null, entries } = answer;
   if (entries === undefined) {
     const whole: Part = {
-      ...{ number: 1, path: files.file, name, pages },
+      ...{ number: 1, path: files.file, scanned: first.scanned, name, pages },
       ...{ method: 'stored', range: [0, size] },
     };
     return { kind, parts: [whole] };
   }
-  for (const entry of entries) {
-    await extended(work);
-    const found = await scanEnd(work, bytesOf(files.entry(entry.number)), entry.size);
-    if (found !== null) return { end: found };
+  const parts: Part[] = [];
+  for (const { number, name: ofEntry, size: unpacked, method, start, packedSize } of entries) {
+    const path = files.entry(number);
+    const scan = await underLease(work, () => scanEnd(work, bytesOf(path), unpacked));
+    if ('end' in scan) return scan;
+    parts.push({
+      ...{ number, path, scanned: scan.scanned, name: ofEntry, pages: null },
+      ...{ method, range: [start, start + packedSize] },
+    });
   }
   // Here, before any key is made, is the place of whatever else looks at the pages of an entry.
-  const parts = entries.map(({ number, name: ofEntry, method, start, packedSize }): Part => ({
-    ...{ number, path: files.entry(number), name: ofEntry, pages: null },
-    ...{ method, range: [start, start + packedSize] },
-  }));
   return { kind, parts };
 }
 
-/** Null for bytes that the scanner calls clean, or how the check of the whole file ends. */
+/** The hash of bytes that the scanner calls clean, or how the check of the whole file ends. */
 async function scanEnd(
   { ports, counters, received, step, ends }: Work,
   source: AsyncGenerator<Uint8Array>,
   size: number,
-): Promise<(() => Promise<CheckOutcome>) | null> {
+): Promise<{ scanned: Buffer } | Ending> {
   const faults: unknown[] = [];
+  const hash = createHash('sha256');
+  const reading = { isOver: false };
   const watched = (async function* () {
     try {
-      yield* source;
+      for await (const piece of source) {
+        hash.update(piece);
+        yield piece;
+      }
+      reading.isOver = true;
     } catch (error) {
       faults.push(error);
       throw error;
@@ -350,15 +419,21 @@ async function scanEnd(
   if (faults.length > 0) throw faults[0];
   switch (answer.outcome) {
     case 'clean':
-      return null;
+      return { scanned: hash.digest() };
     case 'found':
-      return () => ends.refused(received, 'failed_scan', answer.name.slice(0, longestWord));
+      return {
+        end: () => ends.refused(received, 'failed_scan', answer.name.slice(0, longestWord)),
+      };
     case 'refused':
-      return () => ends.refused(received, 'scan_partial', answer.reason);
+      // The scanner had to wait for the store, which says nothing of the file.
+      if (!reading.isOver && (answer.reason === 'timed_out' || answer.reason === 'cut_off')) {
+        throw new FileServiceError('store_unavailable');
+      }
+      return { end: () => ends.refused(received, 'scan_partial', answer.reason) };
     case 'unavailable':
       counters.wasDown = true;
       ports.logger.warn('scanner.unavailable', { ...step.log, reason: answer.reason });
-      return () => ends.waiting('scanner_down');
+      return { end: () => ends.waiting('scanner_down') };
   }
 }
 
@@ -394,12 +469,21 @@ async function scannerFault(
 
 type Ends = ReturnType<typeof endsOf>;
 
+/** Work that decides nothing of the file: its step comes again, or has failed. */
+const again = (waitSeconds: number) => (): Promise<Stored<null>> =>
+  Promise.resolve({
+    ...{ value: null, end: 'retry', waitSeconds, counted: false },
+    recorded: 'nothing',
+  });
+const givenUp = (): Promise<Stored<null>> =>
+  Promise.resolve({ value: null, end: 'fail', recorded: 'failed' });
+
 /** The second half: every way in which a check ends, each in one transaction with its event. */
 function endsOf({ store, keys, logger }: CheckPorts, halves: Halves, step: Step) {
   const { file, about, firm, actor, log } = step;
 
   /** Ends the step, and says what became of that when it was not kept. */
-  async function stored<T>(
+  async function endedWith<T>(
     action: string,
     work: (tx: ActStepTransaction) => Promise<Stored<T>>,
     outcomeOf: (value: T, isLast: boolean) => CheckOutcome,
@@ -411,6 +495,31 @@ function endsOf({ store, keys, logger }: CheckPorts, halves: Halves, step: Step)
       ? outcomeOf(result.value, result.answer === 'failed')
       : { outcome: 'not_stored', because: result.answer };
   }
+
+  /** The same for a step that may check the file still, or its end when it may not. */
+  const stored: typeof endedWith = async (action, work, outcomeOf, whenUsedUp) => {
+    const tested: typeof work = (tx) => {
+      const bar = barOf(tx.principal);
+      if (bar !== null) throw new Barred(bar);
+      return work(tx);
+    };
+    try {
+      return await endedWith(action, tested, outcomeOf, whenUsedUp);
+    } catch (error) {
+      if (error instanceof Barred) return barred(error.by);
+      throw error;
+    }
+  };
+
+  /** The file stays as it is. A firm can come back, and a permission is for a person to give. */
+  const barred = (by: Bar): Promise<CheckOutcome> => {
+    if (by === 'firm_state') {
+      const wait = again(waits.firm);
+      return endedWith('file.check_waiting', wait, () => ({ outcome: 'again' }));
+    }
+    logger.warn('file.check.failed', { ...log, reason: 'not_permitted' });
+    return endedWith('file.check_failed', givenUp, () => ({ outcome: 'denied' }));
+  };
 
   /** Best effort: what is left has no row, or none that anything refers to, and no reader. */
   async function discard(
@@ -426,29 +535,19 @@ function endsOf({ store, keys, logger }: CheckPorts, halves: Halves, step: Step)
 
   return {
     discard,
+    barred,
 
     /** The step comes again, and nothing is said of the file. */
     again: (waitSeconds: number) =>
-      stored(
-        'file.check_waiting',
-        () =>
-          Promise.resolve({
-            ...{ value: null, end: 'retry', waitSeconds, counted: false },
-            recorded: 'nothing',
-          }),
-        () => ({ outcome: 'again' }),
-      ),
+      stored('file.check_waiting', again(waitSeconds), () => ({ outcome: 'again' })),
 
     /** The file is handled otherwise, or its check has failed too often. */
     nothingToDo: (state: 'not_now' | 'needs_person') =>
       stored(
         'file.check_failed',
-        () =>
-          Promise.resolve(
-            state === 'not_now'
-              ? { value: null, end: 'finish', recorded: 'nothing' }
-              : { value: null, end: 'fail', recorded: 'failed' },
-          ),
+        state === 'needs_person'
+          ? givenUp
+          : () => Promise.resolve({ value: null, end: 'finish', recorded: 'nothing' }),
         () => ({ outcome: state }),
       ),
 

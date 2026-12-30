@@ -79,7 +79,11 @@ export const CheckRequest = z.strictObject({
 /** A file of an archive. Its name can tell of a patient: it stays in the answer. */
 export const Entry = z.strictObject({
   number: z.int().min(1).max(limits.archiveEntries),
-  name: z.string().min(1).max(limits.entryName),
+  name: z
+    .string()
+    .min(1)
+    .max(limits.entryName)
+    .refine((name) => !name.includes('\0') && name.isWellFormed()),
   size: z.int().min(1).max(limits.file),
   kind: z.enum(fileKinds),
   /** How it is packed, and where its data stands in the archive: a part is made of it again. */
@@ -100,7 +104,8 @@ const Accepted = z
     height: z.int().min(1).optional(),
     entries: z.array(Entry).min(1).max(limits.archiveEntries).optional(),
   })
-  .refine(hasWhatItsKindHas);
+  .refine(hasWhatItsKindHas)
+  .refine(({ entries = [] }) => areApart(entries));
 
 const Refused = z
   .strictObject({
@@ -113,6 +118,18 @@ const Refused = z
 
 export const CheckAnswer = z.discriminatedUnion('outcome', [Accepted, Refused]);
 export type CheckAnswer = z.infer<typeof CheckAnswer>;
+
+/** Whether no two entries share a byte of the archive. */
+function areApart(entries: Entry[]): boolean {
+  let free = 0;
+  return [...entries]
+    .sort((one, other) => one.start - other.start)
+    .every(({ start, packedSize }) => {
+      const isFree = start >= free;
+      free = start + packedSize;
+      return isFree;
+    });
+}
 
 interface Facts {
   kind: FileKind;

@@ -466,34 +466,128 @@ test('stages: the clear bytes exist only under the sandbox root during the check
     ['scan', 3],
     ['scan', 3],
   ]);
-  assert.match(step, new RegExp(`^${sandboxRoot}/[0-9a-f-]{36}$`));
+  assert.match(step, new RegExp(`^${sandboxRoot}/[0-9a-f-]{36}/[0-9a-f-]{36}$`));
 });
 
-test('stages: what a runner that died left of a step is removed before the step runs again [SR-P4-006]', async () => {
+/** The files under the root of the sandbox, by their paths under it. */
+const clearFilesNow = (): string[] =>
+  readdirSync(sandboxRoot, { recursive: true, withFileTypes: true })
+    .filter((one) => one.isFile())
+    .map((one) => join(one.parentPath, one.name));
+const gate = () => {
+  let open = (): void => undefined;
+  const isOpen = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { open, isOpen };
+};
+
+test('stages: a run leaves the directory of another run of its step alone, and removes its own [SR-P4-006, LD-F-31]', async () => {
   const file = await received(theirCsv());
-  const halves = halvesFor(file);
-  const scanner: Scanner = {
-    ...container.client,
-    ping: () => {
-      mkdirSync(join(sandboxRoot, begun, 'entries'), { recursive: true });
-      writeFileSync(join(sandboxRoot, begun, 'file'), `${marker} of before`);
-      writeFileSync(join(sandboxRoot, begun, 'entries/0001'), `${marker} of before`);
-      return container.client.ping();
+  const step = server.sql(name, 'SELECT id FROM queue.step');
+  const other = join(sandboxRoot, step, randomUUID());
+  mkdirSync(join(other, 'entries'), { recursive: true });
+  const left = [join(other, 'file'), join(other, 'entries/0001')];
+  for (const path of left) writeFileSync(path, `${marker} of before`);
+  const seen: string[] = [];
+  const sandbox: Sandbox = {
+    run: (child, run, read) => {
+      seen.push(run.input.path);
+      return plain.run(child, run, read);
     },
   };
-  let begun = '';
-  const watched: TestHalves = {
-    ...halves,
-    begin: (work) =>
-      halves.begin((tx) => {
-        begun = tx.principal.stepId;
-        return work(tx);
-      }),
-  };
-  assert.deepEqual(await check(file, { scanner }, calm(), watched), {
-    outcome: 'sealed',
-    parts: 1,
+  assert.deepEqual(await check(file, { sandbox }), { outcome: 'sealed', parts: 1 });
+  assert.match(String(seen), new RegExp(`^${sandboxRoot}/${step}/[0-9a-f-]{36}/file$`));
+  assert.deepEqual(clearFilesNow().sort(), left.sort());
+  for (const path of left) assert.equal(readFileSync(path, 'utf8'), `${marker} of before`);
+  rmSync(join(sandboxRoot, step), { recursive: true });
+});
+
+for (const [does, removes] of [
+  ['changes', 'after'],
+  ['removes', 'before'],
+] as const) {
+  test(`stages: a run whose lease ended ${does} nothing that the run after it reads, which seals the bytes that it scanned [SR-P4-006, SR-P4-007]`, async () => {
+    const data = theirCsv();
+    // Of the first: it unpacks other bytes under the name of the same entry.
+    const fileCheckChild = childOf(
+      `mkdirSync(output + '/entries');
+     writeFileSync(output + '/entries/0001', readFileSync(input + '/file').subarray(-${String(data.length)}).reverse());
+     answer({ ...accepted, kind: 'zip', entries: [{ number: 1, name: 'a.csv', size: ${String(data.length)}, kind: 'csv', method: 'deflate', start: 0, packedSize: 1 }] });`,
+    );
+    const file = await received(zipOf([{ name: `${removes}.csv`, data }]));
+    const [scanned, first] = [gate(), gate()];
+    // The second scans its entry and waits there for the first.
+    let scans = 0;
+    const scanner: Scanner = {
+      ...container.client,
+      scan: async (...given) => {
+        const answer = await container.client.scan(...given);
+        scans += 1;
+        if (scans === 2) {
+          scanned.open();
+          await first.isOpen;
+        }
+        return answer;
+      },
+    };
+    let second: Promise<CheckOutcome> | undefined;
+    const sandbox: Sandbox = {
+      run: async (child, run, read) => {
+        second = check(file, { scanner });
+        await scanned.isOpen;
+        return plain.run(child, run, read);
+      },
+    };
+    const halves = halvesFor(file);
+    let extensions = 0;
+    const watched: TestHalves = {
+      ...halves,
+      extend: async () => {
+        extensions += 1;
+        // The child of the first is over, and its directory is there still.
+        if (extensions === 3 && removes === 'after') {
+          first.open();
+          await second;
+        }
+        return halves.extend();
+      },
+    };
+    assert.deepEqual(await check(file, { sandbox, fileCheckChild }, calm(), watched), {
+      ...{ outcome: 'not_stored', because: 'gone' },
+    });
+    first.open();
+    assert.deepEqual(await second, { outcome: 'sealed', parts: 1 }, removes);
+    const part = rowsOf('part').find((row) => row.received_file_id === file);
+    assert.deepEqual(await opened(part?.object), data);
   });
+}
+
+test('stages: an entry that changed between its scan and its seal is not sealed [SR-P4-007, SR-P4-009]', async () => {
+  const data = theirCsv();
+  const file = await received(
+    zipOf([
+      { name: 'a.csv', data },
+      { name: 'b.csv', data },
+    ]),
+  );
+  let scans = 0;
+  const scanner: Scanner = {
+    ...container.client,
+    scan: async (...given) => {
+      const answer = await container.client.scan(...given);
+      scans += 1;
+      if (scans === 3) {
+        const second = clearFilesNow().find((path) => path.endsWith('/entries/0002'));
+        writeFileSync(second ?? assert.fail(), Buffer.from(data).reverse());
+      }
+      return answer;
+    },
+  };
+  assert.deepEqual(await check(file, { scanner }), { outcome: 'failed', isLast: false });
+  assert.deepEqual(codes(), ['file.check.object_unreadable']);
+  assert.deepEqual(stageOf(file), ['failed', 1, 'worker_failed', null]);
+  await nothingSealed('the file');
 });
 
 test('stages: a file that the child refuses is refused with the reason of the record and the word of the child [FR-P4-002, FR-P4-003, FR-P4-035]', async () => {
@@ -614,6 +708,18 @@ test('stages: signatures that are dated after now leave the file waiting, and th
   assert.deepEqual(await check(file, { scanner }), { outcome: 'waiting', reason: 'scanner_down' });
   assert.deepEqual(codes(), ['scanner.clock', 'scanner.unavailable']);
   await nothingSealed('the file');
+});
+
+test('stages: signatures of 72 hours are not old, and those of a second more are [ST-P4-002]', async () => {
+  const aged = (ageSeconds: number): Scanner => ({
+    ...scannerSaying(),
+    signatureAge: () => Promise.resolve({ ok: true, ageSeconds }),
+  });
+  const file = await received(theirCsv());
+  assert.deepEqual(await check(file, { scanner: aged(259_201) }), {
+    ...{ outcome: 'waiting', reason: 'signatures_old' },
+  });
+  assert.deepEqual(await check(file, { scanner: aged(259_200) }), { outcome: 'sealed', parts: 1 });
 });
 
 test('stages: after 100 files, and after a scanner that was down, the canary is sent first, and a captured scanner scans nothing [ADR-042]', async () => {
@@ -785,7 +891,8 @@ test('stages: an answer that tells of an entry that cannot be is a failure of th
     ...(
       [
         ['a packed file of another size', { ...entry, packedSize: 3 }],
-        ['a file of another size', { ...entry, size: 5, packedSize: 5 }],
+        ['a file of another size', { ...entry, method: 'deflate', size: 5 }],
+        ['a stored file that its range does not hold', entry],
       ] as [string, Row][]
     ).map(([what, one]): [string, string] => [
       what,
@@ -793,14 +900,14 @@ test('stages: an answer that tells of an entry that cannot be is a failure of th
     ]),
     [
       'a range past the end',
-      `${write} answer({ ...accepted, kind: 'zip', entries: [{ ...${JSON.stringify(entry)}, start: size - 3 }] })`,
+      `${write} answer({ ...accepted, kind: 'zip', entries: [{ ...${JSON.stringify(entry)}, method: 'deflate', start: size - 3 }] })`,
     ],
     [
       // To the received file, once it is among the entries, and as long as it states.
       'a link',
       `mkdirSync(output + '/entries'); symlinkSync('../file', output + '/entries/0001');
        const own = lstatSync(output + '/entries/0001').size;
-       answer({ ...accepted, kind: 'zip', entries: [{ ...${JSON.stringify(entry)}, size: own, packedSize: own }] })`,
+       answer({ ...accepted, kind: 'zip', entries: [{ ...${JSON.stringify(entry)}, method: 'deflate', size: own }] })`,
     ],
     ['another size of the file', `answer({ ...accepted, kind: 'csv', size: size + 1 })`],
     ['no answer', ''],
@@ -818,13 +925,13 @@ test('stages: an answer that tells of an entry that cannot be is a failure of th
   const file = await received(bytes);
   const last = { ...entry, start: bytes.length - 4 };
   const fileCheckChild = childOf(
-    `${write} answer({ ...accepted, kind: 'zip', entries: [${JSON.stringify(last)}] })`,
+    `${write.replace('a,b', 'c,d')} answer({ ...accepted, kind: 'zip', entries: [${JSON.stringify(last)}] })`,
   );
   const answer = await check(file, { fileCheckChild, scanner: scannerSaying() });
   assert.deepEqual(answer, { outcome: 'sealed', parts: 1 });
 });
 
-test('stages: a scanner that refuses, a child that crashes, a sandbox that times out and a key service that is down each leave the file unreadable: failed or waiting, never sealed [SR-P4-007]', async () => {
+test('stages: a key service that is down, for the file or for one of its parts, leaves nothing sealed, and the step comes again uncounted [SR-P4-007]', async () => {
   const archive = zipOf([
     { name: 'a.csv', data: theirCsv('1') },
     { name: 'b.csv', data: theirCsv('2') },
@@ -873,6 +980,8 @@ test('stages: a store that fails is no fault of the file: it is not refused, and
     outcome: 'again',
   });
   assert.deepEqual(await check(file, { store: breaking({ put: io }) }), { outcome: 'again' });
+  // The key of the object that was not stored is no use to anybody.
+  assert.deepEqual([keys.held.length, keys.released.length], [1, 1]);
   assert.deepEqual(codes(), Array(2).fill('file.check.storage_unavailable'));
   assert.deepEqual(stageOf(file), ['checking', 0, null, null]);
   assert.equal(stepsOf(file), 'ready 0 later');
@@ -893,6 +1002,107 @@ test('stages: a store that fails is no fault of the file: it is not refused, and
   assert.deepEqual(codes().slice(2), Array(3).fill('file.check.object_unreadable'));
   assert.deepEqual(stageOf(file), ['failed', 3, 'worker_failed', null]);
   assert.deepEqual(rowsOf('part'), []);
+});
+
+test('stages: a source that stands still while the scanner waits is no fault of the file [SR-P4-007]', async () => {
+  const file = await received(theirCsv());
+  // eslint-disable-next-line require-yield -- it never gives anything
+  const standsStill = async function* (): AsyncGenerator<Uint8Array> {
+    await new Promise(() => undefined);
+  };
+  for (const reason of ['timed_out', 'cut_off'] as const) {
+    const scanner: Scanner = {
+      ...scannerSaying(),
+      scan: (bytes) => {
+        void (bytes as AsyncGenerator<Uint8Array>).next();
+        return Promise.resolve({ outcome: 'refused', reason });
+      },
+    };
+    const outcome = await check(file, { scanner, store: { ...store, get: standsStill } });
+    assert.deepEqual(outcome, { outcome: 'again' }, reason);
+    assert.deepEqual(stageOf(file), ['checking', 0, null, null]);
+    assert.equal(stepsOf(file), 'ready 0 later');
+    await nothingSealed('the file');
+  }
+  assert.deepEqual(codes(), Array(2).fill('file.check.storage_unavailable'));
+});
+
+test('stages: a refusal that was not kept removes nothing [FR-P4-035]', async () => {
+  const file = await received(theirCsv());
+  const halves = halvesFor(file);
+  const scanner: Scanner = {
+    ...scannerSaying(),
+    scan: () => {
+      halves.endLease();
+      return Promise.resolve({ outcome: 'found', name: 'Invented' });
+    },
+  };
+  assert.deepEqual(await check(file, { scanner }, calm(), halves), {
+    ...{ outcome: 'not_stored', because: 'gone' },
+  });
+  await nothingSealed('the file');
+  assert.deepEqual(keys.released, []);
+  assert.deepEqual(stageOf(file), ['checking', 0, null, null]);
+  assert.deepEqual([events(), rowsOf('refused_file_record')], [[], []]);
+});
+
+test('stages: the lease is kept every 30 seconds while a scan, the child and a seal take their time, and one that ended there ends the work [LD-F-19]', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const slow = (more: () => void): Partial<CheckPorts> => ({
+    scanner: {
+      ...container.client,
+      scan: (...given) => {
+        t.mock.timers.tick(29_999);
+        t.mock.timers.tick(1);
+        return container.client.scan(...given);
+      },
+    },
+    sandbox: {
+      run: (...given) => {
+        more();
+        t.mock.timers.tick(60_000);
+        return plain.run(...given);
+      },
+    },
+    store: {
+      ...store,
+      put: (...given) => {
+        t.mock.timers.tick(30_000);
+        return store.put(...given);
+      },
+    },
+  });
+  const file = await received(theirCsv());
+  let halves = halvesFor(file);
+  let made = 0;
+  const ended = slow(() => {
+    made = keys.requests.length;
+    halves.endLease();
+  });
+  assert.deepEqual(await check(file, ended, calm(), halves), {
+    ...{ outcome: 'not_stored', because: 'gone' },
+  });
+  // Nothing after the child: one before each of the two and one in each, for none is asked
+  // for while the one before has no answer.
+  assert.deepEqual([halves.extensions, keys.requests.length], [4, made]);
+  await nothingSealed('the file');
+
+  halves = halvesFor(file);
+  assert.deepEqual(
+    await check(
+      file,
+      slow(() => undefined),
+      calm(),
+      halves,
+    ),
+    {
+      ...{ outcome: 'sealed', parts: 1 },
+    },
+  );
+  assert.equal(halves.extensions, 6);
+  // None is asked for when the work is over.
+  t.mock.timers.tick(300_000);
+  assert.equal(halves.extensions, 6);
 });
 
 test("stages: the halves run under the step's scope, the outside work under none, and a lease that ended between them stores nothing [LD-F-19]", async () => {
@@ -985,6 +1195,25 @@ test('stages: when nobody knows whether the seal was kept, the objects of the pa
   assert.deepEqual(keys.released, []);
 });
 
+test('stages: when the database goes between two parts, no commit was asked for, and the object of the first goes [SR-P4-007]', async () => {
+  const file = await received(
+    zipOf(['1', '2'].map((at) => ({ name: `${at}.csv`, data: theirCsv(at) }))),
+  );
+  const halves = halvesFor(file);
+  let extensions = 0;
+  const lost: TestHalves = {
+    ...halves,
+    extend: () => {
+      extensions += 1;
+      // After the scan, the child, two entries and the seal of the first part.
+      return extensions === 6 ? Promise.reject(new DatabaseError('gone')) : halves.extend();
+    },
+  };
+  assert.deepEqual(await check(file, {}, calm(), lost), { outcome: 'crashed' });
+  assert.equal(keys.released.length, 1);
+  await nothingSealed('the file');
+});
+
 test('stages: work that goes wrong is a crash: the log has its code, and nothing is kept of it [SR-P4-007]', async () => {
   const file = await received(theirCsv());
   const crashing = (ports: Partial<CheckPorts>) => check(file, ports);
@@ -1023,6 +1252,70 @@ test('stages: the file of a firm that is suspended is not begun, and its step co
   }
   assert.deepEqual(stageOf(file), ['received', 0, null, null]);
   assert.equal(stepsOf(file), 'ready 0 later');
+});
+
+/** Runs a check while the database is changed at one point of it. */
+const changedAt = async (at: 'ping' | 'put', sql: string, file: string): Promise<CheckOutcome> => {
+  const change = (): void => void server.sql(name, sql);
+  return check(file, {
+    scanner: {
+      ...container.client,
+      ping: () => {
+        if (at === 'ping') change();
+        return container.client.ping();
+      },
+    },
+    store: {
+      ...store,
+      put: (...given) => {
+        if (at === 'put') change();
+        return store.put(...given);
+      },
+    },
+  });
+};
+
+test('stages: the end of a check waits too when the firm was suspended meanwhile, and nothing is sealed [FR-P4-010, LD-F-60]', async () => {
+  const suspended = `UPDATE identity.firm SET state = 'suspended_contract' WHERE id = '${firmA}'`;
+  for (const at of ['ping', 'put'] as const) {
+    const file = await received(theirCsv(at));
+    try {
+      assert.deepEqual(await changedAt(at, suspended, file), { outcome: 'again' }, at);
+    } finally {
+      server.sql(name, `UPDATE identity.firm SET state = 'active' WHERE id = '${firmA}'`);
+    }
+    assert.deepEqual(stageOf(file), ['checking', 0, null, null]);
+    assert.equal(stepsOf(file), 'ready 0 later');
+    const wait = `SELECT due_at > clock_timestamp() + '800 seconds'::interval FROM queue.step WHERE subject_id = '${file}'`;
+    assert.equal(server.sql(name, wait), 't');
+  }
+  assert.deepEqual([rowsOf('part'), events()], [[], []]);
+  assert.deepEqual([(await store.list()).length, keys.held.length], [2, 2]);
+});
+
+test('stages: without the permission to upload, in either half, nothing of the file is decided and its step has failed [ADR-014, LD-F-62]', async () => {
+  const gone = `CREATE TABLE public.kept AS SELECT * FROM identity.role_permission; DELETE FROM identity.role_permission;`;
+  const back = `INSERT INTO identity.role_permission SELECT * FROM public.kept; DROP TABLE public.kept;`;
+  for (const at of ['begin', 'ping', 'put'] as const) {
+    const file = await received(theirCsv(at));
+    const before = [(await store.list()).length, keys.held.length];
+    if (at === 'begin') server.sql(name, gone);
+    try {
+      const answer = at === 'begin' ? await check(file) : await changedAt(at, gone, file);
+      assert.deepEqual(answer, { outcome: 'denied' }, at);
+    } finally {
+      server.sql(name, back);
+    }
+    assert.deepEqual(stageOf(file), [at === 'begin' ? 'received' : 'checking', 0, null, null]);
+    assert.equal(stepsOf(file), 'failed 3');
+    assert.deepEqual(events().at(-1), ['file.check_failed', 'failed', file, null]);
+    const [line] = lines.splice(0);
+    const { code, reason } = JSON.parse(line ?? '') as Row;
+    assert.deepEqual([code, reason], ['file.check.failed', 'not_permitted']);
+    assert.deepEqual([(await store.list()).length, keys.held.length], before);
+  }
+  assert.deepEqual(rowsOf('part'), []);
+  assert.equal(events().length, 3);
 });
 
 test('stages: the job asks for the key of the received file and for one of its own for each part [SR-P4-024]', async () => {
