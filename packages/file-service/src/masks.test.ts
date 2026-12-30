@@ -64,7 +64,7 @@ before(async () => {
   await bringRows(server, name, desk.release);
 });
 beforeEach(() => {
-  server.sql(name, 'TRUNCATE files.page_mask, files.page');
+  server.sql(name, 'TRUNCATE files.page_mask, files.page CASCADE');
   desk.clear();
   gone.length = 0;
   storeFails = false;

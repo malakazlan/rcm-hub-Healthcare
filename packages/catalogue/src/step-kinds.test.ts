@@ -208,9 +208,9 @@ test('step kinds: the list of the product is frozen, and passes the checks [ADR-
   assert.ok(Object.isFrozen(stepKinds));
   assert.deepEqual(
     stepKinds.map(({ code }) => code),
-    ['file.check'],
+    ['file.check', 'file.read'],
   );
-  assert.deepEqual(stepKindList(stepKinds, ['files.received_file']), stepKinds);
+  assert.deepEqual(stepKindList(stepKinds, ['files.received_file', 'files.part']), stepKinds);
 });
 
 test('step kinds: the rows for the database are plain, in order, and of a checked list [ADR-014]', () => {

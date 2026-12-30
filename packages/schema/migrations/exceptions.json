@@ -595,6 +595,36 @@
     "reason": "The three functions by which a person lists, counts and opens the notices told to them, on tables that no role that logs in may read or write (FR-P5-002, SR-P5-08, LD 230). Each takes the reader and the firm from the scope and has no argument that names either, asks that a person of the staff opened it, is declared in functions.ts, and its definition is pinned."
   },
   {
+    "file": "20261231100300_text_versions.sql",
+    "rule": "rows",
+    "reason": "The kind of record that an event about a text version names is one new row of the list that ships with a release (audit.record_type): no old row is changed."
+  },
+  {
+    "file": "20261231100300_text_versions.sql",
+    "rule": "not-listed",
+    "reason": "The trigger that says which version of the text of a document is in force (FR-P4-077). It is declared in tables.ts and its function in functions.ts."
+  },
+  {
+    "file": "20261231100300_text_versions.sql",
+    "rule": "grant",
+    "reason": "The right to make things in the schema of files, for the owner of its functions and for the one file that makes them (20261231100400): the file after it takes the right away, and the check of the catalogue reports it where it is still held."
+  },
+  {
+    "file": "20261231100400_reading_functions.sql",
+    "rule": "definer",
+    "reason": "The seal of a file replaced with the same arguments, owner, settings and rights, which now keeps the kind of each part (FR-P4-050), and the functions of the step that reads a document, with the one by which a person lets a held document go (ST-P4-024, FR-P4-145). They read and write tables that no role that logs in holds a right on (SR-P4-029), are declared in functions.ts, and their definitions are pinned."
+  },
+  {
+    "file": "20261231100600_page_mask_once_deferrable.sql",
+    "rule": "removal",
+    "reason": "The index that keeps one mask in force for each area of a page, dropped in the transaction that makes the constraint of the same name and the same rule in its place (LD-F-72). No column and no row goes."
+  },
+  {
+    "file": "20261231100600_page_mask_once_deferrable.sql",
+    "rule": "constraint-not-valid",
+    "reason": "An exclusion constraint cannot be added without looking at the rows that are there. The unique index that it replaces has kept every one of them, and nothing writes a mask before the release that reads documents (LD-F-72)."
+  },
+  {
     "file": "20261231120000_object_discarded.sql",
     "rule": "removal",
     "reason": "The check of the states of an object is exchanged for one that allows one word more, \"discarded\", in one statement: every row that is there satisfies both, no program writes the new word before the functions of the same release, and the next file validates it."

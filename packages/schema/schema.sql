@@ -159,6 +159,30 @@ $$;
 ALTER FUNCTION files.area_in_page(held files.page, area jsonb) OWNER TO rcm_owner_files;
 
 --
+-- Name: area_turned(jsonb, integer, integer, integer); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.area_turned(area jsonb, turn integer, width integer, height integer) RETURNS jsonb
+    LANGUAGE sql IMMUTABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT CASE turn
+           WHEN 0 THEN area
+           WHEN 90 THEN jsonb_build_object('left', height - a.top - a.high, 'top', a.start,
+                                           'width', a.high, 'height', a.wide)
+           WHEN 180 THEN jsonb_build_object('left', width - a.start - a.wide, 'top', height - a.top - a.high,
+                                            'width', a.wide, 'height', a.high)
+           WHEN 270 THEN jsonb_build_object('left', a.top, 'top', width - a.start - a.wide,
+                                            'width', a.high, 'height', a.wide)
+         END
+    FROM (SELECT (area ->> 'left')::integer, (area ->> 'top')::integer,
+                 (area ->> 'width')::integer, (area ->> 'height')::integer) AS a (start, top, wide, high)
+$$;
+
+
+ALTER FUNCTION files.area_turned(area jsonb, turn integer, width integer, height integer) OWNER TO rcm_owner_files;
+
+--
 -- Name: check_begin(uuid); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
 --
 
@@ -405,6 +429,9 @@ BEGIN
                                    AND s.owner_type = 'part' AND s.owner_id = p.id)) THEN
     RAISE EXCEPTION 'a part has no object of its own' USING ERRCODE = 'check_violation';
   END IF;
+  IF EXISTS (SELECT FROM jsonb_to_recordset(parts) AS p (kind text) WHERE p.kind IS NULL) THEN
+    RAISE EXCEPTION 'a part does not tell its kind' USING ERRCODE = 'check_violation';
+  END IF;
   -- One without pages says so, and has no version of a drawing.
   IF EXISTS (SELECT FROM jsonb_to_recordset(parts) AS p (pages jsonb, drawing_version text)
               WHERE jsonb_typeof(p.pages) IS DISTINCT FROM 'array'
@@ -418,15 +445,15 @@ BEGIN
   END IF;
   INSERT INTO files.part (id, firm_id, practice_id, receipt_id, received_file_id, number, origin,
                           origin_account_id, received_at, received_file_hash, content_hash, byte_ranges,
-                          page_count, file_name, retention_start, reason, object, state)
+                          page_count, file_kind, file_name, retention_start, reason, object, state)
   SELECT p.id, held.firm_id, practice, held.receipt_id, held.id, p.number, held.origin,
          held.origin_account_id, held.received_at, p.received_file_hash, p.content_hash, p.byte_ranges,
-         nullif(jsonb_array_length(p.pages), 0), p.file_name,
+         nullif(jsonb_array_length(p.pages), 0), p.kind, p.file_name,
          -- The day of the receipt in UTC: a day by the zone of the session would be anybody's.
          (held.received_at AT TIME ZONE 'UTC')::date, 'reader_down', p.object, 'waiting'
     FROM jsonb_to_recordset(parts) AS p (
            id uuid, number integer, object uuid, content_hash bytea, received_file_hash bytea,
-           byte_ranges jsonb, pages jsonb, file_name text);
+           byte_ranges jsonb, pages jsonb, kind text, file_name text);
   GET DIAGNOSTICS made = ROW_COUNT;
   INSERT INTO files.page (firm_id, practice_id, part_id, received_file_id, file_page_number, part_page_number,
                           width, height, drawing_version, restricted_kind, is_protected)
@@ -827,6 +854,7 @@ CREATE TABLE files.part (
     object uuid,
     state text NOT NULL,
     version integer DEFAULT 1 NOT NULL,
+    file_kind text,
     CONSTRAINT part_byte_ranges CHECK (((byte_ranges IS NULL) OR (
 CASE
     WHEN (jsonb_typeof(byte_ranges) = 'object'::text) THEN (((byte_ranges - '{method,ranges}'::text[]) = '{}'::jsonb) AND ((byte_ranges ->> 'method'::text) = ANY (ARRAY['stored'::text, 'deflate'::text])) AND
@@ -839,6 +867,7 @@ END IS TRUE))),
     CONSTRAINT part_content_hash CHECK ((octet_length(content_hash) = 32)),
     CONSTRAINT part_document_kind CHECK ((document_kind = ANY (ARRAY['payment_file'::text, 'claim_file'::text, 'spreadsheet'::text, 'clinical_note'::text, 'denial_letter'::text, 'insurer_decision'::text, 'authorization_letter'::text, 'signed_statement'::text, 'patient_consent'::text, 'insurer_reference_document'::text, 'practice_agreement'::text, 'records_request'::text, 'refund_demand'::text, 'platform_document'::text, 'coverage_answer'::text, 'insurer_contract'::text, 'fee_schedule'::text, 'schedule_confirmation'::text, 'payment_statement'::text, 'patient_payment'::text, 'other'::text]))),
     CONSTRAINT part_failed_attempts CHECK ((failed_attempts >= 0)),
+    CONSTRAINT part_file_kind CHECK ((file_kind = ANY (ARRAY['pdf'::text, 'png'::text, 'jpeg'::text, 'tiff'::text, 'csv'::text, 'xlsx'::text, 'zip'::text, 'x12'::text]))),
     CONSTRAINT part_file_name CHECK (((length(file_name) >= 1) AND (length(file_name) <= 255))),
     CONSTRAINT part_number CHECK ((number >= 1)),
     CONSTRAINT part_origin CHECK ((origin = ANY (ARRAY['upload'::text, 'clearinghouse'::text, 'client_user'::text, 'platform'::text]))),
@@ -1855,6 +1884,366 @@ $$;
 ALTER FUNCTION files.parts_list(practice uuid, states text[], kinds text[], after uuid, "limit" integer) OWNER TO rcm_owner_files;
 
 --
+-- Name: read_begin(uuid); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.read_begin(part uuid) RETURNS TABLE(outcome text, reason text, file_kind text, practice uuid, pages jsonb)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  held constant files.part := files.read_held(part, false);
+  kind constant text := coalesce(held.file_kind, (SELECT f.file_kind FROM files.received_file AS f
+                                                   WHERE f.firm_id = held.firm_id AND f.id = held.received_file_id
+                                                     AND f.file_kind <> 'zip'));
+BEGIN
+  IF held.state NOT IN ('waiting', 'reading', 'failed') OR held.reason IS NOT DISTINCT FROM 'over_plan_limit'
+     OR held.page_count IS NULL OR NOT held.file_state_ok THEN
+    outcome := 'not_now';
+  ELSIF held.state = 'failed' AND held.failed_attempts >= 3 THEN
+    outcome := 'needs_person';
+  ELSIF kind IS NULL THEN
+    outcome := 'not_now';
+    reason := 'kind_unknown';
+  ELSE
+    PERFORM FROM files.page AS g
+      WHERE g.firm_id = held.firm_id AND g.part_id = held.id
+      ORDER BY g.id
+        FOR NO KEY UPDATE;
+    outcome := 'begun';
+    file_kind := kind;
+    practice := held.practice_id;
+    SELECT jsonb_agg(jsonb_build_object(
+             'id', g.id, 'number', g.file_page_number, 'width', g.width, 'height', g.height,
+             'turn', g.turn_corrected, 'tilt', g.tilt_corrected, 'mask_state', g.mask_state,
+             'version', g.version,
+             'has_text', EXISTS (SELECT FROM files.text_version_page AS x
+                                  WHERE x.firm_id = g.firm_id AND x.page_id = g.id),
+             'masks', (SELECT coalesce(jsonb_agg(coalesce(m.area, to_jsonb('whole'::text)) ORDER BY m.id), '[]')
+                         FROM files.page_mask AS m
+                        WHERE m.firm_id = g.firm_id AND m.page_id = g.id AND m.state = 'in_force'))
+             ORDER BY g.file_page_number)
+      INTO pages
+      FROM files.page AS g
+     WHERE g.firm_id = held.firm_id AND g.part_id = held.id;
+    UPDATE files.part AS p
+       SET state = 'reading', reason = NULL, version = p.version + 1
+     WHERE p.firm_id = held.firm_id AND p.id = held.id;
+  END IF;
+  RETURN NEXT;
+END
+$$;
+
+
+ALTER FUNCTION files.read_begin(part uuid) OWNER TO rcm_owner_files;
+
+--
+-- Name: read_fail(uuid, text); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.read_fail(part uuid, reason text) RETURNS TABLE(outcome text, attempts integer)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  held constant files.part := files.read_held(part, true);
+BEGIN
+  IF read_fail.reason IS DISTINCT FROM 'worker_failed' THEN
+    RAISE EXCEPTION 'a reading does not fail for this reason' USING ERRCODE = 'check_violation';
+  END IF;
+  outcome := 'failed';
+  attempts := held.failed_attempts + 1;
+  UPDATE files.part AS p
+     SET state = 'failed', failed_attempts = attempts, reason = read_fail.reason, version = p.version + 1
+   WHERE p.firm_id = held.firm_id AND p.id = held.id;
+  RETURN NEXT;
+END
+$$;
+
+
+ALTER FUNCTION files.read_fail(part uuid, reason text) OWNER TO rcm_owner_files;
+
+--
+-- Name: read_held(uuid, boolean); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.read_held(part uuid, reading boolean) RETURNS files.part
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  firm constant uuid := platform.scope_firm();
+  held files.part;
+BEGIN
+  IF platform.scope_kind() IS DISTINCT FROM 'job' OR firm IS NULL THEN
+    RAISE EXCEPTION 'a document is read under the scope of a step'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  PERFORM FROM files.received_file AS f
+    WHERE f.firm_id = firm
+      AND f.id = (SELECT p.received_file_id FROM files.part AS p
+                   WHERE p.firm_id = firm AND p.id = read_held.part)
+      FOR NO KEY UPDATE;
+  SELECT p.* INTO held FROM files.part AS p
+    WHERE p.firm_id = firm AND p.id = read_held.part
+      FOR NO KEY UPDATE;
+  -- One of another firm and one that is not there have one answer.
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'the part is not one of the firm' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF (platform.scope_all() OR held.practice_id = ANY (platform.scope_practices())) IS NOT TRUE THEN
+    RAISE EXCEPTION 'the part is not one of the practices of the scope'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF held.practice_id IS NULL THEN
+    RAISE EXCEPTION 'the practice of the part is not known' USING ERRCODE = 'check_violation';
+  END IF;
+  IF reading AND held.state <> 'reading' THEN
+    RAISE EXCEPTION 'part_not_reading' USING ERRCODE = 'check_violation', CONSTRAINT = 'part_not_reading';
+  END IF;
+  RETURN held;
+END
+$$;
+
+
+ALTER FUNCTION files.read_held(part uuid, reading boolean) OWNER TO rcm_owner_files;
+
+--
+-- Name: read_object(uuid); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.read_object(part uuid) RETURNS TABLE(object_token uuid, key_reference uuid, content_hash bytea, state text)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+#variable_conflict use_column
+DECLARE
+  held constant files.part := files.read_held(part, true);
+BEGIN
+  RETURN QUERY
+  SELECT s.object_token, s.key_reference, s.content_hash, s.state
+    FROM files.stored_object AS s
+   WHERE s.firm_id = held.firm_id AND s.id = held.object;
+END
+$$;
+
+
+ALTER FUNCTION files.read_object(part uuid) OWNER TO rcm_owner_files;
+
+--
+-- Name: read_release(uuid); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.read_release(part uuid) RETURNS TABLE(outcome text)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  held files.part;
+BEGIN
+  IF platform.scope_is_of_staff() IS NOT TRUE THEN
+    RAISE EXCEPTION 'a document is let go only by a person who may' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  SELECT p.* INTO held FROM files.part AS p
+    WHERE p.firm_id = platform.scope_firm() AND p.id = read_release.part
+      FOR NO KEY UPDATE;
+  -- The gate shows nobody what is held: it is asked who could open this document otherwise.
+  IF files.part_visible(CASE held.state WHEN 'held' THEN 'ready' ELSE held.state END, held.file_state_ok,
+                        held.restricted_kind, held.document_kind, held.practice_id) IS NOT TRUE THEN
+    RAISE EXCEPTION 'not_found' USING ERRCODE = 'check_violation', CONSTRAINT = 'not_found';
+  END IF;
+  IF platform.scope_reaches('file.classify.confirm', held.practice_id) IS NOT TRUE THEN
+    RAISE EXCEPTION 'a document is let go only by a person who may' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF held.state <> 'held' OR held.reason IS DISTINCT FROM 'card_data' THEN
+    RAISE EXCEPTION 'conflict' USING ERRCODE = 'check_violation', CONSTRAINT = 'conflict';
+  END IF;
+  PERFORM FROM files.page AS g
+    WHERE g.firm_id = held.firm_id AND g.part_id = held.id
+    ORDER BY g.id
+      FOR NO KEY UPDATE;
+  IF EXISTS (SELECT FROM files.page AS g
+               JOIN files.page_mask AS m ON m.firm_id = g.firm_id AND m.page_id = g.id
+              WHERE g.firm_id = held.firm_id AND g.part_id = held.id AND m.state = 'proposed') THEN
+    outcome := 'not_now';
+  ELSE
+    UPDATE files.part AS p
+       SET state = 'waiting', reason = 'reader_down', version = p.version + 1
+     WHERE p.firm_id = held.firm_id AND p.id = held.id;
+    outcome := 'released';
+  END IF;
+  RETURN NEXT;
+END
+$$;
+
+
+ALTER FUNCTION files.read_release(part uuid) OWNER TO rcm_owner_files;
+
+--
+-- Name: read_store(uuid, jsonb); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.read_store(part uuid, reading jsonb) RETURNS TABLE(outcome text, text_version uuid)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  held constant files.part := files.read_held(part, true);
+  pages constant jsonb := reading -> 'pages';
+  -- Of the version before this one, if there is any.
+  earlier files.text_version;
+BEGIN
+  IF jsonb_typeof(pages) IS DISTINCT FROM 'array' THEN
+    RAISE EXCEPTION 'a reading tells of its pages' USING ERRCODE = 'check_violation';
+  END IF;
+  PERFORM FROM files.page AS g
+    WHERE g.firm_id = held.firm_id AND g.part_id = held.id
+    ORDER BY g.id
+      FOR NO KEY UPDATE;
+  -- Whoever changed a page meanwhile may have masked what was read of it, or have decided on the
+  -- mask for which it was left out: `waiting` names the pages that were.
+  IF EXISTS (SELECT FROM jsonb_to_recordset(pages) AS t (id uuid, version integer)
+               JOIN files.page AS g ON g.firm_id = held.firm_id AND g.part_id = held.id AND g.id = t.id
+              WHERE g.version IS DISTINCT FROM t.version)
+     OR EXISTS (SELECT FROM jsonb_array_elements_text(reading -> 'waiting') AS w (id)
+                  JOIN files.page AS g ON g.firm_id = held.firm_id AND g.part_id = held.id AND g.id = w.id::uuid
+                 WHERE g.mask_state <> 'proposed') THEN
+    RAISE EXCEPTION 'page_changed' USING ERRCODE = 'check_violation', CONSTRAINT = 'page_changed';
+  END IF;
+  -- Each page of the document is told once, and none of another one. A page that waits for a
+  -- person with a mask is not read, and nothing is told of it.
+  IF (SELECT count(*) <> count(DISTINCT t.id) FROM jsonb_to_recordset(pages) AS t (id uuid))
+     OR EXISTS (SELECT FROM jsonb_to_recordset(pages) AS t (id uuid)
+                       FULL JOIN (SELECT g.id, g.mask_state FROM files.page AS g
+                                   WHERE g.firm_id = held.firm_id AND g.part_id = held.id) AS g ON g.id = t.id
+                 WHERE g.id IS NULL OR (t.id IS NULL) IS DISTINCT FROM (g.mask_state = 'proposed')) THEN
+    RAISE EXCEPTION 'a reading does not tell of every page once' USING ERRCODE = 'check_violation';
+  END IF;
+  IF EXISTS (SELECT FROM jsonb_to_recordset(pages) AS t (turn integer, outcome text, text_page jsonb, proposals jsonb)
+              WHERE (t.turn IN (0, 90, 180, 270)
+                     AND CASE WHEN jsonb_typeof(t.proposals) = 'array' THEN
+                           CASE t.outcome
+                             WHEN 'read' THEN t.text_page IS NOT NULL AND t.proposals = '[]'
+                             WHEN 'blank' THEN t.text_page IS NULL AND t.proposals = '[]'
+                             WHEN 'proposed' THEN t.text_page IS NULL AND t.proposals <> '[]'
+                           END
+                         END) IS NOT TRUE) THEN
+    RAISE EXCEPTION 'a page is read, blank or proposed to be masked' USING ERRCODE = 'check_violation';
+  END IF;
+  -- The object of a text is of its page alone: it goes with the page.
+  IF EXISTS (SELECT FROM jsonb_to_recordset(pages) AS t (id uuid, outcome text, text_page jsonb)
+              WHERE t.outcome = 'read'
+                AND NOT EXISTS (SELECT FROM files.stored_object AS s
+                                 WHERE s.firm_id = held.firm_id AND s.id = (t.text_page ->> 'object')::uuid
+                                   AND s.practice_id = held.practice_id
+                                   AND s.owner_type = 'text_page' AND s.owner_id = t.id)) THEN
+    RAISE EXCEPTION 'a text has no object of its own' USING ERRCODE = 'check_violation';
+  END IF;
+  -- An area is of the page as it lies after its turn, whose sides are swapped on its side.
+  IF EXISTS (SELECT FROM jsonb_to_recordset(pages) AS t (id uuid, turn integer, proposals jsonb)
+               JOIN files.page AS g ON g.firm_id = held.firm_id AND g.id = t.id
+              CROSS JOIN jsonb_to_recordset(t.proposals) AS p (kind text, area jsonb)
+              WHERE (p.kind IN ('cheque', 'card')
+                     AND (p.area ->> 'left')::numeric + (p.area ->> 'width')::numeric
+                           <= CASE WHEN t.turn IN (90, 270) THEN g.height ELSE g.width END
+                     AND (p.area ->> 'top')::numeric + (p.area ->> 'height')::numeric
+                           <= CASE WHEN t.turn IN (90, 270) THEN g.width ELSE g.height END) IS NOT TRUE) THEN
+    RAISE EXCEPTION 'what is proposed is not a cheque or a card within its page' USING ERRCODE = 'check_violation';
+  END IF;
+
+  -- The masks of a page move with it. The new one is there before the old one goes, and can lie
+  -- where another one still does: that each area is masked once is asked when all of them moved.
+  SET CONSTRAINTS files.page_mask_in_force_once DEFERRED;
+  INSERT INTO files.page_mask (firm_id, practice_id, page_id, whole_page, area, reason, proposed_by_code,
+                               marked_by, confirmed_by, confirmed_under, confirmed_at, replaces_id, state)
+  SELECT m.firm_id, m.practice_id, m.page_id, false, moved.area, m.reason, m.proposed_by_code,
+         m.marked_by, m.confirmed_by, m.confirmed_under, m.confirmed_at, m.id, m.state
+    FROM jsonb_to_recordset(pages) AS t (id uuid, turn integer)
+    JOIN files.page AS g ON g.firm_id = held.firm_id AND g.id = t.id
+    JOIN files.page_mask AS m ON m.firm_id = g.firm_id AND m.page_id = g.id
+         AND m.state IN ('proposed', 'in_force') AND NOT m.whole_page
+   CROSS JOIN LATERAL (
+     SELECT files.area_turned(m.area, (t.turn - g.turn_corrected + 360) % 360,
+                              CASE WHEN g.turn_corrected IN (90, 270) THEN g.height ELSE g.width END,
+                              CASE WHEN g.turn_corrected IN (90, 270) THEN g.width ELSE g.height END)) AS moved (area)
+   WHERE moved.area <> m.area;
+  UPDATE files.page_mask AS m
+     SET state = 'replaced'
+   WHERE m.firm_id = held.firm_id AND m.state IN ('proposed', 'in_force')
+     AND m.page_id IN (SELECT t.id FROM jsonb_to_recordset(pages) AS t (id uuid))
+     AND EXISTS (SELECT FROM files.page_mask AS n WHERE n.firm_id = m.firm_id AND n.replaces_id = m.id);
+
+  INSERT INTO files.page_mask (firm_id, practice_id, page_id, whole_page, area, reason, proposed_by_code, state)
+  SELECT held.firm_id, held.practice_id, t.id, false, p.area, p.kind, true, 'proposed'
+    FROM jsonb_to_recordset(pages) AS t (id uuid, proposals jsonb)
+   CROSS JOIN jsonb_to_recordset(t.proposals) AS p (kind text, area jsonb);
+
+  UPDATE files.page AS g
+     SET turn_corrected = t.turn,
+         drawing_version = t.drawing_version,
+         text_source = CASE t.outcome WHEN 'read' THEN 'scan' ELSE 'none' END,
+         reading_confidence = (t.text_page ->> 'confidence')::numeric,
+         mask_state = CASE t.outcome WHEN 'proposed' THEN 'proposed' ELSE g.mask_state END,
+         -- What shows a cheque or a card stays one, and a card says more.
+         page_kind = CASE
+           WHEN g.page_kind = 'card' OR t.proposals @> '[{"kind": "card"}]' THEN 'card'
+           WHEN g.page_kind = 'cheque' OR t.outcome = 'proposed' THEN 'cheque'
+           WHEN t.outcome = 'blank' THEN 'blank_or_separator'
+           ELSE g.page_kind END,
+         -- The image that was kept of the page lies the old way. Its object stays.
+         masked_image = CASE t.turn WHEN g.turn_corrected THEN g.masked_image END,
+         image_hash = CASE t.turn WHEN g.turn_corrected THEN g.image_hash END,
+         version = g.version + 1
+    FROM jsonb_to_recordset(pages) AS t (
+           id uuid, turn integer, drawing_version text, outcome text, text_page jsonb, proposals jsonb)
+   WHERE g.firm_id = held.firm_id AND g.id = t.id;
+
+  INSERT INTO files.text_page (id, firm_id, practice_id, page_id, content_hash, object, not_read_areas,
+                               restricted_kind, is_protected)
+  SELECT x.id, held.firm_id, held.practice_id, g.id, x.content_hash, x.object, x.not_read_areas,
+         g.restricted_kind, g.is_protected
+    FROM jsonb_to_recordset(pages) AS t (id uuid, text_page jsonb)
+    JOIN files.page AS g ON g.firm_id = held.firm_id AND g.id = t.id
+   CROSS JOIN jsonb_to_record(t.text_page) AS x (id uuid, object uuid, content_hash bytea, not_read_areas jsonb)
+   WHERE t.text_page IS NOT NULL;
+
+  IF EXISTS (SELECT FROM jsonb_to_recordset(pages) AS t (proposals jsonb)
+              WHERE t.proposals @> '[{"kind": "card"}]') THEN
+    UPDATE files.part AS p
+       SET state = 'held', reason = 'card_data', failed_attempts = 0, version = p.version + 1
+     WHERE p.firm_id = held.firm_id AND p.id = held.id;
+    UPDATE files.received_file AS f
+       SET state = 'held_unread', version = f.version + 1
+     WHERE f.firm_id = held.firm_id AND f.id = held.received_file_id AND f.state IN ('sealed', 'to_be_sorted');
+    outcome := 'held';
+  ELSE
+    SELECT v.* INTO earlier FROM files.text_version AS v
+      WHERE v.firm_id = held.firm_id AND v.part_id = held.id
+      ORDER BY v.version_number DESC LIMIT 1;
+    text_version := uuidv7();
+    INSERT INTO files.text_version (id, firm_id, practice_id, part_id, version_number, content_hash, made_by,
+                                    reader_version, previous_id)
+    SELECT text_version, held.firm_id, held.practice_id, held.id, coalesce(earlier.version_number, 0) + 1,
+           r.content_hash, 'reading', r.reader_version, earlier.id
+      FROM jsonb_to_record(reading) AS r (content_hash bytea, reader_version text);
+    INSERT INTO files.text_version_page (text_version_id, page_id, text_page_id, raw_picture_hash, firm_id, practice_id)
+    SELECT text_version, t.id, x.id, x.raw_picture_hash, held.firm_id, held.practice_id
+      FROM jsonb_to_recordset(pages) AS t (id uuid, text_page jsonb)
+     CROSS JOIN jsonb_to_record(t.text_page) AS x (id uuid, raw_picture_hash bytea)
+     WHERE t.text_page IS NOT NULL;
+    UPDATE files.part AS p
+       SET state = 'ready', reason = NULL, failed_attempts = 0, version = p.version + 1
+     WHERE p.firm_id = held.firm_id AND p.id = held.id;
+    outcome := 'ready';
+  END IF;
+  RETURN NEXT;
+END
+$$;
+
+
+ALTER FUNCTION files.read_store(part uuid, reading jsonb) OWNER TO rcm_owner_files;
+
+--
 -- Name: receipt_held(uuid); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
 --
 
@@ -2168,6 +2557,54 @@ $$;
 
 
 ALTER FUNCTION files.stored_object_state_guard() OWNER TO rcm_owner_tables;
+
+--
+-- Name: text_object_record(uuid, uuid, uuid, bigint, bytea, uuid); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.text_object_record(part uuid, page uuid, object_token uuid, size bigint, content_hash bytea, key_reference uuid) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  held constant files.part := files.read_held(part, true);
+  made constant uuid := uuidv7();
+BEGIN
+  IF NOT EXISTS (SELECT FROM files.page AS g
+                  WHERE g.firm_id = held.firm_id AND g.part_id = held.id AND g.id = text_object_record.page) THEN
+    RAISE EXCEPTION 'the page is not one of the part' USING ERRCODE = 'check_violation';
+  END IF;
+  INSERT INTO files.stored_object
+         (id, firm_id, practice_id, owner_type, owner_id, object_token, size, content_hash, key_reference)
+  VALUES (made, held.firm_id, held.practice_id, 'text_page', text_object_record.page, text_object_record.object_token,
+          text_object_record.size, text_object_record.content_hash, text_object_record.key_reference);
+  RETURN made;
+END
+$$;
+
+
+ALTER FUNCTION files.text_object_record(part uuid, page uuid, object_token uuid, size bigint, content_hash bytea, key_reference uuid) OWNER TO rcm_owner_files;
+
+--
+-- Name: text_version_in_force(); Type: FUNCTION; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE FUNCTION files.text_version_in_force() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  UPDATE files.text_version_state AS s
+     SET state = 'superseded', changed_at = clock_timestamp()
+   WHERE s.firm_id = NEW.firm_id AND s.part_id = NEW.part_id AND s.state = 'current';
+  INSERT INTO files.text_version_state (text_version_id, firm_id, practice_id, part_id, state)
+  VALUES (NEW.id, NEW.firm_id, NEW.practice_id, NEW.part_id, 'current');
+  RETURN NULL;
+END
+$$;
+
+
+ALTER FUNCTION files.text_version_in_force() OWNER TO rcm_owner_tables;
 
 --
 -- Name: ticket_issue(uuid, bytea, bytea, interval); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
@@ -5969,6 +6406,27 @@ ALTER TABLE ONLY files.classification_and_link FORCE ROW LEVEL SECURITY;
 ALTER TABLE files.classification_and_link OWNER TO rcm_owner_tables;
 
 --
+-- Name: confirmed_word; Type: TABLE; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE TABLE files.confirmed_word (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    firm_id uuid NOT NULL,
+    practice_id uuid,
+    text_version_id uuid NOT NULL,
+    page_id uuid NOT NULL,
+    word_identifier integer NOT NULL,
+    confirmed_by uuid NOT NULL,
+    confirmed_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
+    CONSTRAINT confirmed_word_word_identifier CHECK ((word_identifier >= 1))
+);
+
+ALTER TABLE ONLY files.confirmed_word FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE files.confirmed_word OWNER TO rcm_owner_tables;
+
+--
 -- Name: legal_hold; Type: TABLE; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -6141,6 +6599,100 @@ ALTER TABLE ONLY files.stored_object FORCE ROW LEVEL SECURITY;
 
 
 ALTER TABLE files.stored_object OWNER TO rcm_owner_tables;
+
+--
+-- Name: text_page; Type: TABLE; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE TABLE files.text_page (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    firm_id uuid NOT NULL,
+    practice_id uuid,
+    page_id uuid NOT NULL,
+    content_hash bytea NOT NULL,
+    object uuid NOT NULL,
+    not_read_areas jsonb,
+    restricted_kind text,
+    is_protected boolean DEFAULT false NOT NULL,
+    CONSTRAINT text_page_content_hash CHECK ((octet_length(content_hash) = 33)),
+    CONSTRAINT text_page_not_read_areas CHECK (((not_read_areas IS NULL) OR (
+CASE
+    WHEN (jsonb_typeof(not_read_areas) = 'array'::text) THEN ((jsonb_array_length(not_read_areas) <= 500) AND (jsonb_array_length(not_read_areas) = jsonb_array_length(jsonb_path_query_array(not_read_areas, 'strict $[*]?((((((((@."left" >= 0 && @."left".floor() == @."left") && @."top" >= 0) && @."top".floor() == @."top") && @."width" >= 1) && @."width".floor() == @."width") && @."height" >= 1) && @."height".floor() == @."height") && !(exists (@.keyvalue()?(((@."key" != "left" && @."key" != "top") && @."key" != "width") && @."key" != "height"))))'::jsonpath))))
+    ELSE NULL::boolean
+END IS TRUE))),
+    CONSTRAINT text_page_restricted_kind CHECK ((restricted_kind = ANY (ARRAY['coverage_answer'::text, 'insurer_contract'::text, 'fee_schedule'::text, 'schedule_confirmation'::text])))
+);
+
+ALTER TABLE ONLY files.text_page FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE files.text_page OWNER TO rcm_owner_tables;
+
+--
+-- Name: text_version; Type: TABLE; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE TABLE files.text_version (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    firm_id uuid NOT NULL,
+    practice_id uuid,
+    part_id uuid NOT NULL,
+    version_number integer NOT NULL,
+    content_hash bytea NOT NULL,
+    made_by text NOT NULL,
+    reader_version text NOT NULL,
+    corrected_by uuid,
+    made_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
+    previous_id uuid,
+    CONSTRAINT text_version_content_hash CHECK ((octet_length(content_hash) = 33)),
+    CONSTRAINT text_version_corrected CHECK (((made_by = 'correction'::text) = (corrected_by IS NOT NULL))),
+    CONSTRAINT text_version_made_by CHECK ((made_by = ANY (ARRAY['reading'::text, 'correction'::text]))),
+    CONSTRAINT text_version_reader_version CHECK (((reader_version ~ '^rd[0-9]+-tess[0-9.]+-eng[0-9a-f]{8}-osd[0-9a-f]{8}$'::text) AND (length(reader_version) <= 40))),
+    CONSTRAINT text_version_version_number CHECK ((version_number >= 1))
+);
+
+ALTER TABLE ONLY files.text_version FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE files.text_version OWNER TO rcm_owner_tables;
+
+--
+-- Name: text_version_page; Type: TABLE; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE TABLE files.text_version_page (
+    text_version_id uuid NOT NULL,
+    page_id uuid NOT NULL,
+    text_page_id uuid NOT NULL,
+    raw_picture_hash bytea NOT NULL,
+    firm_id uuid NOT NULL,
+    practice_id uuid,
+    CONSTRAINT text_version_page_raw_picture_hash CHECK ((octet_length(raw_picture_hash) = 32))
+);
+
+ALTER TABLE ONLY files.text_version_page FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE files.text_version_page OWNER TO rcm_owner_tables;
+
+--
+-- Name: text_version_state; Type: TABLE; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE TABLE files.text_version_state (
+    text_version_id uuid NOT NULL,
+    firm_id uuid NOT NULL,
+    practice_id uuid,
+    part_id uuid NOT NULL,
+    state text NOT NULL,
+    changed_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
+    CONSTRAINT text_version_state_state CHECK ((state = ANY (ARRAY['current'::text, 'superseded'::text])))
+);
+
+ALTER TABLE ONLY files.text_version_state FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE files.text_version_state OWNER TO rcm_owner_tables;
 
 --
 -- Name: ticket; Type: TABLE; Schema: files; Owner: rcm_owner_tables
@@ -7056,6 +7608,22 @@ ALTER TABLE ONLY files.classification_and_link
 
 
 --
+-- Name: confirmed_word confirmed_word_once; Type: CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.confirmed_word
+    ADD CONSTRAINT confirmed_word_once UNIQUE (firm_id, text_version_id, page_id, word_identifier);
+
+
+--
+-- Name: confirmed_word confirmed_word_pkey; Type: CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.confirmed_word
+    ADD CONSTRAINT confirmed_word_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: legal_hold legal_hold_of_firm; Type: CONSTRAINT; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -7069,6 +7637,14 @@ ALTER TABLE ONLY files.legal_hold
 
 ALTER TABLE ONLY files.legal_hold
     ADD CONSTRAINT legal_hold_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: page_mask page_mask_in_force_once; Type: CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.page_mask
+    ADD CONSTRAINT page_mask_in_force_once EXCLUDE USING btree (firm_id WITH =, page_id WITH =, COALESCE(area, '"whole"'::jsonb) WITH =) WHERE ((state = 'in_force'::text)) DEFERRABLE;
 
 
 --
@@ -7253,6 +7829,70 @@ ALTER TABLE ONLY files.stored_object
 
 ALTER TABLE ONLY files.stored_object
     ADD CONSTRAINT stored_object_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: text_page text_page_object_once; Type: CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.text_page
+    ADD CONSTRAINT text_page_object_once UNIQUE (firm_id, object);
+
+
+--
+-- Name: text_page text_page_of_firm; Type: CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.text_page
+    ADD CONSTRAINT text_page_of_firm UNIQUE (firm_id, id);
+
+
+--
+-- Name: text_page text_page_pkey; Type: CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.text_page
+    ADD CONSTRAINT text_page_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: text_version text_version_number_once; Type: CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.text_version
+    ADD CONSTRAINT text_version_number_once UNIQUE (firm_id, part_id, version_number);
+
+
+--
+-- Name: text_version text_version_of_firm; Type: CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.text_version
+    ADD CONSTRAINT text_version_of_firm UNIQUE (firm_id, id);
+
+
+--
+-- Name: text_version_page text_version_page_pkey; Type: CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.text_version_page
+    ADD CONSTRAINT text_version_page_pkey PRIMARY KEY (firm_id, text_version_id, page_id);
+
+
+--
+-- Name: text_version text_version_pkey; Type: CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.text_version
+    ADD CONSTRAINT text_version_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: text_version_state text_version_state_pkey; Type: CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.text_version_state
+    ADD CONSTRAINT text_version_state_pkey PRIMARY KEY (firm_id, text_version_id);
 
 
 --
@@ -7726,13 +8366,6 @@ CREATE INDEX legal_hold_active ON files.legal_hold USING btree (firm_id, part_id
 
 
 --
--- Name: page_mask_in_force_once; Type: INDEX; Schema: files; Owner: rcm_owner_tables
---
-
-CREATE UNIQUE INDEX page_mask_in_force_once ON files.page_mask USING btree (firm_id, page_id, area) NULLS NOT DISTINCT WHERE (state = 'in_force'::text);
-
-
---
 -- Name: page_mask_of_change_request; Type: INDEX; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -7842,6 +8475,34 @@ CREATE UNIQUE INDEX retention_rule_in_force_once ON files.retention_rule USING b
 --
 
 CREATE UNIQUE INDEX stored_object_of_firm ON files.stored_object USING btree (firm_id, id);
+
+
+--
+-- Name: text_page_of_page; Type: INDEX; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE INDEX text_page_of_page ON files.text_page USING btree (firm_id, page_id);
+
+
+--
+-- Name: text_version_page_of_page; Type: INDEX; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE INDEX text_version_page_of_page ON files.text_version_page USING btree (firm_id, page_id);
+
+
+--
+-- Name: text_version_page_of_text; Type: INDEX; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE INDEX text_version_page_of_text ON files.text_version_page USING btree (firm_id, text_page_id);
+
+
+--
+-- Name: text_version_state_current_once; Type: INDEX; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE UNIQUE INDEX text_version_state_current_once ON files.text_version_state USING btree (firm_id, part_id) WHERE (state = 'current'::text);
 
 
 --
@@ -8118,6 +8779,13 @@ CREATE TRIGGER stored_object_state_guard BEFORE UPDATE ON files.stored_object FO
 
 
 --
+-- Name: text_version text_version_in_force; Type: TRIGGER; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE TRIGGER text_version_in_force AFTER INSERT ON files.text_version FOR EACH ROW EXECUTE FUNCTION files.text_version_in_force();
+
+
+--
 -- Name: job job_kept; Type: TRIGGER; Schema: identity; Owner: rcm_owner_tables
 --
 
@@ -8318,6 +8986,46 @@ ALTER TABLE ONLY files.classification_and_link
 
 ALTER TABLE ONLY files.classification_and_link
     ADD CONSTRAINT classification_and_link_practice FOREIGN KEY (firm_id, practice_id) REFERENCES identity.practice(firm_id, id);
+
+
+--
+-- Name: confirmed_word confirmed_word_confirmed_by; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.confirmed_word
+    ADD CONSTRAINT confirmed_word_confirmed_by FOREIGN KEY (firm_id, confirmed_by) REFERENCES identity.account(firm_id, id);
+
+
+--
+-- Name: confirmed_word confirmed_word_firm_id_fkey; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.confirmed_word
+    ADD CONSTRAINT confirmed_word_firm_id_fkey FOREIGN KEY (firm_id) REFERENCES identity.firm(id);
+
+
+--
+-- Name: confirmed_word confirmed_word_page; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.confirmed_word
+    ADD CONSTRAINT confirmed_word_page FOREIGN KEY (firm_id, page_id) REFERENCES files.page(firm_id, id);
+
+
+--
+-- Name: confirmed_word confirmed_word_practice; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.confirmed_word
+    ADD CONSTRAINT confirmed_word_practice FOREIGN KEY (firm_id, practice_id) REFERENCES identity.practice(firm_id, id);
+
+
+--
+-- Name: confirmed_word confirmed_word_version; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.confirmed_word
+    ADD CONSTRAINT confirmed_word_version FOREIGN KEY (firm_id, text_version_id) REFERENCES files.text_version(firm_id, id);
 
 
 --
@@ -8630,6 +9338,150 @@ ALTER TABLE ONLY files.stored_object
 
 ALTER TABLE ONLY files.stored_object
     ADD CONSTRAINT stored_object_practice FOREIGN KEY (firm_id, practice_id) REFERENCES identity.practice(firm_id, id);
+
+
+--
+-- Name: text_page text_page_firm_id_fkey; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.text_page
+    ADD CONSTRAINT text_page_firm_id_fkey FOREIGN KEY (firm_id) REFERENCES identity.firm(id);
+
+
+--
+-- Name: text_page text_page_object; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.text_page
+    ADD CONSTRAINT text_page_object FOREIGN KEY (firm_id, object) REFERENCES files.stored_object(firm_id, id);
+
+
+--
+-- Name: text_page text_page_page; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.text_page
+    ADD CONSTRAINT text_page_page FOREIGN KEY (firm_id, page_id) REFERENCES files.page(firm_id, id);
+
+
+--
+-- Name: text_page text_page_practice; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.text_page
+    ADD CONSTRAINT text_page_practice FOREIGN KEY (firm_id, practice_id) REFERENCES identity.practice(firm_id, id);
+
+
+--
+-- Name: text_version text_version_corrected_by; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.text_version
+    ADD CONSTRAINT text_version_corrected_by FOREIGN KEY (firm_id, corrected_by) REFERENCES identity.account(firm_id, id);
+
+
+--
+-- Name: text_version text_version_firm_id_fkey; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.text_version
+    ADD CONSTRAINT text_version_firm_id_fkey FOREIGN KEY (firm_id) REFERENCES identity.firm(id);
+
+
+--
+-- Name: text_version_page text_version_page_firm_id_fkey; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.text_version_page
+    ADD CONSTRAINT text_version_page_firm_id_fkey FOREIGN KEY (firm_id) REFERENCES identity.firm(id);
+
+
+--
+-- Name: text_version_page text_version_page_page; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.text_version_page
+    ADD CONSTRAINT text_version_page_page FOREIGN KEY (firm_id, page_id) REFERENCES files.page(firm_id, id);
+
+
+--
+-- Name: text_version_page text_version_page_practice; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.text_version_page
+    ADD CONSTRAINT text_version_page_practice FOREIGN KEY (firm_id, practice_id) REFERENCES identity.practice(firm_id, id);
+
+
+--
+-- Name: text_version_page text_version_page_text; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.text_version_page
+    ADD CONSTRAINT text_version_page_text FOREIGN KEY (firm_id, text_page_id) REFERENCES files.text_page(firm_id, id);
+
+
+--
+-- Name: text_version_page text_version_page_version; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.text_version_page
+    ADD CONSTRAINT text_version_page_version FOREIGN KEY (firm_id, text_version_id) REFERENCES files.text_version(firm_id, id);
+
+
+--
+-- Name: text_version text_version_part; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.text_version
+    ADD CONSTRAINT text_version_part FOREIGN KEY (firm_id, part_id) REFERENCES files.part(firm_id, id);
+
+
+--
+-- Name: text_version text_version_practice; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.text_version
+    ADD CONSTRAINT text_version_practice FOREIGN KEY (firm_id, practice_id) REFERENCES identity.practice(firm_id, id);
+
+
+--
+-- Name: text_version text_version_previous; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.text_version
+    ADD CONSTRAINT text_version_previous FOREIGN KEY (firm_id, previous_id) REFERENCES files.text_version(firm_id, id);
+
+
+--
+-- Name: text_version_state text_version_state_firm_id_fkey; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.text_version_state
+    ADD CONSTRAINT text_version_state_firm_id_fkey FOREIGN KEY (firm_id) REFERENCES identity.firm(id);
+
+
+--
+-- Name: text_version_state text_version_state_part; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.text_version_state
+    ADD CONSTRAINT text_version_state_part FOREIGN KEY (firm_id, part_id) REFERENCES files.part(firm_id, id);
+
+
+--
+-- Name: text_version_state text_version_state_practice; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.text_version_state
+    ADD CONSTRAINT text_version_state_practice FOREIGN KEY (firm_id, practice_id) REFERENCES identity.practice(firm_id, id);
+
+
+--
+-- Name: text_version_state text_version_state_version; Type: FK CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.text_version_state
+    ADD CONSTRAINT text_version_state_version FOREIGN KEY (firm_id, text_version_id) REFERENCES files.text_version(firm_id, id);
 
 
 --
@@ -9130,6 +9982,12 @@ CREATE POLICY rcm_owner_audit_select ON audit.identity_record FOR SELECT TO rcm_
 ALTER TABLE files.classification_and_link ENABLE ROW LEVEL SECURITY;
 
 --
+-- Name: confirmed_word; Type: ROW SECURITY; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE files.confirmed_word ENABLE ROW LEVEL SECURITY;
+
+--
 -- Name: legal_hold; Type: ROW SECURITY; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -9259,6 +10117,13 @@ CREATE POLICY rcm_owner_files_insert ON files.classification_and_link FOR INSERT
 
 
 --
+-- Name: confirmed_word rcm_owner_files_insert; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_insert ON files.confirmed_word FOR INSERT TO rcm_owner_files WITH CHECK ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
+
+
+--
 -- Name: legal_hold rcm_owner_files_insert; Type: POLICY; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -9329,6 +10194,34 @@ CREATE POLICY rcm_owner_files_insert ON files.stored_object FOR INSERT TO rcm_ow
 
 
 --
+-- Name: text_page rcm_owner_files_insert; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_insert ON files.text_page FOR INSERT TO rcm_owner_files WITH CHECK ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
+
+
+--
+-- Name: text_version rcm_owner_files_insert; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_insert ON files.text_version FOR INSERT TO rcm_owner_files WITH CHECK ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
+
+
+--
+-- Name: text_version_page rcm_owner_files_insert; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_insert ON files.text_version_page FOR INSERT TO rcm_owner_files WITH CHECK ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
+
+
+--
+-- Name: text_version_state rcm_owner_files_insert; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_insert ON files.text_version_state FOR INSERT TO rcm_owner_files WITH CHECK ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
+
+
+--
 -- Name: ticket rcm_owner_files_insert; Type: POLICY; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -9340,6 +10233,13 @@ CREATE POLICY rcm_owner_files_insert ON files.ticket FOR INSERT TO rcm_owner_fil
 --
 
 CREATE POLICY rcm_owner_files_select ON files.classification_and_link FOR SELECT TO rcm_owner_files USING (true);
+
+
+--
+-- Name: confirmed_word rcm_owner_files_select; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_select ON files.confirmed_word FOR SELECT TO rcm_owner_files USING ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
 
 
 --
@@ -9410,6 +10310,34 @@ CREATE POLICY rcm_owner_files_select ON files.retention_rule FOR SELECT TO rcm_o
 --
 
 CREATE POLICY rcm_owner_files_select ON files.stored_object FOR SELECT TO rcm_owner_files USING (true);
+
+
+--
+-- Name: text_page rcm_owner_files_select; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_select ON files.text_page FOR SELECT TO rcm_owner_files USING ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
+
+
+--
+-- Name: text_version rcm_owner_files_select; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_select ON files.text_version FOR SELECT TO rcm_owner_files USING ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
+
+
+--
+-- Name: text_version_page rcm_owner_files_select; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_select ON files.text_version_page FOR SELECT TO rcm_owner_files USING ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
+
+
+--
+-- Name: text_version_state rcm_owner_files_select; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_select ON files.text_version_state FOR SELECT TO rcm_owner_files USING ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
 
 
 --
@@ -9497,6 +10425,13 @@ CREATE POLICY rcm_owner_files_update ON files.stored_object FOR UPDATE TO rcm_ow
 
 
 --
+-- Name: text_version_state rcm_owner_files_update; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_update ON files.text_version_state FOR UPDATE TO rcm_owner_files USING ((firm_id = ( SELECT platform.scope_firm() AS scope_firm))) WITH CHECK ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
+
+
+--
 -- Name: ticket rcm_owner_files_update; Type: POLICY; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -9538,6 +10473,30 @@ ALTER TABLE files.retention_rule ENABLE ROW LEVEL SECURITY;
 --
 
 ALTER TABLE files.stored_object ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: text_page; Type: ROW SECURITY; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE files.text_page ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: text_version; Type: ROW SECURITY; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE files.text_version ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: text_version_page; Type: ROW SECURITY; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE files.text_version_page ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: text_version_state; Type: ROW SECURITY; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE files.text_version_state ENABLE ROW LEVEL SECURITY;
 
 --
 -- Name: ticket; Type: ROW SECURITY; Schema: files; Owner: rcm_owner_tables
@@ -10418,6 +11377,13 @@ REVOKE ALL ON FUNCTION files.area_in_page(held files.page, area jsonb) FROM PUBL
 
 
 --
+-- Name: FUNCTION area_turned(area jsonb, turn integer, width integer, height integer); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.area_turned(area jsonb, turn integer, width integer, height integer) FROM PUBLIC;
+
+
+--
 -- Name: FUNCTION check_begin(received_file uuid); Type: ACL; Schema: files; Owner: rcm_owner_files
 --
 
@@ -10892,6 +11858,53 @@ GRANT ALL ON FUNCTION files.parts_list(practice uuid, states text[], kinds text[
 
 
 --
+-- Name: FUNCTION read_begin(part uuid); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.read_begin(part uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION files.read_begin(part uuid) TO rcm_job_normal;
+
+
+--
+-- Name: FUNCTION read_fail(part uuid, reason text); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.read_fail(part uuid, reason text) FROM PUBLIC;
+GRANT ALL ON FUNCTION files.read_fail(part uuid, reason text) TO rcm_job_normal;
+
+
+--
+-- Name: FUNCTION read_held(part uuid, reading boolean); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.read_held(part uuid, reading boolean) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION read_object(part uuid); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.read_object(part uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION files.read_object(part uuid) TO rcm_job_normal;
+
+
+--
+-- Name: FUNCTION read_release(part uuid); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.read_release(part uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION files.read_release(part uuid) TO rcm_application;
+
+
+--
+-- Name: FUNCTION read_store(part uuid, reading jsonb); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.read_store(part uuid, reading jsonb) FROM PUBLIC;
+GRANT ALL ON FUNCTION files.read_store(part uuid, reading jsonb) TO rcm_job_normal;
+
+
+--
 -- Name: FUNCTION receipt_held(receipt uuid); Type: ACL; Schema: files; Owner: rcm_owner_files
 --
 
@@ -10971,6 +11984,21 @@ GRANT ALL ON FUNCTION files.retention_years(firm uuid, kind text) TO rcm_applica
 --
 
 REVOKE ALL ON FUNCTION files.stored_object_state_guard() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION text_object_record(part uuid, page uuid, object_token uuid, size bigint, content_hash bytea, key_reference uuid); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.text_object_record(part uuid, page uuid, object_token uuid, size bigint, content_hash bytea, key_reference uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION files.text_object_record(part uuid, page uuid, object_token uuid, size bigint, content_hash bytea, key_reference uuid) TO rcm_job_normal;
+
+
+--
+-- Name: FUNCTION text_version_in_force(); Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+REVOKE ALL ON FUNCTION files.text_version_in_force() FROM PUBLIC;
 
 
 --
@@ -12120,6 +13148,13 @@ GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE files.classification_and_link TO rcm_
 
 
 --
+-- Name: TABLE confirmed_word; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT SELECT,INSERT ON TABLE files.confirmed_word TO rcm_owner_files;
+
+
+--
 -- Name: TABLE legal_hold; Type: ACL; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -12245,6 +13280,48 @@ GRANT UPDATE(last_checked_at) ON TABLE files.stored_object TO rcm_application;
 
 GRANT UPDATE(state) ON TABLE files.stored_object TO rcm_application;
 GRANT SELECT(state),UPDATE(state) ON TABLE files.stored_object TO rcm_owner_files;
+
+
+--
+-- Name: TABLE text_page; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT SELECT,INSERT ON TABLE files.text_page TO rcm_owner_files;
+
+
+--
+-- Name: TABLE text_version; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT SELECT,INSERT ON TABLE files.text_version TO rcm_owner_files;
+
+
+--
+-- Name: TABLE text_version_page; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT SELECT,INSERT ON TABLE files.text_version_page TO rcm_owner_files;
+
+
+--
+-- Name: TABLE text_version_state; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT SELECT,INSERT ON TABLE files.text_version_state TO rcm_owner_files;
+
+
+--
+-- Name: COLUMN text_version_state.state; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT UPDATE(state) ON TABLE files.text_version_state TO rcm_owner_files;
+
+
+--
+-- Name: COLUMN text_version_state.changed_at; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT UPDATE(changed_at) ON TABLE files.text_version_state TO rcm_owner_files;
 
 
 --

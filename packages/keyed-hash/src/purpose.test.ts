@@ -202,7 +202,7 @@ test('purposes: what is right is a list, at every limit and when it is empty [AD
   // The list of the product is a right one.
   assert.deepEqual(
     purposes.map(({ name }) => name),
-    ['file_content'],
+    ['file_content', 'text_page', 'text_version'],
   );
   assert.ok(Object.isFrozen(purposes));
   assert.ok(definePurposes(purposes).ok);

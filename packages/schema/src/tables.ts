@@ -921,6 +921,7 @@ export const tables: Table[] = [
       content_hash: 'code',
       byte_ranges: 'code',
       page_range: 'code',
+      file_kind: 'code',
     },
     lockPlace: { place: 5, within: 3 },
     triggers: {
@@ -987,6 +988,45 @@ export const tables: Table[] = [
         'CREATE TRIGGER page_mask_guard BEFORE INSERT OR UPDATE ON files.page_mask FOR EACH ROW EXECUTE FUNCTION files.page_mask_guard()',
     },
   },
+  // The text of a document: a version for each reading or correction, which never changes. The
+  // words are in the object of a page, and no login reads one of these tables: a page can show
+  // what is of a restricted kind. Whoever writes them holds the part and its pages.
+  {
+    ...ofPages,
+    name: 'files.text_version',
+    kind: 'fact',
+    dataClass: 'C4',
+    text: { content_hash: 'secret', made_by: 'code', reader_version: 'code' },
+    triggers: {
+      text_version_in_force:
+        'CREATE TRIGGER text_version_in_force AFTER INSERT ON files.text_version FOR EACH ROW EXECUTE FUNCTION files.text_version_in_force()',
+    },
+  },
+  // Which version is in force: written by the trigger of the versions, and by nothing else.
+  {
+    ...ofPages,
+    name: 'files.text_version_state',
+    kind: 'editable',
+    ownerUpdates: [{ owner: filesOwner, columns: ['state', 'changed_at'] }],
+    dataClass: 'C3',
+    text: { state: 'code' },
+  },
+  {
+    ...ofPages,
+    name: 'files.text_page',
+    kind: 'fact',
+    dataClass: 'C4',
+    text: { content_hash: 'secret', not_read_areas: 'code', restricted_kind: 'code' },
+  },
+  {
+    ...ofPages,
+    name: 'files.text_version_page',
+    kind: 'fact',
+    dataClass: 'C4',
+    text: { raw_picture_hash: 'code' },
+  },
+  // The words that a person looked at and called right.
+  { ...ofPages, name: 'files.confirmed_word', kind: 'fact', dataClass: 'C3', text: {} },
   // How long the firm keeps each kind of document, by version. A version changes in what became
   // of it alone, as its trigger holds: the kind "versioned" lets no owner change a row.
   {
