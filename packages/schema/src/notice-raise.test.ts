@@ -273,9 +273,13 @@ test('notice_raise: the same event raises one notice, another event another [ST-
     assert.equal(again, first);
     assert.equal(count(), '1 6');
     // Of another kind the same event is another notice, and so is the key in another firm.
+    const ofTheOther = await raised(login, { kind: 'NT-04' });
+    // Raised again, each kind is answered with its own notice.
+    assert.equal(await raised(login), first);
+    assert.equal(await raised(login, { kind: 'NT-04' }), ofTheOther);
     const others = [
       await raised(login, { key: 'two' }),
-      await raised(login, { kind: 'NT-04' }),
+      ofTheOther,
       await raised(login, { subject: reviewerB.id }, ofAdminB),
     ];
     assert.equal(new Set([first, ...others]).size, 4);

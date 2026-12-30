@@ -266,8 +266,10 @@ const ofNotices = {
   rights: {},
   ownerReads: [{ owner: noticeOwner, columns: 'all', within: 'firm' }],
   ownerWrites: [noticeOwner],
-  // With what it tells of, which can be a patient's.
-  erase: { with: 'patient' },
+  // No ready kind is about a patient. The first whose subject is one's changes this: the notice
+  // then goes with the patient (data file 02, 5.2). Their 24 months are kept by a job that does
+  // not exist yet.
+  erase: { with: 'firm' },
   export: { not: 'what it tells of leaves with the record that it names' },
 } satisfies Partial<Table>;
 

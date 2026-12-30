@@ -2393,6 +2393,24 @@ test('dispatch: the reason that a handler gives with its refusal is of the list,
   }
 });
 
+test('dispatch: why a notice was refused by the database is told to the log by its name, and no other name is [FR-P5-005, NFR-SEC-09, LD-224]', async () => {
+  const line = { level: 'error', code: 'operation.failed', answer: 'failed' };
+  for (const [constraint, reason] of [
+    ['notice_not_ready', 'notice_not_ready'],
+    ['notice_user', 'notice_user'],
+    ['notification_source_key', undefined],
+    [null, undefined],
+  ] as const) {
+    const error = new DatabaseError('defect', '55000', constraint);
+    const of = sample(noteAdd, () => Promise.reject(error));
+    const sent = adding(`refused by ${String(constraint)}`);
+    assert.deepEqual(await of.dispatch(sent), { answer: 'failed' });
+    assert.deepEqual(of.said(), [
+      { ...line, op: sent.name, ...(reason && { reason }), error: 'DatabaseError' },
+    ]);
+  }
+});
+
 // The last test: it reads what every one above wrote.
 test('dispatch: the log names the operation and the answer, and nothing of the call [NFR-SEC-09]', () => {
   assert.ok(lines.length > 60, String(lines.length));

@@ -292,12 +292,31 @@ test('practice operations: the user and the other administrators are told of eac
     noticesBy(by).at(-1),
     `NT-09 no practice account ${String(third?.account)} ${readers(second, third)}`,
   );
-  // Neither the user nor the event stands in the log of a notice.
-  assert.ok(!output().includes(whom.account));
+  assertNotLogged(output(), whom.account, ...eventsOfNotices(by));
 });
 
+/** The events that the notices of a person's session are of. */
+const eventsOfNotices = ({ token }: Someone): string[] => {
+  const ids = sql(
+    `SELECT string_agg(DISTINCT n.source_key, ',') FROM notice.notification AS n
+       JOIN audit.event AS e ON e.id::text = n.source_key
+      WHERE e.session_id = (SELECT id FROM identity.session WHERE identifier_hash =
+              decode('${createHash('sha256').update(token).digest('hex')}', 'hex'))`,
+  );
+  assert.notEqual(ids, '');
+  return ids.split(',');
+};
+/** Neither whom a notice is about nor the event it is of, in the whole of a log. */
+function assertNotLogged(log: string, ...ids: string[]): void {
+  assert.ok(log.includes('"code"'), 'there is a log');
+  assert.deepEqual(
+    ids.filter((id) => log.includes(id)),
+    [],
+  );
+}
+
 test('practice operations: the change and its notice are one, and neither stands without the other [FR-P5-005, LD-224]', async (t) => {
-  const { ask } = await running(t);
+  const { ask, output } = await running(t);
   const { practice, admins, person } = smallFirm();
   const [by] = admins;
   assert.ok(by);
@@ -316,6 +335,15 @@ test('practice operations: the change and its notice are one, and neither stands
   } finally {
     sql(`UPDATE notice.kind_recipient SET state = 'in_force' WHERE kind_code = 'NT-09'`);
   }
+  // The log says why by a name, and nothing of the notice (SR-P5-09). The event it was of is
+  // gone with the act, so no identifier at all may stand in the lines of the operation.
+  const lines = output()
+    .split('\n')
+    .filter((line) => line.includes('"op":"practice.assign"'));
+  assert.equal(lines.length, 1);
+  assert.match(lines[0] ?? '', /"code":"operation\.failed".*"reason":"notice_not_ready"/);
+  assert.doesNotMatch(lines[0] ?? '', /[0-9a-f]{8}-[0-9a-f]{4}-/);
+  assertNotLogged(output(), whom.account);
   // It was raised, and the act fails after it: with what is kept of its key.
   sql(`CREATE FUNCTION public.stop_for_test() RETURNS trigger LANGUAGE plpgsql
          AS $$ BEGIN RAISE EXCEPTION 'invented' USING ERRCODE = 'data_exception'; END $$;
