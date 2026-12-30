@@ -362,8 +362,8 @@ test('release rows: the command says what it did, what differs and what it refus
     done(
       'apply: permissions: 2 added, 0 replaced, 0 withdrawn, 253 left',
       'apply: roles: 0 added, 0 replaced, 14 left',
-      'apply: actions: 2 added, 0 extended, 0 retired, 40 left',
-      'apply: operations: 6 added, 0 changed, 0 removed, 37 left',
+      'apply: actions: 2 added, 0 extended, 0 retired, 45 left',
+      'apply: operations: 6 added, 0 changed, 0 removed, 42 left',
       'apply: step kinds: 1 added, 0 changed, 2 removed, 0 left',
       'apply: notice recipients: 0 added, 0 withdrawn, 4 left',
     ),
@@ -404,8 +404,8 @@ test('release rows: the command says what it did, what differs and what it refus
     done(
       'apply: permissions: 0 added, 0 replaced, 2 withdrawn, 253 left',
       'apply: roles: 0 added, 0 replaced, 14 left',
-      'apply: actions: 0 added, 1 extended, 2 retired, 40 left',
-      'apply: operations: 0 added, 0 changed, 6 removed, 37 left',
+      'apply: actions: 0 added, 1 extended, 2 retired, 45 left',
+      'apply: operations: 0 added, 0 changed, 6 removed, 42 left',
       'apply: step kinds: 0 added, 0 changed, 1 removed, 0 left',
       'apply: notice recipients: 0 added, 0 withdrawn, 4 left',
     ),

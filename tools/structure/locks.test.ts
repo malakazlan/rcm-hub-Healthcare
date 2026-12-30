@@ -80,6 +80,8 @@ const allowed: Record<string, string[]> = {
   'packages/schema/migrations/20261231100400_reading_functions.sql': ['FOR NO KEY UPDATE'],
   // The firm that invites, so that two at once count each other.
   'packages/schema/migrations/20261231110300_invitation_functions.sql': ['FOR NO KEY UPDATE'],
+  // A page is held while a mask of it is set, after its document.
+  'packages/schema/migrations/20261231120400_mask_functions.sql': ['FOR NO KEY UPDATE'],
   // What is past its time in the short-lived store, on the way to its removal: it waits for nobody.
   'packages/schema/migrations/20261231130500_challenge_functions.sql': ['FOR NO KEY UPDATE'],
   // The account of a sign-in, whose state is not changed until it is over, before its passkey.

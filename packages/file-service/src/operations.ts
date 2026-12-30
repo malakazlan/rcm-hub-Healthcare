@@ -11,6 +11,7 @@ import * as z from 'zod';
 import { downloadCauses, downloads, ticketText } from './download.ts';
 import { listHolds, namesItsScope, setHold } from './holds.ts';
 import { decideKind } from './kinds.ts';
+import { masks } from './masks.ts';
 import { listParts, openPart, type OfPart } from './part.ts';
 import type { UploadPorts } from './ports.ts';
 import { giveUpFile, listRemovals, removePart, restorePart, type OfRemoval } from './removal.ts';
@@ -83,6 +84,11 @@ const partTarget = ({ practice, part }: OfPart) =>
     ? { firm: true as const }
     : { practices: [practice], records: [{ type: 'part', id: part }] };
 
+const pageTarget = ({ practice, page }: { practice: string | null; page: string }) =>
+  practice === null
+    ? { firm: true as const }
+    : { practices: [practice], records: [{ type: 'page', id: page }] };
+
 /** A firm that is suspended still sees how long it keeps what, and holds it back. */
 const alsoSuspended = ['active', 'suspended_contract', 'suspended_security'] as const;
 
@@ -98,16 +104,47 @@ const removalTarget = ({ practice, removal }: OfRemoval) =>
   practice === null
     ? { firm: true as const }
     : { practices: [practice], records: [{ type: 'removal', id: removal }] };
+
+/** A mask covers the whole page or one area of it, in whole points of the page as it is seen. */
+const covering = {
+  whole_page: z.boolean(),
+  area: z
+    .strictObject({
+      left: z.int().min(0),
+      top: z.int().min(0),
+      width: z.int().min(1),
+      height: z.int().min(1),
+    })
+    .nullable(),
+};
+const coversOne = ({ whole_page, area }: { whole_page: boolean; area: object | null }): boolean =>
+  whole_page === (area === null);
+/** Why a page is masked. */
+const maskReason = z.enum(['cheque', 'card']);
+const ofPage = { practice: z.uuid().nullable(), page: z.uuid() };
+const ofMask = { ...ofPage, mask: z.uuid() };
+/** What is the same for each act on a mask. */
+const maskChange = () => ({
+  ...shared(),
+  kind: 'change' as const,
+  permission: 'file.classify.confirm',
+  target: pageTarget,
+  idempotency: 'client_key' as const,
+  output: z.object({ mask: z.uuid(), mask_state: z.enum(['proposed', 'in_force']) }),
+});
+
 /** Why a document is taken out of use. */
 const removalReason = z.enum(['wrong_practice', 'wrong_patient', 'uploaded_by_mistake']);
 
 /**
- * The operations by which files come in, are checked and are read, documents are opened, sorted, taken out of
- * use, brought back and taken away, and it is said how long they are kept.
+ * The operations by which files come in, are checked and are read, documents are opened, sorted,
+ * taken out of use, brought back and taken away, what their pages show is covered, and it is said
+ * how long they are kept.
  */
 export function fileOperations(ports: UploadPorts): readonly unknown[] {
   const handle = uploads(ports);
   const download = downloads(ports);
+  const mask = masks(ports);
   return [
     defineOperation({
       ...shared(),
@@ -589,6 +626,58 @@ export function fileOperations(ports: UploadPorts): readonly unknown[] {
       output: z.object({ removal: z.uuid() }),
       audit: { action: 'file.given_up' },
       handler: (input, context: HandlerContext) => giveUpFile(input, context),
+    }),
+    // One person covers more of a page. To cover less takes two, and no operation here does.
+    defineOperation({
+      ...maskChange(),
+      name: 'mask.mark',
+      input: z.strictObject({ ...ofPage, reason: maskReason, ...covering }).refine(coversOne),
+      audit: { action: 'mask.marked' },
+      handler: (input, context: HandlerContext) => mask.mark(input, context),
+    }),
+    defineOperation({
+      ...maskChange(),
+      name: 'mask.confirm',
+      input: z.strictObject(ofMask),
+      audit: { action: 'mask.confirmed' },
+      handler: (input, context: HandlerContext) => mask.confirm(input, context),
+    }),
+    defineOperation({
+      ...maskChange(),
+      name: 'mask.correct',
+      input: z.strictObject({ ...ofMask, ...covering }).refine(coversOne),
+      audit: { action: 'mask.corrected' },
+      handler: (input, context: HandlerContext) => mask.correct(input, context),
+    }),
+    defineOperation({
+      ...maskChange(),
+      name: 'mask.enlarge',
+      input: z.strictObject({ ...ofMask, ...covering }).refine(coversOne),
+      audit: { action: 'mask.enlarged' },
+      handler: (input, context: HandlerContext) => mask.enlarge(input, context),
+    }),
+    defineOperation({
+      ...shared(),
+      name: 'mask.view',
+      kind: 'read',
+      permission: 'file.classify.confirm',
+      target: pageTarget,
+      idempotency: 'none',
+      input: z.strictObject(ofPage),
+      output: z.object({
+        masks: z.array(
+          z.object({
+            id: z.uuid(),
+            state: z.enum(['proposed', 'in_force']),
+            reason: maskReason,
+            ...covering,
+            proposed_by_code: z.boolean(),
+            confirmed_at: z.iso.datetime().nullable(),
+          }),
+        ),
+      }),
+      audit: { action: 'page.masks_viewed' },
+      handler: (input, context: HandlerContext) => mask.view(input, context),
     }),
   ];
 }

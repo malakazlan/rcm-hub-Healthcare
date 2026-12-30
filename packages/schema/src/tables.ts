@@ -950,6 +950,12 @@ export const tables: Table[] = [
       },
     ],
     ownerWrites: [filesOwner],
+    // The image of a page whose masks cover more now is discarded with that.
+    ownerUpdates: [{ owner: filesOwner, columns: ['state'] }],
+    triggers: {
+      stored_object_state_guard:
+        'CREATE TRIGGER stored_object_state_guard BEFORE UPDATE ON files.stored_object FOR EACH ROW EXECUTE FUNCTION files.stored_object_state_guard()',
+    },
     dataClass: 'C4',
     export: { not: 'the bytes leave with the record that owns them' },
     text: {
@@ -1081,6 +1087,10 @@ export const tables: Table[] = [
     ],
     dataClass: 'C3',
     text: { area: 'code', reason: 'code', confirmed_under: 'code', state: 'code' },
+    triggers: {
+      page_mask_guard:
+        'CREATE TRIGGER page_mask_guard BEFORE INSERT OR UPDATE ON files.page_mask FOR EACH ROW EXECUTE FUNCTION files.page_mask_guard()',
+    },
   },
   // The text of a document: a version for each reading or correction, which never changes. The
   // words are in the object of a page, and no login reads one of these tables: a page can show
