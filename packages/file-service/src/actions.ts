@@ -41,6 +41,13 @@ export const fileActions: readonly Action[] = [
     detailKeys: ['part', 'kind', 'restricted_kind'],
   }),
   defineAction({ code: 'document.listed', class: 'list', detailKeys: ['parts', 'count'] }),
+  // The picture of a page, and the masked one that is kept of it (FR-P4-021, FR-P4-144).
+  defineAction({
+    code: 'page.viewed',
+    class: 'view',
+    detailKeys: ['page', 'masked', 'from', 'restricted_kind'],
+  }),
+  defineAction({ code: 'page.image_kept', class: 'change', detailKeys: ['page', 'replay'] }),
   defineAction({
     code: 'document.kind.decided',
     class: 'change',

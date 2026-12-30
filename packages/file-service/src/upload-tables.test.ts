@@ -227,6 +227,8 @@ test('receipt: no login role reads or writes files.received_file; the function a
       'kind_move rcm_owner_files false search_path=pg_catalog, pg_temp rcm_owner_files',
       'kind_propose rcm_owner_files true search_path=pg_catalog, pg_temp rcm_job_normal,rcm_owner_files',
       'object_record rcm_owner_files true search_path=pg_catalog, pg_temp rcm_job_normal,rcm_owner_files',
+      ofAPerson('page_keep_masked'),
+      ofAPerson('page_open'),
       'part_download rcm_owner_files true search_path=pg_catalog, pg_temp rcm_application,rcm_owner_files',
       // The gate and its two parts are parsed when they are made, and find no name later.
       'part_in_scope rcm_owner_files false - rcm_owner_files',

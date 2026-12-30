@@ -52,6 +52,15 @@ export const codes = [
   'files.location_unknown',
   'download.storage_unavailable',
   'download.not_withheld',
+  'page.draw_failed',
+  'page.draw_refused',
+  'page.size_differs',
+  'page.kind_unknown',
+  'page.needs_remask',
+  'page.kept_image_differs',
+  'page.object_missing',
+  'page.cache_differs',
+  'page.cache_full',
 ] as const;
 
 export type Code = (typeof codes)[number];

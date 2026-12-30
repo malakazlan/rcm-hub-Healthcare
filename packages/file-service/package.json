@@ -18,6 +18,7 @@
     "@rcm/logger": "workspace:*",
     "@rcm/object-store": "workspace:*",
     "@rcm/page-child-contract": "workspace:*",
+    "@rcm/picture": "workspace:*",
     "@rcm/sandbox": "workspace:*",
     "@rcm/scanner": "workspace:*",
     "@rcm/sealed-object": "workspace:*",

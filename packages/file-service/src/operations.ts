@@ -11,6 +11,7 @@ import * as z from 'zod';
 import { downloadCauses, downloads, ticketText } from './download.ts';
 import { listHolds, namesItsScope, setHold } from './holds.ts';
 import { decideKind } from './kinds.ts';
+import { pageImages, type OfPage, type PageView } from './pages.ts';
 import { listParts, openPart, type OfPart } from './part.ts';
 import type { UploadPorts } from './ports.ts';
 import { giveUpFile, listRemovals, removePart, restorePart, type OfRemoval } from './removal.ts';
@@ -89,6 +90,13 @@ const alsoSuspended = ['active', 'suspended_contract', 'suspended_security'] as 
 /** For how many years a kind of document may be kept (FR-P4-024). */
 const years = z.int().min(1).max(10);
 
+const ofPage = { practice: z.uuid().nullable(), page: z.uuid() };
+const pageTarget = ({ practice, page }: OfPage) =>
+  practice === null
+    ? { firm: true as const }
+    : { practices: [practice], records: [{ type: 'page', id: page }] };
+const sha256Hex = z.string().regex(/^[0-9a-f]{64}$/);
+
 const ofPart = { practice: z.uuid().nullable(), part: z.uuid() };
 const placeTarget = ({ practice }: { practice: string | null }) =>
   practice === null ? { firm: true as const } : { practices: [practice] };
@@ -108,6 +116,7 @@ const removalReason = z.enum(['wrong_practice', 'wrong_patient', 'uploaded_by_mi
 export function fileOperations(ports: UploadPorts): readonly unknown[] {
   const handle = uploads(ports);
   const download = downloads(ports);
+  const pages = pageImages(ports);
   return [
     defineOperation({
       ...shared(),
@@ -266,6 +275,43 @@ export function fileOperations(ports: UploadPorts): readonly unknown[] {
       output: z.object({ parts: z.array(z.object(listedPart)), count: z.int() }),
       audit: { action: 'document.listed' },
       handler: (input, context: HandlerContext) => listParts(input, context),
+    }),
+    // The answer comes before the picture: the route draws it when the event is written, since no
+    // child is waited for in a transaction.
+    defineOperation({
+      ...shared(),
+      name: 'page.image',
+      kind: 'read',
+      permission: opensSome(),
+      target: pageTarget,
+      idempotency: 'none',
+      input: z.strictObject(ofPage),
+      output: z.object({
+        from: z.enum(['cache', 'kept', 'drawn']),
+        masked: z.boolean(),
+        cache_key: sha256Hex,
+        size: z.int().optional(),
+        image_hash: sha256Hex.optional(),
+        /** For the route in this process: an answer that is JSON holds no function. */
+        kept: z.custom<PageView['kept']>().optional(),
+        drawing: z.custom<PageView['drawing']>().optional(),
+      }),
+      audit: { action: 'page.viewed' },
+      handler: (input, context: HandlerContext) => pages.image(input, context),
+    }),
+    // What the route has drawn of a masked page. No session calls it.
+    defineOperation({
+      ...shared(),
+      name: 'page.keep',
+      kind: 'system',
+      permission: opensSome(),
+      callers: ['machine'],
+      target: pageTarget,
+      idempotency: 'client_key',
+      input: z.strictObject({ ...ofPage, version: z.int().min(1), image_hash: sha256Hex }),
+      output: z.object({}),
+      audit: { action: 'page.image_kept' },
+      handler: (input, context: HandlerContext) => pages.keep(input, context),
     }),
     defineOperation({
       ...shared(),

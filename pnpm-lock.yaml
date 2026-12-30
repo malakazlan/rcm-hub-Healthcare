@@ -56,6 +56,9 @@ importers:
       '@rcm/object-store':
         specifier: workspace:*
         version: link:../../packages/object-store
+      '@rcm/sandbox':
+        specifier: workspace:*
+        version: link:../../packages/sandbox
       '@rcm/schema':
         specifier: workspace:*
         version: link:../../packages/schema
@@ -78,6 +81,9 @@ importers:
       '@rcm/keyed-hash':
         specifier: workspace:*
         version: link:../../packages/keyed-hash
+      '@rcm/page-child-test':
+        specifier: workspace:*
+        version: link:../../packages/page-child-test
       '@rcm/synthetic':
         specifier: workspace:*
         version: link:../../packages/synthetic
@@ -296,6 +302,9 @@ importers:
       '@rcm/page-child-contract':
         specifier: workspace:*
         version: link:../page-child-contract
+      '@rcm/picture':
+        specifier: workspace:*
+        version: link:../picture
       '@rcm/sandbox':
         specifier: workspace:*
         version: link:../sandbox
