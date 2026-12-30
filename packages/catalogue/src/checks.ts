@@ -16,6 +16,7 @@ import {
   noAuditReasons,
   noChangeAuditReasons,
   noPermissionReasons,
+  ownNoticesOperations,
   type NoChangeAuditReason,
 } from './reasons.ts';
 import { inputProblems, isObjectSchema } from './schemas.ts';
@@ -126,6 +127,11 @@ function permissionProblems(held: unknown, entry: Entry): string[] {
     if (!isReason(noPermissionReasons, values.none)) {
       return [
         `its reason for no permission is not on the list; write one of ${Object.keys(noPermissionReasons).join(', ')}, or name its permission`,
+      ];
+    }
+    if (values.none === 'own_notices' && !ownNoticesOperations.includes(entry.name)) {
+      return [
+        `its reason for no permission is that of ${ownNoticesOperations.join(', ')} alone; name its permission`,
       ];
     }
     return !ofOneself.has(values.none) && (entry.kind === 'change' || entry.kind === 'system')

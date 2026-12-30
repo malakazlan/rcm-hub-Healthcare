@@ -90,8 +90,20 @@ test('catalogue: an entry names its permission, or a reviewed reason for none [F
   const own = { permission: { none: 'own_session' } };
   const isPublic = { permission: { none: 'public_status' } };
   const ofNotices = { permission: { none: 'own_notices' } };
-  for (const entry of [noteRead, noteAdd, noteSweep]) {
-    for (const its of [own, ofNotices]) assert.deepEqual(alone(entry, its), []);
+  for (const entry of [noteRead, noteAdd, noteSweep]) assert.deepEqual(alone(entry, own), []);
+  // That of the notices is of the three operations on them alone, whatever their kind.
+  for (const name of ['notice.list_own', 'notice.count_own', 'notice.open_own']) {
+    for (const entry of [noteRead, noteAdd]) {
+      assert.deepEqual(alone(entry, { ...ofNotices, name }), []);
+    }
+  }
+  for (const [entry, name] of [
+    [noteRead, 'sample.note_read'],
+    [noteAdd, 'notice.close_own'],
+  ] as const) {
+    assert.deepEqual(alone(entry, { ...ofNotices, name }), [
+      `${name}: its reason for no permission is that of notice.list_own, notice.count_own, notice.open_own alone; name its permission`,
+    ]);
   }
   assert.deepEqual(alone(noteRead, isPublic), []);
   for (const entry of [noteAdd, noteSweep]) {
@@ -235,9 +247,9 @@ test('catalogue: an entry says in which states of the firm it runs [FR-P2-034]',
   assert.deepEqual(wrongWith(leaving), [
     'a change does not run for a firm that is leaving; take leaving out of runsIn',
   ]);
-  for (const none of ['own_session', 'own_notices']) {
-    assert.deepEqual(wrongWith({ ...leaving, permission: { none } }), []);
-  }
+  assert.deepEqual(wrongWith({ ...leaving, permission: { none: 'own_session' } }), []);
+  const opening = { name: 'notice.open_own', permission: { none: 'own_notices' } };
+  assert.deepEqual(alone(noteAdd, { ...leaving, ...opening }), []);
   assert.equal(wrongWith({ ...leaving, permission: { none: 'public_status' } }).length, 2);
   assert.deepEqual(alone(noteRead, leaving), []);
   assert.deepEqual(alone(noteSweep, leaving), []);

@@ -389,7 +389,7 @@ test('server: a dead session is signed out with its body unread, and a live one 
 
 test('server: a page that only polls its notices keeps no session alive, and any other call does [FR-P5-027, FR-P1-021, SR-P1-013, LD-230]', async (t) => {
   const { port, stop } = await running(t);
-  const [polling, working] = [signedIn('14 minutes'), signedIn('14 minutes')];
+  const [polling, working] = [signedIn('10 minutes'), signedIn('10 minutes')];
   const lastUsed = ({ id }: Session): string =>
     server.sql(database, `SELECT last_activity_at FROM identity.session WHERE id = '${id}'`);
   const was = lastUsed(polling);
@@ -403,11 +403,11 @@ test('server: a page that only polls its notices keeps no session alive, and any
   assert.equal((await ask(port, list, working.page, '{}')).answer, 'ok');
   assert.equal(standing(working), 'active used');
 
-  // Two minutes later, of the 15 that the session may rest: the poll itself finds it ended.
+  // Six minutes later, of the 15 that the session may rest: the poll itself finds it ended.
   for (const { id } of [polling, working]) {
     server.sql(
       database,
-      `UPDATE identity.session SET last_activity_at = last_activity_at - interval '2 minutes' WHERE id = '${id}'`,
+      `UPDATE identity.session SET last_activity_at = last_activity_at - interval '6 minutes' WHERE id = '${id}'`,
     );
   }
   for (const poll of polls) {

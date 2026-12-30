@@ -2467,7 +2467,7 @@ BEGIN
       FROM notice.delivery AS d
       JOIN notice.notification AS n ON n.firm_id = d.firm_id AND n.id = d.notification_id
      WHERE d.firm_id = listing.firm AND d.account_id = listing.reader AND d.channel = 'in_app'
-       AND d.queued_at > clock_timestamp() - interval '90 days'
+       AND d.queued_at > statement_timestamp() - interval '90 days'
        AND (d.queued_at, d.id) < (listing.last_at, listing.last_id)
        AND (n.practice_id IS NULL OR listing.every_practice OR n.practice_id = ANY (listing.practices))
      ORDER BY d.queued_at DESC, d.id DESC
@@ -2498,7 +2498,7 @@ BEGIN
       FROM notice.delivery AS d
       JOIN notice.notification AS n ON n.firm_id = d.firm_id AND n.id = d.notification_id
      WHERE d.firm_id = firm AND d.account_id = reader AND d.channel = 'in_app' AND d.state = 'listed'
-       AND d.queued_at > clock_timestamp() - interval '90 days'
+       AND d.queued_at > statement_timestamp() - interval '90 days'
        AND (n.practice_id IS NULL OR every_practice OR n.practice_id = ANY (practices)));
 END
 $$;
@@ -7438,6 +7438,13 @@ CREATE INDEX session_active ON identity.session USING btree (firm_id, account_id
 --
 
 CREATE INDEX delivery_of_reader ON notice.delivery USING btree (firm_id, account_id, queued_at DESC, id DESC) WHERE (channel = 'in_app'::text);
+
+
+--
+-- Name: delivery_unopened; Type: INDEX; Schema: notice; Owner: rcm_owner_tables
+--
+
+CREATE INDEX delivery_unopened ON notice.delivery USING btree (firm_id, account_id, queued_at) WHERE ((channel = 'in_app'::text) AND (state = 'listed'::text));
 
 
 --

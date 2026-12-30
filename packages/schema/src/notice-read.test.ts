@@ -407,16 +407,44 @@ test('notices of self: without the wall of the tables the functions themselves k
   });
 });
 
-/** Writes this many deliveries at once: of one reader each `of`, or all of one. */
-const tellMany = (count: number, to: string): void => {
+/** Writes this many deliveries of one reader at once, all of them so long ago. */
+const tellMany = (count: number, to: string, ago = '0'): void => {
+  key += 1;
+  const its = `many ${String(key)} `;
   sql(
     `INSERT INTO notice.notification (firm_id, kind_code, subject_type, subject_id, event_count, event_date, source_key)
-       SELECT '${firmA}', 'NT-09', 'account', '${to}', 1, '2027-03-09', 'many ' || n FROM generate_series(1, ${String(count)}) AS n;
-     INSERT INTO notice.delivery (firm_id, notification_id, account_id, rule_no)
-       SELECT firm_id, id, '${to}', 1 FROM notice.notification WHERE source_key LIKE 'many %';
-     ANALYZE notice.notification, notice.delivery;`,
+       SELECT '${firmA}', 'NT-09', 'account', '${to}', 1, '2027-03-09', '${its}' || n FROM generate_series(1, ${String(count)}) AS n;
+     INSERT INTO notice.delivery (firm_id, notification_id, account_id, rule_no, queued_at)
+       SELECT firm_id, id, '${to}', 1, clock_timestamp() - interval '${ago}' FROM notice.notification WHERE source_key LIKE '${its}%';
+     VACUUM ANALYZE notice.notification, notice.delivery;`,
   );
 };
+/**
+ * The plans by which one login runs the statements of a function, as PostgreSQL tells them of a
+ * run: for each of seven calls, for after five it can take one plan for whatever is asked.
+ */
+async function plansOf(statement: { text: string; values: unknown[] }): Promise<string[]> {
+  return asSuperuser(async (db) => {
+    await db.query("LOAD 'auto_explain'");
+    await db.query('SET auto_explain.log_min_duration = 0');
+    await db.query('SET auto_explain.log_nested_statements = on');
+    await db.query('SET auto_explain.log_analyze = on');
+    const plans: string[] = [];
+    db.on('notice', ({ message = '' }) => {
+      if (message.includes('FROM notice.delivery')) plans.push(message);
+    });
+    for (let round = 0; round < 7; round += 1) {
+      await inTransaction(db, async () => {
+        await db.query(opens(ofReader));
+        await db.query('SET LOCAL ROLE rcm_application');
+        await db.query('SET LOCAL client_min_messages = log');
+        await db.query(statement);
+      });
+    }
+    assert.equal(plans.length, 7, statement.text);
+    return plans;
+  });
+}
 const median = (took: number[]): number =>
   took.sort((a, b) => a - b)[Math.floor(took.length / 2)] ?? 0;
 /** How long a call lasts in the database at the median, over this many. */
@@ -433,23 +461,28 @@ async function timed(login: Client, text: string, values: unknown[]): Promise<nu
   return median(took);
 }
 
-test('notices of self: beside 10,000 deliveries of others the list and the counter read their one index once, each under 5 ms [NF-P5-06, LD-230]', async (t) => {
+test('notices of self: beside 10,000 deliveries of others the list and the counter each read their own index once, each under 5 ms [NF-P5-06, LD-230]', async (t) => {
   tellMany(10_000, many);
   assert.equal(
     sql(
-      `SELECT pg_get_indexdef(indexrelid) FROM pg_index WHERE indexrelid = 'notice.delivery_of_reader'::regclass`,
+      `SELECT pg_get_indexdef(indexrelid) FROM pg_index
+        WHERE indrelid = 'notice.delivery'::regclass AND NOT indisunique ORDER BY 1`,
     ),
-    "CREATE INDEX delivery_of_reader ON notice.delivery USING btree (firm_id, account_id, queued_at DESC, id DESC) WHERE (channel = 'in_app'::text)",
+    [
+      "CREATE INDEX delivery_of_reader ON notice.delivery USING btree (firm_id, account_id, queued_at DESC, id DESC) WHERE (channel = 'in_app'::text)",
+      "CREATE INDEX delivery_unopened ON notice.delivery USING btree (firm_id, account_id, queued_at) WHERE ((channel = 'in_app'::text) AND (state = 'listed'::text))",
+    ].join('\n'),
   );
   // How often this transaction began to read the table and each of its indexes.
   const begun = `SELECT c.relname::text AS of, pg_stat_get_xact_numscans(c.oid)::integer AS times
      FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace
     WHERE n.nspname = 'notice' AND c.relname LIKE 'delivery%' ORDER BY 1`;
   await asSuperuser(async (db) => {
-    for (const statement of [
-      { text: listText, values: [null, 20] },
-      { text: countText, values: [] },
+    for (const asked of [
+      { text: listText, values: [null, 20], index: 'delivery_of_reader' },
+      { text: countText, values: [], index: 'delivery_unopened' },
     ]) {
+      const { index, ...statement } = asked;
       await inTransaction(db, async () => {
         await db.query(opens(ofReader));
         const { rows: before } = await db.query<{ of: string; times: number }>(begun);
@@ -460,11 +493,12 @@ test('notices of self: beside 10,000 deliveries of others the list and the count
         assert.deepEqual(
           after.map(({ of, times }, at) => [of, times - (before[at]?.times ?? 0)]),
           [
-            ['delivery', 0],
-            ['delivery_of_reader', 1],
-            ['delivery_once', 0],
-            ['delivery_pkey', 0],
-          ],
+            'delivery',
+            'delivery_of_reader',
+            'delivery_once',
+            'delivery_pkey',
+            'delivery_unopened',
+          ].map((one) => [one, one === index ? 1 : 0]),
           statement.text,
         );
       });
@@ -489,5 +523,39 @@ test('notices of self: of 5,000 unopened the counter is exact and the list is on
     const list = await timed(login, listText, [page.at(-1), 20]);
     const counter = await timed(login, countText, []);
     t.diagnostic(`a page of 5,000: ${list.toFixed(2)} ms; the counter: ${counter.toFixed(2)} ms`);
+  });
+});
+
+test('notices of self: what is older than 90 days is passed over by the index and not row by row, however much there is [NF-P5-06, FR-P5-015, LD-230]', async (t) => {
+  tellMany(40_000, reader, '91 days');
+  for (const statement of [
+    { text: listText, values: [null, 20] },
+    { text: countText, values: [] },
+  ]) {
+    for (const plan of await plansOf(statement)) {
+      assert.match(plan, /Index Cond: .*queued_at > \(statement_timestamp\(\) - /, plan);
+      assert.doesNotMatch(plan, /Seq Scan on delivery|Rows Removed by Filter/, plan);
+    }
+  }
+  await asPeople(async (login) => {
+    const list = await timed(login, listText, [null, 20]);
+    const counter = await timed(login, countText, []);
+    t.diagnostic(
+      `beside 40,000 old ones of the reader: ${list.toFixed(2)} ms; the counter: ${counter.toFixed(2)} ms`,
+    );
+  });
+});
+
+test('notices of self: the counter of a reader who holds a large share of the table reads no delivery but by its own index [NF-P5-06, LD-230]', async (t) => {
+  tellMany(40_000, reader);
+  tellMany(200_000, many);
+  for (const plan of await plansOf({ text: countText, values: [] })) {
+    assert.equal(plan.match(/ delivery_\w+/g)?.join(), ' delivery_unopened', plan);
+    assert.doesNotMatch(plan, /Seq Scan on delivery/, plan);
+  }
+  await asPeople(async (login) => {
+    assert.equal(await unopened(login), 40_000);
+    const counter = await timed(login, countText, []);
+    t.diagnostic(`the counter of 40,000 unopened of 240,000: ${counter.toFixed(2)} ms`);
   });
 });

@@ -5,6 +5,13 @@ export const noPermissionReasons = Object.freeze({
   public_status: 'It tells the health of the service and nothing of a firm.',
 });
 
+/** The operations that may ask for no permission because they are of the caller's own notices. */
+export const ownNoticesOperations: readonly unknown[] = Object.freeze([
+  'notice.list_own',
+  'notice.count_own',
+  'notice.open_own',
+]);
+
 /** Why a read may leave no audit event. A new reason is a change to this file. */
 export const noAuditReasons = Object.freeze({
   own_session_read: 'The caller reads what it is itself.',

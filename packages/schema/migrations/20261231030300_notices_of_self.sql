@@ -16,7 +16,9 @@ $$;
 -- A page of the notices of the last 90 days (FR-P5-015), newest first: those older than the
 -- delivery `before`, which is one of the reader. A delivery is written with its notice, so its
 -- time is that of the notice. One of a practice is there while the scope holds the practice: what
--- the reader may see now counts, and not what they could when it was raised (SR-P5-08).
+-- the reader may see now counts, and not what they could when it was raised (SR-P5-08). The 90
+-- days are counted from the time of the statement, which an index can be asked with: with a clock
+-- that runs on, each older one would be read to be passed over.
 CREATE FUNCTION platform.notices_of_self(before uuid, page integer) RETURNS TABLE (
   id uuid, kind_code text, event_count integer, event_date date,
   raised_at timestamp with time zone, opened_at timestamp with time zone
@@ -55,7 +57,7 @@ BEGIN
       FROM notice.delivery AS d
       JOIN notice.notification AS n ON n.firm_id = d.firm_id AND n.id = d.notification_id
      WHERE d.firm_id = listing.firm AND d.account_id = listing.reader AND d.channel = 'in_app'
-       AND d.queued_at > clock_timestamp() - interval '90 days'
+       AND d.queued_at > statement_timestamp() - interval '90 days'
        AND (d.queued_at, d.id) < (listing.last_at, listing.last_id)
        AND (n.practice_id IS NULL OR listing.every_practice OR n.practice_id = ANY (listing.practices))
      ORDER BY d.queued_at DESC, d.id DESC
@@ -79,7 +81,7 @@ BEGIN
       FROM notice.delivery AS d
       JOIN notice.notification AS n ON n.firm_id = d.firm_id AND n.id = d.notification_id
      WHERE d.firm_id = firm AND d.account_id = reader AND d.channel = 'in_app' AND d.state = 'listed'
-       AND d.queued_at > clock_timestamp() - interval '90 days'
+       AND d.queued_at > statement_timestamp() - interval '90 days'
        AND (n.practice_id IS NULL OR every_practice OR n.practice_id = ANY (practices)));
 END
 $$;
