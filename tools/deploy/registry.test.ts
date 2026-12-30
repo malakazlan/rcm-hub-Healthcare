@@ -66,7 +66,7 @@ test('registry: nothing of the form of a credential is told [08-3]', () => {
     '1234567',
     // The rest of a line that a program reads as a command, and a sign that is not seen.
     '::add-mask::x',
-    'red\u001b[31m',
+    'word\u001b[31m',
   ]) {
     assert.equal(
       reason(`ERROR: sent ${secret} twice`),
