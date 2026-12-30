@@ -66,7 +66,10 @@ export function blanked(picture: Picture, masks: readonly Rectangle[]): Picture 
   return { ...picture, points };
 }
 
-function liesIn(picture: Picture, { left, top, width, height }: Rectangle): boolean {
+function liesIn(
+  picture: Pick<Picture, 'width' | 'height'>,
+  { left, top, width, height }: Rectangle,
+): boolean {
   return (
     [left, top, width, height].every((value) => Number.isSafeInteger(value)) &&
     left >= 0 &&
@@ -76,6 +79,32 @@ function liesIn(picture: Picture, { left, top, width, height }: Rectangle): bool
     left + width <= picture.width &&
     top + height <= picture.height
   );
+}
+
+/**
+ * Where a rectangle of a picture of this width and height lies once the picture is turned,
+ * clockwise by so many degrees.
+ */
+export function movedByTurn(
+  area: Rectangle,
+  turn: 0 | 90 | 180 | 270,
+  width: number,
+  height: number,
+): Rectangle {
+  if (!liesIn({ width, height }, area)) throw new PictureError('rectangle');
+  const right = width - area.left - area.width;
+  const below = height - area.top - area.height;
+  const onItsSide = { width: area.height, height: area.width };
+  switch (turn) {
+    case 0:
+      return area;
+    case 90:
+      return { left: below, top: area.left, ...onItsSide };
+    case 180:
+      return { ...area, left: right, top: below };
+    case 270:
+      return { left: area.top, top: right, ...onItsSide };
+  }
 }
 
 /** The smallest form that holds every point of the picture as it is. */
