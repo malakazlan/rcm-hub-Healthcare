@@ -6,12 +6,17 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { setTimeout as pause } from 'node:timers/promises';
 import {
+  access as productAccess,
   catalogue,
   defineAction,
+  permissionOfReferenceDocument,
+  permissionOfRestrictedKind,
   rows,
   stepKindList,
   stepKindRows,
   stepKinds as productStepKinds,
+  type Access,
+  type Permission,
   type StepKind,
 } from '@rcm/catalogue';
 import { rowDifferences, tables } from '@rcm/schema';
@@ -41,10 +46,23 @@ const sampleKind: StepKind = {
   purposeFrom: 'job',
   owner: { table: 'identity.job', key: 'id' },
 };
+const samplePermission = (name: string): Permission => ({
+  ...{ name, group: 'work', dataClass: 'C3', grantable: 'yes', agent: false, allows: 'Invented' },
+});
+/** The product with the permissions of the samples, which no role holds. */
+const sampleAccess: Access = {
+  ...productAccess,
+  permissions: [
+    ...productAccess.permissions,
+    samplePermission('sample.note.add'),
+    samplePermission('sample.note.read'),
+  ],
+};
 const samples: Lists = {
   operations: [...productOperations, ...sampleOperations],
   actions: [...productActions, ...sampleActions],
   stepKinds: [sampleKind],
+  access: sampleAccess,
 };
 
 interface Answer {
@@ -104,7 +122,12 @@ const environmentOf = (database: string, build = first): Record<string, string> 
   BUILD: build,
 });
 const held = (database: string): string =>
-  ['platform.operation', 'audit.action', 'queue.step_kind']
+  [
+    ...['platform.operation', 'audit.action', 'queue.step_kind'],
+    ...['permission_key', 'permission', 'role_key', 'role', 'role_permission'].map(
+      (table) => `identity.${table}`,
+    ),
+  ]
     .map((table) => server.sql(database, `SELECT xmin, t FROM ${table} AS t ORDER BY t::text`))
     .join('\n');
 
@@ -116,6 +139,8 @@ test('release rows: a release brings the lists of the product into a new databas
   assert.deepEqual(
     answer,
     done(
+      'apply: permissions: 253 added, 0 replaced, 0 withdrawn, 0 left',
+      'apply: roles: 14 added, 0 replaced, 0 left',
       `apply: actions: ${String(productActions.length - 1)} added, 0 extended, 0 retired, 1 left`,
       `apply: operations: ${String(count)} added, 0 changed, 0 removed, 0 left`,
       `apply: step kinds: ${String(productStepKinds.length)} added, 0 changed, 0 removed, 0 left`,
@@ -124,10 +149,42 @@ test('release rows: a release brings the lists of the product into a new databas
   assert.deepEqual(await asProcess(['check'], environment), same);
   // Without other lists it is the same command.
   assert.deepEqual(await release(['check'], environment), same);
+  // Every version is the first, in force, and of the release that brought it.
+  for (const [table, count] of [
+    ['permission', 253],
+    ['role', 14],
+  ] as const) {
+    assert.equal(
+      server.sql(
+        database,
+        `SELECT version, state, release, count(*) FROM identity.${table} GROUP BY 1, 2, 3`,
+      ),
+      `1|in_force|${first}|${String(count)}`,
+    );
+    assert.equal(server.sql(database, `SELECT count(*) FROM identity.${table}_key`), String(count));
+  }
+  assert.equal(
+    server.sql(
+      database,
+      `SELECT count(*), count(*) FILTER (WHERE second_person) FROM identity.role_permission`,
+    ),
+    '592|79',
+  );
+  // Counted in the matrix of the requirements: the widest mark that a role of a firm has.
+  assert.equal(
+    server.sql(
+      database,
+      `SELECT string_agg(coalesce(widest_scope, 'none') || ' ' || held, ', ' ORDER BY widest_scope)
+         FROM (SELECT widest_scope, count(*) AS held FROM identity.permission GROUP BY 1) AS width`,
+    ),
+    'assigned 126, firm 71, own 7, team 1, none 48',
+  );
   const before = held(database);
   assert.deepEqual(
     await release(['apply'], environmentOf(database, second)),
     done(
+      'apply: permissions: 0 added, 0 replaced, 0 withdrawn, 253 left',
+      'apply: roles: 0 added, 0 replaced, 14 left',
       `apply: actions: 0 added, 0 extended, 0 retired, ${String(productActions.length)} left`,
       `apply: operations: 0 added, 0 changed, 0 removed, ${String(count)} left`,
       `apply: step kinds: 0 added, 0 changed, 0 removed, ${String(productStepKinds.length)} left`,
@@ -141,7 +198,10 @@ test('release rows: a release brings the operations of the files and their actio
   const environment = environmentOf(database);
   const answer = await release(['check'], environment);
   assert.deepEqual(
-    [answer.code, answer.err.filter((line) => line.includes('missing: file.'))],
+    [
+      answer.code,
+      answer.err.filter((line) => /(?:action|operation|kind) missing: file\./.test(line)),
+    ],
     [
       1,
       [
@@ -208,11 +268,15 @@ test('release rows: the command says what it did, what differs and what it refus
       'check: operation missing: sample.note_wait',
       'check: step kind missing: sample.note_reading',
       'check: step kind not in the list: file.check',
+      'check: permission missing: sample.note.add',
+      'check: permission missing: sample.note.read',
     ),
   );
   assert.deepEqual(
     await release(['apply'], environment, samples),
     done(
+      'apply: permissions: 2 added, 0 replaced, 0 withdrawn, 253 left',
+      'apply: roles: 0 added, 0 replaced, 14 left',
       'apply: actions: 2 added, 0 extended, 0 retired, 26 left',
       'apply: operations: 6 added, 0 changed, 0 removed, 26 left',
       'apply: step kinds: 1 added, 0 changed, 1 removed, 0 left',
@@ -241,6 +305,7 @@ test('release rows: the command says what it did, what differs and what it refus
   const retired: Lists = {
     operations: productOperations,
     stepKinds: [],
+    access: productAccess,
     actions: [
       ...productActions,
       defineAction({ code: 'note.viewed', class: 'view', detailKeys: ['kind'], retired: true }),
@@ -250,6 +315,8 @@ test('release rows: the command says what it did, what differs and what it refus
   assert.deepEqual(
     await release(['apply'], environmentOf(database, second), retired),
     done(
+      'apply: permissions: 0 added, 0 replaced, 2 withdrawn, 253 left',
+      'apply: roles: 0 added, 0 replaced, 14 left',
       'apply: actions: 0 added, 1 extended, 2 retired, 26 left',
       'apply: operations: 0 added, 0 changed, 6 removed, 26 left',
       'apply: step kinds: 0 added, 0 changed, 1 removed, 0 left',
@@ -280,6 +347,7 @@ test('release rows: each wrong use has its exit code, and says no address [NFR-O
     operations: [...sampleOperations, { name: `Not A Name ${hidden}` }],
     actions: [...samples.actions, null],
     stepKinds: [],
+    access: sampleAccess,
   };
   const registry = catalogue(wrong.operations, wrong.actions);
   assert.ok(!registry.ok);
@@ -336,6 +404,7 @@ test('release rows: each wrong use has its exit code, and says no address [NFR-O
         operations: many,
         actions: productActions,
         stepKinds: [],
+        access: sampleAccess,
       }),
       failed(2, `${word}: the list is refused: there are more than 5000 operations`),
     );
@@ -556,6 +625,88 @@ test('release rows: a kind of step that is wrong or whose step waits stops the r
   server.sql(database, 'DELETE FROM queue.platform_step');
   assert.equal((await release(['apply'], environmentOf(database, second), without)).code, 0);
   assert.deepEqual(await release(['check'], environment, without), same);
+});
+
+test('release access: a release never goes without its permissions, and not with a wrong list [SR-P2-052, LD-217]', async () => {
+  const database = await productDatabase(server);
+  const environment = environmentOf(database);
+  const before = held(database);
+  const { access, ...others } = samples;
+  assert.equal(access, sampleAccess);
+  // @ts-expect-error: the lists of a release hold the permissions and roles, or do not compile.
+  const without: Lists = others;
+  for (const word of ['apply', 'check']) {
+    const { code, out } = await release([word], environment, without);
+    assert.deepEqual([code === 0, out], [false, []], word);
+  }
+  const wrong: Lists = {
+    ...samples,
+    access: { ...sampleAccess, roles: sampleAccess.roles.slice(1), permissions: [] },
+  };
+  for (const word of ['apply', 'check']) {
+    assert.deepEqual(
+      await release([word], environment, wrong),
+      failed(
+        2,
+        `${word}: the lists of permissions and roles have 593 problems: \`pnpm check\` names them`,
+      ),
+    );
+  }
+  // The operations of the samples ask for what is no permission of the product.
+  const unknown = await release(['apply'], environment, { ...samples, access: productAccess });
+  assert.equal(unknown.code, 1);
+  assert.ok(
+    unknown.err.includes(
+      'apply: operation sample.note_add: it asks for sample.note.add, which is no permission of the list',
+    ),
+  );
+  assert.equal(held(database), before);
+  const checked = await release(['check'], environment, { ...samples, access: productAccess });
+  assert.ok(
+    checked.err.includes('check: operation names no permission: sample.note_add sample.note.add'),
+  );
+});
+
+test('release access: every permission that the product asks for is one of its permissions [FR-P2-020, LD-217]', async () => {
+  const database = await productDatabase(server);
+  const registry = catalogue(productOperations, productActions);
+  assert.ok(registry.ok);
+  /** What the functions and the policies of the database ask for by its name. */
+  const asked = server.sql(
+    database,
+    `SELECT DISTINCT found[1]
+       FROM (SELECT coalesce(prosrc, '') || coalesce(pg_get_functiondef(oid), '') AS text
+               FROM pg_proc WHERE prokind = 'f' AND pronamespace::regnamespace::text !~ '^(pg_|information_schema)'
+             UNION ALL
+             SELECT concat_ws(' ', qual, with_check) FROM pg_policies) AS source,
+            regexp_matches(text, 'scope_(?:has|reaches)\\(\\s*''([^'']*)''', 'g') AS found`,
+  );
+  const codes = {
+    operations: rows(registry).operations.flatMap(({ permissions }) => permissions),
+    tables: tables.flatMap(({ shape }) => (shape.by === 'firm' ? [shape.permission] : [])),
+    kinds: [...Object.values(permissionOfRestrictedKind), permissionOfReferenceDocument],
+    database: asked.split('\n'),
+  };
+  const known = new Set(productAccess.permissions.map(({ name }) => name));
+  for (const [place, named] of Object.entries(codes)) {
+    // Each of them asks for some: a place where none is found was not read.
+    assert.ok(named.length > 1, place);
+    assert.deepEqual(
+      named.filter((code) => !known.has(code)),
+      [],
+      place,
+    );
+  }
+  assert.ok(codes.database.includes('file.classify.confirm'));
+});
+
+test('release access: the time of a first run and of one that changes nothing is printed [NFR-OPS]', async (t) => {
+  const database = await productDatabase(server);
+  for (const what of ['a first run', 'a run that changes nothing']) {
+    const begun = performance.now();
+    assert.equal((await release(['apply'], environmentOf(database))).code, 0);
+    t.diagnostic(`${what}: ${(performance.now() - begun).toFixed(0)} ms`);
+  }
 });
 
 test('step kinds: the durable row of every kind of the product is found by a column that is there [ADR-014]', async () => {

@@ -5022,11 +5022,14 @@ CREATE TABLE identity.permission (
     agent boolean NOT NULL,
     release text NOT NULL,
     state text NOT NULL,
-    CONSTRAINT permission_allows_check CHECK ((length(allows) <= 400)),
+    version integer DEFAULT 1 NOT NULL,
+    CONSTRAINT permission_allows_check CHECK ((length(allows) <= 600)),
     CONSTRAINT permission_data_class_check CHECK ((length(data_class) <= 10)),
     CONSTRAINT permission_grantable_check CHECK ((grantable = ANY (ARRAY['yes'::text, 'role_only'::text, 'no'::text]))),
+    CONSTRAINT permission_permission_group_check CHECK ((permission_group = ANY (ARRAY['own'::text, 'read'::text, 'work'::text, 'quality'::text, 'approval'::text, 'take_out'::text, 'settings'::text, 'administration'::text, 'compliance'::text, 'client'::text, 'operator'::text]))),
     CONSTRAINT permission_release_check CHECK ((length(release) <= 40)),
     CONSTRAINT permission_state_check CHECK ((state = ANY (ARRAY['in_force'::text, 'replaced'::text, 'withdrawn'::text]))),
+    CONSTRAINT permission_version_check CHECK ((version > 0)),
     CONSTRAINT permission_widest_scope_check CHECK ((widest_scope = ANY (ARRAY['own'::text, 'team'::text, 'assigned'::text, 'firm'::text])))
 );
 
@@ -5890,14 +5893,6 @@ ALTER TABLE ONLY identity.location_setting
 
 
 --
--- Name: permission_key permission_key_name_permission_group_key; Type: CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
---
-
-ALTER TABLE ONLY identity.permission_key
-    ADD CONSTRAINT permission_key_name_permission_group_key UNIQUE (name, permission_group);
-
-
---
 -- Name: permission_key permission_key_pkey; Type: CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
 --
 
@@ -5906,11 +5901,11 @@ ALTER TABLE ONLY identity.permission_key
 
 
 --
--- Name: permission permission_name_release_key; Type: CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+-- Name: permission permission_name_version_key; Type: CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
 --
 
 ALTER TABLE ONLY identity.permission
-    ADD CONSTRAINT permission_name_release_key UNIQUE (name, release);
+    ADD CONSTRAINT permission_name_version_key UNIQUE (name, version);
 
 
 --
@@ -7109,11 +7104,11 @@ ALTER TABLE ONLY identity.location_setting
 
 
 --
--- Name: permission permission_name_permission_group_fkey; Type: FK CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+-- Name: permission permission_name_fkey; Type: FK CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
 --
 
 ALTER TABLE ONLY identity.permission
-    ADD CONSTRAINT permission_name_permission_group_fkey FOREIGN KEY (name, permission_group) REFERENCES identity.permission_key(name, permission_group);
+    ADD CONSTRAINT permission_name_fkey FOREIGN KEY (name) REFERENCES identity.permission_key(name);
 
 
 --

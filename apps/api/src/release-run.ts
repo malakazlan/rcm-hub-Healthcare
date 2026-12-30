@@ -1,11 +1,14 @@
 import {
+  access as productAccess,
+  accessList,
+  AccessRefused,
   catalogue,
   rows,
   stepKindList,
   stepKindRows,
   stepKinds as productStepKinds,
   StepKindsRefused,
-  type Rows,
+  type Access,
   type StepKindRow,
 } from '@rcm/catalogue';
 import { isBuild } from '@rcm/logger';
@@ -20,6 +23,7 @@ import {
   tables,
   type Environment,
   type Output,
+  type ReleaseRows,
   type Words,
 } from '@rcm/schema';
 import { actions as productActions } from './actions.ts';
@@ -30,12 +34,16 @@ export interface Lists {
   operations: readonly unknown[];
   actions: readonly unknown[];
   stepKinds: readonly unknown[];
+  /** The permissions and roles: a release never goes without them. */
+  access: Access;
 }
 
 /** The rows of the lists, or no rows and only how many problems: a problem quotes its entry. */
-function rowsOf({ operations, actions, stepKinds }: Lists): Rows & { stepKinds: StepKindRow[] } {
+function rowsOf({ operations, actions, stepKinds, access }: Lists): Required<ReleaseRows> {
   const registry = catalogue(operations, actions);
-  if (registry.ok) return { ...rows(registry), stepKinds: kindRowsOf(stepKinds) };
+  if (registry.ok) {
+    return { ...rows(registry), stepKinds: kindRowsOf(stepKinds), access: checkedAccess(access) };
+  }
   throw new Stopped(
     exit.misused,
     `the lists of operations and actions have ${String(registry.problems.length)} problems: \`pnpm check\` names them`,
@@ -52,6 +60,19 @@ function kindRowsOf(kinds: readonly unknown[]): StepKindRow[] {
     throw new Stopped(
       exit.misused,
       `the list of step kinds has ${String(error.problems.length)} problems: \`pnpm check\` names them`,
+    );
+  }
+}
+
+/** The same of the permissions and roles, which hold together only as a whole. */
+function checkedAccess(given: Access): Access {
+  try {
+    return accessList(given);
+  } catch (error) {
+    if (!(error instanceof AccessRefused)) throw error;
+    throw new Stopped(
+      exit.misused,
+      `the lists of permissions and roles have ${String(error.problems.length)} problems: \`pnpm check\` names them`,
     );
   }
 }
@@ -80,6 +101,7 @@ export function runRelease(
     operations: productOperations,
     actions: productActions,
     stepKinds: productStepKinds,
+    access: productAccess,
   },
 ): Promise<number> {
   const known: Words = new Map([
@@ -89,11 +111,10 @@ export function runRelease(
         const [release, wanted] = [commitIn(given), rowsOf(lists)];
         const url = addressIn(given, migrationAddress);
         const did = await applyRows(url, wanted, release, { signal, waitForRunMs: limitMs / 2 });
-        return [
-          told('actions', did.actions),
-          told('operations', did.operations),
-          told('step kinds', did.stepKinds),
-        ];
+        const { access, actions, operations, stepKinds } = did;
+        return Object.entries({ ...access, actions, operations, 'step kinds': stepKinds }).map(
+          ([list, counts]) => told(list, counts),
+        );
       },
     ],
     [
