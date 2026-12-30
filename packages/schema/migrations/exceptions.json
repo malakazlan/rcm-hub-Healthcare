@@ -608,5 +608,10 @@
     "file": "20261231120400_mask_functions.sql",
     "rule": "definer",
     "reason": "The five functions by which a person sets the masks of a page and sees them, on tables that no role that logs in holds a right on (SR-P4-029). Each takes the firm and the person from the scope, asks the gate of the documents and for the permission in the practice of the page, is declared in functions.ts, and its definition is pinned."
+  },
+  {
+    "file": "20261231120600_object_discarded_guard.sql",
+    "rule": "not-listed",
+    "reason": "The trigger that keeps an object discarded once it is, whoever may write its state (FR-P4-144). It is declared in tables.ts and its function in functions.ts."
   }
 ]

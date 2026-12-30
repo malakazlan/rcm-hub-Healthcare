@@ -84,10 +84,10 @@ const partTarget = ({ practice, part }: OfPart) =>
     ? { firm: true as const }
     : { practices: [practice], records: [{ type: 'part', id: part }] };
 
-const pageTarget = ({ practice, page }: { practice: string; page: string }) => ({
-  practices: [practice],
-  records: [{ type: 'page', id: page }],
-});
+const pageTarget = ({ practice, page }: { practice: string | null; page: string }) =>
+  practice === null
+    ? { firm: true as const }
+    : { practices: [practice], records: [{ type: 'page', id: page }] };
 
 /** A firm that is suspended still sees how long it keeps what, and holds it back. */
 const alsoSuspended = ['active', 'suspended_contract', 'suspended_security'] as const;
@@ -121,7 +121,7 @@ const coversOne = ({ whole_page, area }: { whole_page: boolean; area: object | n
   whole_page === (area === null);
 /** Why a page is masked. */
 const maskReason = z.enum(['cheque', 'card']);
-const ofPage = { practice: z.uuid(), page: z.uuid() };
+const ofPage = { practice: z.uuid().nullable(), page: z.uuid() };
 const ofMask = { ...ofPage, mask: z.uuid() };
 /** What is the same for each act on a mask. */
 const maskChange = () => ({

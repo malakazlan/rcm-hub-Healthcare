@@ -141,6 +141,28 @@ BEGIN
 END
 $$;
 
+-- The mask in force that makes a proposal needless: the proposal is covered, and so is the area
+-- wanted in its place, by the mask that is given. Null where one of them is not.
+CREATE FUNCTION files.mask_in_place(proposed files.page_mask, whole boolean, area jsonb) RETURNS uuid
+  LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp
+AS $$
+  SELECT m.id FROM files.page_mask AS m
+   WHERE m.firm_id = proposed.firm_id AND m.page_id = proposed.page_id AND m.state = 'in_force'
+     AND files.mask_covers(m.whole_page, m.area, mask_in_place.whole, mask_in_place.area)
+     AND EXISTS (SELECT FROM files.page_mask AS o
+                  WHERE o.firm_id = proposed.firm_id AND o.page_id = proposed.page_id AND o.state = 'in_force'
+                    AND files.mask_covers(o.whole_page, o.area, proposed.whole_page, proposed.area))
+   ORDER BY m.id LIMIT 1
+$$;
+
+-- Takes a proposal away that a mask in force has made needless, and gives that mask.
+CREATE FUNCTION files.mask_drop(proposed files.page_mask, in_place uuid) RETURNS uuid
+  LANGUAGE sql VOLATILE SET search_path = pg_catalog, pg_temp
+AS $$
+  UPDATE files.page_mask AS m SET state = 'removed' WHERE m.firm_id = proposed.firm_id AND m.id = proposed.id
+  RETURNING in_place
+$$;
+
 -- Marks what code missed, at any time.
 CREATE FUNCTION files.mask_mark(practice uuid, page uuid, why text, whole boolean, area jsonb) RETURNS TABLE (
   mask uuid, reason text, whole_page boolean, mask_state text,
@@ -155,7 +177,7 @@ BEGIN
 END
 $$;
 
--- Puts a proposed mask in force as it is.
+-- Puts a proposed mask in force as it is, or gives the one in force that covers it already.
 CREATE FUNCTION files.mask_confirm(practice uuid, page uuid, proposal uuid) RETURNS TABLE (
   mask uuid, reason text, whole_page boolean, mask_state text,
   object_practice uuid, object_token uuid, key_reference uuid
@@ -165,7 +187,12 @@ AS $$
 DECLARE
   held constant files.page := files.mask_page(practice, page);
   proposed constant files.page_mask := files.mask_of(held, proposal, 'proposed');
+  in_place constant uuid := files.mask_in_place(proposed, proposed.whole_page, proposed.area);
 BEGIN
+  IF in_place IS NOT NULL THEN
+    RETURN QUERY SELECT * FROM files.mask_settle(held, files.mask_drop(proposed, in_place));
+    RETURN;
+  END IF;
   UPDATE files.page_mask AS m
      SET state = 'in_force', confirmed_by = platform.scope_account(),
          confirmed_under = 'file.classify.confirm', confirmed_at = clock_timestamp()
@@ -174,7 +201,8 @@ BEGIN
 END
 $$;
 
--- Puts another area in the place of a proposed one, which can be less.
+-- Puts another area in the place of a proposed one, which can be less. Where masks in force cover
+-- both, there is nothing to put.
 CREATE FUNCTION files.mask_correct(practice uuid, page uuid, proposal uuid, whole boolean, area jsonb) RETURNS TABLE (
   mask uuid, reason text, whole_page boolean, mask_state text,
   object_practice uuid, object_token uuid, key_reference uuid
@@ -184,7 +212,12 @@ AS $$
 DECLARE
   held constant files.page := files.mask_page(practice, page);
   proposed constant files.page_mask := files.mask_of(held, proposal, 'proposed');
+  in_place constant uuid := files.mask_in_place(proposed, whole, area);
 BEGIN
+  IF in_place IS NOT NULL THEN
+    RETURN QUERY SELECT * FROM files.mask_settle(held, files.mask_drop(proposed, in_place));
+    RETURN;
+  END IF;
   RETURN QUERY SELECT * FROM files.mask_settle(held, files.mask_put(held, proposed.reason, whole, area, proposed.id));
 END
 $$;

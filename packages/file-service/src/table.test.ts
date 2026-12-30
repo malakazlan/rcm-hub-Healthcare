@@ -216,6 +216,11 @@ test('stored object table: its declaration and its rights [FR-P4-020, NFR-ISO, A
       ownerWrites: ['rcm_owner_files'],
       // The image of a page of which more is covered now is discarded with that.
       ownerUpdates: [{ owner: 'rcm_owner_files', columns: ['state'] }],
+      // And stays so.
+      triggers: {
+        stored_object_state_guard:
+          'CREATE TRIGGER stored_object_state_guard BEFORE UPDATE ON files.stored_object FOR EACH ROW EXECUTE FUNCTION files.stored_object_state_guard()',
+      },
       dataClass: 'C4',
       erase: { with: 'firm' },
       export: { not: 'the bytes leave with the record that owns them' },

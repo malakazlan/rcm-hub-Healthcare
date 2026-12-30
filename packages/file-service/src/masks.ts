@@ -16,7 +16,8 @@ interface Covering {
   area: Area | null;
 }
 interface OfPage {
-  practice: string;
+  /** Null for a document of the firm itself. */
+  practice: string | null;
   page: string;
 }
 interface OfMask extends OfPage {
@@ -57,14 +58,21 @@ const told = (error: unknown): unknown => {
   const answer = error instanceof DatabaseError && answers[error.constraint ?? ''];
   return answer ? new RefusedWith(answer) : error;
 };
-const eventOf = ({ practice, page }: OfPage) => ({ practice, record: { type: 'page', id: page } });
+/** Its event. A document of the firm has no practice for it, so the detail names the page. */
+const eventOf = (
+  { practice, page }: OfPage,
+  detail?: Record<string, string | boolean | null>,
+): Parameters<HandlerContext['audit']>[0] =>
+  practice === null
+    ? { detail: { page, ...detail } }
+    : { practice, record: { type: 'page', id: page }, ...(detail && { detail }) };
 
 /** The masks that one person may set on a page: each covers more of it than there was. */
 export function masks({ store, keys, logger }: UploadPorts) {
   const release = keys.release ?? (() => Promise.resolve({ ok: false, reason: 'unavailable' }));
 
   async function settled(
-    { page: { practice, page }, replaces }: { page: OfPage; replaces: string | null },
+    { practice, page, mask: named }: OfPage & { mask?: string },
     [act, ...values]: [act: string, ...values: unknown[]],
     context: HandlerContext,
   ) {
@@ -79,6 +87,8 @@ export function masks({ store, keys, logger }: UploadPorts) {
       });
     if (done === undefined) throw new Error('a function of the masks gave no row');
     const { mask, reason, whole_page, mask_state } = done;
+    // The mask that was named gave way to another one, unless it is the one in force now.
+    const replaces = named === undefined || named === mask ? null : named;
     const { object_practice, object_token: objectToken, key_reference: reference } = done;
     if (objectToken !== null) {
       const { firmId: firm, accountId } = context.principal;
@@ -92,10 +102,7 @@ export function masks({ store, keys, logger }: UploadPorts) {
         ),
       );
     }
-    await context.audit({
-      ...eventOf({ practice, page }),
-      detail: { reason, whole_page, replaces },
-    });
+    await context.audit(eventOf({ practice, page }, { reason, whole_page, replaces }));
     context.made({ mask, mask_state });
     return { mask, mask_state };
   }
@@ -104,19 +111,19 @@ export function masks({ store, keys, logger }: UploadPorts) {
     /** What code missed. */
     mark: (input: OfPage & Covering & { reason: Reason }, context: HandlerContext) =>
       settled(
-        { page: input, replaces: null },
+        input,
         ['mask_mark($1, $2, $3, $4, $5)', input.reason, input.whole_page, input.area],
         context,
       ),
 
-    /** A proposal of code, as it is. */
+    /** A proposal of code, as it is, or the mask in force that covers it already. */
     confirm: (input: OfMask, context: HandlerContext) =>
-      settled({ page: input, replaces: null }, ['mask_confirm($1, $2, $3)', input.mask], context),
+      settled(input, ['mask_confirm($1, $2, $3)', input.mask], context),
 
     /** Another area in the place of one that code proposed. */
     correct: (input: OfMask & Covering, context: HandlerContext) =>
       settled(
-        { page: input, replaces: input.mask },
+        input,
         ['mask_correct($1, $2, $3, $4, $5)', input.mask, input.whole_page, input.area],
         context,
       ),
@@ -124,7 +131,7 @@ export function masks({ store, keys, logger }: UploadPorts) {
     /** More than a mask in force covers. */
     enlarge: (input: OfMask & Covering, context: HandlerContext) =>
       settled(
-        { page: input, replaces: input.mask },
+        input,
         ['mask_enlarge($1, $2, $3, $4, $5)', input.mask, input.whole_page, input.area],
         context,
       ),

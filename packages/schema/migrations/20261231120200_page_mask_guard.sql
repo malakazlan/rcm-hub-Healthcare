@@ -1,9 +1,27 @@
 -- owner: rcm_owner_tables
 -- migrate:up
+-- Whether one mask covers all that another does.
+CREATE FUNCTION files.mask_covers(whole boolean, area jsonb, other_whole boolean, other jsonb) RETURNS boolean
+  LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp
+AS $$
+  SELECT (whole
+          OR (NOT other_whole
+              AND (area ->> 'left')::numeric <= (other ->> 'left')::numeric
+              AND (area ->> 'top')::numeric <= (other ->> 'top')::numeric
+              AND (area ->> 'left')::numeric + (area ->> 'width')::numeric
+                    >= (other ->> 'left')::numeric + (other ->> 'width')::numeric
+              AND (area ->> 'top')::numeric + (area ->> 'height')::numeric
+                    >= (other ->> 'top')::numeric + (other ->> 'height')::numeric)) IS TRUE
+$$;
+GRANT EXECUTE ON FUNCTION files.mask_covers(boolean, jsonb, boolean, jsonb) TO rcm_owner_files;
+
 -- What one person may do to a mask of a page, whoever writes the row (FR-P4-145, FR-P4-148). A
 -- mask is kept as it was written: another area is another row, which names the one it replaces
 -- and is written before that one is replaced. Less than a confirmed mask, and none, needs the
--- request that two people agreed to; on a page whose unmasked images are gone neither is had.
+-- request that two people agreed to, one for each; on a page whose unmasked images are gone
+-- neither is had. A proposal that a mask in force covers already goes without one.
+--
+-- A step that turns a page moves its masks first and says after that how the page is turned.
 CREATE FUNCTION files.page_mask_guard() RETURNS trigger
   LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
 AS $$
@@ -11,15 +29,27 @@ DECLARE
   -- The mask that is replaced, and the one in its place.
   was files.page_mask;
   next files.page_mask;
+  held files.page;
   is_destroyed boolean;
   covers boolean;
   is_turned boolean;
+  right_side numeric;
+  lower_side numeric;
+  seen_width integer;
+  seen_height integer;
 BEGIN
   IF TG_OP = 'UPDATE' THEN
     IF (NEW.firm_id, NEW.practice_id, NEW.page_id, NEW.whole_page, NEW.area, NEW.reason,
         NEW.proposed_by_code, NEW.marked_by, NEW.replaces_id)
          IS DISTINCT FROM (OLD.firm_id, OLD.practice_id, OLD.page_id, OLD.whole_page, OLD.area, OLD.reason,
                            OLD.proposed_by_code, OLD.marked_by, OLD.replaces_id) THEN
+      RAISE EXCEPTION 'page_mask_kept' USING ERRCODE = 'check_violation', CONSTRAINT = 'page_mask_kept';
+    END IF;
+    -- Who confirmed it is said once, and a request is written with what it is for.
+    IF (OLD.confirmed_by IS NOT NULL
+        AND (NEW.confirmed_by, NEW.confirmed_under, NEW.confirmed_at)
+              IS DISTINCT FROM (OLD.confirmed_by, OLD.confirmed_under, OLD.confirmed_at))
+       OR (NEW.state = OLD.state AND NEW.change_request_id IS DISTINCT FROM OLD.change_request_id) THEN
       RAISE EXCEPTION 'page_mask_kept' USING ERRCODE = 'check_violation', CONSTRAINT = 'page_mask_kept';
     END IF;
     IF NEW.state = OLD.state THEN
@@ -36,15 +66,20 @@ BEGIN
     RETURN NEW;
   END IF;
 
-  is_destroyed := EXISTS (SELECT FROM files.page AS g
-                           WHERE g.firm_id = NEW.firm_id AND g.id = NEW.page_id
-                             AND g.unmasked_destroyed_at IS NOT NULL);
+  SELECT g.* INTO held FROM files.page AS g WHERE g.firm_id = NEW.firm_id AND g.id = NEW.page_id;
+  is_destroyed := held.unmasked_destroyed_at IS NOT NULL;
   IF TG_OP = 'UPDATE' AND NEW.state = 'removed' THEN
+    IF OLD.state = 'proposed'
+       AND EXISTS (SELECT FROM files.page_mask AS m
+                    WHERE m.firm_id = OLD.firm_id AND m.page_id = OLD.page_id AND m.state = 'in_force'
+                      AND files.mask_covers(m.whole_page, m.area, OLD.whole_page, OLD.area)) THEN
+      RETURN NEW;
+    END IF;
     IF is_destroyed THEN
       RAISE EXCEPTION 'page_mask_destroyed_page'
         USING ERRCODE = 'check_violation', CONSTRAINT = 'page_mask_destroyed_page';
     END IF;
-    IF NEW.change_request_id IS NULL THEN
+    IF NEW.change_request_id IS NULL OR NEW.change_request_id IS NOT DISTINCT FROM OLD.change_request_id THEN
       RAISE EXCEPTION 'page_mask_removal_needs_change_request'
         USING ERRCODE = 'check_violation', CONSTRAINT = 'page_mask_removal_needs_change_request';
     END IF;
@@ -66,18 +101,24 @@ BEGIN
      WHERE m.firm_id = OLD.firm_id AND m.replaces_id = OLD.id AND m.state IN ('proposed', 'in_force')
      ORDER BY m.state = 'in_force' DESC, m.id LIMIT 1;
   END IF;
-  covers := next.whole_page
-            OR ((next.area ->> 'left')::numeric <= (was.area ->> 'left')::numeric
-                AND (next.area ->> 'top')::numeric <= (was.area ->> 'top')::numeric
-                AND (next.area ->> 'left')::numeric + (next.area ->> 'width')::numeric
-                      >= (was.area ->> 'left')::numeric + (was.area ->> 'width')::numeric
-                AND (next.area ->> 'top')::numeric + (next.area ->> 'height')::numeric
-                      >= (was.area ->> 'top')::numeric + (was.area ->> 'height')::numeric);
-  -- A step that turns a page turns its masks with it: each keeps its size, with its sides as they
-  -- were or exchanged.
+  covers := files.mask_covers(next.whole_page, next.area, was.whole_page, was.area);
+  -- A step that turns a page turns its masks with it: each keeps its size. One with its sides as
+  -- they were lies in the page as it is seen, and one with its sides exchanged in a page whose
+  -- sides are exchanged as well, which it is to become.
+  right_side := (next.area ->> 'left')::numeric + (next.area ->> 'width')::numeric;
+  lower_side := (next.area ->> 'top')::numeric + (next.area ->> 'height')::numeric;
+  IF held.turn_corrected IN (90, 270) THEN
+    seen_width := held.height;
+    seen_height := held.width;
+  ELSE
+    seen_width := held.width;
+    seen_height := held.height;
+  END IF;
   is_turned := platform.scope_kind() = 'job'
-               AND ((next.area -> 'width', next.area -> 'height') = (was.area -> 'width', was.area -> 'height')
-                    OR (next.area -> 'width', next.area -> 'height') = (was.area -> 'height', was.area -> 'width'));
+               AND (((next.area -> 'width', next.area -> 'height') = (was.area -> 'width', was.area -> 'height')
+                     AND right_side <= seen_width AND lower_side <= seen_height)
+                    OR ((next.area -> 'width', next.area -> 'height') = (was.area -> 'height', was.area -> 'width')
+                        AND right_side <= seen_height AND lower_side <= seen_width));
 
   -- In its place stands a mask in force. A proposal that is turned stays a proposal.
   IF TG_OP = 'UPDATE'
@@ -85,7 +126,7 @@ BEGIN
     RAISE EXCEPTION 'page_mask_removal_needs_change_request'
       USING ERRCODE = 'check_violation', CONSTRAINT = 'page_mask_removal_needs_change_request';
   END IF;
-  IF covers IS TRUE THEN
+  IF covers THEN
     RETURN NEW;
   END IF;
   IF is_destroyed THEN
@@ -93,7 +134,9 @@ BEGIN
       USING ERRCODE = 'check_violation', CONSTRAINT = 'page_mask_destroyed_page';
   END IF;
   -- What code proposed and nobody has confirmed is corrected by one person, to less as well.
-  IF (was.state = 'proposed' OR next.change_request_id IS NOT NULL OR is_turned) IS NOT TRUE THEN
+  IF (was.state = 'proposed' OR is_turned
+      OR (next.change_request_id IS NOT NULL
+          AND next.change_request_id IS DISTINCT FROM was.change_request_id)) IS NOT TRUE THEN
     RAISE EXCEPTION 'page_mask_smaller_needs_change_request'
       USING ERRCODE = 'check_violation', CONSTRAINT = 'page_mask_smaller_needs_change_request';
   END IF;

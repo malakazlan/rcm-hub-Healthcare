@@ -990,7 +990,12 @@ CREATE FUNCTION files.mask_confirm(practice uuid, page uuid, proposal uuid) RETU
 DECLARE
   held constant files.page := files.mask_page(practice, page);
   proposed constant files.page_mask := files.mask_of(held, proposal, 'proposed');
+  in_place constant uuid := files.mask_in_place(proposed, proposed.whole_page, proposed.area);
 BEGIN
+  IF in_place IS NOT NULL THEN
+    RETURN QUERY SELECT * FROM files.mask_settle(held, files.mask_drop(proposed, in_place));
+    RETURN;
+  END IF;
   UPDATE files.page_mask AS m
      SET state = 'in_force', confirmed_by = platform.scope_account(),
          confirmed_under = 'file.classify.confirm', confirmed_at = clock_timestamp()
@@ -1013,7 +1018,12 @@ CREATE FUNCTION files.mask_correct(practice uuid, page uuid, proposal uuid, whol
 DECLARE
   held constant files.page := files.mask_page(practice, page);
   proposed constant files.page_mask := files.mask_of(held, proposal, 'proposed');
+  in_place constant uuid := files.mask_in_place(proposed, whole, area);
 BEGIN
+  IF in_place IS NOT NULL THEN
+    RETURN QUERY SELECT * FROM files.mask_settle(held, files.mask_drop(proposed, in_place));
+    RETURN;
+  END IF;
   RETURN QUERY SELECT * FROM files.mask_settle(held, files.mask_put(held, proposed.reason, whole, area, proposed.id));
 END
 $$;
@@ -1022,41 +1032,25 @@ $$;
 ALTER FUNCTION files.mask_correct(practice uuid, page uuid, proposal uuid, whole boolean, area jsonb) OWNER TO rcm_owner_files;
 
 --
--- Name: mask_enlarge(uuid, uuid, uuid, boolean, jsonb); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+-- Name: mask_covers(boolean, jsonb, boolean, jsonb); Type: FUNCTION; Schema: files; Owner: rcm_owner_tables
 --
 
-CREATE FUNCTION files.mask_enlarge(practice uuid, page uuid, smaller uuid, whole boolean, area jsonb) RETURNS TABLE(mask uuid, reason text, whole_page boolean, mask_state text, object_practice uuid, object_token uuid, key_reference uuid)
-    LANGUAGE plpgsql SECURITY DEFINER
+CREATE FUNCTION files.mask_covers(whole boolean, area jsonb, other_whole boolean, other jsonb) RETURNS boolean
+    LANGUAGE sql IMMUTABLE
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
-DECLARE
-  held constant files.page := files.mask_page(practice, page);
-  in_force constant files.page_mask := files.mask_of(held, smaller, 'in_force');
-BEGIN
-  RETURN QUERY SELECT * FROM files.mask_settle(held, files.mask_put(held, in_force.reason, whole, area, in_force.id));
-END
+  SELECT (whole
+          OR (NOT other_whole
+              AND (area ->> 'left')::numeric <= (other ->> 'left')::numeric
+              AND (area ->> 'top')::numeric <= (other ->> 'top')::numeric
+              AND (area ->> 'left')::numeric + (area ->> 'width')::numeric
+                    >= (other ->> 'left')::numeric + (other ->> 'width')::numeric
+              AND (area ->> 'top')::numeric + (area ->> 'height')::numeric
+                    >= (other ->> 'top')::numeric + (other ->> 'height')::numeric)) IS TRUE
 $$;
 
 
-ALTER FUNCTION files.mask_enlarge(practice uuid, page uuid, smaller uuid, whole boolean, area jsonb) OWNER TO rcm_owner_files;
-
---
--- Name: mask_mark(uuid, uuid, text, boolean, jsonb); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
---
-
-CREATE FUNCTION files.mask_mark(practice uuid, page uuid, why text, whole boolean, area jsonb) RETURNS TABLE(mask uuid, reason text, whole_page boolean, mask_state text, object_practice uuid, object_token uuid, key_reference uuid)
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'pg_catalog', 'pg_temp'
-    AS $$
-DECLARE
-  held constant files.page := files.mask_page(practice, page);
-BEGIN
-  RETURN QUERY SELECT * FROM files.mask_settle(held, files.mask_put(held, why, whole, area, NULL));
-END
-$$;
-
-
-ALTER FUNCTION files.mask_mark(practice uuid, page uuid, why text, whole boolean, area jsonb) OWNER TO rcm_owner_files;
+ALTER FUNCTION files.mask_covers(whole boolean, area jsonb, other_whole boolean, other jsonb) OWNER TO rcm_owner_tables;
 
 --
 -- Name: page_mask; Type: TABLE; Schema: files; Owner: rcm_owner_tables
@@ -1100,6 +1094,78 @@ ALTER TABLE ONLY files.page_mask FORCE ROW LEVEL SECURITY;
 
 
 ALTER TABLE files.page_mask OWNER TO rcm_owner_tables;
+
+--
+-- Name: mask_drop(files.page_mask, uuid); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.mask_drop(proposed files.page_mask, in_place uuid) RETURNS uuid
+    LANGUAGE sql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  UPDATE files.page_mask AS m SET state = 'removed' WHERE m.firm_id = proposed.firm_id AND m.id = proposed.id
+  RETURNING in_place
+$$;
+
+
+ALTER FUNCTION files.mask_drop(proposed files.page_mask, in_place uuid) OWNER TO rcm_owner_files;
+
+--
+-- Name: mask_enlarge(uuid, uuid, uuid, boolean, jsonb); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.mask_enlarge(practice uuid, page uuid, smaller uuid, whole boolean, area jsonb) RETURNS TABLE(mask uuid, reason text, whole_page boolean, mask_state text, object_practice uuid, object_token uuid, key_reference uuid)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  held constant files.page := files.mask_page(practice, page);
+  in_force constant files.page_mask := files.mask_of(held, smaller, 'in_force');
+BEGIN
+  RETURN QUERY SELECT * FROM files.mask_settle(held, files.mask_put(held, in_force.reason, whole, area, in_force.id));
+END
+$$;
+
+
+ALTER FUNCTION files.mask_enlarge(practice uuid, page uuid, smaller uuid, whole boolean, area jsonb) OWNER TO rcm_owner_files;
+
+--
+-- Name: mask_in_place(files.page_mask, boolean, jsonb); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.mask_in_place(proposed files.page_mask, whole boolean, area jsonb) RETURNS uuid
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT m.id FROM files.page_mask AS m
+   WHERE m.firm_id = proposed.firm_id AND m.page_id = proposed.page_id AND m.state = 'in_force'
+     AND files.mask_covers(m.whole_page, m.area, mask_in_place.whole, mask_in_place.area)
+     AND EXISTS (SELECT FROM files.page_mask AS o
+                  WHERE o.firm_id = proposed.firm_id AND o.page_id = proposed.page_id AND o.state = 'in_force'
+                    AND files.mask_covers(o.whole_page, o.area, proposed.whole_page, proposed.area))
+   ORDER BY m.id LIMIT 1
+$$;
+
+
+ALTER FUNCTION files.mask_in_place(proposed files.page_mask, whole boolean, area jsonb) OWNER TO rcm_owner_files;
+
+--
+-- Name: mask_mark(uuid, uuid, text, boolean, jsonb); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.mask_mark(practice uuid, page uuid, why text, whole boolean, area jsonb) RETURNS TABLE(mask uuid, reason text, whole_page boolean, mask_state text, object_practice uuid, object_token uuid, key_reference uuid)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  held constant files.page := files.mask_page(practice, page);
+BEGIN
+  RETURN QUERY SELECT * FROM files.mask_settle(held, files.mask_put(held, why, whole, area, NULL));
+END
+$$;
+
+
+ALTER FUNCTION files.mask_mark(practice uuid, page uuid, why text, whole boolean, area jsonb) OWNER TO rcm_owner_files;
 
 --
 -- Name: mask_of(files.page, uuid, text); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
@@ -1297,15 +1363,27 @@ DECLARE
   -- The mask that is replaced, and the one in its place.
   was files.page_mask;
   next files.page_mask;
+  held files.page;
   is_destroyed boolean;
   covers boolean;
   is_turned boolean;
+  right_side numeric;
+  lower_side numeric;
+  seen_width integer;
+  seen_height integer;
 BEGIN
   IF TG_OP = 'UPDATE' THEN
     IF (NEW.firm_id, NEW.practice_id, NEW.page_id, NEW.whole_page, NEW.area, NEW.reason,
         NEW.proposed_by_code, NEW.marked_by, NEW.replaces_id)
          IS DISTINCT FROM (OLD.firm_id, OLD.practice_id, OLD.page_id, OLD.whole_page, OLD.area, OLD.reason,
                            OLD.proposed_by_code, OLD.marked_by, OLD.replaces_id) THEN
+      RAISE EXCEPTION 'page_mask_kept' USING ERRCODE = 'check_violation', CONSTRAINT = 'page_mask_kept';
+    END IF;
+    -- Who confirmed it is said once, and a request is written with what it is for.
+    IF (OLD.confirmed_by IS NOT NULL
+        AND (NEW.confirmed_by, NEW.confirmed_under, NEW.confirmed_at)
+              IS DISTINCT FROM (OLD.confirmed_by, OLD.confirmed_under, OLD.confirmed_at))
+       OR (NEW.state = OLD.state AND NEW.change_request_id IS DISTINCT FROM OLD.change_request_id) THEN
       RAISE EXCEPTION 'page_mask_kept' USING ERRCODE = 'check_violation', CONSTRAINT = 'page_mask_kept';
     END IF;
     IF NEW.state = OLD.state THEN
@@ -1322,15 +1400,20 @@ BEGIN
     RETURN NEW;
   END IF;
 
-  is_destroyed := EXISTS (SELECT FROM files.page AS g
-                           WHERE g.firm_id = NEW.firm_id AND g.id = NEW.page_id
-                             AND g.unmasked_destroyed_at IS NOT NULL);
+  SELECT g.* INTO held FROM files.page AS g WHERE g.firm_id = NEW.firm_id AND g.id = NEW.page_id;
+  is_destroyed := held.unmasked_destroyed_at IS NOT NULL;
   IF TG_OP = 'UPDATE' AND NEW.state = 'removed' THEN
+    IF OLD.state = 'proposed'
+       AND EXISTS (SELECT FROM files.page_mask AS m
+                    WHERE m.firm_id = OLD.firm_id AND m.page_id = OLD.page_id AND m.state = 'in_force'
+                      AND files.mask_covers(m.whole_page, m.area, OLD.whole_page, OLD.area)) THEN
+      RETURN NEW;
+    END IF;
     IF is_destroyed THEN
       RAISE EXCEPTION 'page_mask_destroyed_page'
         USING ERRCODE = 'check_violation', CONSTRAINT = 'page_mask_destroyed_page';
     END IF;
-    IF NEW.change_request_id IS NULL THEN
+    IF NEW.change_request_id IS NULL OR NEW.change_request_id IS NOT DISTINCT FROM OLD.change_request_id THEN
       RAISE EXCEPTION 'page_mask_removal_needs_change_request'
         USING ERRCODE = 'check_violation', CONSTRAINT = 'page_mask_removal_needs_change_request';
     END IF;
@@ -1352,18 +1435,24 @@ BEGIN
      WHERE m.firm_id = OLD.firm_id AND m.replaces_id = OLD.id AND m.state IN ('proposed', 'in_force')
      ORDER BY m.state = 'in_force' DESC, m.id LIMIT 1;
   END IF;
-  covers := next.whole_page
-            OR ((next.area ->> 'left')::numeric <= (was.area ->> 'left')::numeric
-                AND (next.area ->> 'top')::numeric <= (was.area ->> 'top')::numeric
-                AND (next.area ->> 'left')::numeric + (next.area ->> 'width')::numeric
-                      >= (was.area ->> 'left')::numeric + (was.area ->> 'width')::numeric
-                AND (next.area ->> 'top')::numeric + (next.area ->> 'height')::numeric
-                      >= (was.area ->> 'top')::numeric + (was.area ->> 'height')::numeric);
-  -- A step that turns a page turns its masks with it: each keeps its size, with its sides as they
-  -- were or exchanged.
+  covers := files.mask_covers(next.whole_page, next.area, was.whole_page, was.area);
+  -- A step that turns a page turns its masks with it: each keeps its size. One with its sides as
+  -- they were lies in the page as it is seen, and one with its sides exchanged in a page whose
+  -- sides are exchanged as well, which it is to become.
+  right_side := (next.area ->> 'left')::numeric + (next.area ->> 'width')::numeric;
+  lower_side := (next.area ->> 'top')::numeric + (next.area ->> 'height')::numeric;
+  IF held.turn_corrected IN (90, 270) THEN
+    seen_width := held.height;
+    seen_height := held.width;
+  ELSE
+    seen_width := held.width;
+    seen_height := held.height;
+  END IF;
   is_turned := platform.scope_kind() = 'job'
-               AND ((next.area -> 'width', next.area -> 'height') = (was.area -> 'width', was.area -> 'height')
-                    OR (next.area -> 'width', next.area -> 'height') = (was.area -> 'height', was.area -> 'width'));
+               AND (((next.area -> 'width', next.area -> 'height') = (was.area -> 'width', was.area -> 'height')
+                     AND right_side <= seen_width AND lower_side <= seen_height)
+                    OR ((next.area -> 'width', next.area -> 'height') = (was.area -> 'height', was.area -> 'width')
+                        AND right_side <= seen_height AND lower_side <= seen_width));
 
   -- In its place stands a mask in force. A proposal that is turned stays a proposal.
   IF TG_OP = 'UPDATE'
@@ -1371,7 +1460,7 @@ BEGIN
     RAISE EXCEPTION 'page_mask_removal_needs_change_request'
       USING ERRCODE = 'check_violation', CONSTRAINT = 'page_mask_removal_needs_change_request';
   END IF;
-  IF covers IS TRUE THEN
+  IF covers THEN
     RETURN NEW;
   END IF;
   IF is_destroyed THEN
@@ -1379,7 +1468,9 @@ BEGIN
       USING ERRCODE = 'check_violation', CONSTRAINT = 'page_mask_destroyed_page';
   END IF;
   -- What code proposed and nobody has confirmed is corrected by one person, to less as well.
-  IF (was.state = 'proposed' OR next.change_request_id IS NOT NULL OR is_turned) IS NOT TRUE THEN
+  IF (was.state = 'proposed' OR is_turned
+      OR (next.change_request_id IS NOT NULL
+          AND next.change_request_id IS DISTINCT FROM was.change_request_id)) IS NOT TRUE THEN
     RAISE EXCEPTION 'page_mask_smaller_needs_change_request'
       USING ERRCODE = 'check_violation', CONSTRAINT = 'page_mask_smaller_needs_change_request';
   END IF;
@@ -2045,6 +2136,26 @@ $$;
 
 
 ALTER FUNCTION files.retention_years(firm uuid, kind text) OWNER TO rcm_owner_files;
+
+--
+-- Name: stored_object_state_guard(); Type: FUNCTION; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE FUNCTION files.stored_object_state_guard() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF OLD.state = 'discarded' AND NEW.state <> 'discarded' THEN
+    RAISE EXCEPTION 'stored_object_discarded_final'
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'stored_object_discarded_final';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+
+ALTER FUNCTION files.stored_object_state_guard() OWNER TO rcm_owner_tables;
 
 --
 -- Name: ticket_issue(uuid, bytea, bytea, interval); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
@@ -7849,6 +7960,13 @@ CREATE CONSTRAINT TRIGGER retention_in_force AFTER UPDATE ON files.retention_rul
 
 
 --
+-- Name: stored_object stored_object_state_guard; Type: TRIGGER; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE TRIGGER stored_object_state_guard BEFORE UPDATE ON files.stored_object FOR EACH ROW EXECUTE FUNCTION files.stored_object_state_guard();
+
+
+--
 -- Name: job job_kept; Type: TRIGGER; Schema: identity; Owner: rcm_owner_tables
 --
 
@@ -10338,19 +10456,11 @@ GRANT ALL ON FUNCTION files.mask_correct(practice uuid, page uuid, proposal uuid
 
 
 --
--- Name: FUNCTION mask_enlarge(practice uuid, page uuid, smaller uuid, whole boolean, area jsonb); Type: ACL; Schema: files; Owner: rcm_owner_files
+-- Name: FUNCTION mask_covers(whole boolean, area jsonb, other_whole boolean, other jsonb); Type: ACL; Schema: files; Owner: rcm_owner_tables
 --
 
-REVOKE ALL ON FUNCTION files.mask_enlarge(practice uuid, page uuid, smaller uuid, whole boolean, area jsonb) FROM PUBLIC;
-GRANT ALL ON FUNCTION files.mask_enlarge(practice uuid, page uuid, smaller uuid, whole boolean, area jsonb) TO rcm_application;
-
-
---
--- Name: FUNCTION mask_mark(practice uuid, page uuid, why text, whole boolean, area jsonb); Type: ACL; Schema: files; Owner: rcm_owner_files
---
-
-REVOKE ALL ON FUNCTION files.mask_mark(practice uuid, page uuid, why text, whole boolean, area jsonb) FROM PUBLIC;
-GRANT ALL ON FUNCTION files.mask_mark(practice uuid, page uuid, why text, whole boolean, area jsonb) TO rcm_application;
+REVOKE ALL ON FUNCTION files.mask_covers(whole boolean, area jsonb, other_whole boolean, other jsonb) FROM PUBLIC;
+GRANT ALL ON FUNCTION files.mask_covers(whole boolean, area jsonb, other_whole boolean, other jsonb) TO rcm_owner_files;
 
 
 --
@@ -10393,6 +10503,36 @@ GRANT UPDATE(change_request_id) ON TABLE files.page_mask TO rcm_owner_files;
 --
 
 GRANT UPDATE(state) ON TABLE files.page_mask TO rcm_owner_files;
+
+
+--
+-- Name: FUNCTION mask_drop(proposed files.page_mask, in_place uuid); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.mask_drop(proposed files.page_mask, in_place uuid) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION mask_enlarge(practice uuid, page uuid, smaller uuid, whole boolean, area jsonb); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.mask_enlarge(practice uuid, page uuid, smaller uuid, whole boolean, area jsonb) FROM PUBLIC;
+GRANT ALL ON FUNCTION files.mask_enlarge(practice uuid, page uuid, smaller uuid, whole boolean, area jsonb) TO rcm_application;
+
+
+--
+-- Name: FUNCTION mask_in_place(proposed files.page_mask, whole boolean, area jsonb); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.mask_in_place(proposed files.page_mask, whole boolean, area jsonb) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION mask_mark(practice uuid, page uuid, why text, whole boolean, area jsonb); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.mask_mark(practice uuid, page uuid, why text, whole boolean, area jsonb) FROM PUBLIC;
+GRANT ALL ON FUNCTION files.mask_mark(practice uuid, page uuid, why text, whole boolean, area jsonb) TO rcm_application;
 
 
 --
@@ -10665,6 +10805,13 @@ GRANT ALL ON FUNCTION files.retention_versions(kind text) TO rcm_application;
 
 REVOKE ALL ON FUNCTION files.retention_years(firm uuid, kind text) FROM PUBLIC;
 GRANT ALL ON FUNCTION files.retention_years(firm uuid, kind text) TO rcm_application;
+
+
+--
+-- Name: FUNCTION stored_object_state_guard(); Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+REVOKE ALL ON FUNCTION files.stored_object_state_guard() FROM PUBLIC;
 
 
 --

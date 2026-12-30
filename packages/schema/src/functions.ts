@@ -589,6 +589,8 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
       ['mask_of', 'files.page', 'uuid', 'text'],
       ['mask_put', 'files.page', 'text', 'boolean', 'jsonb', 'uuid'],
       ['mask_settle', 'files.page', 'uuid'],
+      ['mask_in_place', 'files.page_mask', 'boolean', 'jsonb'],
+      ['mask_drop', 'files.page_mask', 'uuid'],
     ] as const
   ).map(([name, ...types]) => ({
     name: `files.${name}`,
@@ -600,6 +602,22 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
   // The trigger that keeps one person from covering less of a page (FR-P4-145, FR-P4-148).
   {
     name: 'files.page_mask_guard',
+    arguments: [],
+    owner: 'rcm_owner_tables',
+    definer: false,
+    execute: [],
+  },
+  // What the guard and the functions of the masks both ask.
+  {
+    name: 'files.mask_covers',
+    arguments: ['boolean', 'jsonb', 'boolean', 'jsonb'],
+    owner: 'rcm_owner_tables',
+    definer: false,
+    execute: ['rcm_owner_files'],
+  },
+  // The trigger that keeps an object discarded (FR-P4-144).
+  {
+    name: 'files.stored_object_state_guard',
     arguments: [],
     owner: 'rcm_owner_tables',
     definer: false,

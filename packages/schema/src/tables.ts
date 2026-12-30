@@ -848,6 +848,10 @@ export const tables: Table[] = [
     ownerWrites: [filesOwner],
     // The image of a page whose masks cover more now is discarded with that.
     ownerUpdates: [{ owner: filesOwner, columns: ['state'] }],
+    triggers: {
+      stored_object_state_guard:
+        'CREATE TRIGGER stored_object_state_guard BEFORE UPDATE ON files.stored_object FOR EACH ROW EXECUTE FUNCTION files.stored_object_state_guard()',
+    },
     dataClass: 'C4',
     export: { not: 'the bytes leave with the record that owns them' },
     text: {

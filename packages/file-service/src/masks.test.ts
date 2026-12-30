@@ -486,12 +486,13 @@ test('masks: the guard lets a state go one way, and a mask be replaced by one in
 });
 
 test('masks: a step that turns a page turns its masks with it, and no person moves one so [FR-P4-148, FR-P4-144]', () => {
-  const page = placed({ turn: 90 });
+  // Its masks are moved first, and then the page says how it is turned.
+  const page = placed();
   const smaller = 'page_mask_smaller_needs_change_request';
   const two = 'page_mask_removal_needs_change_request';
   // 300 by 40 points, a quarter turn further.
   const turned = area(1960, 100, 40, 300);
-  const half = area(1800, 1460, 300, 40);
+  const half = area(1300, 1960, 300, 40);
   const job: Stated = { kind: 'job' };
   for (const state of ['proposed', 'in_force']) {
     const mask = masked(page, { state });
@@ -512,9 +513,37 @@ test('masks: a step that turns a page turns its masks with it, and no person mov
       area(1960, 100, 300, 39),
       area(1960, 100, 299, 40),
       area(1960, 100, 120, 100),
+      // Nor is one that leaves the page: its sides are exchanged with those of the mask.
+      area(2161, 100, 40, 300),
+      area(1960, 1401, 40, 300),
+      area(1401, 1960, 300, 40),
+      area(1300, 2161, 300, 40),
+      // One that lies in the page the other way round alone.
+      area(1301, 1801, 40, 300),
+      area(1801, 1460, 300, 40),
     ]) {
       const answer = byOwner(by(at), job);
       assert.equal(answer, state === 'proposed' ? two : smaller, `${state} ${JSON.stringify(at)}`);
+    }
+  }
+  // To the edge of the page, on a page that lies on its side already, and a square either way.
+  for (const [turn, was, at] of [
+    [0, number, area(2160, 1400, 40, 300)],
+    [0, number, area(1400, 2160, 300, 40)],
+    [90, number, area(1660, 1900, 40, 300)],
+    [270, number, area(1900, 1660, 300, 40)],
+    [0, area(5, 5, 60, 60), area(2140, 1640, 60, 60)],
+    [0, area(5, 5, 60, 60), area(1640, 2140, 60, 60)],
+  ] as const) {
+    const edge = placed({ turn });
+    const mask = masked(edge, { state: 'in_force', at: was });
+    const put = (to: Area) => maskSql(edge, { at: to, state: 'in_force', replaces: mask });
+    assert.equal(byOwner(put(at), job), 'done', JSON.stringify([turn, at]));
+    for (const past of [
+      { ...at, left: at.left + 1 },
+      { ...at, top: at.top + 1 },
+    ]) {
+      assert.equal(byOwner(put(past), job), smaller, JSON.stringify([turn, past]));
     }
   }
   // A mask in force does not become a proposal by a turn.
@@ -532,6 +561,137 @@ test('masks: a step that turns a page turns its masks with it, and no person mov
     byOwner(maskSql(last, { at: turned, state: 'in_force', replaces: left }), job),
     'page_mask_destroyed_page',
   );
+});
+
+test('masks: a request pays for one reduction, and is written with it alone [FR-P4-148]', () => {
+  const request = randomUUID();
+  const another = randomUUID();
+  const page = placed();
+  const first = masked(page, { state: 'in_force', at: wider });
+  const inside = area(110, 210, 10, 10);
+  const less = masked(page, { state: 'in_force', at: inside, replaces: first, request });
+  server.sql(name, moved(first, 'replaced'));
+  const two = 'page_mask_removal_needs_change_request';
+  // What it made smaller it neither removes nor makes smaller once more.
+  assert.equal(byOwner(moved(less, 'removed')), two);
+  assert.equal(byOwner(moved(less, 'removed', request)), two);
+  assert.equal(byOwner(moved(less, 'removed', another)), 'done');
+  const least = (by: string) =>
+    maskSql(page, { at: area(111, 211, 2, 2), state: 'in_force', replaces: less, request: by });
+  assert.equal(byOwner(least(request)), 'page_mask_smaller_needs_change_request');
+  assert.equal(byOwner(`${least(another)}; ${moved(less, 'replaced')}`), 'done');
+  // Nor is one planted on a mask first, taken from it, or exchanged.
+  const plain = masked(page, { state: 'in_force', at: area(700, 700, 5, 5) });
+  const proposal = masked(page, { at: area(800, 800, 5, 5) });
+  const requestOf = (mask: string, to: string) =>
+    byOwner(`UPDATE files.page_mask SET change_request_id = ${to} WHERE id = '${mask}'`);
+  for (const mask of [plain, proposal, less, first]) {
+    assert.equal(requestOf(mask, `'${another}'`), 'page_mask_kept');
+  }
+  assert.equal(requestOf(less, 'NULL'), 'page_mask_kept');
+});
+
+test('masks: who confirmed a mask, under what and when is kept once it is said [FR-P4-148]', () => {
+  const page = placed();
+  const proposal = masked(page);
+  const inForce = masked(page, { state: 'in_force', at: wider });
+  const changes = [
+    `confirmed_by = '${readers.ordinary.account}'`,
+    `confirmed_under = 'statement.sort'`,
+    `confirmed_at = clock_timestamp() + interval '1 day'`,
+    'confirmed_by = NULL, confirmed_under = NULL, confirmed_at = NULL',
+  ];
+  const by = `state = 'in_force', confirmed_by = '${readers.sorter.account}', confirmed_at = clock_timestamp()`;
+  const set = (mask: string, change: string) =>
+    `UPDATE files.page_mask SET ${change} WHERE id = '${mask}'`;
+  assert.equal(byOwner(set(proposal, by)), 'done');
+  for (const change of changes) {
+    assert.equal(byOwner(set(inForce, change)), 'page_mask_kept', change);
+    const ended = `${change}, state = 'removed', change_request_id = '${randomUUID()}'`;
+    assert.equal(byOwner(set(inForce, ended)), 'page_mask_kept', change);
+    assert.equal(byOwner(`${set(proposal, by)}; ${set(proposal, change)}`), 'page_mask_kept');
+  }
+});
+
+test('masks: a proposal goes without a request while a mask in force covers it, and for as long alone [FR-P4-142, FR-P4-148]', () => {
+  const two = 'page_mask_removal_needs_change_request';
+  for (const destroyed of [false, true]) {
+    const page = placed({ destroyed });
+    const proposal = masked(page);
+    const whole = masked(page, { at: null });
+    const alone = destroyed ? 'page_mask_destroyed_page' : two;
+    const gone = (mask: string) => byOwner(moved(mask, 'removed'));
+    // Beside it, over a part of it, on another page, and only proposed as well.
+    masked(page, { state: 'in_force', at: area(101, 200, 300, 40) });
+    masked(placed(), { state: 'in_force', at: null });
+    masked(page, { at: number });
+    assert.deepEqual([gone(proposal), gone(whole)], [alone, alone]);
+    const over = masked(page, { state: 'in_force', at: number });
+    assert.deepEqual([gone(proposal), gone(whole)], ['done', alone]);
+    // The one that covers it is itself taken away by nobody alone.
+    assert.equal(gone(over), alone);
+    if (!destroyed) {
+      server.sql(name, moved(over, 'removed', randomUUID()));
+      assert.equal(gone(proposal), two);
+    }
+    const all = masked(page, { state: 'in_force', at: null });
+    assert.deepEqual([gone(proposal), gone(whole), gone(all)], ['done', 'done', alone]);
+  }
+});
+
+test('masks: a proposal that a mask in force covers already is answered with that mask, and waits no more [FR-P4-142]', async () => {
+  // A cheque and a card that code saw in one place.
+  const page = placed();
+  const [cheque, card] = [masked(page), masked(page, { reason: 'card' })];
+  assert.deepEqual(made(await call('confirm', { page, mask: cheque })), {
+    mask: cheque,
+    mask_state: 'proposed',
+  });
+  const old = await kept(page);
+  const key = randomUUID();
+  for (const again of ['', 'the same call']) {
+    const answer = await call('confirm', { page, mask: card }, 'ordinary', key);
+    assert.deepEqual(again ? answer.made : answer.output, { mask: cheque, mask_state: 'in_force' });
+  }
+  assert.deepEqual(statesOf(page), ['in_force', 'removed']);
+  assert.deepEqual([pageRow(page).mask_state, pageRow(page).version], ['in_force', 3]);
+  assert.equal(maskRows(page)[1]?.confirmed_by, null);
+  assert.equal(objectState(old.id), 'discarded');
+  assert.deepEqual(await call('confirm', { page, mask: card }), no('conflict'));
+  const [, last] = desk.events();
+  assert.deepEqual(last?.detail, { reason: 'cheque', whole_page: false, replaces: card });
+
+  // A mark by hand over what code proposed, on a page of its own for each act.
+  for (const [does, at] of [
+    ['confirm', undefined],
+    ['correct', area(110, 210, 10, 10)],
+    ['correct', wider],
+    ['correct', number],
+  ] as const) {
+    const one = placed();
+    const proposal = masked(one, { reason: 'card' });
+    const { mask, mask_state } = made(await mark(one, wider));
+    assert.equal(mask_state, 'proposed');
+    const input = { page: one, mask: proposal, ...(at && covers(at)) };
+    assert.deepEqual(made(await call(does, input)), { mask, mask_state: 'in_force' });
+    assert.deepEqual(statesOf(one), ['removed', 'in_force']);
+  }
+  // Whoever corrects it to what is not covered yet has that covered.
+  const more = placed();
+  const proposal = masked(more, { reason: 'card' });
+  made(await mark(more, wider));
+  const beyond = area(90, 200, 311, 40);
+  const answer = made(await call('correct', { page: more, mask: proposal, ...covers(beyond) }));
+  assert.deepEqual(statesOf(more), ['replaced', 'in_force', 'in_force']);
+  assert.deepEqual([maskRows(more)[2]?.id, maskRows(more)[2]?.area], [answer.mask, beyond]);
+  // Where two masks do it, the one that covers what was asked for is told.
+  const both = placed();
+  const small = masked(both, { at: area(5, 5, 5, 5) });
+  made(await mark(both, area(5, 5, 5, 5)));
+  const { mask: far } = made(await mark(both, number));
+  const inside = { page: both, mask: small, ...covers(area(110, 210, 10, 10)) };
+  assert.equal(made(await call('correct', inside)).mask, far);
+  assert.deepEqual(statesOf(both), ['removed', 'in_force', 'in_force']);
 });
 
 test('masks: with unmasked_destroyed_at set, enlarging is still allowed and every other change is refused [FR-P4-145]', async () => {
@@ -880,6 +1040,85 @@ test('masks: who may confirm for the practice does, and a page or a mask that is
   }
   assert.deepEqual(statesOf(page), ['proposed']);
   assert.deepEqual(statesOf(other), []);
+});
+
+test('masks: a page of a reference document of the firm is masked by who may confirm for the firm [FR-P4-141, FR-P4-153, SR-P4-029]', async () => {
+  const page = placed({ of: { practice: null, kind: 'insurer_reference_document' } });
+  const ofFirm = { page, practice: null };
+  const put = async (does: Does, input: Row = {}) =>
+    made(await call(does, { ...ofFirm, ...input }, 'librarian'));
+  const { mask } = await put('mark', { reason: 'cheque', ...covers(number) });
+  await put('enlarge', { mask, ...covers(wider) });
+  await put('confirm', { mask: masked(page, { at: area(1, 1, 5, 5) }) });
+  await put('correct', { mask: masked(page, { at: area(9, 9, 5, 5) }), ...covers(null) });
+  assert.equal(((await put('view')).masks as Row[]).length, 3);
+  assert.deepEqual(
+    maskRows(page).map(({ practice_id }) => practice_id),
+    [null, null, null, null, null],
+  );
+  // There is no practice for the event, so the detail names the page.
+  const events = desk.events();
+  assert.equal(events.length, 5);
+  for (const { practice, type, record, detail } of events) {
+    assert.deepEqual([practice, type, record], [null, null, null]);
+    assert.equal((detail as Row).page, page);
+  }
+  assert.deepEqual(events[0]?.detail, {
+    page,
+    reason: 'cheque',
+    whole_page: false,
+    replaces: null,
+  });
+
+  const ofPractice = placed();
+  const proposal = masked(ofPractice);
+  const acts = (of: string, on: unknown): [Does, Row][] => [
+    ['mark', { page: of, reason: 'cheque', ...covers(null) }],
+    ['confirm', { page: of, mask: on }],
+    ['correct', { page: of, mask: on, ...covers(null) }],
+    ['enlarge', { page: of, mask: on, ...covers(null) }],
+    ['view', { page: of }],
+  ];
+  for (const [does, input] of acts(ofPractice, proposal)) {
+    // Whoever names no practice finds no page of one.
+    assert.deepEqual(await call(does, { ...input, practice: null }, 'sorter'), no('not_found'));
+  }
+  for (const [does, input] of acts(page, mask)) {
+    // Neither the permission for a practice nor one for the firm opens a manual by itself.
+    for (const who of ['ordinary', 'sorter'] as const) {
+      assert.deepEqual(await call(does, { ...input, practice: null }, who), no('not_found'), does);
+    }
+    assert.deepEqual(await call(does, input, 'librarian'), no('not_found'), does);
+  }
+  assert.deepEqual(statesOf(ofPractice), ['proposed']);
+  // Whoever sees the manual and confirms for the practices alone does not confirm for the firm.
+  const marked = `SELECT FROM files.mask_mark(NULL, '${page}', 'card', true, NULL)`;
+  const permissions = ['playbook.view', confirm];
+  assert.equal(asLogin(marked, { permissions }), 'page_mask_in_force_once');
+  assert.equal(
+    asLogin(marked, { permissions, marks: ['firm', 'assigned'] }),
+    'a mask is set by a person who may',
+  );
+});
+
+test('masks: an object that was discarded stays so, whoever writes its state [FR-P4-144, SR-P4-029]', async () => {
+  const { id } = await kept(placed());
+  const to = (state: string) =>
+    `UPDATE files.stored_object SET state = '${state}' WHERE id = '${id}'`;
+  for (const role of ['rcm_application', 'rcm_owner_files']) {
+    const told = (sql: string) => refused(() => desk.under(role, confirmer(), sql));
+    for (const state of ['stored', 'withheld', 'discarded']) {
+      assert.equal(told(to(state)), 'done', `${role} ${state}`);
+    }
+    for (const back of ['stored', 'withheld']) {
+      const sql = `${to('discarded')}; ${to(back)}`;
+      assert.equal(told(sql), 'stored_object_discarded_final', `${role} ${back}`);
+    }
+    assert.equal(told(`${to('discarded')}; ${to('discarded')}`), 'done', role);
+  }
+  // The rights of the table name the columns, and the time of a check may still be written.
+  const checked = `UPDATE files.stored_object SET last_checked_at = now() WHERE id = '${id}'`;
+  assert.equal(asLogin(`${to('discarded')}; ${checked}`), 'done');
 });
 
 test('masks: a page of a document that is held for a card is confirmed, and one that is held for anything else is not found [FR-P4-145, SR-P4-029]', async () => {
