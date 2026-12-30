@@ -82,8 +82,19 @@ const untouched = {
 };
 const resolve = (who: Reader, flag: string, more: Row = {}, key?: string): Promise<Answer> =>
   desk.call(who, 'flag.resolve', { practice: a1, flag, decision: right, ...more }, key);
-const viewed = (who: Reader, { part }: TestPart, practice = a1): Promise<Answer> =>
+const viewed = (who: Reader, { part }: TestPart, practice: string | null = a1): Promise<Answer> =>
   desk.call(who, 'flag.view', { practice, part });
+/** A document of the firm itself: the manual of an insurer. */
+function ofTheFirm(): TestPart {
+  const made = document();
+  server.sql(
+    name,
+    `UPDATE files.page SET practice_id = NULL WHERE part_id = '${made.part}';
+     UPDATE files.part SET practice_id = NULL, document_kind = 'insurer_reference_document'
+      WHERE id = '${made.part}'`,
+  );
+  return made;
+}
 const restrict = ({ part }: TestPart, kind = 'fee_schedule'): string =>
   server.sql(
     name,
@@ -211,6 +222,40 @@ test('flag.view: the flags of the version in force and those of none, open or re
   // A look at the flags is no event: that the document was opened is one.
   assert.deepEqual(desk.events(), []);
   assert.deepEqual((await viewed('ordinary', document())).output, { flags: [] });
+});
+
+test('flag.resolve: a flag of a document of the firm is for who confirms for the whole firm, and its event names it beside the decision [FR-P4-129, FR-P4-153, SR-P4-029]', async () => {
+  const flag = flagged(ofTheFirm(), { practice_id: null });
+  assert.deepEqual(await resolve('ordinary', flag, { practice: null }), no('not_found'));
+  assert.deepEqual(await resolve('manager', flag, { practice: null }), no('refused'));
+  // Without the permission of a manual it is not there, nor under a practice.
+  assert.deepEqual(await resolve('sorter', flag, { practice: null }), no('not_found'));
+  assert.deepEqual(await resolve('librarian', flag), no('not_found'));
+  assert.deepEqual(stored(flag), untouched);
+  // Nor is one of a practice a flag of the firm.
+  const other = flagged(document());
+  assert.deepEqual(await resolve('sorter', other, { practice: null }), no('not_found'));
+  assert.deepEqual(stored(other), untouched);
+
+  assert.equal((await resolve('librarian', flag, { practice: null })).answer, 'ok');
+  assert.equal(stored(flag).resolved_by, readers.librarian.account);
+  assert.deepEqual(desk.events().slice(-1), [
+    {
+      ...{ action: 'flag.resolved', outcome: 'done', practice: null, type: null, record: null },
+      detail: { flag, decision: right },
+    },
+  ]);
+});
+
+test('flag.view: the flags of a document of the firm are for who sees files of the whole firm [FR-P4-129, FR-P4-153, SR-P4-029]', async () => {
+  const made = ofTheFirm();
+  const flag = flagged(made, { practice_id: null });
+  const { answer, output } = await viewed('head', made, null);
+  assert.deepEqual([answer, (output?.flags as Row[]).map(({ id }) => id)], ['ok', [flag]]);
+  assert.deepEqual(await viewed('head', made), no('not_found'));
+  assert.deepEqual(await viewed('ordinary', made, null), no('not_found'));
+  assert.deepEqual(await viewed('manager', made, null), no('not_found'));
+  assert.deepEqual(await viewed('head', document(), null), no('not_found'));
 });
 
 test('flag.view: who may not see the document is told that it is not there [FR-P4-130, SR-P4-029, NFR-ISO]', async () => {

@@ -29,21 +29,25 @@ const mostIssues = 5_000;
 /** A word that was read with less than this is marked as doubtful. */
 const leastSure = 0.6;
 
+/** What is kept in place of a text that holds digits of the number of a card. */
+const withheld = 'withheld';
+const [leastDigits, mostDigits] = [13, 19];
+const betweenDigits = /^[- \u2010-\u2015\u2212]+$/u;
+
 const hasDigit = /\p{N}/u;
 const atItsEnds = /^\p{P}+|\p{P}+$/gu;
 
-/** A text and what it is compared by, where neither of two has a digit. */
+/** A text and what it is compared by, where neither of two has a digit or no letter. */
 interface Said {
   text: string;
   letters: string | null;
 }
-const saidBy = (text: string): Said => ({
-  text,
-  letters: hasDigit.test(text)
-    ? null
-    : text.normalize('NFKC').toLowerCase().replaceAll(atItsEnds, ''),
-});
-/** An amount, a date or a number has to be the same to the sign, a word in its letters. */
+function saidBy(text: string): Said {
+  if (hasDigit.test(text)) return { text, letters: null };
+  const letters = text.normalize('NFKC').toLowerCase().replaceAll(atItsEnds, '');
+  return { text, letters: letters === '' ? null : letters };
+}
+/** An amount, a date, a number or a sign alone has to be the same to the sign, a word in its letters. */
 const isSame = (one: Said, other: Said): boolean =>
   one.letters === null || other.letters === null
     ? one.text === other.text
@@ -72,21 +76,55 @@ export function compared(
   const words = [...read];
   const near = byPlace(read);
   const issues: LayerIssue[] = [];
+  const cards = ofCards(layer);
   let source: PageText['source'] = 'scan';
-  for (const own of layer) {
+  for (const [index, own] of layer.entries()) {
     const { text, box } = own;
     const said = saidBy(text);
     const there = near(box);
     const same = there.find((word) => isSame(said, word.said));
     if (same === undefined || isSmall(own, dpi) || !isPlain(picture, same)) {
       const state = same === undefined && there.length > 0 ? 'differing' : 'hidden';
-      issues.push({ text, box, state });
+      issues.push({ text: cards.has(index) ? withheld : text, box, state });
     } else {
       words[same.index] = { ...same.word, text, confidence: 1 };
       source = 'text_layer';
     }
   }
   return { words, source, layer: issues, region: regionOf(issues.map(({ box }) => box)) };
+}
+
+/**
+ * Which texts hold digits of the number of a card: from 13 to 19 that pass its check, in one text
+ * or in several one after the other. It is the rule by which the reading child finds a card in a
+ * picture, whose signs may stand between the digits, and whose marks around a word do not count.
+ */
+function ofCards(layer: readonly LayerWord[]): Set<number> {
+  const digits: { digit: number; word: number; begins: boolean; ends: boolean; run: number }[] = [];
+  let run = 0;
+  layer.forEach(({ text }, word) => {
+    const [, within = ''] = /^\(?(.*?)[,.;:)]?$/su.exec(text.normalize('NFKC')) ?? [];
+    for (const [part] of within.matchAll(/[0-9]+|[^0-9]+/gu)) {
+      if (/^[0-9]/.test(part)) {
+        Array.from(part, Number).forEach((digit, at) =>
+          digits.push({ digit, word, run, begins: at === 0, ends: at === part.length - 1 }),
+        );
+      } else if (!betweenDigits.test(part)) run += 1;
+    }
+  });
+  const found = new Set<number>();
+  digits.forEach(({ begins, run: of }, first) => {
+    if (!begins) return;
+    // The digits that would be doubled if the number ended here, and those that would not.
+    let [sum, other] = [0, 0];
+    for (let at = first; at < first + mostDigits && digits[at]?.run === of; at += 1) {
+      const { digit = 0, ends = false } = digits[at] ?? {};
+      [sum, other] = [other + digit, sum + ((digit * 2) % 10) + Math.floor(digit / 5)];
+      if (at - first + 1 < leastDigits || !ends || sum % 10 !== 0) continue;
+      for (const { word } of digits.slice(first, at + 1)) found.add(word);
+    }
+  });
+  return found;
 }
 
 /** Finds the words whose box holds the middle of another and lies over half of the smaller. */

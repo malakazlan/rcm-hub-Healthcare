@@ -769,6 +769,7 @@ test('reading: what is told of a reading is whole and of the document, or nothin
     [reading([without(one, 'blank', [cheque]), ...rest()]), plain],
     [reading([readPage(one, { proposals: [cheque] }), ...rest()]), plain],
     [reading([readPage(one, { turn: 45 }), ...rest()]), plain],
+    [reading([readPage(one, { turn: null }), ...rest()]), plain],
     [
       reading([readPage(one, { drawing_version: 'pd1' }), ...rest()]),
       `${plain} page_drawing_version`,

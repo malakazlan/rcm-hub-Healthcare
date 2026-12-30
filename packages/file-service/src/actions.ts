@@ -75,7 +75,11 @@ export const fileActions: readonly Action[] = [
     class: 'change',
     detailKeys: ['part', 'kind', 'state', 'was', 'restricted', 'replay'],
   }),
-  defineAction({ code: 'flag.resolved', class: 'change', detailKeys: ['decision', 'replay'] }),
+  defineAction({
+    code: 'flag.resolved',
+    class: 'change',
+    detailKeys: ['flag', 'decision', 'replay'],
+  }),
   // How long documents are kept and what is held back (SR-P4-043). No event tells the reason
   // of a hold.
   defineAction({

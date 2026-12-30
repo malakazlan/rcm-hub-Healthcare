@@ -660,7 +660,8 @@ BEGIN
     RAISE EXCEPTION 'the flags of a document are told only to a person who may' USING ERRCODE = 'insufficient_privilege';
   END IF;
   SELECT p.* INTO seen FROM files.part AS p
-    WHERE p.firm_id = platform.scope_firm() AND p.id = flags_of.part AND p.practice_id = flags_of.practice;
+    WHERE p.firm_id = platform.scope_firm() AND p.id = flags_of.part 
+      AND p.practice_id IS NOT DISTINCT FROM flags_of.practice;
   IF files.part_visible(seen.state, seen.file_state_ok, seen.restricted_kind, seen.document_kind,
                         seen.practice_id) IS NOT TRUE THEN
     RAISE EXCEPTION 'not_found' USING ERRCODE = 'check_violation', CONSTRAINT = 'not_found';

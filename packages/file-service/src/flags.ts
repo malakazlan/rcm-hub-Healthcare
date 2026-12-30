@@ -1,9 +1,11 @@
 import { DatabaseError } from '@rcm/data';
 import { RefusedWith, type HandlerContext } from '@rcm/dispatcher';
 import type { Rectangle } from '@rcm/picture';
+import type { OfPart } from './part.ts';
 
-interface Decision {
-  practice: string;
+export interface Decision {
+  /** Null for a document of the firm. */
+  practice: string | null;
   flag: string;
   decision: string;
 }
@@ -35,20 +37,25 @@ export async function resolveFlag(
   { practice, flag, decision }: Decision,
   { query, audit, made }: HandlerContext,
 ) {
-  const [resolved] = await query<{ outcome: 'resolved'; practice: string }>(
+  const [resolved] = await query<{ outcome: 'resolved'; practice: string | null }>(
     'SELECT outcome, practice FROM files.flag_resolve($1, $2)',
     [flag, decision],
   ).catch(refused);
   // A flag is under its own practice alone: what was written goes with this refusal.
   if (resolved?.practice !== practice) throw new RefusedWith('not_found');
-  await audit({ practice, record: { type: 'text_flag', id: flag }, detail: { decision } });
+  // The record of an event is one of a practice: a flag of the firm is named in the detail.
+  await audit(
+    practice === null
+      ? { detail: { flag, decision } }
+      : { practice, record: { type: 'text_flag', id: flag }, detail: { decision } },
+  );
   made({ flag });
   return { state: resolved.outcome };
 }
 
 /** The flags of the text of a document, for whoever has it open. */
 export async function viewFlags(
-  { practice, part }: { practice: string; part: string },
+  { practice, part }: OfPart,
   { query }: Pick<HandlerContext, 'query'>,
 ) {
   const flags = await query<Flag>(

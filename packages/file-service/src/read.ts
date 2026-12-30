@@ -360,7 +360,8 @@ function endsOf(ports: ReadPorts, halves: Halves, step: Step) {
             words: read.reduce((sum, { text }) => sum + (text?.words ?? 0), 0),
             proposals: read.reduce((sum, { proposals }) => sum + proposals.length, 0),
             ...turnsOf(read),
-            flags: read.filter(({ text }) => text?.toLookAt).length,
+            // A document that is held has no version of its text, and so no flag of one.
+            flags: kept.outcome === 'held' ? 0 : read.filter(({ text }) => text?.toLookAt).length,
             layered: read.filter(({ text }) => text?.source === 'text_layer').length,
             ...(kept.outcome === 'held' && { held: true }),
           };

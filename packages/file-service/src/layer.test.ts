@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import type { LayerWord } from '@rcm/page-child-contract';
 import type { Picture, Rectangle } from '@rcm/picture';
 import { limits, type Word } from '@rcm/read-child-contract';
+import { cards } from '@rcm/read-child-test';
 import { compared, objectOf, type PageText } from './layer.ts';
 
 const dpi = 200;
@@ -95,6 +96,13 @@ test('layer: a word that says another thing than the picture is differing, by on
   assert.equal(outcomes('denied', 'de-nied'), 'scan de-nied differing');
   assert.equal(outcomes('"Denied".', '(denied)'), same);
   assert.equal(outcomes('straße', 'STRASSE'), 'scan STRASSE differing');
+  // Signs without a letter are compared as they are.
+  const signs = ['%-', '.-', '/\u{2014}', '&%', '\u{2022}*', '"('];
+  for (const [one = '', other = ''] of signs.map((pair) => Array.from(pair))) {
+    assert.equal(outcomes(one, other), `scan ${other} differing`);
+    assert.equal(outcomes(other, one), `scan ${one} differing`);
+    assert.equal(outcomes(one, one), same);
+  }
   // Letters of another script that look like those.
   assert.equal(outcomes('paid', 'p\u{430}id'), 'scan p\u{430}id differing');
 });
@@ -199,6 +207,67 @@ test('layer: 20,000 words laid around one that is read measure the picture once 
   // And a word that nothing confirms is not looked for in the picture at all.
   compared(read(['word', box]), [said('other', box), said('word', at(0, 200))], watched, dpi);
   assert.equal(measured, 1);
+});
+
+test('layer: the number of a card that the picture does not show is kept as the word withheld, with its place [LD-F-75, FR-P4-072, FR-P4-145]', () => {
+  const box = (at_: number): Rectangle => at(10, at_ * 20, 60, 10);
+  /** What is kept of texts that the picture does not show, one after the other. */
+  const kept = (...texts: string[]): string[] => {
+    const found = compared(
+      [],
+      texts.map((text, index) => said(text, box(index))),
+      page([]),
+      dpi,
+    );
+    assert.deepEqual(
+      found.layer.map((issue) => [issue.box, issue.state]),
+      texts.map((_, index) => [box(index), 'hidden']),
+    );
+    return found.layer.map(({ text }) => text);
+  };
+  const gone = 'withheld';
+  // The numbers of the read child's tests, and by hand the shortest and the longest that pass.
+  const card = cards[0].replaceAll(/\D/g, '');
+  const [a = '', b = '', c = '', d = ''] = card.match(/.{4}/g) ?? [];
+  assert.deepEqual(kept(card), [gone]);
+  assert.deepEqual(kept(`${a}-${b}\u{2013}${c}\u{2212}${d}`), [gone]);
+  assert.deepEqual(kept(`Card:${card}!`), [gone]);
+  assert.deepEqual(kept('PAY', a, b, c, `${d}.`, 'TODAY'), [
+    'PAY',
+    gone,
+    gone,
+    gone,
+    gone,
+    'TODAY',
+  ]);
+  assert.deepEqual(kept(`(${a},`, `${b},`, c, '-', `${d})`), [gone, gone, gone, '-', gone]);
+  assert.deepEqual(kept(...card.split('')), Array(card.length).fill(gone));
+  assert.deepEqual(
+    kept(card.replaceAll(/\d/g, (one) => String.fromCodePoint(0xff10 + Number(one)))),
+    [gone],
+  );
+  assert.deepEqual(kept('0'.repeat(13)), [gone]);
+  assert.deepEqual(kept('0'.repeat(19)), [gone]);
+  // A number beside it is not one of its digits, unless the two of them pass as well.
+  assert.deepEqual(kept('17', card, '17'), ['17', gone, '17']);
+  // Too short, too long, a digit that is wrong, other signs between, and words between.
+  const last = String((Number(card.at(-1)) + 1) % 10);
+  for (const texts of [
+    ...[['0'.repeat(12)], ['0'.repeat(20)], [card.slice(0, -1) + last], [`${a}.${b}.${c}.${d}`]],
+    ...[
+      [`${a}/${b}`, c, d],
+      [a, b, 'to', c, d],
+      ['1,234.50', '2027-01-15'],
+    ],
+  ]) {
+    assert.deepEqual(kept(...texts), texts);
+  }
+  // One that the picture shows otherwise is withheld too, and what is read of it stays.
+  const place = at(100, 50);
+  const found = compared(read(['PAID', place]), [said(card, place)], page([place]), dpi);
+  assert.deepEqual([textsOf(found), statesOf(found)], [['PAID'], [`${gone} differing`]]);
+  assert.deepEqual(found.region, place);
+  assert.doesNotMatch(objectOf(found).toString(), new RegExp(`${a}|${d}`));
 });
 
 test('layer: the region is the smallest rectangle around every word that is flagged [FR-P4-072]', () => {

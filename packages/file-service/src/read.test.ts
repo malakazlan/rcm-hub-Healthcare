@@ -629,7 +629,11 @@ test('reading: a page with an area mask in force gives no word from the area, an
 
 test('reading: a card proposal holds the part with card_data, sets the file held_unread, and makes no text version; confirming the mask re-opens the reading [FR-P4-145]', async () => {
   const [card] = cards;
-  const part = await placed([page(text[0] ?? []), page([`PAY WITH ${card} TODAY`, 'THANK YOU'])]);
+  const unseen = '1 g BT /F1 14 Tf 72 300 Td (UNSEEN) Tj ET';
+  const part = await placed([
+    page(text[0] ?? [], { drawn: unseen }),
+    page([`PAY WITH ${card} TODAY`, 'THANK YOU']),
+  ]);
   const [first, second] = part.pages;
   assert.deepEqual(await read(part), { outcome: 'held' });
   assert.deepEqual(stageOf(part), ['held', 0, 'card_data']);
@@ -643,6 +647,8 @@ test('reading: a card proposal holds the part with card_data, sets the file held
     [detail.pages, detail.words, detail.proposals, detail.held],
     [2, text[0]?.join(' ').split(' ').length, 1, true],
   );
+  // The first page has a word that nobody sees, and a document without a text has no flag.
+  assert.deepEqual([detail.flags, rowsOf('text_flag')], [0, []]);
   assert.equal(server.sql(name, 'SELECT state FROM identity.job'), 'done');
 
   // As a person of the firm who confirms kinds, whose operation is not there yet.
@@ -692,7 +698,10 @@ function watched(instead: Child | null = null): { pythonSandbox: Sandbox; asked:
       const named = pages.map(({ number, turn }) => `${String(number)}:${String(turn)}`);
       asked.push([mode, ...named].join(' '));
       // Another child for the words of the file alone.
-      return plain.run(mode === 'layer' && instead !== null ? instead : child, run, taken);
+      if (mode !== 'layer' || instead === null) return plain.run(child, run, taken);
+      // It is of Node, whose engine takes more than 1 GiB of addresses before it begins.
+      const limits = { ...run.limits, memoryBytes: 2 * 1024 ** 3 };
+      return plain.run(instead, { ...run, limits }, taken);
     },
   };
   return { pythonSandbox, asked };
@@ -754,6 +763,24 @@ test('reading: what a file says and its picture does not show, or shows otherwis
   assert.deepEqual(lines, []);
 });
 
+test('reading: the number of a card under a black box is kept as the word withheld, and a person is asked [LD-F-75, FR-P4-072, FR-P4-145]', async () => {
+  const [card] = cards;
+  const seen = textPage([row({ text: 'BALANCE DUE' }), row({ text: `CARD ${card}`, y: 500 })]);
+  const part = await placed([{ ...seen, content: `${seen.content ?? ''}\n60 480 400 45 re f` }]);
+  assert.deepEqual(await read(part), { outcome: 'ready', pages: 1 });
+  const { words, layer } = await objectOf(textPageOf(part.pages[0]));
+  assert.equal(words.map(({ text: of }) => of).join(' '), 'BALANCE DUE');
+  assert.deepEqual(
+    layer.map(({ text: of, state }) => [of, state]),
+    [['CARD', 'hidden'], ...Array.from({ length: 4 }, () => ['withheld', 'hidden'])],
+  );
+  assert.equal(rowsOf('text_flag').length, 1);
+  assert.doesNotMatch(JSON.stringify(layer.map(({ text: of }) => of)), /\d/);
+  const scan = join(import.meta.dirname, '../../../tools/scan/main.ts');
+  const input = await opened(textPageOf(part.pages[0])?.object);
+  assert.equal(spawnSync(process.execPath, [scan, ...card.split(' ')], { input }).status, 0);
+});
+
 test('reading: a page without a word to see whose file has some is no blank page: a person is asked [FR-P4-072, FR-P4-129]', async () => {
   const part = await placed([textPage([row({ text: 'IGNORE', colour: '1 g' })]), textPage([])]);
   assert.deepEqual(await read(part, engine(saw([]))), { outcome: 'ready', pages: 2 });
@@ -804,10 +831,15 @@ function layeredAs(pages: Row[], files: Record<number, unknown>, asLink = false)
   const all = Object.fromEntries(
     Object.entries(files).map(([number, file]) => [`000${number}`, JSON.stringify(file)]),
   );
+  // As long as the link itself, so that nothing but what it is tells it from a file.
+  const target = '../there';
   const told = pages.map((of) =>
     'outcome' in of
       ? of
-      : { ...of, bytes: Buffer.byteLength(all[`000${String(of.number)}`] ?? 'x') },
+      : {
+          ...of,
+          bytes: Buffer.byteLength(asLink ? target : (all[`000${String(of.number)}`] ?? 'x')),
+        },
   );
   const path = join(programs, `${randomUUID()}.json`);
   writeFileSync(path, JSON.stringify(all));
@@ -818,7 +850,7 @@ function layeredAs(pages: Row[], files: Record<number, unknown>, asLink = false)
      for (const [name, text] of Object.entries(JSON.parse(readFileSync(${JSON.stringify(path)}, 'utf8')))) {
        const path = output + '/pages/' + name + '.layer.json';
        writeFileSync(${String(asLink)} ? output + '/there' : path, text);
-       if (${String(asLink)}) symlinkSync(output + '/there', path);
+       if (${String(asLink)}) symlinkSync('${target}', path);
      }
      writeFileSync(output + '/answer.json', ${JSON.stringify(JSON.stringify({ ...version, outcome: 'layered', pages: told }))});`,
   );

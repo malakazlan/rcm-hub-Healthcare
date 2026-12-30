@@ -143,10 +143,11 @@ class Word:
 
 
 def words_of(page, size, place):
-    """The words of a page, or None when there are more than are told of."""
+    """The words of a page, or None when there are more of them, or of their signs, than are told of."""
     text = page.get_textpage()
     words = []
     word = None
+    signs = 0
     for index in range(text.count_chars()):
         sign = sign_of(text, index)
         if sign.isspace():
@@ -155,6 +156,10 @@ def words_of(page, size, place):
         if unicodedata.category(sign) == "Cc":
             # A font that does not say what its shapes mean.
             continue
+        signs += 1
+        if signs > LAYER_BYTES:
+            # Each takes one byte of the file at least.
+            return None
         line = place(text.get_charbox(index, loose=True))
         box = text.get_charbox(index)
         # A sign without a shape has a box without a height: it is where its line has it.

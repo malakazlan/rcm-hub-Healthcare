@@ -9,7 +9,7 @@ import {
 import { RefusedWith, type HandlerContext } from '@rcm/dispatcher';
 import * as z from 'zod';
 import { downloadCauses, downloads, ticketText } from './download.ts';
-import { resolveFlag, viewFlags } from './flags.ts';
+import { resolveFlag, viewFlags, type Decision } from './flags.ts';
 import { listHolds, namesItsScope, setHold } from './holds.ts';
 import { decideKind } from './kinds.ts';
 import { masks } from './masks.ts';
@@ -90,6 +90,11 @@ const pageTarget = ({ practice, page }: OfPage) =>
   practice === null
     ? { firm: true as const }
     : { practices: [practice], records: [{ type: 'page', id: page }] };
+
+const flagTarget = ({ practice, flag }: Pick<Decision, 'practice' | 'flag'>) =>
+  practice === null
+    ? { firm: true as const }
+    : { practices: [practice], records: [{ type: 'text_flag', id: flag }] };
 
 /** A firm that is suspended still sees how long it keeps what, and holds it back. */
 const alsoSuspended = ['active', 'suspended_contract', 'suspended_security'] as const;
@@ -399,12 +404,9 @@ export function fileOperations(ports: UploadPorts): readonly unknown[] {
       name: 'flag.view',
       kind: 'read',
       permission: 'file.view',
-      target: ({ practice, part }) => ({
-        practices: [practice],
-        records: [{ type: 'part', id: part }],
-      }),
+      target: partTarget,
       idempotency: 'none',
-      input: z.strictObject({ practice: z.uuid(), part: z.uuid() }),
+      input: z.strictObject(ofPart),
       output: z.object({
         flags: z.array(
           z.object({
@@ -430,13 +432,10 @@ export function fileOperations(ports: UploadPorts): readonly unknown[] {
       name: 'flag.resolve',
       kind: 'change',
       permission: 'file.classify.confirm',
-      target: ({ practice, flag }) => ({
-        practices: [practice],
-        records: [{ type: 'text_flag', id: flag }],
-      }),
+      target: flagTarget,
       idempotency: 'client_key',
       input: z.strictObject({
-        practice: z.uuid(),
+        practice: z.uuid().nullable(),
         flag: z.uuid(),
         decision: z.enum(flagDecisions),
       }),
