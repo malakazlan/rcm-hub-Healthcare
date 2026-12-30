@@ -801,14 +801,16 @@ test('session_open: it ends the session of the old token where that is an active
       await Promise.all([theirs, ofFirmB, over, beside].map(({ id }) => standing(client, id))),
       ['active', 'active', 'ended signed_out t', 'active'],
     );
-    assert.ok((await signIn(login, mine, { old: twin.token })) !== null);
+    // The person of the second firm signs in: what is found by the hash alone could be either.
+    const ofB = await passkey(client, { account: elsewhere, firm: firmB });
+    assert.ok((await signIn(login, ofB, { old: twin.token })) !== null);
     const { rows } = await client.query<{ firm: string; state: string }>(
       'SELECT firm_id AS firm, state FROM identity.session WHERE identifier_hash = $1 ORDER BY firm_id',
       [sha256(twin.token)],
     );
     assert.deepEqual(rows, [
-      { firm: firmA, state: 'ended' },
-      { firm: firmB, state: 'active' },
+      { firm: firmA, state: 'active' },
+      { firm: firmB, state: 'ended' },
     ]);
   });
 });
