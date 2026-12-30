@@ -66,8 +66,8 @@ function reachOfRole(operation: Operation, ...roles: string[]): string {
 test('role matrix: what each role of a firm may call, operation by operation [FR-P2-021, SR-P2-050, SR-P2-052]', () => {
   assert.equal(operations.length, 26);
   const wide = Math.max(...operations.map(({ name }) => name.length)) + 2;
-  const line = (first: string, words: string[]): string =>
-    `${first.padEnd(wide)}${words.map((one) => one.padEnd(6)).join('')}`.trimEnd();
+  const line = (first: string, words: string[], ...asked: string[]): string =>
+    [first.padEnd(wide), ...words.map((one) => one.padEnd(6)), ...asked].join('').trimEnd();
   const short: Record<string, string> = {
     ...{ biller: 'Bil', payment_poster: 'Pos', coder: 'Cod', quality_auditor: 'QA' },
     ...{ client_account_manager: 'CAM', team_lead: 'TL', manager: 'Mgr' },
@@ -77,47 +77,52 @@ test('role matrix: what each role of a firm may call, operation by operation [FR
     line(
       '',
       firmRoles.map((role) => short[role] ?? role),
+      'callers  one of',
     ),
     ...operations.map((operation) =>
       line(
         operation.name,
         firmRoles.map((role) => reachOfRole(operation, role)),
+        operation.callers.join(', ').padEnd(9),
+        codesOf(operation)?.join(', ') ?? 'everybody',
       ),
     ),
   ];
   // P1: for the practice that the person is assigned to. firm: for the firm itself, such as a
   // document of no practice. A practice of the firm that is not assigned is reached where a
-  // permission of the firm gives `both`. A line that changes is a change of who may do what.
+  // permission of the firm gives `both`. Behind them stand who calls it and the permissions of
+  // which it asks for one, so that another with the same holders is seen too. A line that
+  // changes is a change of who may do what.
   assert.equal(
     `\n${table.join('\n')}\n`,
     `
-                        Bil   Pos   Cod   QA    CAM   TL    Mgr   FA    CR
-session.list_own        firm  firm  firm  firm  firm  firm  firm  firm  firm
-session.sign_out        firm  firm  firm  firm  firm  firm  firm  firm  firm
-session.end_own         firm  firm  firm  firm  firm  firm  firm  firm  firm
-user.sessions.end       -     -     -     -     -     -     -     firm  -
-file.upload.begin       P1    P1    -     -     -     P1    P1    -     -
-file.upload.chunk       P1    P1    -     -     -     P1    P1    -     -
-file.upload.view        P1    P1    -     -     -     P1    P1    -     -
-file.upload.complete    P1    P1    -     -     -     P1    P1    -     -
-file.upload.cancel      P1    P1    -     -     -     P1    P1    -     -
-file.check              -     -     -     -     -     -     -     -     -
-document.open           both  both  both  both  both  both  both  both  both
-document.list           both  both  both  both  both  both  both  both  both
-document.kind.decide    P1    P1    -     -     -     P1    P1    -     -
-retention.lengthen      -     -     -     -     -     -     -     firm  -
-retention.list          -     -     -     -     -     -     -     firm  -
-retention.due           -     -     -     -     -     -     -     firm  firm
-hold.set                -     -     -     -     -     -     P1    both  both
-hold.list               -     -     -     -     -     -     P1    both  both
-file.download.ticket    -     -     -     -     -     P1    P1    -     -
-file.download.take      -     -     -     -     -     P1    P1    -     -
-file.download.send      -     -     -     -     -     P1    P1    -     -
-file.download.withhold  -     -     -     -     -     P1    P1    -     -
-part.remove             -     -     -     -     -     P1    P1    -     -
-part.restore            -     -     -     -     -     P1    P1    -     -
-removal.list            -     -     -     -     -     P1    P1    -     -
-file.give_up            -     -     -     -     -     P1    P1    -     -
+                        Bil   Pos   Cod   QA    CAM   TL    Mgr   FA    CR    callers  one of
+session.list_own        firm  firm  firm  firm  firm  firm  firm  firm  firm  session  everybody
+session.sign_out        firm  firm  firm  firm  firm  firm  firm  firm  firm  session  everybody
+session.end_own         firm  firm  firm  firm  firm  firm  firm  firm  firm  session  everybody
+user.sessions.end       -     -     -     -     -     -     -     firm  -     session  user.session.end
+file.upload.begin       P1    P1    -     -     -     P1    P1    -     -     session  file.upload
+file.upload.chunk       P1    P1    -     -     -     P1    P1    -     -     session  file.upload
+file.upload.view        P1    P1    -     -     -     P1    P1    -     -     session  file.upload
+file.upload.complete    P1    P1    -     -     -     P1    P1    -     -     session  file.upload
+file.upload.cancel      P1    P1    -     -     -     P1    P1    -     -     session  file.upload
+file.check              -     -     -     -     -     -     -     -     -     job      file.upload
+document.open           both  both  both  both  both  both  both  both  both  session  file.view, feeschedule.view, coverage.answer.open, playbook.view
+document.list           both  both  both  both  both  both  both  both  both  session  file.view, feeschedule.view, coverage.answer.open, playbook.view
+document.kind.decide    P1    P1    -     -     -     P1    P1    -     -     session  file.classify.confirm
+retention.lengthen      -     -     -     -     -     -     -     firm  -     session  file.retention.manage
+retention.list          -     -     -     -     -     -     -     firm  -     session  file.retention.manage
+retention.due           -     -     -     -     -     -     -     firm  firm  session  file.retention.manage, file.hold.manage
+hold.set                -     -     -     -     -     -     P1    both  both  session  file.hold.manage
+hold.list               -     -     -     -     -     -     P1    both  both  session  file.hold.manage
+file.download.ticket    -     -     -     -     -     P1    P1    -     -     session  file.download
+file.download.take      -     -     -     -     -     P1    P1    -     -     session  file.download
+file.download.send      -     -     -     -     -     P1    P1    -     -     machine  file.download
+file.download.withhold  -     -     -     -     -     P1    P1    -     -     machine  file.download
+part.remove             -     -     -     -     -     P1    P1    -     -     session  file.remove
+part.restore            -     -     -     -     -     P1    P1    -     -     session  file.remove
+removal.list            -     -     -     -     -     P1    P1    -     -     session  file.remove
+file.give_up            -     -     -     -     -     P1    P1    -     -     session  file.remove
 `,
   );
 });

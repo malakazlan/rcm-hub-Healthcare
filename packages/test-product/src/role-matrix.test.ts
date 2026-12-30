@@ -9,7 +9,9 @@ import { isReached, releasedDatabase, type Assigned, type Released } from './rel
 
 // That the roles which run are the matrix. What is expected comes from the released lists and
 // from what a mark reaches, which `released.ts` states from the requirements: never from
-// `authorize` or the database, which are held to it here.
+// `authorize` or the database, which are held to it here. That the lists are the matrix is held
+// by `roles.test.ts` of the catalogue, by their counts and their hash: what follows proves the
+// opener, and the two that decide, against them.
 
 const server = startServer();
 let product: Released;
@@ -394,7 +396,9 @@ test('role matrix: a table that asks for a permission is read by the roles that 
       assert.deepEqual(read, own.map(({ id }) => id).sort(), `${who.name}: ${table}`);
       if (read.length > 0) readers.push(who.name);
     }
-    // By hand: the matrix gives each of the three to the firm administrator alone.
+    // By hand: the matrix gives each of the three to the firm administrator alone, and for the
+    // firm. No released role holds one for assigned practices, so what that mark reads in the
+    // two tables whose rows are of a practice is held by `identity.test.ts` of the schema.
     assert.deepEqual(
       readers,
       ['firm_administrator', 'all nine roles', 'all nine roles of firm B'],
@@ -405,11 +409,11 @@ test('role matrix: a table that asks for a permission is read by the roles that 
 
 test('role matrix: what is taken away is gone at the next request [ST-P2-007]', async () => {
   const { account, token } = product.person(firmA, ['biller', 'team_lead'], [p1, p2]);
-  const end = (table: string, which: string): void => {
+  const end = (table: string, which: string, of = account): void => {
     server.sql(
       product.database,
       `UPDATE identity.${table} SET state = 'ended', ended_at = now()
-        WHERE account_id = '${account}' AND ${which}`,
+        WHERE account_id = '${of}' AND ${which}`,
     );
   };
   const held = async (): Promise<[string[], string[]]> => {
@@ -426,6 +430,15 @@ test('role matrix: what is taken away is gone at the next request [ST-P2-007]', 
   end('role_grant', "role_code = 'biller'");
   end('practice_assignment', `practice_id = '${p2}'`);
   assert.deepEqual(await held(), [[], []]);
+
+  const everywhere = product.person(firmA, ['biller'], 'every');
+  const onP1 = async (): Promise<[boolean, string]> => {
+    const principal = await principalOf(everywhere.token);
+    return [principal.everyPractice, word(principal, 'file.view', { practices: [p1] })];
+  };
+  assert.deepEqual(await onP1(), [true, 'allowed']);
+  end('practice_assignment', 'all_practices', everywhere.account);
+  assert.deepEqual(await onP1(), [false, 'scope']);
 });
 
 test('role matrix: without a role nothing opens, and without a practice only what is of the firm [ST-P2-002]', () => {
