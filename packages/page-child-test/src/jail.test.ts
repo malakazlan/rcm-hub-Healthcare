@@ -23,6 +23,7 @@ import {
   runLimits,
   slowPage,
   stream,
+  textPage,
   tiff,
   withPageChild,
   workerFolder,
@@ -243,6 +244,10 @@ const draws = (kind: Request['kind'], own?: object): Request => ({
   ...{ version: 1, mode: 'draw', kind },
   pages: [one(own)],
 });
+const layers = (own?: object): Request => ({
+  ...{ version: 1, mode: 'layer', kind: 'pdf' },
+  pages: [one(own)],
+});
 const surveys = (kind: Request['kind']): Request => ({ version: 1, mode: 'survey', kind });
 
 /** A file of each kind, with what each part of the child is needed for. */
@@ -260,6 +265,10 @@ function files(): [Buffer, Request][] {
       '<</Type/Annot/Subtype/Widget/FT/Tx/T(a)/F 4/Rect[1 1 10 10]/AP<</N 5 0 R>>>>',
     ],
   });
+  const lines = Array.from({ length: 201 }, (_, at) => {
+    return { text: 'a '.repeat(100), x: 10, y: 3_590 - at * 3, size: 2 };
+  });
+  const crowded = pdf({ pages: [textPage(lines, { box: '0 0 3600 3600' })] });
   const photo = jpeg({ blocks: [[[90, 100, 110]]] });
   const cover = png({ width: 1, height: 1, colourType: 6, rows: [[1, 2, 3, 4]] });
   const scan = tiff([{ width: 8, height: 1, data: Buffer.of(0x55) }, faxed]);
@@ -279,11 +288,16 @@ function files(): [Buffer, Request][] {
       [bytes.subarray(0, 40), surveys(kind)],
     ]),
     [Buffer.alloc(3), surveys('pdf')],
+    // The words of a page, of one that is turned and tilted, and of one that has too many.
+    [text, layers()],
+    [text, layers({ turn: 90, tilt: 2.5 })],
+    [crowded, layers()],
+    [cover, { ...layers(), kind: 'png' }],
   ];
 }
 
 test(
-  'python child under nsjail: it draws the same points as on the plain shape, and its limits hold [SR-P4-005] [SR-P4-007] [ADR-009]',
+  'python child under nsjail: it draws the same points and tells the same words as on the plain shape, and its limits hold [SR-P4-005] [SR-P4-007] [ADR-009]',
   { skip },
   () =>
     withPageChild(async (plain) => {
@@ -293,9 +307,9 @@ test(
           for (const [bytes, request] of files()) {
             const outcome = await ask(bytes, request, own);
             assert.ok(outcome.ok, JSON.stringify([request, outcome]));
-            const { text, pictures } = outcome.answer;
+            const { text, pictures, layers: words } = outcome.answer;
             const hashes = pictures.map((one) => Buffer.from(rawPictureHash(one)).toString('hex'));
-            all.push(`${text} ${hashes.join()}`);
+            all.push(`${text} ${hashes.join()} ${JSON.stringify(words)}`);
           }
           return all;
         };

@@ -9,6 +9,7 @@ import {
 import { RefusedWith, type HandlerContext } from '@rcm/dispatcher';
 import * as z from 'zod';
 import { downloadCauses, downloads, ticketText } from './download.ts';
+import { resolveFlag, viewFlags, type Decision } from './flags.ts';
 import { listHolds, namesItsScope, setHold } from './holds.ts';
 import { decideKind } from './kinds.ts';
 import { masks } from './masks.ts';
@@ -90,6 +91,11 @@ const pageTarget = ({ practice, page }: OfPage) =>
     ? { firm: true as const }
     : { practices: [practice], records: [{ type: 'page', id: page }] };
 
+const flagTarget = ({ practice, flag }: Pick<Decision, 'practice' | 'flag'>) =>
+  practice === null
+    ? { firm: true as const }
+    : { practices: [practice], records: [{ type: 'text_flag', id: flag }] };
+
 /** A firm that is suspended still sees how long it keeps what, and holds it back. */
 const alsoSuspended = ['active', 'suspended_contract', 'suspended_security'] as const;
 
@@ -138,6 +144,17 @@ const maskChange = () => ({
 
 /** Why a document is taken out of use. */
 const removalReason = z.enum(['wrong_practice', 'wrong_patient', 'uploaded_by_mistake']);
+
+const flagKinds = ['hidden_or_differing_text', 'several_patients', 'failed_validation'] as const;
+const flagSources = [
+  ...['page_analysis', 'embedded_text_comparison'],
+  ...['other_patient_scan', 'validation'],
+] as const;
+const flagDecisions = [
+  'split_per_patient',
+  'covers_one_patient',
+  'confirmed_against_image',
+] as const;
 
 /**
  * The operations by which files come in, are checked and are read, documents are opened, sorted,
@@ -380,6 +397,51 @@ export function fileOperations(ports: UploadPorts): readonly unknown[] {
       output: z.object({ kind: z.enum(documentKinds), restricted: z.boolean() }),
       audit: { action: 'document.kind.decided' },
       handler: (input, context: HandlerContext) => decideKind(input, context),
+    }),
+    // What a person has to look at in the text of a document, and what they say of it (FR-P4-129).
+    defineOperation({
+      ...shared(),
+      name: 'flag.view',
+      kind: 'read',
+      permission: 'file.view',
+      target: partTarget,
+      idempotency: 'none',
+      input: z.strictObject(ofPart),
+      output: z.object({
+        flags: z.array(
+          z.object({
+            id: z.uuid(),
+            page: z.uuid().nullable(),
+            /** Whole points of the page as it lies after its turn. */
+            region: z
+              .object({ left: z.int(), top: z.int(), width: z.int(), height: z.int() })
+              .nullable(),
+            flag_kind: z.enum(flagKinds),
+            raised_by: z.enum(flagSources),
+            state: z.enum(['open', 'resolved']),
+            decision: z.enum(flagDecisions).nullable(),
+            resolved_at: z.iso.datetime().nullable(),
+          }),
+        ),
+      }),
+      audit: { none: 'flag_view' },
+      handler: (input, context: HandlerContext) => viewFlags(input, context),
+    }),
+    defineOperation({
+      ...shared(),
+      name: 'flag.resolve',
+      kind: 'change',
+      permission: 'file.classify.confirm',
+      target: flagTarget,
+      idempotency: 'client_key',
+      input: z.strictObject({
+        practice: z.uuid().nullable(),
+        flag: z.uuid(),
+        decision: z.enum(flagDecisions),
+      }),
+      output: z.object({ state: z.literal('resolved') }),
+      audit: { action: 'flag.resolved' },
+      handler: (input, context: HandlerContext) => resolveFlag(input, context),
     }),
     defineOperation({
       ...shared(),

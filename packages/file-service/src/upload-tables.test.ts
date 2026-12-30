@@ -222,6 +222,8 @@ test('receipt: no login role reads or writes files.received_file; the function a
       'end_live_key rcm_owner_files false search_path=pg_catalog, pg_temp rcm_owner_files',
       ofAPerson('erasure_due'),
       'file_give_up rcm_owner_files true search_path=pg_catalog, pg_temp rcm_application,rcm_owner_files',
+      ofAPerson('flag_resolve'),
+      ofAPerson('flags_of'),
       'hold_guard rcm_owner_tables false search_path=pg_catalog, pg_temp rcm_owner_tables',
       'hold_lock rcm_owner_files false search_path=pg_catalog, pg_temp rcm_owner_files',
       ofAPerson('hold_set'),

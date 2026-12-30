@@ -25,6 +25,8 @@ export {
   pdfOfObjectStream,
   slowPage,
   stream,
+  textPage,
   type PdfPage,
   type PdfParts,
+  type TextLine,
 } from './pdf.ts';

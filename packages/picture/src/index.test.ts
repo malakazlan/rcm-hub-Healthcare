@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import {
   blanked,
+  contrast,
   expanded,
   imageHash,
   movedByTurn,
@@ -253,4 +254,51 @@ test('picture: a rectangle moves with the picture by each clockwise quarter turn
   ]) {
     assert.throws(() => movedByTurn(wrong, 90, 10, 6), fault('rectangle'), JSON.stringify(wrong));
   }
+});
+
+test('picture: the contrast of an area is that of its light points to its dark ones by their luminance, and none where either are missing [FR-P4-072]', () => {
+  type Colour = [number, number, number];
+  const [white, black]: [Colour, Colour] = [
+    [255, 255, 255],
+    [0, 0, 0],
+  ];
+  const row = (...colours: Colour[]): Picture =>
+    pictureOf({ width: colours.length, height: 1, channels: 3 }, Uint8Array.from(colours.flat()));
+  const of = (...colours: Colour[]): number | null =>
+    contrast(row(...colours), { left: 0, top: 0, width: colours.length, height: 1 });
+  const near = (found: number | null, expected: number): void => {
+    assert.ok(found !== null && Math.abs(found - expected) < 0.01, String(found));
+  };
+  // By hand from the standard: white is 1, black 0, a grey of 127 is 0.2122, one of 190 is
+  // 0.5149 and pure red is 0.2126.
+  near(of(white, black), 1.05 / 0.05);
+  near(of(white, white, white, black), 21);
+  near(of(white, [127, 127, 127]), 1.05 / 0.2622);
+  near(of([190, 190, 190], [127, 127, 127]), 0.5649 / 0.2622);
+  near(of(white, [255, 0, 0]), 1.05 / 0.2626);
+  // Dark is what the reader takes for ink: a mean of the three under 128. Pure green is, and has
+  // 0.7152; yellow is not, and has 0.9278; pure blue is, and has 0.0722.
+  near(of(white, [0, 255, 0]), 1.05 / 0.7652);
+  near(of([255, 255, 0], [0, 0, 255]), 0.9778 / 0.1222);
+  near(of(white, [127, 128, 128]), 1.05 / 0.2651);
+  // The mean of the luminances, not the luminance of the mean.
+  near(of(white, [190, 190, 190], black), (0.05 + (1 + 0.5149) / 2) / 0.05);
+  near(of(white, black, [127, 127, 127]), 1.05 / (0.05 + 0.2122 / 2));
+  // The first grey that is light is 128: beside white it is no sign, as white on white is none.
+  assert.equal(of(white, [128, 128, 128]), null);
+  assert.equal(of(white, white), null);
+  assert.equal(of(black, black), null);
+
+  // Only the points of the area count, in each form that a picture has.
+  const six = pictureOf(
+    { width: 3, height: 2, channels: 3 },
+    Uint8Array.from([white, white, black, black, white, white].flat()),
+  );
+  for (const picture of [six, reduced(six)]) {
+    assert.equal(contrast(picture, { left: 0, top: 0, width: 2, height: 1 }), null);
+    near(contrast(picture, { left: 0, top: 0, width: 1, height: 2 }), 21);
+    near(contrast(picture, { left: 1, top: 0, width: 2, height: 1 }), 21);
+    assert.equal(contrast(picture, { left: 1, top: 1, width: 2, height: 1 }), null);
+  }
+  assert.throws(() => contrast(six, { left: 2, top: 0, width: 2, height: 1 }), fault('rectangle'));
 });

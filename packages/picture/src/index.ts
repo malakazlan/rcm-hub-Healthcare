@@ -107,6 +107,43 @@ export function movedByTurn(
   }
 }
 
+/** A point is dark when the mean of its red, green and blue is under this, as for the reader. */
+const dark = 128;
+/** The luminance of each brightness of a channel, by the standard of the colours (sRGB). */
+const luminances = Float64Array.from({ length: 256 }, (_, value) => {
+  const share = value / 255;
+  return share <= 0.04045 ? share / 12.92 : ((share + 0.055) / 1.055) ** 2.4;
+});
+
+/**
+ * How far the light points of an area stand out from its dark ones, from 1 to 21, by the mean
+ * luminance of each: or null when all its points are light or all are dark, so that it shows
+ * nothing.
+ */
+export function contrast(picture: Picture, area: Rectangle): number | null {
+  if (!liesIn(picture, area)) throw new PictureError('rectangle');
+  const { width, channels, points } = picture.bits === 1 ? expanded(picture) : picture;
+  const light = { sum: 0, count: 0 };
+  const ink = { sum: 0, count: 0 };
+  for (let row = area.top; row < area.top + area.height; row += 1) {
+    const from = row * width + area.left;
+    for (let point = from; point < from + area.width; point += 1) {
+      const at = point * channels;
+      const red = points[at] ?? 0;
+      const [green, blue] =
+        channels === 1 ? [red, red] : [points[at + 1] ?? 0, points[at + 2] ?? 0];
+      const side = red + green + blue < 3 * dark ? ink : light;
+      side.count += 1;
+      side.sum +=
+        0.2126 * (luminances[red] ?? 0) +
+        0.7152 * (luminances[green] ?? 0) +
+        0.0722 * (luminances[blue] ?? 0);
+    }
+  }
+  if (light.count === 0 || ink.count === 0) return null;
+  return (light.sum / light.count + 0.05) / (ink.sum / ink.count + 0.05);
+}
+
 /** The smallest form that holds every point of the picture as it is. */
 export function reduced(picture: Picture): Picture {
   const grey = asGrey(picture);

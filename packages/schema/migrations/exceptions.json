@@ -673,5 +673,20 @@
     "file": "20261231120600_object_discarded_guard.sql",
     "rule": "not-listed",
     "reason": "The trigger that keeps an object discarded once it is, whoever may write its state (FR-P4-144). It is declared in tables.ts and its function in functions.ts."
+  },
+  {
+    "file": "20270101000000_text_flag.sql",
+    "rule": "rows",
+    "reason": "The kind of record that an event about a flag names is one new row of the list that ships with a release (audit.record_type): no old row is changed."
+  },
+  {
+    "file": "20270101000000_text_flag.sql",
+    "rule": "grant",
+    "reason": "The right to make things in the schema of files, for the owner of its functions and for the one file that makes them (20270101000100): the file after it takes the right away, and the check of the catalogue reports it where it is still held."
+  },
+  {
+    "file": "20270101000100_text_flag_functions.sql",
+    "rule": "definer",
+    "reason": "The function that keeps a reading replaced with the same arguments, owner, settings and rights: it now keeps where the words of a page are from and the flags of its text (FR-P4-129). And the two by which a person sees the flags of a document and resolves one, on a table that no role that logs in holds a right on (SR-P4-029). Each is declared in functions.ts and its definition is pinned."
   }
 ]

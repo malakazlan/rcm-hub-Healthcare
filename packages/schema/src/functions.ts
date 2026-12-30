@@ -577,6 +577,19 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     definer: true,
     execute: ['rcm_application'],
   },
+  // The flags of a text, seen and resolved by a member of the staff (FR-P4-129).
+  ...(
+    [
+      ['flags_of', 'uuid', 'uuid'],
+      ['flag_resolve', 'uuid', 'text'],
+    ] as const
+  ).map(([name, ...types]) => ({
+    name: `files.${name}`,
+    arguments: [...types],
+    owner: files,
+    definer: true,
+    execute: ['rcm_application'],
+  })),
   // The trigger that says which version of a text is in force.
   {
     name: 'files.text_version_in_force',

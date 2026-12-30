@@ -82,6 +82,8 @@ const allowed: Record<string, string[]> = {
   'packages/schema/migrations/20261231110300_invitation_functions.sql': ['FOR NO KEY UPDATE'],
   // A page is held while a mask of it is set, after its document.
   'packages/schema/migrations/20261231120400_mask_functions.sql': ['FOR NO KEY UPDATE'],
+  // The same of a reading, and a decision on a flag: its page and then the flag.
+  'packages/schema/migrations/20270101000100_text_flag_functions.sql': ['FOR NO KEY UPDATE'],
   'packages/schema/schema.sql': ['FOR NO KEY UPDATE', 'FOR SHARE', 'pg_advisory'],
   'packages/key-store/bootstrap.sql': ['pg_advisory'],
   // The scanner names what it looks for.

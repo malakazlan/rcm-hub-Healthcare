@@ -29,6 +29,30 @@ export const slowPage: PdfPage = {
   more: '/Resources<</ExtGState<</G<</ca .5>>>>>>',
 };
 
+/** One line of text, from this place on, in points from the lower left corner of the page. */
+export interface TextLine {
+  text: string;
+  x: number;
+  y: number;
+  /** The size of its type in points: 12 when it is left out. */
+  size?: number;
+  /** Its colour as the content of a page says it, `1 g` for white: black when it is left out. */
+  colour?: string;
+}
+
+/** A page of Letter size with these lines, in the order given, in a font of the standard. */
+export const textPage = (lines: readonly TextLine[], own: PdfPage = {}): PdfPage => ({
+  box: '0 0 612 792',
+  ...own,
+  content: lines
+    .map(({ text, x, y, size = 12, colour = '0 g' }) => {
+      const written = text.replaceAll(/[()\\]/g, '\\$&');
+      return `${colour} BT /F ${String(size)} Tf ${String(x)} ${String(y)} Td (${written}) Tj ET`;
+    })
+    .join('\n'),
+  more: `/Resources<</Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>>>${own.more ?? ''}`,
+});
+
 /** Objects 1 and 2 are the catalogue and the page tree; then come each page and its content. */
 export function pdf({
   pages,

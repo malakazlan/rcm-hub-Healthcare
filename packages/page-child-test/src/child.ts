@@ -3,8 +3,15 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync
 import { lstat, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { Answer, limits as pageLimits, names, pageFile } from '@rcm/page-child-contract';
-import type { Request } from '@rcm/page-child-contract';
+import {
+  Answer,
+  layerFile,
+  LayerWords,
+  limits as pageLimits,
+  names,
+  pageFile,
+} from '@rcm/page-child-contract';
+import type { LayerWord, Request } from '@rcm/page-child-contract';
 import { pictureOf, type Picture } from '@rcm/picture';
 import { plainSandbox, type Child, type Limits, type Outcome, type Sandbox } from '@rcm/sandbox';
 import { people } from '@rcm/synthetic';
@@ -44,6 +51,8 @@ export interface Asked {
   text: string;
   /** The picture of each drawn page, in the order of the answer. */
   pictures: Picture[];
+  /** The words that the file itself has for each page that has not too many, in the same order. */
+  layers: LayerWord[][];
 }
 
 /** What the output directory of a run holds, when the answer and every file it names are right. */
@@ -58,7 +67,17 @@ export async function readPages(outputDir: string): Promise<Asked> {
     if (!found.isFile() || found.size !== page.bytes) throw new Error('page_file');
     pictures.push(pictureOf(page, await readFile(path)));
   }
-  return { answer, text, pictures };
+  const layers: LayerWord[][] = [];
+  for (const page of answer.outcome === 'layered' ? answer.pages : []) {
+    if ('outcome' in page) continue;
+    const path = join(outputDir, layerFile(page.number));
+    const found = await lstat(path);
+    if (!found.isFile() || found.size !== page.bytes) throw new Error('layer_file');
+    const { words } = LayerWords.parse(JSON.parse(await readFile(path, 'utf8')));
+    if (words.length !== page.words) throw new Error('layer_file');
+    layers.push(words);
+  }
+  return { answer, text, pictures, layers };
 }
 
 export interface Place {
@@ -110,7 +129,7 @@ export async function withPageChild<T>(
   }
 }
 
-/** `surveyed 1700x2200 ...`, `drawn 2`, or the refusal with its limit and its page. */
+/** `surveyed 1700x2200 ...`, `drawn 2`, `layered 30 over_limit`, or the refusal with its limit and its page. */
 export function verdict(outcome: Outcome<Asked>): string {
   if (!outcome.ok) return `failed: ${outcome.reason}`;
   const { answer } = outcome.answer;
@@ -118,6 +137,10 @@ export function verdict(outcome: Outcome<Asked>): string {
   if (answer.outcome === 'surveyed') {
     const sizes = answer.pages.map(({ width, height }) => `${String(width)}x${String(height)}`);
     return `surveyed ${sizes.join(' ')}`;
+  }
+  if (answer.outcome === 'layered') {
+    const pages = answer.pages.map((page) => ('outcome' in page ? page.outcome : page.words));
+    return `layered ${pages.join(' ')}`;
   }
   const { reason, limit, page } = answer;
   return [reason, limit, page].filter((part) => part !== undefined).join(' ');

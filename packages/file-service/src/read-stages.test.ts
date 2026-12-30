@@ -48,7 +48,7 @@ before(async () => {
 beforeEach(() => {
   server.sql(
     name,
-    `DELETE FROM files.confirmed_word; DELETE FROM files.text_version_page;
+    `DELETE FROM files.text_flag; DELETE FROM files.confirmed_word; DELETE FROM files.text_version_page;
      DELETE FROM files.text_version_state; DELETE FROM files.text_version; DELETE FROM files.text_page;
      DELETE FROM files.page_mask; DELETE FROM files.page; DELETE FROM files.part;
      DELETE FROM files.received_file; DELETE FROM files.received_file_live_key;
@@ -137,6 +137,8 @@ const readPage = (id: string, more: Row = {}, text: Row = {}): Row => ({
     turn: 0,
     drawing_version: drawnBy,
     outcome: 'read',
+    text_source: 'scan',
+    flags: [],
     proposals: [],
   },
   text_page: {
@@ -148,7 +150,7 @@ const readPage = (id: string, more: Row = {}, text: Row = {}): Row => ({
 });
 const without = (id: string, outcome: string, proposals: Row[] = [], more: Row = {}): Row => ({
   ...{ id, version: versionOf(id), turn: 0, drawing_version: drawnBy, outcome },
-  ...{ text_page: null, proposals },
+  ...{ text_page: null, text_source: null, flags: [], proposals },
   ...more,
 });
 const reading = (pages: Row[], more: Row = {}): unknown[] => [
@@ -399,6 +401,58 @@ test('reading: read_store of three pages makes one version in force with three t
   ]);
   assert.equal(rowsOf('text_version_page', 'page_id').length, 6);
   assert.equal(rowsOf('text_page').length, 6);
+});
+
+const flagOf = (region: Row = word): Row => ({ kind: 'hidden_or_differing_text', region });
+
+test('reading: read_store keeps where the words of a page are from, and a flag of the new version for each page that has one [FR-P4-129, FR-P4-075]', async () => {
+  const made = placed({ state: 'reading' });
+  const [one = '', two = '', three = ''] = made.pages;
+  // Lies on its side: the region is of the page as it lies then, which is 2,200 wide.
+  const region = { left: 1900, top: 1600, width: 300, height: 100 };
+  const pages = [
+    readPage(one, { text_source: 'text_layer' }),
+    readPage(two, { text_source: 'text_layer', flags: [flagOf(region)], turn: 90 }),
+    readPage(three, { flags: [flagOf()] }),
+  ];
+  const { outcome, text_version } = await ask('store', made.part, reading(pages));
+  assert.equal(outcome, 'ready');
+  assert.deepEqual(
+    pagesOf().map((page) => page.text_source),
+    ['text_layer', 'text_layer', 'scan'],
+  );
+  const row = {
+    ...{ firm_id: firmA, practice_id: a1, part_id: made.part, text_version_id: text_version },
+    ...{ flag_kind: 'hidden_or_differing_text', raised_by: 'embedded_text_comparison' },
+    ...{ hit_kind: null, permitted_patient_id: null, decision: null, resolved_by: null },
+    ...{ resolved_at: null, state: 'open', version: 1 },
+  };
+  const flags = rowsOf('text_flag', 'page_id').map(({ id, ...of }) => (assert.ok(id), of));
+  const expected = [
+    { ...row, page_id: two, region },
+    { ...row, page_id: three, region: word },
+  ];
+  assert.deepEqual(
+    flags,
+    expected.sort((a, b) => (a.page_id < b.page_id ? -1 : 1)),
+  );
+  // The next reading raises its own, and nobody has looked at the earlier ones.
+  server.sql(name, `UPDATE files.part SET state = 'reading' WHERE id = '${made.part}'`);
+  const again = [readPage(one, { flags: [flagOf()] }), readPage(two), readPage(three)];
+  const next = await ask('store', made.part, reading(again));
+  assert.deepEqual(
+    rowsOf('text_flag').map((of) => of.text_version_id === next.text_version),
+    [false, false, true],
+  );
+});
+
+test('reading: a document that is held for a card has no flag, as it has no text [FR-P4-145, FR-P4-129]', async () => {
+  const made = placed({ state: 'reading', pages: 2 });
+  const [one = '', two = ''] = made.pages;
+  const card = { kind: 'card', area: word };
+  const pages = [readPage(one, { flags: [flagOf()] }), without(two, 'proposed', [card])];
+  assert.equal((await ask('store', made.part, reading(pages))).outcome, 'held');
+  assert.deepEqual([rowsOf('text_flag'), rowsOf('text_version')], [[], []]);
 });
 
 test('reading: a blank page has its kind and no text, and the version lists the others [FR-P4-012]', async () => {
@@ -750,14 +804,49 @@ test('reading: what is told of a reading is whole and of the document, or nothin
     assert.equal(await refusal(ask('store', made.part, [...given])), said, JSON.stringify(given));
     assert.deepEqual(stageOf(made.part), ['reading', 0, null, 1]);
     assert.deepEqual(
-      [rowsOf('text_page'), rowsOf('text_version'), rowsOf('page_mask')],
-      [[], [], []],
+      [rowsOf('text_page'), rowsOf('text_version'), rowsOf('page_mask'), rowsOf('text_flag')],
+      [[], [], [], []],
     );
   }
   // An area is of the page as it lies after its turn.
   const low = { kind: 'cheque', area: { left: 1900, top: 1600, width: 300, height: 100 } };
   assert.equal(await refusal(ask('store', made.part, proposing([low]))), plain);
   assert.equal(await refusal(ask('store', made.part, proposing([low], { turn: 90 }))), 'done');
+});
+
+test('reading: a page that was read says where its words are from and has one flag at the most, within it; any other says neither [FR-P4-129, SR-P4-007]', async () => {
+  const made = placed({ state: 'reading' });
+  const [one = '', two = '', three = ''] = made.pages;
+  const cheque = { kind: 'cheque', area: word };
+  const flagged = (flags: unknown): Row => readPage(one, { flags });
+  const wrong: Row[] = [
+    ...[null, 'none', 'made_up'].map((text_source) => readPage(one, { text_source })),
+    without(one, 'blank', [], { text_source: 'scan' }),
+    without(one, 'blank', [], { flags: [flagOf()] }),
+    without(one, 'blank', [], { flags: null }),
+    without(one, 'proposed', [cheque], { text_source: 'text_layer' }),
+    without(one, 'proposed', [cheque], { flags: [flagOf()] }),
+    ...[null, {}, 'made_up', [flagOf(), flagOf()], [null], [[]]].map(flagged),
+    flagged([{ kind: 'several_patients', region: word }]),
+    flagged([{ region: word }]),
+    flagged([{ kind: 'hidden_or_differing_text' }]),
+    flagged([{ kind: 'hidden_or_differing_text', region: null }]),
+    flagged([{ ...flagOf(), more: 1 }]),
+    // The page is 1,700 by 2,200, and the region 300 by 40.
+    flagged([flagOf({ ...word, left: 1401 })]),
+    flagged([flagOf({ ...word, top: 2161 })]),
+    flagged([flagOf({ left: 1 })]),
+  ];
+  const told = async (page: Row): Promise<string> =>
+    refusal(ask('store', made.part, reading([page, readPage(two), readPage(three)])));
+  for (const page of wrong) {
+    assert.equal(await told(page), 'check 23514', JSON.stringify(page));
+    assert.deepEqual(stageOf(made.part), ['reading', 0, null, 1]);
+  }
+  const flat = flagged([flagOf({ ...word, width: 0 })]);
+  assert.equal(await told(flat), 'check 23514 text_flag_region');
+  assert.deepEqual([rowsOf('text_flag'), rowsOf('text_version')], [[], []]);
+  assert.equal(await told(flagged([flagOf({ ...word, left: 1400, top: 2160 })])), 'done');
 });
 
 test('reading: each function refuses a change Table 6 does not list [ST-P4-024]', async () => {
