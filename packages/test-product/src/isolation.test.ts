@@ -739,6 +739,7 @@ const byHand: Record<string, Table['shape']['by']> = {
   'identity.role_permission': 'platform',
   'identity.role_grant': 'firm',
   'identity.practice_assignment': 'firm',
+  'identity.invitation': 'firm',
   'identity.location_setting': 'firm',
   'identity.job': 'none',
   'identity.job_practice': 'none',

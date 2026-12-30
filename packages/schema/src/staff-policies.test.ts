@@ -44,6 +44,8 @@ INSERT INTO identity.practice_assignment (firm_id, account_id, all_practices, pr
 VALUES ('${id}', '${id}', true, NULL, 'in_force');
 INSERT INTO identity.location_setting (firm_id, level, practice_id, matter, allowed, state, version)
 VALUES ('${id}', 'firm', NULL, 'viewing', true, 'in_force', 1);
+INSERT INTO identity.invitation (firm_id, email_address, account_kind, invited_by, state, expires_at)
+VALUES ('${id}', 'a@sample.example', 'firm_user', '${id}', 'pending', now());
 INSERT INTO platform.request_key (firm_id, account_id, key_hash, operation, input_hash)
 VALUES ('${id}', '${id}', ${key(1)}, 'sample.run', ${key(0)}), ('${id}', '${id}', ${key(2)}, 'sample.run', ${key(0)});
 INSERT INTO platform.request_key_outcome (firm_id, account_id, key_hash, outcome, made)

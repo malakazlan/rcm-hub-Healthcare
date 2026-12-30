@@ -141,7 +141,7 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
   reader('scope_firm', [], [audit, queue, files, sessions, access, notice]),
   reader('scope_account', [], [audit, queue, files, sessions, access, notice]),
   // Which session the scope was opened with, if a person is there.
-  reader('scope_session', [], [audit, queue, files, sessions]),
+  reader('scope_session', [], [audit, queue, files, sessions, access]),
   reader('scope_kind', [], [audit, queue, files, sessions, access, notice]),
   reader('scope_origin', [], [audit, queue, sessions, access, notice]),
   reader('scope_all', [], [audit, queue, files, notice]),
@@ -157,6 +157,7 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     [
       ['local_date', false, 'text', 'timestamp with time zone'],
       ['local_instant', false, 'text', 'date', 'time without time zone'],
+      // By which a day of the firm is counted (ST-P1-020), too.
       ['firm_today', true],
       ['firm_midnight', true, 'date'],
     ] as const
@@ -165,7 +166,7 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     arguments: [...types],
     owner: scope,
     definer,
-    execute: [...runtime, ...jobs],
+    execute: [...runtime, ...jobs, ...(definer ? [access] : [])],
   })),
   inner('scope_time_zone'),
   inner('scope_checked'),
@@ -232,6 +233,37 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     owner: access,
     definer: false,
     execute: [],
+  },
+  // And the only writers of whom a firm invites, with what the three of a person ask first. The one
+  // of a sending is for the sender, which is not there yet: for nobody.
+  ...(
+    [
+      ['invitation_make', ['rcm_application'], 'text', 'text'],
+      ['invitation_again', ['rcm_application'], 'uuid'],
+      ['invitation_revoke', ['rcm_application'], 'uuid'],
+      ['invitation_sending', [], 'uuid', 'bytea', 'text'],
+    ] as const
+  ).map(([name, execute, ...types]) => ({
+    name: `platform.${name}`,
+    arguments: [...types],
+    owner: access,
+    definer: true,
+    execute: [...execute],
+  })),
+  {
+    name: 'platform.invitation_change_checked',
+    arguments: [],
+    owner: access,
+    definer: false,
+    execute: [],
+  },
+  // Whether a token is that of an invitation of any firm, for the owner of a sending alone.
+  {
+    name: 'platform.invitation_token_known',
+    arguments: ['bytea'],
+    owner: scope,
+    definer: true,
+    execute: [access],
   },
   {
     name: 'platform.assignee_held',
@@ -357,7 +389,7 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     ],
     owner: audit,
     definer: true,
-    execute: ['rcm_application', ...jobs, scope],
+    execute: ['rcm_application', ...jobs, scope, access],
   },
   // The only ways by which a job or a step comes to be, and what they share. The platform's
   // is for the process that finds what is due, which is not there yet.

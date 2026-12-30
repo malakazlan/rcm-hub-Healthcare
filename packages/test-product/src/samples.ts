@@ -194,6 +194,16 @@ export const samples: Samples = {
   'files.refused_file_record': {
     content_hash: (n) => `\\x01${n.toString(16).padStart(64, '0')}`,
   },
+  'identity.invitation': {
+    // Open and sent, with no role, and so of no account.
+    email_address: (n) => `generated.${String(n)}@sample.example`,
+    code_hash: () => 'generated',
+    state: () => 'pending',
+    role_code: () => null,
+    role_side: () => null,
+    account_id: () => null,
+    attempts: () => '0',
+  },
   'notice.notification': {
     kind_code: () => 'NT-01',
   },

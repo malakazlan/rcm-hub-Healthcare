@@ -625,6 +625,21 @@
     "reason": "An exclusion constraint cannot be added without looking at the rows that are there. The unique index that it replaces has kept every one of them, and nothing writes a mask before the release that reads documents (LD-F-72)."
   },
   {
+    "file": "20261231110000_invitation.sql",
+    "rule": "rows",
+    "reason": "The kind of record that the events of an invitation name is one new row of the list that ships with a release (audit.record_type): no old row is changed."
+  },
+  {
+    "file": "20261231110200_invitation_token_known.sql",
+    "rule": "definer",
+    "reason": "The function that says whether the hash of a token is that of an invitation of any firm (FR-P1-003), for the owner of the functions of invitations alone, whose policy shows it one firm. It answers yes or no and reads that column and no other, no role that logs in may execute it, and it is declared in functions.ts, with its definition pinned."
+  },
+  {
+    "file": "20261231110300_invitation_functions.sql",
+    "rule": "definer",
+    "reason": "The three functions by which a person is invited, invited again and no longer invited, and the one that keeps the hashes of a sending, on a table that no role that logs in may write (record 003, FR-P1-003, FR-P1-004). The three take the firm and who invites from the scope and ask that a person of the staff opened it whose permission reaches the firm; the fourth writes in the firm of the scope and may be executed by no role yet. The making writes the event of one that expired, and no other event. Each is declared in functions.ts, and its definition is pinned."
+  },
+  {
     "file": "20270101000000_text_flag.sql",
     "rule": "rows",
     "reason": "The kind of record that an event about a flag names is one new row of the list that ships with a release (audit.record_type): no old row is changed."
