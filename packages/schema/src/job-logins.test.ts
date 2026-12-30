@@ -116,6 +116,8 @@ const mayExecute: Record<string, string[]> = {
   rcm_application: [
     'files.erasure_due()',
     'files.file_give_up(uuid,uuid,text)',
+    'files.flag_resolve(uuid,text)',
+    'files.flags_of(uuid,uuid)',
     'files.hold_set(text,uuid,uuid,text)',
     'files.holds_of(uuid,uuid,integer)',
     'files.kind_decide(uuid,text,text)',

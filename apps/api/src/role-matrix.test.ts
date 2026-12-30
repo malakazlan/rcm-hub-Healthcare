@@ -24,6 +24,7 @@ function targetOf(operation: Operation, practice: string | null): Target | undef
   // One form of input leaves the practice out where the others say that there is none.
   const inputs = [practice, ...(practice === null ? [undefined] : [])].map((one) => ({
     ...{ practice: one, part: record, removal: record, upload: record, user_account: record },
+    flag: record,
   }));
   return inputs
     .map((input) => operation.target(input))
@@ -64,7 +65,7 @@ function reachOfRole(operation: Operation, ...roles: string[]): string {
 }
 
 test('role matrix: what each role of a firm may call, operation by operation [FR-P2-021, SR-P2-050, SR-P2-052]', () => {
-  assert.equal(operations.length, 34);
+  assert.equal(operations.length, 36);
   const wide = Math.max(...operations.map(({ name }) => name.length)) + 2;
   const line = (first: string, words: string[], ...asked: string[]): string =>
     [first.padEnd(wide), ...words.map((one) => one.padEnd(6)), ...asked].join('').trimEnd();
@@ -118,6 +119,8 @@ file.read               -     -     -     -     -     -     -     -     -     jo
 document.open           both  both  both  both  both  both  both  both  both  session  file.view, feeschedule.view, coverage.answer.open, playbook.view
 document.list           both  both  both  both  both  both  both  both  both  session  file.view, feeschedule.view, coverage.answer.open, playbook.view
 document.kind.decide    P1    P1    -     -     -     P1    P1    -     -     session  file.classify.confirm
+flag.view               P1    P1    P1    P1    -     P1    P1    -     P1    session  file.view
+flag.resolve            P1    P1    -     -     -     P1    P1    -     -     session  file.classify.confirm
 retention.lengthen      -     -     -     -     -     -     -     firm  -     session  file.retention.manage
 retention.list          -     -     -     -     -     -     -     firm  -     session  file.retention.manage
 retention.due           -     -     -     -     -     -     -     firm  firm  session  file.retention.manage, file.hold.manage

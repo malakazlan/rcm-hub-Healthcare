@@ -152,7 +152,7 @@ test('catalogue: a change names its audit action [FR-P3-001]', () => {
   }
   for (const none of ['own_session', 'upload_chunk', 'because', 'toString', undefined]) {
     assert.deepEqual(alone(noteRead, { audit: { none } }), [
-      'its reason for no audit event is not on the list; write one of own_session_read, own_notices_read, public_status, firm_settings_read, or name its action',
+      'its reason for no audit event is not on the list; write one of own_session_read, own_notices_read, public_status, firm_settings_read, flag_view, or name its action',
     ]);
   }
   for (const action of ['', 'Sample.added', '1a', '.a', 'a-b', 'a b', `a${'b'.repeat(63)}`, 1]) {
@@ -710,6 +710,7 @@ test('structure: the package exports the catalogue, the names and the closed lis
     'own_notices_read',
     'public_status',
     'firm_settings_read',
+    'flag_view',
   ]);
   const { upload_chunk, own_notice_opened, ...more } = exported.noChangeAuditReasons;
   assert.deepEqual(

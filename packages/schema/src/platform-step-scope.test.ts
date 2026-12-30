@@ -721,6 +721,19 @@ const judged: Record<
     none: notPermitted,
     run: notPermitted,
   },
+  // The flags of a text are for a person of the staff.
+  'files.flags_of(uuid,uuid)': {
+    verdict: 'refuses',
+    call: `(SELECT count(*) FROM files.flags_of('${uuid(1)}', '${uuid(2)}'))`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'files.flag_resolve(uuid,text)': {
+    verdict: 'refuses',
+    call: `(SELECT outcome FROM files.flag_resolve('${uuid(1)}', 'confirmed_against_image'))`,
+    none: notPermitted,
+    run: notPermitted,
+  },
   // The kind of a document is decided by a person, and proposed by a step of a job of its firm.
   'files.kind_decide(uuid,text,text)': {
     verdict: 'refuses',

@@ -37,7 +37,11 @@ export const fileActions: readonly Action[] = [
   defineAction({
     code: 'file.read',
     class: 'change',
-    detailKeys: ['pages', 'words', 'proposals', 'turned', 'held', 'masks_moved'],
+    detailKeys: [
+      ...['pages', 'words', 'proposals', 'turned', 'held', 'masks_moved'],
+      // How many pages have a flag, and how many the words of the file.
+      ...['flags', 'layered'],
+    ],
   }),
   // How else a reading ends, and that a document which a card held is read again (FR-P4-145).
   defineAction({
@@ -64,6 +68,7 @@ export const fileActions: readonly Action[] = [
     class: 'change',
     detailKeys: ['part', 'kind', 'state', 'was', 'restricted', 'replay'],
   }),
+  defineAction({ code: 'flag.resolved', class: 'change', detailKeys: ['decision', 'replay'] }),
   // How long documents are kept and what is held back (SR-P4-043). No event tells the reason
   // of a hold.
   defineAction({
