@@ -173,7 +173,7 @@ const owner = 'rcm_owner_tables';
 const queueOwner = 'rcm_owner_queue';
 const mostOperations = 5000;
 const mostPermissions = 10;
-/** How many crashes, or failures, a kind of step may allow, and how many rules a kind of notice has. */
+/** How many crashes, or failures, a kind of step may allow; and the most rules of a kind of notice. */
 const mostTries = 20;
 
 /** The forms that the checks of the tables hold a row to. */
@@ -883,9 +883,9 @@ const holdsItsKind = (error: unknown): boolean =>
 
 /**
  * Makes the operations, the audit actions, the step kinds and, where they are given, the
- * permissions and roles and whom the kinds of notice tell of the database equal to these rows, all of it or none, and says what
- * it did. An operation or a kind keeps the release
- * that last changed it. An action is added, gets more detail keys or is retired; anything
+ * permissions and roles, and whom the kinds of notice tell, equal in the database to these rows,
+ * all of it or none, and says what it did. An operation or a kind keeps the release that last
+ * changed it. An action is added, gets more detail keys or is retired; anything
  * else is `RowsRefused`, and so is a kind that goes, or changes its
  * side or where its purpose is from, while a step waits.
  * Only the migration login takes this step, and never beside a migration run.
