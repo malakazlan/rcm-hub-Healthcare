@@ -66,6 +66,28 @@ export interface AccessRows {
   cells: readonly Readonly<RoleCellRow>[];
 }
 
+/** That a ready kind of notice tells a recipient, for `notice.kind_recipient`. */
+export interface RecipientRow {
+  kind: string;
+  /** The place of the rule in its kind, from 1. */
+  rule: number;
+  recipient: string;
+  /** What the rule asks beside that. No row can say it, so one that asks is refused. */
+  chain: string | null;
+  only: string | null;
+}
+
+/**
+ * The recipients that `platform.notice_raise` works out itself. A kind that tells another one
+ * cannot be ready: the slice that teaches the function a code adds it here.
+ */
+export const recipientsKnown: readonly string[] = Object.freeze([
+  'user',
+  'other_firm_administrators',
+  'firm_administrators',
+  'compliance_reviewers',
+]);
+
 /** The whole of the lists. */
 export interface ReleaseRows {
   operations: OperationRow[];
@@ -76,6 +98,8 @@ export interface ReleaseRows {
    * and nobody asks whether an operation names one. A release always brings them.
    */
   access?: AccessRows;
+  /** Whom the ready kinds of notice tell. Left out like those above, and brought by a release. */
+  recipients?: readonly Readonly<RecipientRow>[];
 }
 
 /** How many rows were written of each kind, and how many were left as they stood. */
@@ -89,6 +113,8 @@ export interface Applied {
     permissions: { added: number; replaced: number; withdrawn: number; left: number };
     roles: { added: number; replaced: number; left: number };
   };
+  /** Only where the list was given. What was withdrawn is still there. */
+  recipients?: { added: number; withdrawn: number; left: number };
 }
 
 export interface Difference {
@@ -115,8 +141,13 @@ export interface Difference {
     | 'role cell differs'
     | 'role cell not in the list'
     | 'role cell not in force'
-    | 'operation names no permission';
-  /** A cell is named by its role and its permission, and what an operation names by both. */
+    | 'operation names no permission'
+    | 'notice recipient missing'
+    | 'notice recipient not in the list';
+  /**
+   * A cell is named by its role and its permission, what an operation names by both, and a
+   * recipient by its kind of notice, the rule and its code.
+   */
   name: string;
 }
 
@@ -142,7 +173,7 @@ const owner = 'rcm_owner_tables';
 const queueOwner = 'rcm_owner_queue';
 const mostOperations = 5000;
 const mostPermissions = 10;
-/** How many crashes, or failures, a kind of step may allow. */
+/** How many crashes, or failures, a kind of step may allow, and how many rules a kind of notice has. */
 const mostTries = 20;
 
 /** The forms that the checks of the tables hold a row to. */
@@ -171,6 +202,8 @@ const forms = {
   roleCode: /^[a-z_]{1,40}$/,
   side: /^(?:firm|client|operator)$/,
   roleName: /^.{1,80}$/,
+  noticeKind: /^NT-[0-9]{2,3}$/,
+  recipient: /^[a-z_]{1,63}$/,
 };
 /** The marks that a role of each side may hold a permission with. */
 const marksOf = new Map([
@@ -328,6 +361,32 @@ function roleOf({ code, side, name }: Record<string, unknown>): RoleRow | string
   return { code, side, name };
 }
 
+/**
+ * What a rule asks beside its recipient cannot be told by a row, and a recipient that the
+ * database cannot find would be told nothing: a kind with either is not ready.
+ */
+function recipientOf({
+  kind,
+  rule,
+  recipient,
+  chain,
+  only,
+}: Record<string, unknown>): RecipientRow | string {
+  if (!has(forms.noticeKind, kind)) return 'its kind is not a code such as NT-01';
+  if (!isTries(rule)) return `its rule is not a whole number from 1 to ${String(mostTries)}`;
+  if (!has(forms.recipient, recipient)) return 'its recipient is not a code';
+  if (!recipientsKnown.includes(recipient)) {
+    return `${kind} tells ${recipient}, whom the database cannot work out yet`;
+  }
+  if (chain !== null) return `${kind} has a chain, which nothing runs yet`;
+  if (only !== null) {
+    return `${kind} tells ${recipient} in one case alone, which the database cannot tell yet`;
+  }
+  return { kind, rule, recipient, chain, only };
+}
+const recipientName = ({ kind, rule, recipient }: RecipientRow): string =>
+  `${kind} ${String(rule)} ${recipient}`;
+
 /** How a cell is named: its role and its permission. */
 const cellName = ({ role, permission }: RoleCellRow): string => `${role} ${permission}`;
 
@@ -366,7 +425,7 @@ function accessOf(given: unknown): AccessRows {
  * The rows as they were given, once each is of the form that the tables take. The catalogue
  * checks its entries itself; this package cannot see where rows came from.
  */
-function checked({ operations, actions, stepKinds, access }: ReleaseRows): ReleaseRows {
+function checked({ operations, actions, stepKinds, access, recipients }: ReleaseRows): ReleaseRows {
   if (Array.isArray(operations) && operations.length > mostOperations) {
     throw new WrongList(`there are more than ${String(mostOperations)} operations`);
   }
@@ -375,6 +434,9 @@ function checked({ operations, actions, stepKinds, access }: ReleaseRows): Relea
     actions: rowsOf('action', actions, actionOf, ({ code }) => code),
     stepKinds: rowsOf('step kind', stepKinds, stepKindOf, ({ code }) => code),
     ...(access === undefined ? {} : { access: accessOf(access) }),
+    ...(recipients === undefined
+      ? {}
+      : { recipients: rowsOf('notice recipient', recipients, recipientOf, recipientName) }),
   };
 }
 
@@ -395,6 +457,40 @@ async function heldRows(client: Client): Promise<ReleaseRows> {
        FROM queue.step_kind`,
   );
   return { operations, actions, stepKinds };
+}
+
+/** Whom the kinds of notice tell now, as the database holds it. */
+async function heldRecipients(client: Client): Promise<RecipientRow[]> {
+  const { rows } = await client.query<RecipientRow>(
+    `SELECT kind_code AS kind, rule_no AS rule, recipient, NULL AS chain, NULL AS only
+       FROM notice.kind_recipient WHERE state = 'in_force'`,
+  );
+  return rows;
+}
+const ofRecipients = (wanted: readonly RecipientRow[], held: RecipientRow[]) =>
+  sideBySide([...wanted], held, recipientName);
+
+/** Brings them in, as the owner of the table: what goes is withdrawn, and no row is removed. */
+async function applyRecipients(
+  client: Client,
+  wanted: readonly RecipientRow[],
+  release: string,
+): Promise<NonNullable<Applied['recipients']>> {
+  const { added, gone, both } = ofRecipients(wanted, await heldRecipients(client));
+  const columns = 'kind text, rule smallint, recipient text';
+  await client.query(
+    `UPDATE notice.kind_recipient AS held SET state = 'withdrawn'
+       FROM ${given(columns)}
+      WHERE held.state = 'in_force' AND held.kind_code = given.kind AND held.rule_no = given.rule
+        AND held.recipient = given.recipient`,
+    [JSON.stringify(gone)],
+  );
+  await client.query(
+    `INSERT INTO notice.kind_recipient (kind_code, rule_no, recipient, release, state)
+     SELECT kind, rule, recipient, $2, 'in_force' FROM ${given(columns)}`,
+    [JSON.stringify(added), release],
+  );
+  return { added: added.length, withdrawn: gone.length, left: both.length };
 }
 
 /** A permission with the widest mark that any role of a firm has for it (FR-P2-022). */
@@ -787,7 +883,7 @@ const holdsItsKind = (error: unknown): boolean =>
 
 /**
  * Makes the operations, the audit actions, the step kinds and, where they are given, the
- * permissions and roles of the database equal to these rows, all of it or none, and says what
+ * permissions and roles and whom the kinds of notice tell of the database equal to these rows, all of it or none, and says what
  * it did. An operation or a kind keeps the release
  * that last changed it. An action is added, gets more detail keys or is retired; anything
  * else is `RowsRefused`, and so is a kind that goes, or changes its
@@ -824,10 +920,14 @@ export async function applyRows(
       ...(await waitingProblems(client, wanted, held)),
     ];
     if (problems.length > 0) throw new RowsRefused(problems.sort());
-    const broughtIn =
-      access === undefined
-        ? {}
-        : { access: await applyAccess(client, access.wanted, access.held, release) };
+    const broughtIn = {
+      ...(access !== undefined && {
+        access: await applyAccess(client, access.wanted, access.held, release),
+      }),
+      ...(wanted.recipients !== undefined && {
+        recipients: await applyRecipients(client, wanted.recipients, release),
+      }),
+    };
 
     const actions = ofActions(wanted, held);
     const extended = actions.both.filter(({ row, old }) => keysMissing(row, old).length > 0);
@@ -955,6 +1055,18 @@ export async function rowDifferences(
     held = await heldRows(client);
     if (wanted.access !== undefined) {
       apart = accessDifferences(wanted.access, await heldAccess(client));
+    }
+    if (wanted.recipients !== undefined) {
+      const { added, gone } = ofRecipients(wanted.recipients, await heldRecipients(client));
+      apart.push(
+        ...added.map(
+          (row) => ({ kind: 'notice recipient missing', name: recipientName(row) }) as const,
+        ),
+        ...gone.map(
+          (row) =>
+            ({ kind: 'notice recipient not in the list', name: recipientName(row) }) as const,
+        ),
+      );
     }
   } finally {
     await client.end();

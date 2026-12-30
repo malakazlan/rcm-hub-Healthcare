@@ -51,9 +51,12 @@ const dates = [
   'platform.local_date(text,timestamp with time zone)',
   'platform.local_instant(text,date,time without time zone)',
 ];
+/** What keeps a notice for its readers: an act raises it, or the step of a job. */
+const raises = 'platform.notice_raise(text,uuid,text,uuid,integer,date,text)';
 const ofAJob = [
   appends,
   ...dates,
+  raises,
   ...readers,
   'platform.scope_begin_step(uuid,bytea)',
   enqueues,
@@ -120,6 +123,7 @@ const mayExecute: Record<string, string[]> = {
     ...asked,
     'platform.scope_begin(text)',
     ...ofSessions,
+    raises,
     ...ofAssignments,
     enqueues,
     'queue.job_open(text,boolean,uuid[],text,text,uuid,timestamp with time zone,smallint)',

@@ -121,7 +121,10 @@ test('notices: a security notice always goes by email and cannot be turned off [
   assert.ok(kinds.every((kind) => !kind.mayTurnOff || kind.class === 'ordinary'));
 });
 
-test('notices: no kind has wording yet, so none is ready [FR-P5-001]', () => {
+test('notices: three kinds have wording and are ready, and no other is [FR-P5-001] [LD-224]', () => {
   assert.equal(kinds.length, 110);
-  for (const { code } of kinds) assert.equal(notices.wordingOf(code), 'not_ready', code);
+  assert.deepEqual(
+    kinds.filter(({ code }) => notices.wordingOf(code) !== 'not_ready').map(({ code }) => code),
+    ['NT-02', 'NT-04', 'NT-09'],
+  );
 });

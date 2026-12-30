@@ -228,6 +228,110 @@ test('practice.assign: what stands is answered with its row, and the event says 
   );
 });
 
+/** The notices of the acts of a person's session, oldest first: the kind, whom it is about and who reads it. */
+const noticesBy = ({ token }: Someone): string[] => {
+  const said = sql(
+    `SELECT string_agg(concat_ws(' ', n.kind_code, coalesce(n.practice_id::text, 'no practice'), n.subject_type, n.subject_id,
+                (SELECT string_agg(d.account_id::text, ',' ORDER BY d.account_id) FROM notice.delivery AS d
+                  WHERE d.notification_id = n.id)), E'\\n' ORDER BY n.id)
+       FROM notice.notification AS n JOIN audit.event AS e ON e.id::text = n.source_key AND e.firm_id = n.firm_id
+      WHERE e.session_id = (SELECT id FROM identity.session WHERE identifier_hash =
+              decode('${createHash('sha256').update(token).digest('hex')}', 'hex'))`,
+  );
+  return said === '' ? [] : said.split('\n');
+};
+/** A firm of its own, so that who is told is written here whole: its practice and administrators. */
+function smallFirm(): { practice: string; admins: Someone[]; person: () => Someone } {
+  const { id, practices } = released.firm('active');
+  const admin = (): Someone => released.person(id, ['firm_administrator'], []);
+  return {
+    practice: practices[0] ?? '',
+    admins: [admin(), admin(), admin()],
+    person: () => released.person(id, ['biller'], []),
+  };
+}
+const readers = (...whom: (Someone | undefined)[]): string =>
+  whom
+    .map((one) => one?.account)
+    .sort()
+    .join(',');
+const countOfNotices = (): string =>
+  sql('SELECT (SELECT count(*) FROM notice.notification), (SELECT count(*) FROM notice.delivery)');
+
+test('practice operations: the user and the other administrators are told of each change, once, and nobody of what changed nothing [FR-P2-081, FR-P5-005, LD-224]', async (t) => {
+  const { ask, output } = await running(t);
+  const { practice, admins, person } = smallFirm();
+  const [by, second, third] = admins;
+  assert.ok(by);
+  const whom = person();
+  person();
+  sql(`UPDATE identity.account SET state = 'suspended' WHERE id = '${String(second?.account)}'`);
+  const told = `NT-09 no practice account ${whom.account} ${readers(whom, second, third)}`;
+  const key = randomUUID();
+  const one = { user_account: whom.account, practice };
+  const all = { user_account: whom.account, all: true };
+  wrote(await ask(give, by, one, key));
+  assert.deepEqual(noticesBy(by), [told]);
+  // What stands already, what is sent again and what is refused tell nobody.
+  assert.equal(wrote(await ask(give, by, one)).changed, false);
+  assert.equal((await ask(give, by, one, key)).said.replayed, true);
+  assert.deepEqual(await ask(take, by, all), notFound);
+  assert.deepEqual(await ask(give, by, { user_account: by.account, practice }), refused);
+  assert.deepEqual(noticesBy(by), [told]);
+  for (const [operation, input] of [
+    [give, all],
+    [take, one],
+    [take, all],
+  ] as const) {
+    wrote(await ask(operation, by, input));
+  }
+  assert.deepEqual(noticesBy(by), Array(4).fill(told));
+  // Another administrator who is the user of the act has one entry of it, not two.
+  wrote(await ask(give, by, { user_account: third?.account, practice }));
+  assert.equal(
+    noticesBy(by).at(-1),
+    `NT-09 no practice account ${String(third?.account)} ${readers(second, third)}`,
+  );
+  // Neither the user nor the event stands in the log of a notice.
+  assert.ok(!output().includes(whom.account));
+});
+
+test('practice operations: the change and its notice are one, and neither stands without the other [FR-P5-005, LD-224]', async (t) => {
+  const { ask } = await running(t);
+  const { practice, admins, person } = smallFirm();
+  const [by] = admins;
+  assert.ok(by);
+  const whom = person();
+  const input = { user_account: whom.account, practice };
+  const before = countOfNotices();
+  const fails = async (): Promise<void> => {
+    const { status, said } = await ask(give, by, input);
+    assert.deepEqual([status, said.answer], [500, 'failed']);
+    assert.deepEqual([standing(whom), noticesBy(by), countOfNotices()], [[], [], before]);
+  };
+  // The notice cannot be raised.
+  sql(`UPDATE notice.kind_recipient SET state = 'withdrawn' WHERE kind_code = 'NT-09'`);
+  try {
+    await fails();
+  } finally {
+    sql(`UPDATE notice.kind_recipient SET state = 'in_force' WHERE kind_code = 'NT-09'`);
+  }
+  // It was raised, and the act fails after it: with what is kept of its key.
+  sql(`CREATE FUNCTION public.stop_for_test() RETURNS trigger LANGUAGE plpgsql
+         AS $$ BEGIN RAISE EXCEPTION 'invented' USING ERRCODE = 'data_exception'; END $$;
+       CREATE TRIGGER stop_for_test BEFORE INSERT ON platform.request_key_outcome
+         FOR EACH ROW EXECUTE FUNCTION public.stop_for_test();`);
+  try {
+    await fails();
+  } finally {
+    sql(
+      `DROP TRIGGER stop_for_test ON platform.request_key_outcome; DROP FUNCTION public.stop_for_test();`,
+    );
+  }
+  wrote(await ask(give, by, input));
+  assert.equal(noticesBy(by).length, 1);
+});
+
 test('practice operations: a change that is sent again is answered as it was, and its event says so [FR-P2-004, ADR-040]', async (t) => {
   const { ask } = await running(t);
   const [by, whom] = [newAdmin(), user()];

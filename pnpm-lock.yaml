@@ -53,6 +53,12 @@ importers:
       '@rcm/logger':
         specifier: workspace:*
         version: link:../../packages/logger
+      '@rcm/notice-store':
+        specifier: workspace:*
+        version: link:../../packages/notice-store
+      '@rcm/notices':
+        specifier: workspace:*
+        version: link:../../packages/notices
       '@rcm/object-store':
         specifier: workspace:*
         version: link:../../packages/object-store
@@ -355,6 +361,19 @@ importers:
 
   packages/mail: {}
 
+  packages/notice-store:
+    dependencies:
+      '@rcm/data':
+        specifier: workspace:*
+        version: link:../data
+    devDependencies:
+      '@rcm/test-db':
+        specifier: workspace:*
+        version: link:../test-db
+      '@rcm/test-product':
+        specifier: workspace:*
+        version: link:../test-product
+
   packages/notices:
     dependencies:
       '@rcm/time':
@@ -512,6 +531,9 @@ importers:
       '@rcm/data':
         specifier: workspace:*
         version: link:../data
+      '@rcm/notices':
+        specifier: workspace:*
+        version: link:../notices
       '@rcm/schema':
         specifier: workspace:*
         version: link:../schema
