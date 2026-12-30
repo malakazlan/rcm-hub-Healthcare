@@ -1022,6 +1022,19 @@ const judged: Record<
     none: notPermitted,
     run: notPermitted,
   },
+  // And those that say who holds which role.
+  'platform.role_give(uuid,text)': {
+    verdict: 'refuses',
+    call: `(SELECT role_grant FROM platform.role_give('${uuid(1)}', 'biller'))`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'platform.role_end(uuid,text)': {
+    verdict: 'refuses',
+    call: `(SELECT role_grant FROM platform.role_end('${uuid(1)}', 'biller'))`,
+    none: notPermitted,
+    run: notPermitted,
+  },
   // These two ask for a member of the staff.
   [enqueue]: {
     verdict: 'refuses',

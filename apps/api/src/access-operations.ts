@@ -6,16 +6,20 @@ import {
   type Target,
 } from '@rcm/catalogue';
 import { DatabaseError } from '@rcm/data';
-import { RefusedWith, type HandlerContext } from '@rcm/dispatcher';
+import { RefusedWith, type HandlerContext, type HandlerReason } from '@rcm/dispatcher';
 import * as z from 'zod';
 
-/** What an event of either says: the practice, or that it is about every one. */
+/** What an event of an assignment says: the practice, or that it is about every one. */
 const detailKeys = ['practice', 'all', 'changed', 'replay'];
+/** What an event of a role says. */
+const ofRoles = ['role', 'changed', 'replay'];
 
 /** The actions of the audit trail that the operations of access write. */
 export const accessActions: readonly Action[] = [
   defineAction({ code: 'practice.assigned', class: 'change', detailKeys: [...detailKeys] }),
   defineAction({ code: 'practice.unassigned', class: 'change', detailKeys: [...detailKeys] }),
+  defineAction({ code: 'user.role.given', class: 'change', detailKeys: [...ofRoles] }),
+  defineAction({ code: 'user.role.ended', class: 'change', detailKeys: [...ofRoles] }),
 ];
 
 /** A user, and one practice or every one: the choice of every practice is said, never left out. */
@@ -35,6 +39,25 @@ const output = z.object({
   /** Whether the call wrote it, or it stood so before. */
   changed: z.boolean(),
 });
+
+/** Why a function of the database says no, by the name that its error carries. */
+const reasons: ReadonlyMap<string | null, HandlerReason> = new Map(
+  (['own_rights', 'second_person', 'last_administrators'] as const).map((one) => [one, one]),
+);
+
+/** The one row that a function of access answers with. Its no is a refusal with its reason. */
+async function asked<Row extends object>(
+  query: HandlerContext['query'],
+  text: string,
+  values: string[],
+): Promise<Row> {
+  const [row] = await query<Row>(text, values).catch((error: unknown) => {
+    const why = error instanceof DatabaseError ? reasons.get(error.constraint) : undefined;
+    throw why === undefined ? error : new RefusedWith('refused', why);
+  });
+  if (row === undefined) throw new Error('what stands is not told');
+  return row;
+}
 
 /** The function of the database for one practice, and that for every one. */
 interface Functions {
@@ -56,14 +79,11 @@ async function write(
     practice === undefined
       ? [`SELECT assignment, changed FROM platform.${every}($1)`, [account]]
       : [`SELECT assignment, changed FROM platform.${one}($1, $2)`, [account, practice]];
-  const [row] = await query<{ assignment: string | null; changed: boolean }>(text, values).catch(
-    (error: unknown) => {
-      const isOwn = error instanceof DatabaseError && error.constraint === 'own_rights';
-      throw isOwn ? new RefusedWith('refused', 'own_rights') : error;
-    },
+  const { assignment, changed } = await asked<{ assignment: string | null; changed: boolean }>(
+    query,
+    text,
+    values,
   );
-  if (row === undefined) throw new Error('what stands is not told');
-  const { assignment, changed } = row;
   // No user or no practice of the firm, or nothing to take away: one answer and one event.
   if (assignment === null) throw new RefusedWith('not_found');
   await audit({
@@ -74,21 +94,52 @@ async function write(
   return { assignment, changed };
 }
 
+/** A user, and the code of a role: that of no role is found out by the database. */
+const roleInput = () =>
+  z.strictObject({
+    user_account: z.uuid().toLowerCase(),
+    // Nor `role`: the caller has one too.
+    user_role: z.string().regex(/^[a-z_]{1,40}$/),
+  });
+
+const roleOutput = z.object({
+  role_grant: z.uuid(),
+  /** Whether the call wrote it, or it stood so before. */
+  changed: z.boolean(),
+});
+
+/** As with a practice: the database knows who may and what stands, and the event is of the act. */
+async function writeRole(
+  name: 'role_give' | 'role_end',
+  { user_account: account, user_role: role }: z.infer<ReturnType<typeof roleInput>>,
+  { audit, made, query }: HandlerContext,
+): Promise<z.infer<typeof roleOutput>> {
+  const { role_grant, changed } = await asked<{ role_grant: string | null; changed: boolean }>(
+    query,
+    `SELECT role_grant, changed FROM platform.${name}($1, $2)`,
+    [account, role],
+  );
+  // No user or no role of the firm, or nothing to take away: one answer and one event.
+  if (role_grant === null) throw new RefusedWith('not_found');
+  await audit({ record: { type: 'account', id: account }, detail: { role, changed } });
+  made({ role_grant });
+  return { role_grant, changed };
+}
+
 /**
- * Who may see which practice is of the firm, whichever practice it is. The event of a refusal
- * names the user who was asked for.
+ * Who may see which practice, and who holds which role, is of the firm, whichever practice it is.
+ * The event of a refusal names the user who was asked for.
  */
-const target = ({ user_account: id }: Wanted): Target => ({
+const target = ({ user_account: id }: { user_account: string }): Target => ({
   firm: true,
   records: [{ type: 'account', id }],
 });
 
-/** What is the same for both. Lists of their own: a registry freezes what it is given. */
+/** What is the same for all of them. Lists of their own: a registry freezes what it is given. */
 const shared = () =>
   ({
     context: 'access',
     kind: 'change',
-    permission: 'practice.assign',
     callers: ['session'],
     // As the end of a user's sessions: not where the firm is held for its security, or leaves.
     runsIn: ['setup', 'active', 'suspended_contract'],
@@ -107,11 +158,15 @@ const shared = () =>
     limit: 'none',
   }) satisfies Partial<Operation>;
 
-/** What an administrator does with who may see which practice (FR-P2-004). */
+/**
+ * What an administrator does with who may see which practice (FR-P2-004), and with who holds which
+ * role (FR-P2-027).
+ */
 export const accessOperations = (): readonly unknown[] => [
   defineOperation({
     ...shared(),
     name: 'practice.assign',
+    permission: 'practice.assign',
     input: input(),
     target,
     output,
@@ -122,11 +177,32 @@ export const accessOperations = (): readonly unknown[] => [
   defineOperation({
     ...shared(),
     name: 'practice.unassign',
+    permission: 'practice.assign',
     input: input(),
     target,
     output,
     audit: { action: 'practice.unassigned' },
     handler: (wanted, context: HandlerContext) =>
       write({ one: 'practice_unassign', every: 'practices_unassign_all' }, wanted, context),
+  }),
+  defineOperation({
+    ...shared(),
+    name: 'user.role.give',
+    permission: 'user.role.assign',
+    input: roleInput(),
+    target,
+    output: roleOutput,
+    audit: { action: 'user.role.given' },
+    handler: (wanted, context: HandlerContext) => writeRole('role_give', wanted, context),
+  }),
+  defineOperation({
+    ...shared(),
+    name: 'user.role.end',
+    permission: 'user.role.assign',
+    input: roleInput(),
+    target,
+    output: roleOutput,
+    audit: { action: 'user.role.ended' },
+    handler: (wanted, context: HandlerContext) => writeRole('role_end', wanted, context),
   }),
 ];

@@ -452,7 +452,9 @@ test('practice assignment: one login runs the four functions, and the owner has 
                   || (SELECT coalesce(string_agg(a.grantee::regrole::text, ',' ORDER BY a.grantee::regrole::text)
                         FILTER (WHERE a.grantee <> p.proowner), '-') FROM aclexplode(p.proacl) a),
                   E'\\n' ORDER BY p.oid::regprocedure::text COLLATE "C")
-           FROM pg_proc p WHERE pg_get_userbyid(p.proowner) = '${owner}'`,
+           FROM pg_proc p WHERE pg_get_userbyid(p.proowner) = '${owner}'
+            -- Those of the roles stand in their own test.
+            AND p.proname NOT LIKE 'role\\_%'`,
       )
       .split('\n'),
     [
@@ -474,10 +476,21 @@ test('practice assignment: one login runs the four functions, and the owner has 
     [
       'identity.account SELECT firm_id,id,kind,state',
       'identity.account UPDATE version',
+      // Of the firm whether it is being set up, and the lock of its row.
+      'identity.firm SELECT id,state',
+      'identity.firm UPDATE version',
+      'identity.permission SELECT id,second_person,state',
       'identity.practice SELECT firm_id,id',
       'identity.practice_assignment INSERT account_id,account_kind,all_practices,ended_at,firm_id,given_at,given_by,id,practice_id,state,version',
       'identity.practice_assignment SELECT account_id,all_practices,firm_id,id,practice_id,state,version',
       'identity.practice_assignment UPDATE ended_at,state,version',
+      // Who holds which role is written by the same owner.
+      'identity.role SELECT code,id,release,state',
+      'identity.role_grant INSERT account_id,account_kind,catalogue_release,ended_at,firm_id,given_at,given_by,id,role_code,role_side,state,version',
+      'identity.role_grant SELECT account_id,firm_id,id,role_code,state,version',
+      'identity.role_grant UPDATE ended_at,state,version',
+      'identity.role_key SELECT code,side',
+      'identity.role_permission SELECT permission_id,role_id,second_person',
     ],
   );
   // It has the right to change an account, for the lock of its row alone: no function does.
@@ -581,7 +594,6 @@ test('practice assignment: under the scope of a firm the owner reads and writes 
           'UPDATE identity.practice_assignment SET all_practices = true',
           `UPDATE identity.practice_assignment SET given_by = '${admin}'`,
           'DELETE FROM identity.practice_assignment',
-          'SELECT account_id FROM identity.role_grant',
           'SELECT id FROM identity.session',
         ]) {
           assert.equal(await attempt(client, statement), notPermitted, statement);
@@ -631,7 +643,7 @@ test('practice assignment: without the wall of the tables the functions themselv
       `SELECT format('ALTER POLICY %I ON %I.%I USING ', policyname, schemaname, tablename) AS wall, qual AS stood
          FROM pg_policies WHERE roles = '{${owner}}' AND qual IS NOT NULL`,
     );
-    assert.equal(walls.length, 5);
+    assert.equal(walls.length, 9);
     for (const { wall } of walls) await client.query(`${wall}(true)`);
     try {
       await asPeople(async (login) => {

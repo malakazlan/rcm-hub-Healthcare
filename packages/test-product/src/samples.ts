@@ -183,6 +183,10 @@ export const samples: Samples = {
   'files.refused_file_record': {
     content_hash: (n) => `\\x01${n.toString(16).padStart(64, '0')}`,
   },
+  'identity.role_grant': {
+    // As with a practice.
+    given_by: () => null,
+  },
   'identity.practice_assignment': {
     // The one account of the place holds it, and nobody gives their own.
     given_by: () => null,

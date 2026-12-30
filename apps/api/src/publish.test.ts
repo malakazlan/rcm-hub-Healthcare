@@ -361,6 +361,80 @@ test('publish: a registry that cannot answer is not taken for one without the im
   assert.deepEqual(silent.left, []);
 });
 
+/**
+ * A line of shell for each time the registry is asked what it holds under a tag. The first
+ * time is before the push. From the second on the registry has lost the tag, until the time
+ * `back`; what it was sent is printed beside.
+ */
+function losing(tag: string, back: number): Settings['hook'] {
+  const [repository = '', commit = ''] = tag.replace(`${registry.address}/`, '').split(':');
+  const at = `/var/lib/registry/docker/registry/v2/repositories/${repository}/_manifests/tags/${commit}`;
+  const count = join(makeFolder(), 'count');
+  const move = (from: string, to: string): string =>
+    `docker exec ${registry.container} mv ${from} ${to}`;
+  return {
+    when: 'before',
+    words: `inspect --format={{json .Manifest}} ${tag}`,
+    line: [
+      `echo x >> '${count}'`,
+      `case $(wc -l < '${count}') in`,
+      `2) ${move(at, `${at}.lost`)} ;;`,
+      `${String(back)}) ${move(`${at}.lost`, at)} ;;`,
+      'esac',
+      `if [ $(wc -l < '${count}') -gt 1 ]; then echo '${formsOf(registry.token).join(' ')}' >&2; fi`,
+    ].join('\n'),
+  };
+}
+
+test('publish: a digest that cannot be read just after the push is read again [LD-15/121]', async () => {
+  const again = (tag: string, seconds: number): string =>
+    `${failedToRead(tag)}; once more in ${String(seconds)} s\n`;
+  const failedToRead = (tag: string): string =>
+    `publish: reading the digest of application failed: Docker said: ${'[struck out] '.repeat(3)}ERROR: ${tag}: not found`;
+
+  const prefix = newPrefix();
+  const tag = `${registry.address}/${prefix}/application:${copy.commit}`;
+  const late = await published({ prefix, hook: losing(tag, 4) });
+  assert.deepEqual(late.hooked, [0, 0, 0, 0]);
+  assert.deepEqual([late.status, late.stderr], [0, again(tag, 1) + again(tag, 2)]);
+  reported(late, prefix);
+  assert.ok(!holdsToken(late.stderr));
+  // It is read again, and never pushed again.
+  assert.equal(dockerCalls(late).filter((word) => word === 'push').length, 2);
+
+  // One that does not come back fails the run, after the last of a few times.
+  const other = newPrefix();
+  const lost = `${registry.address}/${other}/application:${copy.commit}`;
+  const began = performance.now();
+  const never = await published({ prefix: other, hook: losing(lost, 0) });
+  assert.ok(performance.now() - began >= 15_000, 'it did not wait');
+  assert.deepEqual(never.hooked, [0, 0, 0, 0, 0, 0]);
+  assert.deepEqual([never.status, never.stdout, never.summary], [3, '', 'Before.\n']);
+  assert.equal(
+    never.stderr,
+    [1, 2, 4, 8].map((seconds) => again(lost, seconds)).join('') + `${failedToRead(lost)}\n`,
+  );
+  assert.deepEqual(never.left, []);
+
+  // Told to stop while it reads, it does not read again.
+  const last = newPrefix();
+  const count = join(makeFolder(), 'count');
+  const stopped = await published({
+    prefix: last,
+    hook: {
+      when: 'before',
+      words: `inspect --format={{json .Manifest}} ${registry.address}/${last}/application:`,
+      line: `echo x >> '${count}'; [ $(wc -l < '${count}') -eq 1 ] || { kill -TERM "$CALLER"; sleep 2; }`,
+    },
+  });
+  assert.deepEqual(
+    [stopped.status, stopped.stdout, stopped.stderr],
+    [3, '', 'publish: it was told to stop\n'],
+  );
+  assert.equal(readFileSync(count, 'utf8'), 'x\nx\n');
+  assert.deepEqual(stopped.left, []);
+});
+
 test('publish: a digest is that of the registry, and of the image that was built [LD-15/121]', async () => {
   const prefix = newPrefix();
   const name = `${registry.address}/${prefix}/database:${copy.commit}`;

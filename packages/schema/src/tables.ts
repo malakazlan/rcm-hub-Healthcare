@@ -250,7 +250,7 @@ const filesOwner = 'rcm_owner_files';
 /** The owner of the functions that list and end sessions (record 004). */
 const sessionOwner = 'rcm_owner_session';
 
-/** The owner of the functions that write who may see which practice (record 003). */
+/** The owner of the functions that write who holds which role and may see which practice (record 003). */
 const accessOwner = 'rcm_owner_access';
 
 /** A table of files: the functions of one owner are the only door. */
@@ -415,7 +415,11 @@ export const tables: Table[] = [
       },
       // How long a session of the firm may be idle.
       { owner: sessionOwner, columns: ['id', 'idle_limit_minutes'], within: 'firm' },
+      // Whether the firm is still being set up.
+      { owner: accessOwner, columns: ['id', 'state'], within: 'firm' },
     ],
+    // For the lock of the row alone, as that of an account.
+    ownerUpdates: [{ owner: accessOwner, columns: ['version'] }],
     erase: { kept: 'the row stays when the firm is deleted, with its state alone (LD 13/3)' },
     text: { state: 'code', time_zone: 'code' },
     lockPlace: { place: 1, within: 0 },
@@ -524,6 +528,11 @@ export const tables: Table[] = [
     ...shipped,
     name: 'identity.permission',
     kind: 'versioned',
+    // Whether a role that holds it is given by two people alone.
+    ownerReads: [
+      ...shipped.ownerReads,
+      { owner: accessOwner, columns: ['id', 'state', 'second_person'] },
+    ],
     text: {
       name: 'code',
       allows: 'code',
@@ -539,18 +548,28 @@ export const tables: Table[] = [
     ...shipped,
     name: 'identity.role_key',
     kind: 'fact',
+    ownerReads: [...shipped.ownerReads, { owner: accessOwner, columns: ['code', 'side'] }],
     text: { code: 'code', side: 'code' },
   },
   {
     ...shipped,
     name: 'identity.role',
     kind: 'versioned',
+    ownerReads: [
+      ...shipped.ownerReads,
+      { owner: accessOwner, columns: ['id', 'code', 'release', 'state'] },
+    ],
     text: { code: 'code', name: 'code', release: 'code', state: 'code' },
   },
   {
     ...shipped,
     name: 'identity.role_permission',
     kind: 'fact',
+    // Whether a permission of the role asks for a second person, in its cell.
+    ownerReads: [
+      ...shipped.ownerReads,
+      { owner: accessOwner, columns: ['role_id', 'permission_id', 'second_person'] },
+    ],
     text: { scope_mark: 'code' },
   },
   {
@@ -570,8 +589,21 @@ export const tables: Table[] = [
         columns: ['firm_id', 'account_id', 'role_code', 'state'],
         within: 'firm',
       },
+      {
+        owner: accessOwner,
+        columns: ['id', 'firm_id', 'account_id', 'role_code', 'state', 'version'],
+        within: 'firm',
+      },
     ],
-    text: { account_kind: 'code', role_code: 'code', role_side: 'code', state: 'code' },
+    ownerWrites: [accessOwner],
+    ownerUpdates: [{ owner: accessOwner, columns: ['state', 'ended_at', 'version'] }],
+    text: {
+      account_kind: 'code',
+      role_code: 'code',
+      role_side: 'code',
+      state: 'code',
+      catalogue_release: 'code',
+    },
   },
   {
     ...ofAFirm,
