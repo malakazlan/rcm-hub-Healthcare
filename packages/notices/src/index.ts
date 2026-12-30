@@ -13,10 +13,12 @@ export {
 export type { NoticeKind, Recipient, RecipientRule, Wording } from './kinds.ts';
 export type { Case, Chain, Channel, Moment, NoticeClass, Reader, RecipientCode } from './lists.ts';
 export {
+  listedWords,
   noticeRenderer,
   type Blocked,
   type EmailWords,
   type InAppWords,
+  type ListedWords,
   type NoticeRenderer,
   type NotReady,
   type Values,

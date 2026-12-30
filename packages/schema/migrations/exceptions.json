@@ -590,6 +590,11 @@
     "reason": "The one writer of notices and of who is told of each, on tables that no role that logs in may read or write (FR-P5-005, LD 224). It takes the firm and who did it from the scope, works out itself who is told, from the released rules of the kind and the roles of that firm, and has no argument that names a reader. It is declared in functions.ts and its definition is pinned."
   },
   {
+    "file": "20261231030300_notices_of_self.sql",
+    "rule": "definer",
+    "reason": "The three functions by which a person lists, counts and opens the notices told to them, on tables that no role that logs in may read or write (FR-P5-002, SR-P5-08, LD 230). Each takes the reader and the firm from the scope and has no argument that names either, asks that a person of the staff opened it, is declared in functions.ts, and its definition is pinned."
+  },
+  {
     "file": "20261231040200_session_added_by_its_owner.sql",
     "rule": "rows",
     "reason": "The actions of the two events of a sign-in and the ten reasons why one fails are new rows of two lists that are there already: no old row is changed. They come with the functions that write those events, because what is not on the lists makes them fail, in whatever order a release runs (LD 231)."
@@ -602,7 +607,7 @@
   {
     "file": "20261231040500_challenge_functions.sql",
     "rule": "definer",
-    "reason": "The two functions that keep and spend a challenge, on a table that no role that logs in holds a right on (record 056, LD 231). One stores hashes of what it is given, up to a most; the other removes one row that every value names, and only the owner of the functions of a sign-in may call it. Each is declared in functions.ts and its definition is pinned."
+    "reason": "The two functions that keep and spend a challenge, on a table that no role that logs in holds a right on (record 056, LD 231). One stores hashes of what it is given, up to a most, and removes what is past its time; the other removes one row that every value names, and only the owner of the functions of a sign-in may call it. Each is declared in functions.ts and its definition is pinned."
   },
   {
     "file": "20261231040600_session_add.sql",
