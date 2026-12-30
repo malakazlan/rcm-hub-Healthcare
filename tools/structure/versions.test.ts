@@ -7,6 +7,7 @@ test('structure: every pinned line has an end date; check warns within 6 months 
   const lines = JSON.parse(readText('versions.json')) as Record<string, VersionLine>;
   const manifest = JSON.parse(readText('package.json')) as {
     engines: Record<string, string>;
+    devDependencies: Record<string, string>;
     packageManager: string;
   };
   // What the package manager cannot pin is pinned in its own file, named here.
@@ -39,8 +40,8 @@ test('structure: every pinned line has an end date; check warns within 6 months 
   // The version that this digest holds, by hand: the two change together. That the image
   // answers with it is asked in `apps/api/src/image.test.ts`.
   assert.deepEqual(pinned.node, {
-    version: '22.24.0',
-    image: 'node@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e',
+    version: '26.15.1',
+    image: 'node@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214',
   });
   const [, least = '', below = ''] =
     /^>=(\d+\.\d+\.\d+) <(\d+)$/.exec(manifest.engines.node ?? '') ?? [];
@@ -48,6 +49,11 @@ test('structure: every pinned line has an end date; check warns within 6 months 
     one.localeCompare(other, 'en', { numeric: true }) < 0;
   assert.match(pinned.node.version, new RegExp(`^${lines.node?.line ?? '?'}\\.\\d+\\.\\d+$`));
   assert.ok(!isBefore(pinned.node.version, least) && isBefore(pinned.node.version, below));
+  // The types say what that line has, and nothing that it has not.
+  assert.match(
+    manifest.devDependencies['@types/node'] ?? '',
+    new RegExp(`^${lines.node?.line ?? '?'}\\.`),
+  );
 
   assert.ok(manifest.packageManager.startsWith(`pnpm@${lines.pnpm?.line ?? '?'}.`));
 

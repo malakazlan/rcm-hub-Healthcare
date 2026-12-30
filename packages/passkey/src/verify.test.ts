@@ -465,7 +465,8 @@ test('passkey: a key of Ed25519 that anyone could sign for is refused [SR-P1-019
     ['sig', constant],
   ]);
   const forged = { publicKey: keyOf(identity), format: 'packed', attestation };
-  assert.deepEqual(await enrol(device, forged), refused);
+  // Node itself takes no signature of such a key, and is asked before our own list is.
+  assert.deepEqual(await enrol(device, forged), { ok: false, why: 'signature' });
   // The curve for agreeing on keys (4) in place of the one for signing (6).
   const otherCurve = Buffer.from(device.keys.publicKey);
   assert.equal(otherCurve.readUInt8(6), 6);

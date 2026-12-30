@@ -530,7 +530,7 @@ test('serve: through the key service an upload completes and opens again, and an
   // Nobody wrote a key down, nor a file, nor a path.
   const all = output + service.output() + back.output();
   for (const kind of ['data', 'hash'] as const) {
-    const key = leaf[kind].keys(1)?.export() ?? assert.fail();
+    const key: Buffer = leaf[kind].keys(1)?.export() ?? assert.fail();
     for (const form of ['hex', 'base64', 'base64url'] as const) {
       assert.ok(!all.includes(key.toString(form).slice(0, 20)), kind);
     }

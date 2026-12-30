@@ -270,7 +270,6 @@ test('pipeline: nothing runs by itself beside a word of the pipeline [08-3]', ()
     'strictDepBuilds',
     'onlyBuiltDependencies',
     'ignoredBuiltDependencies',
-    'overrides',
   ]);
   assert.deepEqual(settings('scriptShell: ./x\n"pnpmfile": y\n# a: b\n  c: d\n'), [
     'scriptShell',

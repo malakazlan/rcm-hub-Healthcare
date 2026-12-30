@@ -210,6 +210,8 @@ test(
     chmodSync(closed, 0o300);
     const env = { RCM_FILE_STORE_DIR: store, RCM_UPLOAD_DIR: closed };
     assert.equal(settingsOf(env).files?.quarantine, closed);
+    // A directory that cannot be listed cannot be removed either, when the file ends.
+    chmodSync(closed, 0o700);
   },
 );
 

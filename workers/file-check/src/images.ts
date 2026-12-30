@@ -62,7 +62,7 @@ export function checkJpeg(bytes: Buffer): Size {
       size = drawable({ width: bytes.readUInt16BE(at + 7), height: bytes.readUInt16BE(at + 5) });
     }
     if (marker === 0xda) {
-      intact(size !== null && bytes.indexOf(Buffer.from([0xff, 0xd9]), next) !== -1);
+      intact(size !== null && bytes.includes(Buffer.from([0xff, 0xd9]), next));
       return size;
     }
     at = next;
