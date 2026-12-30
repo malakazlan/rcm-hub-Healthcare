@@ -590,17 +590,22 @@
     "reason": "The one writer of notices and of who is told of each, on tables that no role that logs in may read or write (FR-P5-005, LD 224). It takes the firm and who did it from the scope, works out itself who is told, from the released rules of the kind and the roles of that firm, and has no argument that names a reader. It is declared in functions.ts and its definition is pinned."
   },
   {
-    "file": "20261231020000_invitation.sql",
+    "file": "20261231030300_notices_of_self.sql",
+    "rule": "definer",
+    "reason": "The three functions by which a person lists, counts and opens the notices told to them, on tables that no role that logs in may read or write (FR-P5-002, SR-P5-08, LD 230). Each takes the reader and the firm from the scope and has no argument that names either, asks that a person of the staff opened it, is declared in functions.ts, and its definition is pinned."
+  },
+  {
+    "file": "20261231050000_invitation.sql",
     "rule": "rows",
     "reason": "The kind of record that the events of an invitation name is one new row of the list that ships with a release (audit.record_type): no old row is changed."
   },
   {
-    "file": "20261231020200_invitation_token_known.sql",
+    "file": "20261231050200_invitation_token_known.sql",
     "rule": "definer",
     "reason": "The function that says whether the hash of a token is that of an invitation of any firm (FR-P1-003), for the owner of the functions of invitations alone, whose policy shows it one firm. It answers yes or no and reads that column and no other, no role that logs in may execute it, and it is declared in functions.ts, with its definition pinned."
   },
   {
-    "file": "20261231020300_invitation_functions.sql",
+    "file": "20261231050300_invitation_functions.sql",
     "rule": "definer",
     "reason": "The three functions by which a person is invited, invited again and no longer invited, and the one that keeps the hashes of a sending, on a table that no role that logs in may write (record 003, FR-P1-003, FR-P1-004). The three take the firm and who invites from the scope and ask that a person of the staff opened it whose permission reaches the firm; the fourth writes in the firm of the scope and may be executed by no role yet. The making writes the event of one that expired, and no other event. Each is declared in functions.ts, and its definition is pinned."
   }

@@ -136,16 +136,16 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
   // The function of audit events reads who acts and where from these (LD 159), and the
   // functions of the queue who opens a job or queues a step, and for what (record 014). The
   // functions of files read whose file it is, and which documents its caller may see; those of
-  // sessions whose they are, and that a person asks; those of access who gives and may; that of
-  // notices who did what is told of.
+  // sessions whose they are, and that a person asks; those of access who gives and may; those of
+  // notices who did what is told of, who reads it and which practices they hold.
   reader('scope_firm', [], [audit, queue, files, sessions, access, notice]),
   reader('scope_account', [], [audit, queue, files, sessions, access, notice]),
   // Which session the scope was opened with, if a person is there.
   reader('scope_session', [], [audit, queue, files, sessions, access]),
   reader('scope_kind', [], [audit, queue, files, sessions, access, notice]),
   reader('scope_origin', [], [audit, queue, sessions, access, notice]),
-  reader('scope_all', [], [audit, queue, files]),
-  reader('scope_practices', [], [audit, queue, files]),
+  reader('scope_all', [], [audit, queue, files, notice]),
+  reader('scope_practices', [], [audit, queue, files, notice]),
   reader('scope_has', ['text'], [queue, files]),
   // The one to ask at a gate: how far a permission reaches, and not only that it is held.
   reader('scope_reaches', ['text', 'uuid'], [queue, files, access]),
@@ -279,6 +279,27 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     owner: notice,
     definer: true,
     execute: ['rcm_application', ...jobs],
+  },
+  // What a person does with the notices told to them (P5), and what each of the three asks first.
+  ...(
+    [
+      ['notices_of_self', 'uuid', 'integer'],
+      ['notices_unopened_of_self'],
+      ['notice_open_of_self', 'uuid'],
+    ] as const
+  ).map(([name, ...types]) => ({
+    name: `platform.${name}`,
+    arguments: [...types],
+    owner: notice,
+    definer: true,
+    execute: ['rcm_application'],
+  })),
+  {
+    name: 'platform.notice_scope_checked',
+    arguments: [],
+    owner: notice,
+    definer: false,
+    execute: [],
   },
   // Whose session a token names, for the one login that asks it before a request is read; and the
   // end of one that is past its limit, for that function alone.
