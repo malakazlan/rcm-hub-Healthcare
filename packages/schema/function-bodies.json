@@ -48,7 +48,7 @@
   "platform.audit_action_kept()": "06c5b51da25b9d1d2c4135c1dd793b31c782a81db62de638450f8064003c2b93",
   "platform.audit_append(text,text,uuid,text,uuid,uuid,integer,jsonb,integer,integer,bytea,uuid,text,integer,jsonb,uuid,uuid,inet,text)": "84be4ac18c0d7bb4eb193943d2cf2636aa63c66334f43c5320e837cd28424de7",
   "platform.audit_identifier(uuid,uuid,text,uuid)": "07304baac199a57c6ee1c07053a40c2206fbff5e8ec6f7df318532ddbbca5cc6",
-  "platform.challenge_keep(text,text,text)": "6ec471067d5c0892e350bae7bf1e8603917a7e74213319f9a91af39dcc38cbe6",
+  "platform.challenge_keep(text,text,text)": "601d4d756d6ec51d4ba87e1a16a2645350801ce7780347ac601d58da1d29c430",
   "platform.challenge_spend(text,text,text)": "d8d0411682f8243e1236ff6ed18ccf174f8c9c5827bfe73f3339c41a7f0e9251",
   "platform.firm_midnight(date)": "cae802fe5986dfd3265a6dd1a4b46cc384154f6b56dc5b73b6ad51cee6b92c53",
   "platform.firm_today()": "44bdd3603376db0cb490125beb8ce0e4497f5e69acf34f41504ff514520712b5",

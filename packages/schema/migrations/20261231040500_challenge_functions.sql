@@ -17,7 +17,7 @@ BEGIN
   -- One that another call removes at this moment is left to it.
   WITH old AS MATERIALIZED (
     SELECT c.id FROM short.challenge AS c WHERE c.expires_at <= now()
-     ORDER BY c.expires_at LIMIT 100 FOR UPDATE SKIP LOCKED
+     ORDER BY c.expires_at LIMIT 100 FOR NO KEY UPDATE SKIP LOCKED
   )
   DELETE FROM short.challenge AS c USING old WHERE c.id = old.id;
   IF (SELECT count(*) FROM short.challenge AS c WHERE c.expires_at > now()) >= 10000 THEN
