@@ -489,6 +489,17 @@ test('practice assignment: one login runs the four functions, and the owner has 
     ),
     '0',
   );
+  // Of the logins one reads the rows, and none writes them.
+  assert.equal(
+    server.sql(
+      database,
+      `SELECT string_agg(DISTINCT grantee || ' ' || privilege_type, ',')
+         FROM information_schema.column_privileges
+        WHERE table_schema = 'identity' AND table_name = 'practice_assignment'
+          AND grantee IN (${logins.map(({ name }) => `'${name}'`).join(', ')})`,
+    ),
+    'rcm_application SELECT',
+  );
   for (const { name } of logins) {
     await connected(server.url(database, name), (login) =>
       inTransaction(login, async () => {
@@ -577,6 +588,34 @@ test('practice assignment: under the scope of a firm the owner reads and writes 
         }
       });
     }
+  });
+});
+
+test('practice assignment: what the owner holds or ends is of the firm of the scope, whatever it may read [FR-P2-001, ADR-002]', async () => {
+  server.sql(
+    database,
+    `INSERT INTO identity.practice_assignment (firm_id, account_id, all_practices, practice_id, state) VALUES
+       ('${firmA}', '${user}', false, '${p1}', 'in_force'), ('${firmB}', '${userB}', false, '${pB}', 'in_force')`,
+  );
+  await asSuperuser(async (client) => {
+    await inTransaction(client, async () => {
+      await client.query(opens(ofAdminB));
+      // Else the wall of what it reads would hide that of what it writes.
+      for (const table of ['account', 'practice_assignment']) {
+        await client.query(`ALTER POLICY ${owner}_select ON identity.${table} USING (true)`);
+      }
+      await client.query(`SET LOCAL ROLE ${owner}`);
+      const found: (string | number)[] = [];
+      for (const statement of [
+        'SELECT id FROM identity.account',
+        'SELECT id FROM identity.account FOR NO KEY UPDATE',
+        'SELECT id FROM identity.practice_assignment',
+        `UPDATE identity.practice_assignment SET state = 'ended', ended_at = now()`,
+      ]) {
+        found.push(await attempt(client, statement));
+      }
+      assert.deepEqual(found, [11, 2, 2, 1]);
+    });
   });
 });
 
@@ -703,6 +742,37 @@ test('practice assignment: of calls at once for one practice one writes, and tho
   );
 });
 
+test('practice assignment: a row ends after it was given, also by a call that began before it [FR-P2-004, SR-P2-054]', async () => {
+  await asPeople((early) =>
+    asPeople(async (login) => {
+      await early.query('BEGIN');
+      await early.query(opens(ofAdmin));
+      wrote(await assign(login, user, p1));
+      wrote(await assignAll(login, user));
+      await early.query(callOf('practice_unassign', 2), [user, p1]);
+      await early.query(callOf('practices_unassign_all', 1), [user]);
+      await early.query('COMMIT');
+
+      // And one that is given in the place of one that ended meanwhile.
+      await early.query('BEGIN');
+      await early.query(opens(ofAdmin));
+      wrote(await assign(login, user, p1));
+      wrote(await unassign(login, user, p1));
+      await early.query(callOf('practice_assign', 2), [user, p1]);
+      await early.query('COMMIT');
+    }),
+  );
+  assert.equal(
+    server.sql(
+      database,
+      `SELECT count(*) FILTER (WHERE ended_at >= given_at),
+              max(ended_at) <= max(given_at) FILTER (WHERE state = 'in_force')
+         FROM identity.practice_assignment`,
+    ),
+    '3|t',
+  );
+});
+
 test('practice assignment: the user is held first, so that one deactivated meanwhile gets nothing [ADR-055, FR-P2-004]', async () => {
   server.sql(
     database,
@@ -760,6 +830,7 @@ test('practice assignment: a row that is written holds the user, and lets the ch
       await inTransaction(rival, async () => {
         const held = `SELECT FROM identity.account WHERE id = '${user}'`;
         assert.equal(await attempt(rival, `${held} FOR NO KEY UPDATE NOWAIT`), '55P03');
+        assert.equal(await attempt(rival, `${held} FOR SHARE NOWAIT`), '55P03');
         assert.equal(await attempt(rival, `${held} FOR KEY SHARE NOWAIT`), 1);
         // Of the others the giver alone, whom the new row refers to.
         assert.equal(
