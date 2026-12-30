@@ -1260,7 +1260,7 @@ test('invitation operations: an address is of the form of one, and nothing else 
     ...['(b)@x.example', '[b]@x.example', 'b\\c@x.example', 'b:c@x.example', 'b@[127.0.0.1]'],
     ...['b@127.0.0.1', 'b@x.123', '.b@x.example', 'b.@x.example', 'a..b@x.example', 'b@x..example'],
     ...['b@-x.example', 'b@x-.example', 'b@x_y.example', 'b\n@x.example', '\u212a@x.example'],
-    ...[`${'a'.repeat(65)}${at}`, `b@${'b'.repeat(64)}.example`],
+    ...[`${'a'.repeat(65)}${at}`, `b@${'b'.repeat(64)}.example`, `b@x.${'e'.repeat(64)}`],
   ]) {
     await invalid(invite, { email_address: address });
   }

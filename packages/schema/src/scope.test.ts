@@ -1190,12 +1190,13 @@ test('scope_session: a session stands beside a purpose of any length, and is rea
     ...['rcm_job_normal', 'rcm_owner_audit', 'rcm_owner_files', 'rcm_owner_queue'],
     ...['rcm_owner_scope', 'rcm_owner_session'],
   ];
-  // And the owners of access and of notices, which ask who gives or did it and not from which session.
+  // And the owner of notices, which asks who did it and not from which session; that of access asks
+  // both, for the event of an invitation that expired.
   assert.equal(
     may('platform.scope_account()'),
     [...who, 'rcm_owner_access', 'rcm_owner_notice'].sort().join(' '),
   );
-  assert.equal(may('platform.scope_session()'), who.join(' '));
+  assert.equal(may('platform.scope_session()'), [...who, 'rcm_owner_access'].sort().join(' '));
 });
 
 test('scope: a head reads nothing under another transaction identifier [ADR-002]', async () => {
