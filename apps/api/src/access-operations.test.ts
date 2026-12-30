@@ -133,6 +133,11 @@ test('practice operations: both are declared, with files and without, and each a
         [entry.kind, entry.permission, entry.audit, entry.activity, entry.idempotency],
         ['change', 'practice.assign', { action }, true, 'client_key'],
       );
+      const { account: id } = other.user;
+      assert.deepEqual(entry.target({ user_account: id, practice: p1 }), {
+        firm: true,
+        records: [{ type: 'account', id }],
+      });
       assert.deepEqual(
         [entry.runsIn, entry.callers],
         [['setup', 'active', 'suspended_contract'], ['session']],
@@ -200,7 +205,7 @@ test('practice.unassign: the user holds the practice no more at the next request
   assert.deepEqual(await ask(take, by, { user_account: whom.account, all: true }), notFound);
   assert.deepEqual(eventsBy(by), [
     `practice.unassigned done account ${whom.account} {"all": false, "changed": true, "practice": "${String(p1)}"}`,
-    ...Array<string>(2).fill('practice.unassigned refused'),
+    ...Array<string>(2).fill(`practice.unassigned refused account ${whom.account}`),
   ]);
 });
 
@@ -236,7 +241,11 @@ test('practice operations: a change that is sent again is answered as it was, an
   // The first key again gives nothing back that was taken away since.
   assert.deepEqual(await ask(give, by, input, keys[0]), again);
   assert.deepEqual(standing(whom), [`${assignment} ${String(p1)} ended 2 ${by.account}`]);
-  assert.equal(eventsBy(by).filter((line) => line.endsWith('{"replay": true}')).length, 3);
+  assert.equal(
+    eventsBy(by).filter((line) => line.endsWith(` account ${whom.account} {"replay": true}`))
+      .length,
+    3,
+  );
   assert.equal(eventsBy(by).length, 5);
   const reused = await ask(give, by, { ...input, practice: p2 }, keys[0]);
   assert.deepEqual([reused.status, reused.said.answer], [422, 'key_reused']);
@@ -268,8 +277,8 @@ test('practice operations: nobody changes their own, and only the log says why [
     assert.deepEqual([code, answer, reason], ['operation.refused', 'refused', 'own_rights']);
   }
   assert.deepEqual(eventsBy(by), [
-    ...Array<string>(4).fill('practice.assigned refused'),
-    ...Array<string>(4).fill('practice.unassigned refused'),
+    ...Array<string>(4).fill(`practice.assigned refused account ${by.account}`),
+    ...Array<string>(4).fill(`practice.unassigned refused account ${by.account}`),
   ]);
 });
 
@@ -294,12 +303,14 @@ test('practice operations: whoever is no user of the firm, and what is no practi
     }
   }
   assert.equal(sql('SELECT count(*) FROM identity.practice_assignment'), before);
+  // The event names whoever was asked for, and nothing says whether another firm has them.
+  const words = ['practice.assigned', 'practice.unassigned'];
   assert.deepEqual(
     eventsBy(by),
-    Array.from({ length: 10 }, () => [
-      'practice.assigned refused',
-      'practice.unassigned refused',
-    ]).flat(),
+    [
+      ...[other.user.account, client, gone, nobody].flatMap((id) => [id, id]),
+      ...[whom.account, whom.account],
+    ].flatMap((id) => words.map((word) => `${word} refused account ${id}`)),
   );
 });
 
@@ -309,15 +320,23 @@ test('practice operations: without the permission they are refused, whoever is n
   const before = standing(whom);
   for (const roles of [['manager'], ['biller'], ['compliance_reviewer'], []]) {
     const by = released.person(firm, roles, 'every');
-    for (const [operation, account] of [
+    const asked = [
       [give, whom.account],
       [take, whom.account],
       [give, by.account],
       [give, other.user.account],
-    ] as const) {
+    ] as const;
+    for (const [operation, account] of asked) {
       const input = { user_account: account, practice: p1 };
       assert.deepEqual(await ask(operation, by, input), refused, String(roles));
     }
+    assert.deepEqual(
+      eventsBy(by),
+      asked.map(
+        ([operation, id]) =>
+          `practice.${operation === give ? 'assigned' : 'unassigned'} refused account ${id}`,
+      ),
+    );
   }
   assert.deepEqual(standing(whom), before);
 });

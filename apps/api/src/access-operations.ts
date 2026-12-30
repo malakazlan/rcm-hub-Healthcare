@@ -1,4 +1,10 @@
-import { defineAction, defineOperation, type Action, type Operation } from '@rcm/catalogue';
+import {
+  defineAction,
+  defineOperation,
+  type Action,
+  type Operation,
+  type Target,
+} from '@rcm/catalogue';
 import { DatabaseError } from '@rcm/data';
 import { RefusedWith, type HandlerContext } from '@rcm/dispatcher';
 import * as z from 'zod';
@@ -58,7 +64,7 @@ async function write(
   );
   if (row === undefined) throw new Error('what stands is not told');
   const { assignment, changed } = row;
-  // No user or no practice of the firm, or nothing to take away: one answer, and no event names it.
+  // No user or no practice of the firm, or nothing to take away: one answer and one event.
   if (assignment === null) throw new RefusedWith('not_found');
   await audit({
     record: { type: 'account', id: account },
@@ -68,6 +74,15 @@ async function write(
   return { assignment, changed };
 }
 
+/**
+ * Who may see which practice is of the firm, whichever practice it is. The event of a refusal
+ * names the user who was asked for.
+ */
+const target = ({ user_account: id }: Wanted): Target => ({
+  firm: true,
+  records: [{ type: 'account', id }],
+});
+
 /** What is the same for both. Lists of their own: a registry freezes what it is given. */
 const shared = () =>
   ({
@@ -75,8 +90,6 @@ const shared = () =>
     kind: 'change',
     permission: 'practice.assign',
     callers: ['session'],
-    // Who may see which practice is of the firm, whichever practice it is.
-    target: () => ({ firm: true }),
     // As the end of a user's sessions: not where the firm is held for its security, or leaves.
     runsIn: ['setup', 'active', 'suspended_contract'],
     activity: true,
@@ -100,6 +113,7 @@ export const accessOperations = (): readonly unknown[] => [
     ...shared(),
     name: 'practice.assign',
     input: input(),
+    target,
     output,
     audit: { action: 'practice.assigned' },
     handler: (wanted, context: HandlerContext) =>
@@ -109,6 +123,7 @@ export const accessOperations = (): readonly unknown[] => [
     ...shared(),
     name: 'practice.unassign',
     input: input(),
+    target,
     output,
     audit: { action: 'practice.unassigned' },
     handler: (wanted, context: HandlerContext) =>
