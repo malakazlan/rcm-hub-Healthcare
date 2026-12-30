@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import type { TestContext } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { signatureProblems } from '../check-signatures.ts';
+import { signatureProblems } from './check-signatures.ts';
 import { scanner } from '../client.ts';
 
 /** What the scanner is deployed from: its configuration, its signatures and its pinned image. */

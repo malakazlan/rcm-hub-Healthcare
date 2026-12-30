@@ -18,6 +18,8 @@ export interface Packed {
 /** An entry whose data was found where the directory says. */
 export interface Found extends Packed {
   data: Buffer;
+  /** Where the data stands in the archive. */
+  start: number;
 }
 
 export interface Totals {
@@ -105,15 +107,24 @@ export function testTotals(entries: Packed[], totals: Totals): void {
  * never share a byte. What is left out are the directories, which hold no data.
  */
 export function findData(bytes: Buffer, entries: Packed[], directory: number): Found[] {
-  const found = entries.map((entry) => ({ ...entry, data: dataOf(bytes, entry) }));
+  const found = entries.map((entry) => {
+    const data = dataOf(bytes, entry);
+    return { ...entry, data, start: data.byteOffset - bytes.byteOffset };
+  });
   let free = 0;
-  for (const { offset, data } of [...found].sort((one, other) => one.offset - other.offset)) {
+  for (const { offset, data, start } of [...found].sort(
+    (one, other) => one.offset - other.offset,
+  )) {
     intact(offset >= free);
-    free = data.byteOffset - bytes.byteOffset + data.length;
+    free = start + data.length;
   }
   intact(free <= directory);
   return found.filter((entry) => !isDirectory(entry));
 }
+
+/** How the data of an entry is packed, once its directory and its header agreed on it. */
+export const methodOf = ({ method }: Packed): 'stored' | 'deflate' =>
+  method === stored ? 'stored' : 'deflate';
 
 /** The data of an entry, in pieces, never more than it claims, and tested by its sum. */
 export async function* unpack({

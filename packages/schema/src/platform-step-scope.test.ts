@@ -643,6 +643,13 @@ const judged: Record<
     none: notPermitted,
     run: notPermitted,
   },
+  'files.check_object(uuid)': {
+    verdict: 'refuses',
+    as: 'rcm_job_normal',
+    call: `(SELECT state FROM files.check_object('${uuid(1)}'))`,
+    none: notPermitted,
+    run: notPermitted,
+  },
   'files.check_refuse(uuid,text)': {
     verdict: 'refuses',
     as: 'rcm_job_normal',
@@ -661,6 +668,13 @@ const judged: Record<
     verdict: 'refuses',
     as: 'rcm_job_normal',
     call: `files.check_wait('${uuid(1)}', 'scanner_down')`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'files.object_record(uuid,uuid,uuid,bigint,bytea,uuid)': {
+    verdict: 'refuses',
+    as: 'rcm_job_normal',
+    call: `files.object_record('${uuid(1)}', '${uuid(2)}', '${uuid(3)}', 1, sha256('a'), '${uuid(4)}')`,
     none: notPermitted,
     run: notPermitted,
   },

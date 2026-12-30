@@ -13,9 +13,12 @@
     "@rcm/catalogue": "workspace:*",
     "@rcm/data": "workspace:*",
     "@rcm/dispatcher": "workspace:*",
+    "@rcm/file-child-contract": "workspace:*",
     "@rcm/keyed-hash": "workspace:*",
     "@rcm/logger": "workspace:*",
     "@rcm/object-store": "workspace:*",
+    "@rcm/sandbox": "workspace:*",
+    "@rcm/scanner": "workspace:*",
     "@rcm/sealed-object": "workspace:*",
     "zod": "4.6.7"
   },
