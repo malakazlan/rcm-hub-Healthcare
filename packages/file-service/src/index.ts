@@ -14,9 +14,12 @@ export {
 export { keysNotConnected } from './keys-not-connected.ts';
 export type { KeyName, KeyRefusal, ObjectKeys, Why } from './keys.ts';
 export { fileOperations } from './operations.ts';
+export { pageCache, type PageCache } from './page-cache.ts';
+export { drawnPage, keptPage, removeLeftDrawings, type Drawing, type PageView } from './pages.ts';
 export {
   placeNotKnown,
   type FirmHashKeys,
+  type PagePorts,
   type Place,
   type Quarantine,
   type UploadPorts,

@@ -313,6 +313,14 @@ test('logger: the codes are these, and no others [ADR-044]', () => {
     'files.location_unknown',
     'download.storage_unavailable',
     'download.not_withheld',
+    'page.draw_failed',
+    'page.draw_refused',
+    'page.kind_unknown',
+    'page.needs_remask',
+    'page.kept_image_differs',
+    'page.object_missing',
+    'page.cache_differs',
+    'page.cache_full',
     'mask.old_image_kept',
   ]);
 });

@@ -132,6 +132,8 @@ const mayExecute: Record<string, string[]> = {
     'files.mask_enlarge(uuid,uuid,uuid,boolean,jsonb)',
     'files.mask_mark(uuid,uuid,text,boolean,jsonb)',
     'files.masks_of(uuid,uuid)',
+    'files.page_keep_masked(uuid,integer,uuid,bytea)',
+    'files.page_open(uuid)',
     'files.part_download(uuid)',
     'files.part_open(uuid)',
     'files.part_remove(uuid,integer,text)',

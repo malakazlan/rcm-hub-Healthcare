@@ -243,7 +243,9 @@ test('receipt: no login role reads or writes files.received_file; the function a
       ...['of', 'page', 'part_visible', 'put', 'settle'].map((does) => ofItsOwner(`mask_${does}`)),
       ofAPerson('masks_of'),
       'object_record rcm_owner_files true search_path=pg_catalog, pg_temp rcm_job_normal,rcm_owner_files',
+      ofAPerson('page_keep_masked'),
       'page_mask_guard rcm_owner_tables false search_path=pg_catalog, pg_temp rcm_owner_tables',
+      ofAPerson('page_open'),
       'part_download rcm_owner_files true search_path=pg_catalog, pg_temp rcm_application,rcm_owner_files',
       // The gate and its two parts are parsed when they are made, and find no name later.
       'part_in_scope rcm_owner_files false - rcm_owner_files',

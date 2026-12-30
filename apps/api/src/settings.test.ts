@@ -35,6 +35,7 @@ test('settings: without any, the server is for this computer only and has no dat
     connections: 60,
     files: null,
     downloads: null,
+    pages: null,
     profile: 'dev',
     acceptedHashes: null,
     keys: null,
@@ -56,7 +57,14 @@ test('settings: what is set is taken as it is [NFR-OPS]', () => {
     }),
     {
       ...{ port: 65_535, host: '::', build: '0123abc', database: url, connections: 7 },
-      ...{ files: null, downloads: null, profile: 'dev', acceptedHashes: null, keys: null },
+      ...{
+        files: null,
+        downloads: null,
+        pages: null,
+        profile: 'dev',
+        acceptedHashes: null,
+        keys: null,
+      },
       ...{ sessions: null, resolver: null, proxyHops: 0 },
     },
   );
@@ -298,6 +306,101 @@ test('settings: the directory of downloads is of nobody else, apart from both ot
       'set RCM_DOWNLOAD_DIR to a directory of its own, neither inside nor around the store or the quarantine',
     ]);
   }
+});
+
+test('settings: the pictures of pages have a cache and a child, each directory closed to others and apart from all [FR-P4-082, FR-P4-085, SR-P4-020]', () => {
+  const closed = (...names: string[]): string => {
+    const path = folder('pages', ...names);
+    chmodSync(path, 0o700);
+    return path;
+  };
+  const [store, quarantine, downloads, cache, runs] = [
+    ...[closed('store'), closed('quarantine'), closed('loads'), closed('cache'), closed('runs')],
+  ] as [string, string, string, string, string];
+  const [venv, code, home] = [closed('venv'), closed('code'), closed('home')];
+  const [real, interpreter] = [join(folder('pages', 'home', 'bin'), 'python3'), 'bin/python'];
+  writeFileSync(real, '', { mode: 0o700 });
+  folder('pages', 'venv', 'bin');
+  symlinkSync(real, join(venv, interpreter));
+  writeFileSync(join(code, '__main__.py'), '');
+  const files = {
+    ...{ RCM_FILE_STORE_DIR: store, RCM_UPLOAD_DIR: quarantine, RCM_DOWNLOAD_DIR: downloads },
+  };
+  const own = {
+    ...{ RCM_PAGE_CACHE_DIR: cache, RCM_PAGE_CACHE_BYTES: '104857600', RCM_SANDBOX_DIR: runs },
+    ...{ RCM_PAGE_DRAW_VENV: venv, RCM_PAGE_DRAW_CODE: code },
+  };
+  const good = { ...files, ...own };
+  assert.deepEqual(settingsOf(good).pages, {
+    ...{ cache, cacheBytes: 104_857_600, sandboxRoot: runs },
+    child: {
+      program: [join(venv, interpreter), '-I', '-S', '-B', code],
+      code: [home, venv, code],
+    },
+  });
+  const most = { ...good, RCM_PAGE_CACHE_BYTES: '1099511627776' };
+  assert.equal(settingsOf(most).pages?.cacheBytes, 1_099_511_627_776);
+  // Without the cache nothing of the rest is asked for or looked at.
+  const none = { ...good, RCM_PAGE_CACHE_DIR: undefined, RCM_SANDBOX_DIR: 'nowhere' };
+  assert.equal(settingsOf(none).pages, null);
+
+  assert.deepEqual(toldOf(own), [
+    'setting.rcm_page_cache_dir',
+    'RCM_PAGE_CACHE_DIR is read beside RCM_FILE_STORE_DIR and RCM_UPLOAD_DIR: set them too',
+  ]);
+  for (const name of Object.keys(own).slice(1)) {
+    assert.deepEqual(toldOf({ ...good, [name]: undefined }), [
+      `setting.${name.toLowerCase()}`,
+      `set ${name} too: pages are shown with all of it`,
+    ]);
+  }
+  for (const bytes of ['', '104857599', '1099511627777', '1e9', '0x7000000', '104857600.5', '-1']) {
+    assert.deepEqual(toldOf({ ...good, RCM_PAGE_CACHE_BYTES: bytes }), [
+      'setting.rcm_page_cache_bytes',
+      'set RCM_PAGE_CACHE_BYTES to a number from 104857600 to 1099511627776',
+    ]);
+  }
+  const open = folder('pages', 'open');
+  chmodSync(open, 0o750);
+  for (const name of ['RCM_PAGE_CACHE_DIR', 'RCM_SANDBOX_DIR']) {
+    const setting = `setting.${name.toLowerCase()}`;
+    for (const wrong of ['', relative(process.cwd(), cache), join(top, 'nowhere'), open]) {
+      assert.deepEqual(toldOf({ ...good, [name]: wrong }), [
+        setting,
+        `set ${name} to the absolute path of a directory that is there, can be written and is closed to others (0700)`,
+      ]);
+    }
+    const inner = ['store', 'quarantine', 'loads'].map((of) => closed(of, 'in'));
+    for (const near of [store, quarantine, downloads, ...inner, closed()]) {
+      assert.deepEqual(
+        toldOf({ ...good, [name]: near }),
+        [setting, `set ${name} to a directory of its own, neither inside nor around another`],
+        relative(top, near),
+      );
+    }
+  }
+  for (const [first, second] of [
+    [cache, cache],
+    [cache, closed('cache', 'in')],
+    [closed('runs', 'in'), runs],
+  ] as const) {
+    const both = { RCM_PAGE_CACHE_DIR: first, RCM_SANDBOX_DIR: second };
+    assert.equal(toldOf({ ...good, ...both })[0], 'setting.rcm_sandbox_dir');
+  }
+  // Neither a path that is not whole, nor a folder without the program in it.
+  for (const [name, path, told] of [
+    ['RCM_PAGE_DRAW_VENV', venv, 'the whole path of an environment that `uv sync --locked` made'],
+    ['RCM_PAGE_DRAW_CODE', code, 'the whole path of the folder of the program that draws pages'],
+  ] as const) {
+    for (const wrong of ['', relative(process.cwd(), path), join(top, 'nowhere'), cache]) {
+      assert.deepEqual(toldOf({ ...good, [name]: wrong }), [
+        `setting.${name.toLowerCase()}`,
+        `set ${name} to ${told}`,
+      ]);
+    }
+  }
+  chmodSync(real, 0o600);
+  assert.equal(toldOf(good)[0], 'setting.rcm_page_draw_venv');
 });
 
 /** What the lines of a list are: the SHA-256 of an invented text, in hexadecimal letters. */
