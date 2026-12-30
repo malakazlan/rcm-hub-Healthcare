@@ -388,6 +388,8 @@ test('role grant: nobody changes their own, and nothing is written [FR-P2-085]',
 test('role grant: what stands is not written twice, and what does not stand is not taken away [FR-P2-027]', async () => {
   await asPeople(async (login) => {
     assert.deepEqual(await end(login, user, 'poster'), none, 'nothing was given');
+    // Where the firm has no administrator at all, too: nothing was to be taken away.
+    assert.deepEqual(await end(login, user, administrator), none);
     const first = wrote(await give(login, user, 'poster'));
     const before = everything();
     const again = await give(login, user, 'poster', by(second));
