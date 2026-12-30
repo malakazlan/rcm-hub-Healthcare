@@ -1087,6 +1087,23 @@ test('stages: the lease is kept every 30 seconds while a scan, the child and a s
   assert.deepEqual([halves.extensions, keys.requests.length], [4, made]);
   await nothingSealed('the file');
 
+  // An object that was sealed by then is one to discard.
+  halves = halvesFor(file);
+  const late: ObjectStore = {
+    ...store,
+    put: async (...given) => {
+      const answer = await store.put(...given);
+      halves.endLease();
+      t.mock.timers.tick(30_000);
+      return answer;
+    },
+  };
+  assert.deepEqual(await check(file, { store: late }, calm(), halves), {
+    ...{ outcome: 'not_stored', because: 'gone' },
+  });
+  assert.equal(keys.released.length, 1);
+  await nothingSealed('the file');
+
   halves = halvesFor(file);
   assert.deepEqual(
     await check(
