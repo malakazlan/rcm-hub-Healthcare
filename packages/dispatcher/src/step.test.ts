@@ -619,6 +619,24 @@ test('dispatchStep: a refused or failed step on the firm names its record [FR-P3
   }
 });
 
+test('dispatchStep: a target whose event the trail refuses is told, and the step keeps its lease [FR-P3-040, LD-220]', async () => {
+  // A known gap: neither transaction of the step is kept, so nothing counts the failure or ends
+  // the step before its lease runs out. No operation of the product names such a target.
+  const firm = newFirm(server, name);
+  const of = leased(server, name, firm);
+  // An upload always has its practice.
+  const target = () => ({ firm: true, records: [{ type: 'upload', id: firm.person }] });
+  const runs = sample(never, { target });
+  assert.deepEqual(await runs.run(of), { outcome: 'unknown' });
+  assert.deepEqual([runs.ran(), runs.calls], [0, ['actStep', 'actStep']]);
+  assert.deepEqual([eventsOf(of), stands(of)], [[], 'ready 0 leased of queued']);
+  const line = {
+    ...{ level: 'error', code: 'operation.failed', op: 'sample.note_run', job: of.job },
+    ...{ answer: 'conflict', error: 'DatabaseError' },
+  };
+  assert.deepEqual(runs.said(), [line, line]);
+});
+
 test('dispatchStep: a step of a suspended firm waits, uncounted and without an event [ADR-014, LD-201]', async () => {
   const runsFor = { outcome: 'waits', because: 'firm_state' };
   const suspended = newFirm(server, name, { state: 'suspended_contract' });
