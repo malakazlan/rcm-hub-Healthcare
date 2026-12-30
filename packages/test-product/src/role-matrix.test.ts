@@ -145,7 +145,7 @@ before(async () => {
   add('without a role', firmA, [], [p1]);
   add('manager of firm B', firmB, ['manager'], [b1]);
   add('all nine roles of firm B', firmB, firmRoles, 'every');
-  // A setting of the firm and of two practices, and one of the other firm.
+  // A setting of the firm and of two practices, and one of the other firm. Whom each invites.
   server.sql(
     product.database,
     `INSERT INTO identity.location_setting
@@ -153,7 +153,11 @@ before(async () => {
      ('${firmA}', 'firm', NULL, 'viewing', false, 'in_force', 1),
      ('${firmA}', 'practice', '${p1}', 'viewing', false, 'in_force', 1),
      ('${firmA}', 'practice', '${p2}', 'viewing', false, 'in_force', 1),
-     ('${firmB}', 'firm', NULL, 'viewing', false, 'in_force', 1)`,
+     ('${firmB}', 'firm', NULL, 'viewing', false, 'in_force', 1);
+     INSERT INTO identity.invitation
+       (firm_id, email_address, account_kind, invited_by, state, expires_at)
+     SELECT firm_id, id || '@sample.example', 'firm_user', id, 'pending', now()
+       FROM identity.account`,
   );
   const pooler = await productPooler(server);
   db = openDatabase({
@@ -375,6 +379,7 @@ const gates = [
   ['role_grant', 'user.role.assign', 'NULL'],
   ['practice_assignment', 'practice.assign', 'practice_id'],
   ['location_setting', 'firm.location.manage', 'practice_id'],
+  ['invitation', 'user.invite', 'NULL'],
 ] as const;
 
 test('role matrix: a table that asks for a permission is read by the roles that hold it [FR-P2-021, SR-P2-052, SR-P2-057]', async () => {
@@ -396,7 +401,7 @@ test('role matrix: a table that asks for a permission is read by the roles that 
       assert.deepEqual(read, own.map(({ id }) => id).sort(), `${who.name}: ${table}`);
       if (read.length > 0) readers.push(who.name);
     }
-    // By hand: the matrix gives each of the three to the firm administrator alone, and for the
+    // By hand: the matrix gives each of the four to the firm administrator alone, and for the
     // firm. No released role holds one for assigned practices, so what that mark reads in the
     // two tables whose rows are of a practice is held by `identity.test.ts` of the schema.
     assert.deepEqual(

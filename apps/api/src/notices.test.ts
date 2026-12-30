@@ -60,6 +60,10 @@ const mustTell: readonly string[] = [
 const tellsNobody: Readonly<Record<string, string>> = {
   'session.signed_out': 'a person ends their own session',
   'session.ended_by_self': 'a person ends their own session',
+  'invitation.made': 'telling of an invitation needs its own wording (LD 227, LD 228 point 10)',
+  'invitation.sent_again':
+    'telling of an invitation needs its own wording (LD 227, LD 228 point 10)',
+  'invitation.revoked': 'telling of an invitation needs its own wording (LD 227, LD 228 point 10)',
 };
 
 test('notices of acts: which operation tells of which kinds [FR-P2-081, FR-P1-176, LD-224]', () => {
