@@ -15,6 +15,7 @@ import {
 import { poolerPlace, type Pooler, type Server } from '@rcm/test-db';
 
 export { tables } from '@rcm/schema';
+export { isReached, reachOf, releasedDatabase, type Released } from './released.ts';
 
 /**
  * A new database of a test server as a deployment makes it: the roles, then every
@@ -41,7 +42,8 @@ const release = 'a1b2c3d';
 /**
  * Brings operations, actions and step kinds into the database as a release does. The
  * actions that are there already, of a migration or of an earlier call, stay in the list: a
- * test names its own alone. A test that queues no step names no kinds.
+ * test names its own alone. A test that queues no step names no kinds, and one that writes
+ * permissions and roles of its own brings none.
  */
 export async function bringRows(
   server: Server,
@@ -50,6 +52,7 @@ export async function bringRows(
     operations,
     actions,
     stepKinds = [],
+    access,
   }: Omit<ReleaseRows, 'stepKinds'> & Partial<Pick<ReleaseRows, 'stepKinds'>>,
 ): Promise<void> {
   const there = JSON.parse(
@@ -67,6 +70,7 @@ export async function bringRows(
       operations,
       actions: [...actions, ...there.filter(({ code }) => !named.has(code))],
       stepKinds,
+      ...(access === undefined ? {} : { access }),
     },
     release,
   );
