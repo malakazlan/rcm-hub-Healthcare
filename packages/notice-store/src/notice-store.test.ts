@@ -68,7 +68,6 @@ const about = (event: string, more: Partial<Raised> = {}): Raised => ({
 });
 
 test('notice store: a notice of an act is kept with it, on the date of the firm, for whom its kind tells [FR-P5-005, FR-P5-004, LD-224]', async () => {
-  // Seven hours behind UTC and twelve before it: one of the two has another date than UTC now.
   for (const zone of ['Pacific/Honolulu', 'America/New_York']) {
     sql(`UPDATE identity.firm SET time_zone = '${zone}' WHERE id = '${firm}'`);
     const day = (): string => sql(`SELECT (now() AT TIME ZONE '${zone}')::date`);
@@ -133,4 +132,23 @@ test('notice store: what is refused says neither whom nor what the notice was ab
       return true;
     },
   );
+});
+
+test('notice store: the statement asks the database for the date of the firm, and says nobody who is told [FR-P5-004, SR-P5-08]', async () => {
+  const sent: unknown[] = [];
+  const query = <Row>(text: string, values?: readonly unknown[]): Promise<Row[]> => {
+    sent.push([text, values]);
+    return Promise.resolve([]);
+  };
+  await raiseNotice(
+    { query },
+    { kind: 'NT-04', subject: { type: 'account', id: 'whom' }, event: 'which' },
+  );
+  // The date of the server can be another one, and is so for some hours of each day.
+  assert.deepEqual(sent, [
+    [
+      'SELECT platform.notice_raise($1, $2, $3, $4, $5, platform.firm_today(), $6)',
+      ['NT-04', null, 'account', 'whom', 1, 'which'],
+    ],
+  ]);
 });
