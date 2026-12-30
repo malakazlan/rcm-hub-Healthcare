@@ -29,3 +29,52 @@ export async function raiseNotice(
     ...[kind, practice ?? null, subject.type, subject.id, count, event],
   ]);
 }
+
+type Asking = Pick<Transaction, 'query'>;
+
+/** A notice in the list of its reader, without its words: whoever shows it makes them. */
+export interface Listed {
+  /** The delivery to the reader, by which it is opened and a page goes on. */
+  id: string;
+  kind: string;
+  /** How many events are told of as one. */
+  count: number;
+  /** As `YYYY-MM-DD`. */
+  date: string | null;
+  raisedAt: Date;
+  openedAt: Date | null;
+}
+
+/**
+ * The notices that were told to the person of the scope, newest first: those before the notice
+ * `before`, at most `page` of them. One that is not theirs is refused by the constraint
+ * `notice_before`, whosever it is and where it is of nobody.
+ */
+export const listNotices = (
+  { query }: Asking,
+  { before, page }: { before?: string | undefined; page: number },
+): Promise<Listed[]> =>
+  query<Listed>(
+    `SELECT id, kind_code AS kind, event_count AS count, event_date::text AS date,
+            raised_at AS "raisedAt", opened_at AS "openedAt"
+       FROM platform.notices_of_self($1, $2)`,
+    [before ?? null, page],
+  );
+
+/** How many of the notices of the person of the scope are not opened. */
+export async function unopenedNotices({ query }: Asking): Promise<number> {
+  const [row] = await query<{ unopened: number }>(
+    'SELECT platform.notices_unopened_of_self() AS unopened',
+  );
+  if (row === undefined) throw new Error('the number is not told');
+  return row.unopened;
+}
+
+/** Marks a notice of the person of the scope as opened. False: it is none of theirs. */
+export async function openNotice({ query }: Asking, delivery: string): Promise<boolean> {
+  const [row] = await query<{ opened: string | null }>(
+    'SELECT platform.notice_open_of_self($1) AS opened',
+    [delivery],
+  );
+  return typeof row?.opened === 'string';
+}
