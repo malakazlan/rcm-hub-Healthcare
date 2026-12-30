@@ -772,6 +772,55 @@ test('catalogue: a change to what an owner may change is reported [ADR-014]', as
   );
 });
 
+test('kinds: a role reads the named columns alone where a table names them, and every other table is read whole as before [SR-P1-008, LD-228]', () => {
+  const selects = (table: Table): string[] =>
+    render(table)
+      .split('\n')
+      .filter((line) => line.startsWith('GRANT SELECT'));
+  const on = 'ON sample.claim_event TO rcm_application;';
+  assert.deepEqual(selects(partly({ readableColumns: ['id', 'note'] })), [
+    `GRANT SELECT (id, note) ${on}`,
+  ]);
+  // It says nothing of what is written, nor of the policies.
+  const others = (table: Table): string[] =>
+    render(table)
+      .split('\n')
+      .filter((line) => !line.startsWith('GRANT SELECT'));
+  assert.deepEqual(others(partly({ readableColumns: ['note'] })), others(partly({})));
+
+  // One table of the product has it, and leaves out what is a secret in it.
+  const [invitation, ...more] = tables.filter((table) => 'readableColumns' in table);
+  assert.deepEqual([invitation?.name, more], ['identity.invitation', []]);
+  assert.deepEqual(
+    Object.entries(invitation?.text ?? {})
+      .filter(([, holds]) => holds === 'secret')
+      .map(([column]) => [column, invitation?.readableColumns?.includes(column)]),
+    [
+      ['token_hash', false],
+      ['code_hash', false],
+    ],
+  );
+  for (const table of tables.filter(({ name }) => name !== 'identity.invitation')) {
+    for (const [role, rights] of Object.entries(table.rights)) {
+      if (!rights.includes('SELECT')) continue;
+      assert.ok(selects(table).includes(`GRANT SELECT ON ${table.name} TO ${role};`), table.name);
+    }
+  }
+
+  const cases: [Partial<Table>, string][] = [
+    [{ readableColumns: [] }, 'the list of columns a role may read is empty'],
+    [{ readableColumns: ['note', 'note'] }, 'a column a role may read is listed twice'],
+    [{ readableColumns: ['no te'] }, '"no te" is not a plain name'],
+    [
+      { rights: { rcm_application: ['INSERT'] }, readableColumns: ['note'] },
+      'names columns that may be read and gives nobody SELECT',
+    ],
+  ];
+  for (const [declared, told] of cases) {
+    assert.deepEqual(declarationProblems([partly(declared)]), [`sample.claim_event: ${told}`]);
+  }
+});
+
 test('policies: an owner that updates gets the named columns alone and a wall at the firm of the scope [ADR-004, FR-P2-001]', () => {
   const visit = (more: Partial<Table>): Table => ({
     ...sample('signing_key'),

@@ -62,6 +62,11 @@ export interface Table {
    */
   writableColumns?: string[] | 'all';
   /**
+   * The columns a role may read, where the table holds one that no role may: `SELECT` is then of
+   * these alone. Left out, whoever holds the right reads the whole table.
+   */
+  readableColumns?: string[];
+  /**
    * The columns a role may change of a row that is there, where they are not those it may
    * state in a new one: `UPDATE` is then of these alone, and `writableColumns` of `INSERT`.
    */
@@ -250,7 +255,10 @@ const filesOwner = 'rcm_owner_files';
 /** The owner of the functions that list and end sessions (record 004). */
 const sessionOwner = 'rcm_owner_session';
 
-/** The owner of the functions that write who holds which role and may see which practice (record 003). */
+/**
+ * The owner of the functions that write who is invited, who holds which role and who may see which
+ * practice (record 003).
+ */
 const accessOwner = 'rcm_owner_access';
 
 /** A table of files: the functions of one owner are the only door. */
@@ -627,6 +635,47 @@ export const tables: Table[] = [
     ownerWrites: [accessOwner],
     ownerUpdates: [{ owner: accessOwner, columns: ['state', 'ended_at', 'version'] }],
     text: { account_kind: 'code', state: 'code' },
+  },
+  // Data file 01. Whom a firm invites, by an address and with a role or none. The hashes of its
+  // token and of its code are of the working of the sign-in: no role that logs in reads them.
+  {
+    ...ofAFirm,
+    name: 'identity.invitation',
+    kind: 'editable',
+    shape: { by: 'firm', permission: 'user.invite' },
+    rights: { rcm_application: ['SELECT'] },
+    readableColumns: [
+      ...['id', 'firm_id', 'email_address', 'account_kind', 'role_code', 'role_side'],
+      ...['invited_by', 'invited_at', 'attempts', 'expires_at', 'state', 'account_id', 'version'],
+    ],
+    ownerReads: [
+      {
+        // Neither of the hashes.
+        owner: accessOwner,
+        columns: [
+          ...['id', 'firm_id', 'email_address', 'state', 'expires_at', 'invited_at', 'version'],
+        ],
+        within: 'firm',
+      },
+      // Whether a token is that of an invitation of any firm.
+      { owner: scopeOwner, columns: ['token_hash'] },
+    ],
+    ownerWrites: [accessOwner],
+    ownerUpdates: [
+      {
+        owner: accessOwner,
+        columns: ['state', 'token_hash', 'code_hash', 'attempts', 'expires_at', 'version'],
+      },
+    ],
+    text: {
+      email_address: 'person',
+      account_kind: 'code',
+      role_code: 'code',
+      role_side: 'code',
+      state: 'code',
+      token_hash: 'secret',
+      code_hash: 'secret',
+    },
   },
   {
     ...ofAFirm,

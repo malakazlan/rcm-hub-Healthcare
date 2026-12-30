@@ -680,7 +680,7 @@ test('role grant: without the wall of the tables the functions themselves keep t
       `SELECT format('ALTER POLICY %I ON %I.%I USING ', policyname, schemaname, tablename) AS wall, qual AS stood
          FROM pg_policies WHERE roles = '{${owner}}' AND qual IS NOT NULL`,
     );
-    assert.equal(walls.length, 9);
+    assert.equal(walls.length, 11);
     for (const { wall } of walls) await rival.query(`${wall}(true)`);
     try {
       await asPeople(async (login) => {

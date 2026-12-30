@@ -87,6 +87,12 @@ const ofSessions = [
 ];
 /** What an administrator does with who holds which role. */
 const ofRoles = ['platform.role_end(uuid,text)', 'platform.role_give(uuid,text)'];
+/** What an administrator does with whom the firm invites. */
+const ofInvitations = [
+  'platform.invitation_again(uuid)',
+  'platform.invitation_make(text,text)',
+  'platform.invitation_revoke(uuid)',
+];
 /** What an administrator does with who may see which practice. */
 const ofAssignments = [
   'platform.practice_assign(uuid,uuid)',
@@ -124,6 +130,7 @@ const mayExecute: Record<string, string[]> = {
     ...ofSessions,
     ...ofAssignments,
     ...ofRoles,
+    ...ofInvitations,
     enqueues,
     'queue.job_open(text,boolean,uuid[],text,text,uuid,timestamp with time zone,smallint)',
   ],

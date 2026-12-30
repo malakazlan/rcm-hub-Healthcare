@@ -100,6 +100,7 @@ export function generate(table: Table): Generated {
   const stated = Array.isArray(table.writableColumns) ? table.writableColumns : null;
   const columnsOf = (right: Right): string[] | null => {
     if (right === 'UPDATE') return table.updatableColumns ?? stated;
+    if (right === 'SELECT') return table.readableColumns ?? null;
     return right === 'INSERT' ? stated : null;
   };
   return {
@@ -211,7 +212,8 @@ export function declarationProblems(
   const placed = new Map<string, string>();
   return tables.flatMap((table) => {
     const said = (text: string): string => `${table.name}: ${text}`;
-    const { shape, kind, writableColumns, updatableColumns, monthly, lockPlace } = table;
+    const { shape, kind, monthly, lockPlace } = table;
+    const { writableColumns, updatableColumns, readableColumns } = table;
     const isPlace =
       lockPlace !== undefined &&
       Number.isInteger(lockPlace.place) &&
@@ -234,6 +236,7 @@ export function declarationProblems(
       ...table.name.split('.'),
       ...columns,
       ...changed,
+      ...(readableColumns ?? []),
       ...Object.keys(table.text),
       ...ownerReads.flatMap((one) => (Array.isArray(one.columns) ? one.columns : [])),
       ...ownerUpdates.flatMap((one) => one.columns),
@@ -397,6 +400,15 @@ export function declarationProblems(
       ...(new Set(changed).size === changed.length
         ? []
         : [said('a column a role may change is listed twice')]),
+      ...(readableColumns !== undefined && !isGiven('SELECT')
+        ? [said('names columns that may be read and gives nobody SELECT')]
+        : []),
+      ...(readableColumns?.length === 0
+        ? [said('the list of columns a role may read is empty')]
+        : []),
+      ...(new Set(readableColumns).size === (readableColumns ?? []).length
+        ? []
+        : [said('a column a role may read is listed twice')]),
       ...(monthly && (writableColumns === 'all' || [...columns, ...changed].includes(monthly.key))
         ? [said(`its months are divided by ${monthly.key}, which only the database writes`)]
         : []),
