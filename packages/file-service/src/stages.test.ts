@@ -623,6 +623,19 @@ test('pages: a seal is refused whose pages are not told, do not run from 1, have
   }
   const missing = part(1, of(page(1, { width: null })));
   assert.equal(await refusal(ask('seal', file, sealing(missing))), 'check 23502');
+  // What is no whole number of the database breaks no rule: the caller sees a defect of its own,
+  // and all of the call is undone.
+  for (const [width, code] of [
+    [2.5, '22P02'],
+    ['1.0', '22P02'],
+    ['wide', '22P02'],
+    [3e9, '22003'],
+  ] as const) {
+    const malformed = sealing(part(1), part(2, of(page(1, { width }))));
+    assert.equal(await refusal(ask('seal', file, malformed)), `defect ${code}`, String(width));
+    assert.deepEqual([rowsOf('part'), rowsOf('page')], [[], []]);
+    assert.deepEqual(stageOf(file), ['checking', 0, null, 1]);
+  }
   // Another part of the same call does not lend its version.
   await ask('seal', file, sealing(part(1), part(2, of(page(1), page(2)))));
   assert.equal(rowsOf('page').length, 2);

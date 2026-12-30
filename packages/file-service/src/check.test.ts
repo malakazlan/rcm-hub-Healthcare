@@ -32,13 +32,13 @@ import {
   fileCheckLimits,
   fileOperations,
   placeNotKnown,
+  surveyLimits,
   type CheckOutcome,
   type CheckPorts,
   type KeyName,
   type ScannerCounters,
 } from './index.ts';
 import { unsealed } from './file-service.ts';
-import { surveyLimits } from './survey-child.ts';
 import { pdfOf, pngOf, zipOf, type Packed } from './test-support/content.ts';
 import { halvesOf, type TestHalves } from './test-support/halves.ts';
 import { memoryKeys, type MemoryKeys } from './test-support/memory-keys.ts';
@@ -51,6 +51,8 @@ import { a1, firmA, people, tokenOf, uploadsSql } from './test-support/uploads.t
 const marker = `INVENTED-${randomUUID()}`;
 const words = Buffer.from(testSignature.marker).toString('latin1');
 
+// First, for it throws where its program is not installed: nothing is left behind then.
+const surveyChild = pageDrawChild();
 const server = startServer();
 const container = scannerInContainer();
 const folder = mkdtempSync(join(tmpdir(), 'rcm-check-'));
@@ -91,7 +93,6 @@ const fileCheckChild: Child = {
   program: ['node', '--disable-wasm-trap-handler', '--disable-proto=throw', worker],
   code: [],
 };
-const surveyChild = pageDrawChild();
 /** A child whose program is this text, with its two directories as `input` and `output`. */
 function childOf(text: string): Child {
   const path = join(programs, `${randomUUID()}.mjs`);
