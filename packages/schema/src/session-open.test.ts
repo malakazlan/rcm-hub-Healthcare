@@ -435,11 +435,7 @@ test('sign_in_begin: of 100 with one challenge one gets the row [SR-P1-019, ADR-
   await withBoth(async (client, login) => {
     const { credential } = await passkey(client);
     const of = await kept(login);
-    let first = (): void => undefined;
-    const begun = new Promise<void>((done) => {
-      first = done;
-    });
-    const all = Promise.all(
+    const found = await Promise.all(
       Array.from({ length: 50 }, () =>
         asSuperuser(async (one) => {
           await one.query("SET ROLE rcm_sign_in; SET lock_timeout = '10s'");
@@ -450,7 +446,6 @@ test('sign_in_begin: of 100 with one challenge one gets the row [SR-P1-019, ADR-
               if (rows.length === 1) {
                 // The others wait for this one, which ends only when they do.
                 await waitersOf(client, 40);
-                first();
               }
               return rows.length;
             });
@@ -459,9 +454,8 @@ test('sign_in_begin: of 100 with one challenge one gets the row [SR-P1-019, ADR-
         }),
       ),
     );
-    await begun;
     assert.equal(
-      (await all).reduce((sum, found) => sum + found, 0),
+      found.reduce((sum, each) => sum + each, 0),
       1,
     );
     assert.equal(await isKept(client, of), false);
