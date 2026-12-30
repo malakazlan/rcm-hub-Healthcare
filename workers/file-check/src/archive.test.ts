@@ -20,6 +20,7 @@ import { Refusal } from './refusal.ts';
 import { findData, readDirectory, unpack } from './zip.ts';
 
 const text = 'a,b\nc,d\n';
+const packedLength = (bytes: Buffer | undefined): number => bytes?.length ?? 0;
 const good: ZipEntry = { name: 'good.csv', data: text };
 const verdictOf = (entries: ZipEntry[], options?: ZipOptions): Promise<string> =>
   verdict(zip(entries, options));
@@ -32,16 +33,29 @@ test('check: a ZIP of three entries gives three files in the output, each named 
     { name: 'two.png', data: two },
     { name: 'three.exe', data: three, deflate: true, descriptor: true },
   ]);
+  // A header is of 30 bytes and the name. What a directory has of its own is its header alone.
+  const packed = [deflateRawSync(one), two, deflateRawSync(three)];
+  const starts = [38 + 45, 38 + 45 + packedLength(packed[0]) + 37];
+  starts.push(Number(starts[1]) + two.length + 39);
+  const places = ['deflate', 'stored', 'deflate'].map((method, at) => ({
+    ...{ method, start: starts[at], packedSize: packedLength(packed[at]) },
+  }));
   const { answer, files } = await checked(archive);
+  assert.deepEqual(
+    places.map(({ start, packedSize }) =>
+      archive.subarray(start, Number(start) + packedSize).toString('hex'),
+    ),
+    packed.map((bytes) => bytes.toString('hex')),
+  );
   assert.deepEqual(answer, {
     version: 1,
     outcome: 'accepted',
     kind: 'zip',
     size: archive.length,
     entries: [
-      { number: 1, name: 'letters/one.pdf', size: one.length, kind: 'pdf' },
-      { number: 2, name: 'two.png', size: two.length, kind: 'png' },
-      { number: 3, name: 'three.exe', size: three.length, kind: 'csv' },
+      { ...{ number: 1, name: 'letters/one.pdf', size: one.length, kind: 'pdf' }, ...places[0] },
+      { ...{ number: 2, name: 'two.png', size: two.length, kind: 'png' }, ...places[1] },
+      { ...{ number: 3, name: 'three.exe', size: three.length, kind: 'csv' }, ...places[2] },
     ],
   });
   assert.deepEqual(files, { 'entries/0001': one, 'entries/0002': two, 'entries/0003': three });
@@ -169,11 +183,17 @@ test('check: the entries of a ZIP do not share their bytes [SR-P4-007]', async (
 
 test('check: a ZIP with large fields, with a comment and with names that repeat is accepted [SR-P4-009]', async () => {
   const two = [good, { ...good, deflate: true }];
-  for (const options of [{ zip64: true }, { comment: 'PK\u0005\u0006 and more' }, {}]) {
+  // A header is of 30 bytes and the 8 of the name, and one with large fields of 20 more.
+  for (const [options, header] of [
+    [{ zip64: true }, 58],
+    [{ comment: 'PK\u0005\u0006 and more' }, 38],
+    [{}, 38],
+  ] as const) {
     const { answer } = await checked(zip(two, options));
+    const entry = { name: 'good.csv', size: 8, kind: 'csv' };
     assert.deepEqual(answer.outcome === 'accepted' && answer.entries, [
-      { number: 1, name: 'good.csv', size: 8, kind: 'csv' },
-      { number: 2, name: 'good.csv', size: 8, kind: 'csv' },
+      { number: 1, ...entry, method: 'stored', start: header, packedSize: 8 },
+      { number: 2, ...entry, method: 'deflate', start: 2 * header + 8, packedSize: 10 },
     ]);
   }
   // A name that is no text of today is kept as the letters of its bytes.

@@ -281,6 +281,9 @@ importers:
       '@rcm/dispatcher':
         specifier: workspace:*
         version: link:../dispatcher
+      '@rcm/file-child-contract':
+        specifier: workspace:*
+        version: link:../file-child-contract
       '@rcm/keyed-hash':
         specifier: workspace:*
         version: link:../keyed-hash
@@ -290,6 +293,12 @@ importers:
       '@rcm/object-store':
         specifier: workspace:*
         version: link:../object-store
+      '@rcm/sandbox':
+        specifier: workspace:*
+        version: link:../sandbox
+      '@rcm/scanner':
+        specifier: workspace:*
+        version: link:../scanner
       '@rcm/sealed-object':
         specifier: workspace:*
         version: link:../sealed-object

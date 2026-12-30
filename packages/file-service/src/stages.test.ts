@@ -120,6 +120,8 @@ const stageOf = (id: string): unknown[] => {
 
 const calls = {
   begin: 'SELECT * FROM files.check_begin($1)',
+  object: 'SELECT * FROM files.check_object($1)',
+  record: 'SELECT files.object_record($1, $2, $3, $4, $5, $6) AS object',
   wait: 'SELECT files.check_wait($1, $2) AS outcome',
   fail: 'SELECT * FROM files.check_fail($1, $2)',
   refuse: 'SELECT * FROM files.check_refuse($1, $2)',
@@ -159,7 +161,7 @@ const part = (number: number, more: Row = {}, practice?: string): Row =>
   partOf(server, name, number, more, practice);
 const sealing = (...parts: Row[]): unknown[] => ['pdf', JSON.stringify(parts)];
 /** What each function that ends a check is given beside the file. */
-const right: Record<Exclude<Name, 'begin'>, () => unknown[]> = {
+const right: Record<Exclude<Name, 'begin' | 'object' | 'record'>, () => unknown[]> = {
   wait: () => ['scanner_down'],
   fail: () => ['worker_failed'],
   refuse: () => ['failed_scan'],
@@ -260,7 +262,9 @@ test('stages: check_begin begins what is received, waiting or failed fewer than 
     ['failed', 2, 'worker_failed', 'begun'],
     ['failed', 3, 'worker_failed', 'needs_person'],
     ['failed', 4, 'worker_failed', 'needs_person'],
-    ['checking', 0, null, 'not_now'],
+    // Its step was lost on the way, and there is no other that checks it.
+    ['checking', 0, null, 'begun'],
+    ['checking', 2, null, 'begun'],
     ['sealed', 0, null, 'not_now'],
     ['held_unread', 0, null, 'not_now'],
     ['to_be_sorted', 0, null, 'not_now'],
@@ -710,7 +714,7 @@ test('stages: no login role writes files.part or files.refused_file_record; the 
   );
 });
 
-test('stages: the owner of the functions reads whose an object is, and nothing that opens or finds it [SR-P4-029, NFR-ISO]', () => {
+test('stages: the owner of the functions reads whose an object is, and nothing by which it is found in the store [SR-P4-029, NFR-ISO]', () => {
   const { object } = placed();
   const read = (columns: string): string =>
     server.sql(name, `SET ROLE rcm_owner_files; SELECT ${columns} FROM files.stored_object`);
@@ -721,8 +725,7 @@ test('stages: the owner of the functions reads whose an object is, and nothing t
     't|t|t|received_file|f',
   );
   for (const column of [
-    ...['object_token', 'content_hash', 'location', 'key_reference', 'wrapped_by', 'size'],
-    ...['stored_at', 'last_checked_at', 'state', '*'],
+    ...['location', 'wrapped_by', 'size', 'stored_at', 'last_checked_at', '*'],
   ]) {
     assert.throws(() => read(column), /permission denied for table stored_object/, column);
   }
@@ -735,6 +738,42 @@ test('stages: the owner of the functions reads whose an object is, and nothing t
       /permission denied for table stored_object/,
     );
   }
+});
+
+test('stages: check_object gives what opens the object of a file under a check, and the keyed hash of its live key [SR-P4-029, NFR-ISO, LD-F-57]', async () => {
+  const { file, object } = placed({ state: 'checking', bytes: 41 });
+  const row = rowsOf('stored_object').find(({ id }) => id === object);
+  assert.deepEqual(await ask('object', file), {
+    object_token: row?.object_token,
+    key_reference: row?.key_reference,
+    content_hash: Buffer.from(plainHash(1).slice(2), 'hex'),
+    state: 'stored',
+    keyed_hash: Buffer.from(keyedHash(41).slice(2), 'hex'),
+  });
+  for (const state of ['received', 'waiting', 'failed', 'sealed']) {
+    const other = placed({ state });
+    assert.equal(await refusal(ask('object', other.file)), 'check 23514', state);
+  }
+});
+
+test('stages: object_record writes the row of the object of a part, of the firm and the practice of its file [LD-F-57]', async () => {
+  const by = { who: 'neighbour', practice: a2 } as const;
+  const { file } = placed({ state: 'checking', ...by });
+  const [id, token, reference] = [randomUUID(), randomUUID(), randomUUID()];
+  const hash = Buffer.alloc(32, 9);
+  const { object } = await ask('record', file, [id, token, 131, hash, reference], by);
+  const row = rowsOf('stored_object').find((one) => one.id === object);
+  assert.deepEqual(
+    [row?.firm_id, row?.practice_id, row?.owner_type, row?.owner_id, row?.object_token],
+    [firmA, a2, 'part', id, token],
+  );
+  assert.deepEqual(
+    [row?.size, row?.content_hash, row?.key_reference, row?.state],
+    [131, `\\x${hash.toString('hex')}`, reference, 'stored'],
+  );
+  const other = placed();
+  const more = [randomUUID(), randomUUID(), 131, hash, randomUUID()];
+  assert.equal(await refusal(ask('record', other.file, more)), 'check 23514');
 });
 
 test('stages: every function raises on a state that Table 6 does not allow, and the data package maps it to conflict [ST-P4-024]', async () => {
@@ -764,12 +803,51 @@ test('stages: every function raises on a state that Table 6 does not allow, and 
 test('stages: a file of another firm, and one that is not there, is refused by every function [SR-P4-029, NFR-ISO]', async () => {
   const { file } = placed({ state: 'checking' });
   const ofB = { who: 'elsewhere', practice: b1 } as const;
-  for (const of of ['begin', ...ends] as const) {
-    const given = of === 'begin' ? [] : right[of]();
+  const record = (): unknown[] => [randomUUID(), randomUUID(), 1, Buffer.alloc(32), randomUUID()];
+  const others = { begin: () => [], object: () => [], record };
+  for (const of of ['begin', 'object', 'record', ...ends] as const) {
+    const given = { ...others, ...right }[of]();
     assert.equal(await refusal(ask(of, file, given, ofB)), 'denied 42501', of);
     assert.equal(await refusal(ask(of, randomUUID(), given)), 'denied 42501', of);
   }
   assert.deepEqual(stageOf(file), ['checking', 0, null, 1]);
+  assert.equal(rowsOf('stored_object').filter((row) => row.firm_id !== firmA).length, 0);
+  // The wall of the function, and not the policy behind it, is what says so.
+  const asB = (call: string): string =>
+    server.sql(
+      name,
+      `BEGIN;
+       DO $$ BEGIN PERFORM platform.scope_write('${firmB}', '${people.elsewhere.account}', 'job', 'person', true, '{}', '{}', '{}', NULL, 'file.check'); END $$;
+       SET LOCAL ROLE ${jobLogin}; SELECT ${call}; ROLLBACK;`,
+    );
+  for (const call of [
+    `files.check_object('${file}')`,
+    `files.object_record('${file}', gen_random_uuid(), gen_random_uuid(), 1, sha256('a'), gen_random_uuid())`,
+  ]) {
+    assert.throws(() => asB(call), /the file is not one of the firm/);
+  }
+});
+
+test('stages: a file of a practice that the job of the step lacks is refused by every function [SR-P4-029, NFR-ISO, LD-F-61]', async () => {
+  const { file } = placed({ state: 'checking', practice: a2 });
+  const record = [randomUUID(), randomUUID(), 1, Buffer.alloc(32), randomUUID()];
+  const others = { begin: () => [], object: () => [], record: () => record };
+  for (const of of ['begin', 'object', 'record', ...ends] as const) {
+    const given = { ...others, ...right }[of]();
+    assert.equal(await refusal(ask(of, file, given, { practice: a1 })), 'denied 42501', of);
+  }
+  assert.deepEqual(stageOf(file), ['checking', 0, null, 1]);
+  // That one is said to be of the practice, and not of the firm; and with it they answer.
+  const under = (all: boolean, practices: string): string =>
+    server.sql(
+      name,
+      `BEGIN;
+       DO $$ BEGIN PERFORM platform.scope_write('${firmA}', '${people.biller.account}', 'job', 'person', ${String(all)}, '{${practices}}', '{}', '{}', NULL, 'file.check'); END $$;
+       SET LOCAL ROLE ${jobLogin}; SELECT state FROM files.check_object('${file}'); ROLLBACK;`,
+    );
+  assert.throws(() => under(false, a1), /the file is not one of the practices of the scope/);
+  assert.match(under(false, `${a1},${a2}`), /stored/);
+  assert.match(under(true, ''), /stored/);
 });
 
 test('stages: the functions serve the scope of a step, and no other [SR-P4-029, LD-202]', () => {
@@ -778,6 +856,8 @@ test('stages: the functions serve the scope of a step, and no other [SR-P4-029, 
   const parts = JSON.stringify([part(1)]);
   const asks = {
     begin: `files.check_begin('${file}')`,
+    object: `files.check_object('${checking.file}')`,
+    record: `files.object_record('${checking.file}', gen_random_uuid(), gen_random_uuid(), 1, sha256('a'), gen_random_uuid())`,
     wait: `files.check_wait('${checking.file}', 'scanner_down')`,
     fail: `files.check_fail('${checking.file}', 'worker_failed')`,
     refuse: `files.check_refuse('${checking.file}', 'failed_scan')`,
@@ -812,7 +892,7 @@ test('stages: the functions serve the scope of a step, and no other [SR-P4-029, 
     server.sql(
       name,
       `SELECT string_agg(DISTINCT r.rolname, ',') FROM pg_proc p, pg_roles r
-        WHERE p.pronamespace = 'files'::regnamespace AND p.proname LIKE 'check\\_%'
+        WHERE p.pronamespace = 'files'::regnamespace AND p.proname SIMILAR TO '(check|object)\\_%'
           AND NOT r.rolsuper AND has_function_privilege(r.oid, p.oid, 'EXECUTE')`,
     ),
     `${jobLogin},rcm_owner_files`,
@@ -836,6 +916,23 @@ const waits = (statement: string): boolean => {
     return true;
   }
 };
+
+test('stages: a check that began twice is stored by the lease that is left alone [LD-F-59]', async () => {
+  const { file } = placed();
+  const [first, second] = [takenStep(server, name, file), takenStep(server, name, file)];
+  const begin = async ({ step, token }: typeof first, end: 'finish' | 'fail') => {
+    const answer = await jobs.inStep(step, token, async (tx) => ({
+      value: await tx.query<Row>(calls.begin, [file]),
+      end,
+    }));
+    return 'value' in answer ? answer.value[0]?.outcome : answer.answer;
+  };
+  assert.equal(await begin(first, 'finish'), 'begun');
+  assert.equal(await begin(second, 'finish'), 'begun');
+  assert.deepEqual(stageOf(file), ['checking', 0, null, 3]);
+  assert.equal(await begin(first, 'finish'), 'gone');
+  assert.deepEqual(stageOf(file), ['checking', 0, null, 3]);
+});
 
 test('locks: check_begin holds the live key and then the file, and another on the key waits [ADR-055, ST-P4-024]', async () => {
   const { file, key } = placed();

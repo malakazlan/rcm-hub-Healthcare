@@ -62,8 +62,10 @@ const allowed: Record<string, string[]> = {
   'packages/schema/migrations/20261229140300_removal_functions.sql': ['FOR NO KEY UPDATE'],
   // The end of one session again, with the lock it had.
   'packages/schema/migrations/20261230000700_session_functions_by_scope.sql': ['FOR NO KEY UPDATE'],
+  // The hold of a file under its check again, with the locks it had.
+  'packages/schema/migrations/20261230040100_check_object_functions.sql': ['FOR NO KEY UPDATE'],
   // The three ends of a session: the two of before again, and the one at a limit.
-  'packages/schema/migrations/20261230040200_session_end_not_before_activity.sql': [
+  'packages/schema/migrations/20261230070200_session_end_not_before_activity.sql': [
     'FOR NO KEY UPDATE',
   ],
   'packages/schema/schema.sql': ['FOR NO KEY UPDATE', 'FOR SHARE', 'pg_advisory'],
