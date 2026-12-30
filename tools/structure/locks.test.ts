@@ -78,12 +78,14 @@ const allowed: Record<string, string[]> = {
   // A reading holds its file, then the document, then its pages; a person who lets a held one go
   // holds the document and then its pages.
   'packages/schema/migrations/20261231100400_reading_functions.sql': ['FOR NO KEY UPDATE'],
+  // The firm that invites, so that two at once count each other.
+  'packages/schema/migrations/20261231110300_invitation_functions.sql': ['FOR NO KEY UPDATE'],
   // What is past its time in the short-lived store, on the way to its removal: it waits for nobody.
-  'packages/schema/migrations/20261231120500_challenge_functions.sql': ['FOR NO KEY UPDATE'],
+  'packages/schema/migrations/20261231130500_challenge_functions.sql': ['FOR NO KEY UPDATE'],
   // The account of a sign-in, whose state is not changed until it is over, before its passkey.
-  'packages/schema/migrations/20261231120650_signer_hold.sql': ['FOR SHARE'],
+  'packages/schema/migrations/20261231130650_signer_hold.sql': ['FOR SHARE'],
   // The passkey of a sign-in, before the session that the sign-in ends.
-  'packages/schema/migrations/20261231120600_session_add.sql': ['FOR NO KEY UPDATE'],
+  'packages/schema/migrations/20261231130600_session_add.sql': ['FOR NO KEY UPDATE'],
   'packages/schema/schema.sql': ['FOR NO KEY UPDATE', 'FOR SHARE', 'pg_advisory'],
   'packages/key-store/bootstrap.sql': ['pg_advisory'],
   // The scanner names what it looks for.

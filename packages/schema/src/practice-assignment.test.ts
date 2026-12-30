@@ -454,7 +454,8 @@ test('practice assignment: one login runs the four functions, and the owner has 
                   E'\\n' ORDER BY p.oid::regprocedure::text COLLATE "C")
            FROM pg_proc p WHERE pg_get_userbyid(p.proowner) = '${owner}'
             -- Those of the roles stand in their own test, and that of a sign-in in session-open.test.ts.
-            AND p.proname NOT LIKE 'role\\_%' AND p.proname <> 'signer_hold'`,
+            AND p.proname NOT LIKE 'role\\_%' AND p.proname NOT LIKE 'invitation\\_%'
+            AND p.proname <> 'signer_hold'`,
       )
       .split('\n'),
     [
@@ -479,6 +480,10 @@ test('practice assignment: one login runs the four functions, and the owner has 
       // Of the firm whether it is being set up, and the lock of its row.
       'identity.firm SELECT id,state',
       'identity.firm UPDATE version',
+      // Whom a firm invites is written by the same owner.
+      'identity.invitation INSERT account_id,account_kind,attempts,code_hash,email_address,expires_at,firm_id,id,invited_at,invited_by,role_code,role_side,state,token_hash,version',
+      'identity.invitation SELECT email_address,expires_at,firm_id,id,invited_at,state,version',
+      'identity.invitation UPDATE attempts,code_hash,expires_at,state,token_hash,version',
       'identity.permission SELECT id,second_person,state',
       'identity.practice SELECT firm_id,id',
       'identity.practice_assignment INSERT account_id,account_kind,all_practices,ended_at,firm_id,given_at,given_by,id,practice_id,state,version',
@@ -643,7 +648,7 @@ test('practice assignment: without the wall of the tables the functions themselv
       `SELECT format('ALTER POLICY %I ON %I.%I USING ', policyname, schemaname, tablename) AS wall, qual AS stood
          FROM pg_policies WHERE roles = '{${owner}}' AND qual IS NOT NULL`,
     );
-    assert.equal(walls.length, 9);
+    assert.equal(walls.length, 11);
     for (const { wall } of walls) await client.query(`${wall}(true)`);
     try {
       await asPeople(async (login) => {
