@@ -6,6 +6,7 @@ import type { WorkspacePackage } from './packages.ts';
 
 const byPath = 'Import another package by its name, not by a path.';
 const deep = 'Import a package through its name, never a file inside it.';
+const passkeys = 'Only packages/passkey imports the WebAuthn library. Use @rcm/passkey.';
 const importerWithoutKind =
   'This package states no kind. Add "rcm": { "kind": "..." } to its package.json; the kinds are in tools/lint/layers.ts.';
 const importedWithoutKind =
@@ -46,6 +47,8 @@ export function importBoundaries(root: string, packages: WorkspacePackage[]): Ru
       const target = fileURLToPath(new URL(name, `${pathToFileURL(from).href}/`));
       return folderOf(root, target) === importer ? null : byPath;
     }
+    if (name.startsWith('@simplewebauthn/'))
+      return importer === 'packages/passkey' ? null : passkeys;
     const [, imported, inside] = /^@rcm\/([^/]+)(\/.*)?$/.exec(name) ?? [];
     if (imported === undefined) return null;
 

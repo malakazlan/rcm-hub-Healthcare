@@ -5,6 +5,7 @@ import { gitFiles, readText } from './repo-files.ts';
 /** Every package this repository may install, by the reason it is here. */
 const allowed: Record<string, string> = {
   '@eslint/js': 'lint',
+  '@simplewebauthn/server': 'passkeys, in packages/passkey only',
   '@types/node': 'types of Node',
   '@types/pg': 'types of the PostgreSQL driver',
   '@types/react': 'types of React',
