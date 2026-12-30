@@ -585,6 +585,11 @@
     "reason": "The two functions by which a role of the firm is given to a user and taken away, on a table that no role that logs in may write (record 003, FR-P2-029, FR-P1-032). Each takes the firm and who gives from the scope, asks that a person of the staff opened it whose permission reaches the firm and that nobody changes their own, is declared in functions.ts, and its definition is pinned."
   },
   {
+    "file": "20261231010400_notice_raise.sql",
+    "rule": "definer",
+    "reason": "The one writer of notices and of who is told of each, on tables that no role that logs in may read or write (FR-P5-005, LD 224). It takes the firm and who did it from the scope, works out itself who is told, from the released rules of the kind and the roles of that firm, and has no argument that names a reader. It is declared in functions.ts and its definition is pinned."
+  },
+  {
     "file": "20261231120000_object_discarded.sql",
     "rule": "removal",
     "reason": "The check of the states of an object is exchanged for one that allows one word more, \"discarded\", in one statement: every row that is there satisfies both, no program writes the new word before the functions of the same release, and the next file validates it."

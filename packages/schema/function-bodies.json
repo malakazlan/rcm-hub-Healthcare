@@ -71,6 +71,7 @@
   "platform.job_practice_kept()": "9cf4d5d0c1ed25f24720a5442a24bd8e43c4eebe9d5538d79bebdacb2e43c00c",
   "platform.local_date(text,timestamp with time zone)": "16fe7863c1363de1863c99016b1c7c1ce86f78f547ad21825609d5251a132d1d",
   "platform.local_instant(text,date,time without time zone)": "78be5efaf3501ac97f3a03fd70740febf09086a689619c09e5520d1d88841162",
+  "platform.notice_raise(text,uuid,text,uuid,integer,date,text)": "e4a341bf648465807fa8b33fa47d781102c0abee077b3ae8f5fc29092d235d38",
   "platform.operator_table_release(text,integer,uuid,text)": "c016199da17a2e7c039ecab7b5410ffca9d99202685fdd01e7c2d8ea338b6176",
   "platform.operator_table_version_hash(uuid)": "bd3ad5a37cc020570ae4aed1c61bd4f7677aa403169bdca7a736bd5e3c14493e",
   "platform.operator_table_version_kept()": "3a0d2d5e0b4d62e3bdf5fea9b6f270cda6ac0933b1d80f54bf63c455dbadc8da",

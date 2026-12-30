@@ -278,7 +278,7 @@ test(
     ]);
     assert.match(
       again[5] ?? '',
-      /^apply: permissions: 0 added, 0 replaced, 0 withdrawn, 253 left\napply: roles: 0 added, 0 replaced, 14 left\napply: actions: 0 added.*\napply: operations: 0 added.*\napply: step kinds: 0 added.*\n$/,
+      /^apply: permissions: 0 added, 0 replaced, 0 withdrawn, 253 left\napply: roles: 0 added, 0 replaced, 14 left\napply: actions: 0 added.*\napply: operations: 0 added.*\napply: step kinds: 0 added.*\napply: notice recipients: 0 added, 0 withdrawn, 4 left\n$/,
     );
     assert.equal(stateOfServer(other), before);
     works(other.compose('down', '--volumes'));
@@ -316,7 +316,8 @@ test(
           `apply: roles: ${what} added, 0 replaced, \\d+ left\n` +
           `apply: actions: ${what} added, 0 extended, 0 retired, \\d+ left\n` +
           `apply: operations: ${what} added, 0 changed, 0 removed, \\d+ left\n` +
-          `apply: step kinds: ${what} added, 0 changed, 0 removed, \\d+ left\n$`,
+          `apply: step kinds: ${what} added, 0 changed, 0 removed, \\d+ left\n` +
+          `apply: notice recipients: ${what} added, 0 withdrawn, \\d+ left\n$`,
       );
     const operations = ['run', '--rm', 'rcm-operations'];
     const check = [...operations, 'node', 'apps/api/src/release.ts', 'check'];

@@ -165,6 +165,16 @@ export const samples: Samples = {
   'files.refused_file_record': {
     content_hash: (n) => `\\x01${n.toString(16).padStart(64, '0')}`,
   },
+  'notice.notification': {
+    kind_code: () => 'NT-01',
+  },
+  'notice.delivery': {
+    // Listed, and not opened yet.
+    opened_at: () => null,
+  },
+  'notice.kind_recipient': {
+    kind_code: () => 'NT-01',
+  },
   'identity.role_grant': {
     // As with a practice.
     given_by: () => null,

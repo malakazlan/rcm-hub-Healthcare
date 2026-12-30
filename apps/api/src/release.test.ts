@@ -19,6 +19,13 @@ import {
   type Permission,
   type StepKind,
 } from '@rcm/catalogue';
+import {
+  emailTemplate,
+  inAppTemplate,
+  noticeCatalogue,
+  notices,
+  type NoticeKind,
+} from '@rcm/notices';
 import { rowDifferences, tables } from '@rcm/schema';
 import { startServer } from '@rcm/test-db';
 import { productDatabase } from '@rcm/test-product';
@@ -64,6 +71,7 @@ const samples: Lists = {
   actions: [...productActions, ...sampleActions],
   stepKinds: [sampleKind],
   access: sampleAccess,
+  notices,
 };
 
 interface Answer {
@@ -124,7 +132,7 @@ const environmentOf = (database: string, build = first): Record<string, string> 
 });
 const held = (database: string): string =>
   [
-    ...['platform.operation', 'audit.action', 'queue.step_kind'],
+    ...['platform.operation', 'audit.action', 'queue.step_kind', 'notice.kind_recipient'],
     ...['permission_key', 'permission', 'role_key', 'role', 'role_permission'].map(
       (table) => `identity.${table}`,
     ),
@@ -145,6 +153,7 @@ test('release rows: a release brings the lists of the product into a new databas
       `apply: actions: ${String(productActions.length - 2)} added, 0 extended, 0 retired, 2 left`,
       `apply: operations: ${String(count)} added, 0 changed, 0 removed, 0 left`,
       `apply: step kinds: ${String(productStepKinds.length)} added, 0 changed, 0 removed, 0 left`,
+      'apply: notice recipients: 4 added, 0 withdrawn, 0 left',
     ),
   );
   assert.deepEqual(await asProcess(['check'], environment), same);
@@ -194,6 +203,7 @@ test('release rows: a release brings the lists of the product into a new databas
       `apply: actions: 0 added, 0 extended, 0 retired, ${String(productActions.length)} left`,
       `apply: operations: 0 added, 0 changed, 0 removed, ${String(count)} left`,
       `apply: step kinds: 0 added, 0 changed, 0 removed, ${String(productStepKinds.length)} left`,
+      'apply: notice recipients: 0 added, 0 withdrawn, 4 left',
     ),
   );
   assert.equal(held(database), before);
@@ -256,6 +266,69 @@ test('release rows: a release brings the operations of the files and their actio
   );
 });
 
+test('release rows: a release brings whom the ready kinds of notice tell, and refuses one that nobody can work out [FR-P5-001, LD-224]', async () => {
+  const database = await productDatabase(server);
+  const environment = environmentOf(database);
+  const missing = ['NT-02 1 user', 'NT-04 1 other_firm_administrators'].concat(
+    ['other_firm_administrators', 'user'].map((who) => `NT-09 1 ${who}`),
+  );
+  const answer = await release(['check'], environment);
+  assert.deepEqual(
+    answer.err.filter((line) => line.includes('notice recipient')),
+    missing.map((name) => `check: notice recipient missing: ${name}`),
+  );
+  assert.equal((await release(['apply'], environment)).code, 0);
+  const standing = (): string =>
+    server.sql(
+      database,
+      `SELECT concat_ws(' ', kind_code, rule_no, recipient, state, release)
+         FROM notice.kind_recipient ORDER BY kind_code, recipient, id`,
+    );
+  assert.equal(standing(), missing.map((name) => `${name} in_force ${first}`).join('\n'));
+
+  // A kind that is given its wording before the database knows whom it tells.
+  const wording = {
+    inApp: inAppTemplate({ title: 'A title', line: 'A line.' }),
+    email: emailTemplate({ reader: 'user', subject: 'A subject', text: 'A text.' }),
+  };
+  const withReady = (code: string): Lists => ({
+    ...{ operations: productOperations, actions: productActions, stepKinds: productStepKinds },
+    access: productAccess,
+    notices: noticeCatalogue(
+      notices.kinds.map((kind): NoticeKind => (kind.code === code ? { ...kind, wording } : kind)),
+    ),
+  });
+  const before = held(database);
+  for (const [code, why] of [
+    ['NT-14', 'NT-14 tells lead, whom the database cannot work out yet'],
+    ['NT-10', 'NT-10 has a chain, which nothing runs yet'],
+  ] as const) {
+    for (const word of ['apply', 'check']) {
+      const { code: ended, err } = await release([word], environment, withReady(code));
+      assert.equal(ended, 2);
+      assert.equal(err.length, 1);
+      assert.match(err[0] ?? '', new RegExp(`the list is refused: notice recipient \\d+: ${why}$`));
+    }
+  }
+  assert.equal(held(database), before);
+
+  // One rule less: the row is withdrawn, and stays.
+  const fewer: Lists = {
+    ...withReady('none'),
+    notices: noticeCatalogue(
+      notices.kinds.map((kind): NoticeKind =>
+        kind.code === 'NT-09' ? { ...kind, rules: [{ to: [{ who: 'user' }], chain: null }] } : kind,
+      ),
+    ),
+  };
+  assert.deepEqual(await release(['check'], environment, fewer), {
+    ...failed(1, `check: notice recipient not in the list: ${missing[2] ?? ''}`),
+  });
+  const { out } = await release(['apply'], environmentOf(database, second), fewer);
+  assert.equal(out.at(-1), 'apply: notice recipients: 0 added, 1 withdrawn, 3 left');
+  assert.ok(standing().includes(`${missing[2] ?? ''} withdrawn ${first}`));
+});
+
 test('release rows: the command says what it did, what differs and what it refuses [NFR-OPS]', async () => {
   const database = await productDatabase(server);
   const environment = environmentOf(database);
@@ -286,6 +359,7 @@ test('release rows: the command says what it did, what differs and what it refus
       'apply: actions: 2 added, 0 extended, 0 retired, 36 left',
       'apply: operations: 6 added, 0 changed, 0 removed, 35 left',
       'apply: step kinds: 1 added, 0 changed, 1 removed, 0 left',
+      'apply: notice recipients: 0 added, 0 withdrawn, 4 left',
     ),
   );
   assert.deepEqual(await release(['check'], environment, samples), same);
@@ -312,6 +386,7 @@ test('release rows: the command says what it did, what differs and what it refus
     operations: productOperations,
     stepKinds: [],
     access: productAccess,
+    notices,
     actions: [
       ...productActions,
       defineAction({ code: 'note.viewed', class: 'view', detailKeys: ['kind'], retired: true }),
@@ -326,6 +401,7 @@ test('release rows: the command says what it did, what differs and what it refus
       'apply: actions: 0 added, 1 extended, 2 retired, 36 left',
       'apply: operations: 0 added, 0 changed, 6 removed, 35 left',
       'apply: step kinds: 0 added, 0 changed, 1 removed, 0 left',
+      'apply: notice recipients: 0 added, 0 withdrawn, 4 left',
     ),
   );
   assert.deepEqual(await release(['check'], environment, retired), same);
@@ -354,6 +430,7 @@ test('release rows: each wrong use has its exit code, and says no address [NFR-O
     actions: [...samples.actions, null],
     stepKinds: [],
     access: sampleAccess,
+    notices,
   };
   const registry = catalogue(wrong.operations, wrong.actions);
   assert.ok(!registry.ok);
@@ -411,6 +488,7 @@ test('release rows: each wrong use has its exit code, and says no address [NFR-O
         actions: productActions,
         stepKinds: [],
         access: sampleAccess,
+        notices,
       }),
       failed(2, `${word}: the list is refused: there are more than 5000 operations`),
     );

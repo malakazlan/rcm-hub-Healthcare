@@ -273,8 +273,8 @@ export function stepsOf({
   }
 
   const failing = (known: Known, error: unknown): void => {
-    const { answer, code } = endingOf(error);
-    told(code, { ...known.fields, answer }, { error });
+    const { answer, code, reason } = endingOf(error);
+    told(code, { ...known.fields, answer, ...(reason && { reason }) }, { error });
   };
 
   return async (given) => {

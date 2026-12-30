@@ -253,6 +253,26 @@ const sessionOwner = 'rcm_owner_session';
 /** The owner of the functions that write who holds which role and may see which practice (record 003). */
 const accessOwner = 'rcm_owner_access';
 
+/** The owner of the function that keeps a notice for its readers (record 014, P5). */
+const noticeOwner = 'rcm_owner_notice';
+
+/**
+ * A table of notices. No role that logs in holds a right on it: one function writes it, and says
+ * itself who is told. It adds rows of the firm of the scope and changes none.
+ */
+const ofNotices = {
+  kind: 'editable',
+  shape: { by: 'none' },
+  rights: {},
+  ownerReads: [{ owner: noticeOwner, columns: 'all', within: 'firm' }],
+  ownerWrites: [noticeOwner],
+  // No ready kind is about a patient. The first whose subject is one's changes this: the notice
+  // then goes with the patient (data file 02, 5.2). Their 24 months are kept by a job that does
+  // not exist yet.
+  erase: { with: 'firm' },
+  export: { not: 'what it tells of leaves with the record that it names' },
+} satisfies Partial<Table>;
+
 /** A table of files: the functions of one owner are the only door. */
 const ofReceivedFiles = {
   kind: 'editable',
@@ -454,6 +474,8 @@ export const tables: Table[] = [
       // Whether an account is a user of the firm.
       { owner: sessionOwner, columns: ['id', 'firm_id'], within: 'firm' },
       { owner: accessOwner, columns: ['id', 'firm_id', 'kind', 'state'], within: 'firm' },
+      // Whether whoever is told of something is still there.
+      { owner: noticeOwner, columns: ['id', 'firm_id', 'kind', 'state'], within: 'firm' },
     ],
     // PostgreSQL asks a right to update for a lock of the row. No function of the owner uses it
     // for anything else: an account is changed by none of them.
@@ -592,6 +614,12 @@ export const tables: Table[] = [
       {
         owner: accessOwner,
         columns: ['id', 'firm_id', 'account_id', 'role_code', 'state', 'version'],
+        within: 'firm',
+      },
+      // For who is told of something by their role.
+      {
+        owner: noticeOwner,
+        columns: ['firm_id', 'account_id', 'role_code', 'state'],
         within: 'firm',
       },
     ],
@@ -1011,6 +1039,37 @@ export const tables: Table[] = [
     erase: { kept: 'identifiers, counts and codes only (P4 section 4)' },
     export: true,
     text: { reason_code: 'code', state_before: 'code', state: 'code' },
+  },
+  // Data file 02, 2.32 and 2.35. What happened that somebody is told of, once for each event, and
+  // who is told of it. The columns of the sender, of the chains and of a notice that is closed
+  // come with what writes them.
+  {
+    ...ofNotices,
+    name: 'notice.notification',
+    dataClass: 'C4',
+    text: { kind_code: 'code', subject_type: 'code', source_key: 'code', state: 'code' },
+  },
+  {
+    ...ofNotices,
+    name: 'notice.delivery',
+    dataClass: 'C3',
+    text: { channel: 'code', state: 'code' },
+  },
+  // Whom each kind of notice tells, as the releases left it: the release step writes it from the
+  // kinds in code, and withdraws a row where another would remove it.
+  {
+    name: 'notice.kind_recipient',
+    kind: 'versioned',
+    shape: {
+      by: 'platform',
+      reason: 'whom each kind of notice tells, shipped with a release; no firm has a row in it',
+    },
+    rights: {},
+    ownerReads: [{ owner: noticeOwner, columns: 'all' }],
+    dataClass: 'C2',
+    erase: { kept: 'it is shipped with the release and holds nothing of a customer' },
+    export: { not: 'nothing of a firm is in it' },
+    text: { kind_code: 'code', recipient: 'code', release: 'code', state: 'code' },
   },
   // Data file 02, the audit trail (record 005). The operator's twins come with its roles.
   {
