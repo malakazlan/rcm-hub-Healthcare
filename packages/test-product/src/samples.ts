@@ -128,6 +128,24 @@ export const samples: Samples = {
     replaces_id: () => null,
     state: () => 'proposed',
   },
+  'files.text_version': {
+    // The first reading of its document, which nobody corrected.
+    version_number: () => '1',
+    content_hash: (n) => `\\x01${n.toString(16).padStart(64, '0')}`,
+    made_by: () => 'reading',
+    reader_version: () => 'rd1-tess1-eng00000000-osd00000000',
+    corrected_by: () => null,
+    previous_id: () => null,
+  },
+  'files.text_version_state': {
+    // The one that a trigger writes beside each version is in force.
+    state: () => 'superseded',
+  },
+  'files.text_page': {
+    content_hash: (n) => `\\x01${n.toString(16).padStart(64, '0')}`,
+    not_read_areas: () => null,
+    restricted_kind: () => null,
+  },
   'files.retention_rule': {
     // The first period that two people did not have to agree to is no shorter than the shipped one.
     years: () => '7',

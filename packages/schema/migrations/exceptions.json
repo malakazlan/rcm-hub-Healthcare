@@ -573,5 +573,25 @@
     "file": "20261230090100_check_seal_pages.sql",
     "rule": "definer",
     "reason": "The two functions replaced with the same arguments, owner, settings and rights. The seal of a file asks for the pages of each part, and no program checks a file yet; the download of a document is refused in one more case, with a page that is masked, and allows nothing that it did not allow (FR-P4-143). Both read tables that no role that logs in holds a right on (SR-P4-029), are declared in functions.ts, and their definitions are pinned."
+  },
+  {
+    "file": "20261230100300_text_versions.sql",
+    "rule": "rows",
+    "reason": "The kind of record that an event about a text version names is one new row of the list that ships with a release (audit.record_type): no old row is changed."
+  },
+  {
+    "file": "20261230100300_text_versions.sql",
+    "rule": "not-listed",
+    "reason": "The trigger that says which version of the text of a document is in force (FR-P4-077). It is declared in tables.ts and its function in functions.ts."
+  },
+  {
+    "file": "20261230100300_text_versions.sql",
+    "rule": "grant",
+    "reason": "The right to make things in the schema of files, for the owner of its functions and for the one file that makes them (20261230100400): the file after it takes the right away, and the check of the catalogue reports it where it is still held."
+  },
+  {
+    "file": "20261230100400_reading_functions.sql",
+    "rule": "definer",
+    "reason": "The seal of a file replaced with the same arguments, owner, settings and rights, which now keeps the kind of each part (FR-P4-050), and the functions of the step that reads a document, with the one by which a person lets a held document go (ST-P4-024, FR-P4-145). They read and write tables that no role that logs in holds a right on (SR-P4-029), are declared in functions.ts, and their definitions are pinned."
   }
 ]
