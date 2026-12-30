@@ -2307,6 +2307,33 @@ $$;
 ALTER FUNCTION platform.job_practice_kept() OWNER TO rcm_owner_tables;
 
 --
+-- Name: notice_open_of_self(uuid); Type: FUNCTION; Schema: platform; Owner: rcm_owner_notice
+--
+
+CREATE FUNCTION platform.notice_open_of_self(delivery uuid) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  firm constant uuid := platform.scope_firm();
+  reader constant uuid := platform.scope_account();
+BEGIN
+  PERFORM platform.notice_scope_checked();
+  UPDATE notice.delivery AS d
+     SET state = 'opened', opened_at = clock_timestamp(), version = d.version + 1
+   WHERE d.id = notice_open_of_self.delivery AND d.firm_id = firm AND d.account_id = reader
+     AND d.channel = 'in_app' AND d.state = 'listed';
+  RETURN (
+    SELECT d.id FROM notice.delivery AS d
+     WHERE d.id = notice_open_of_self.delivery AND d.firm_id = firm AND d.account_id = reader
+       AND d.channel = 'in_app');
+END
+$$;
+
+
+ALTER FUNCTION platform.notice_open_of_self(delivery uuid) OWNER TO rcm_owner_notice;
+
+--
 -- Name: notice_raise(text, uuid, text, uuid, integer, date, text); Type: FUNCTION; Schema: platform; Owner: rcm_owner_notice
 --
 
@@ -2380,6 +2407,104 @@ $$;
 
 
 ALTER FUNCTION platform.notice_raise(kind text, practice uuid, subject_type text, subject_id uuid, event_count integer, event_date date, source_key text) OWNER TO rcm_owner_notice;
+
+--
+-- Name: notice_scope_checked(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_notice
+--
+
+CREATE FUNCTION platform.notice_scope_checked() RETURNS void
+    LANGUAGE plpgsql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF (platform.scope_kind() = 'staff' AND platform.scope_origin() = 'person') IS NOT TRUE THEN
+    RAISE EXCEPTION 'notices are read and opened by a person of the staff'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+END
+$$;
+
+
+ALTER FUNCTION platform.notice_scope_checked() OWNER TO rcm_owner_notice;
+
+--
+-- Name: notices_of_self(uuid, integer); Type: FUNCTION; Schema: platform; Owner: rcm_owner_notice
+--
+
+CREATE FUNCTION platform.notices_of_self(before uuid, page integer) RETURNS TABLE(id uuid, kind_code text, event_count integer, event_date date, raised_at timestamp with time zone, opened_at timestamp with time zone)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+-- The names of what is returned are names of columns too: a name without its owner is the column's.
+#variable_conflict use_column
+<<listing>>
+DECLARE
+  firm constant uuid := platform.scope_firm();
+  reader constant uuid := platform.scope_account();
+  every_practice constant boolean := platform.scope_all();
+  practices constant uuid[] := platform.scope_practices();
+  -- Where the page before ended.
+  last_at timestamp with time zone := 'infinity';
+  last_id uuid;
+BEGIN
+  PERFORM platform.notice_scope_checked();
+  IF (notices_of_self.page BETWEEN 1 AND 50) IS NOT TRUE THEN
+    RAISE EXCEPTION 'a page has 1 to 50 notices' USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  IF notices_of_self.before IS NOT NULL THEN
+    SELECT d.queued_at, d.id INTO last_at, last_id
+      FROM notice.delivery AS d
+     WHERE d.id = notices_of_self.before AND d.firm_id = listing.firm AND d.account_id = listing.reader
+       AND d.channel = 'in_app';
+    -- One of somebody else, one of another firm and none are one answer.
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'a page goes on from a notice of the reader'
+        USING ERRCODE = 'invalid_parameter_value', CONSTRAINT = 'notice_before';
+    END IF;
+  END IF;
+  RETURN QUERY
+    SELECT d.id, n.kind_code, n.event_count, n.event_date, n.raised_at, d.opened_at
+      FROM notice.delivery AS d
+      JOIN notice.notification AS n ON n.firm_id = d.firm_id AND n.id = d.notification_id
+     WHERE d.firm_id = listing.firm AND d.account_id = listing.reader AND d.channel = 'in_app'
+       AND d.queued_at > statement_timestamp() - interval '90 days'
+       AND (d.queued_at, d.id) < (listing.last_at, listing.last_id)
+       AND (n.practice_id IS NULL OR listing.every_practice OR n.practice_id = ANY (listing.practices))
+     ORDER BY d.queued_at DESC, d.id DESC
+     LIMIT notices_of_self.page;
+END
+$$;
+
+
+ALTER FUNCTION platform.notices_of_self(before uuid, page integer) OWNER TO rcm_owner_notice;
+
+--
+-- Name: notices_unopened_of_self(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_notice
+--
+
+CREATE FUNCTION platform.notices_unopened_of_self() RETURNS integer
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  firm constant uuid := platform.scope_firm();
+  reader constant uuid := platform.scope_account();
+  every_practice constant boolean := platform.scope_all();
+  practices constant uuid[] := platform.scope_practices();
+BEGIN
+  PERFORM platform.notice_scope_checked();
+  RETURN (
+    SELECT count(*)
+      FROM notice.delivery AS d
+      JOIN notice.notification AS n ON n.firm_id = d.firm_id AND n.id = d.notification_id
+     WHERE d.firm_id = firm AND d.account_id = reader AND d.channel = 'in_app' AND d.state = 'listed'
+       AND d.queued_at > statement_timestamp() - interval '90 days'
+       AND (n.practice_id IS NULL OR every_practice OR n.practice_id = ANY (practices)));
+END
+$$;
+
+
+ALTER FUNCTION platform.notices_unopened_of_self() OWNER TO rcm_owner_notice;
 
 --
 -- Name: operator_table_release(text, integer, uuid, text); Type: FUNCTION; Schema: platform; Owner: rcm_owner_tables
@@ -7309,6 +7434,20 @@ CREATE INDEX session_active ON identity.session USING btree (firm_id, account_id
 
 
 --
+-- Name: delivery_of_reader; Type: INDEX; Schema: notice; Owner: rcm_owner_tables
+--
+
+CREATE INDEX delivery_of_reader ON notice.delivery USING btree (firm_id, account_id, queued_at DESC, id DESC) WHERE (channel = 'in_app'::text);
+
+
+--
+-- Name: delivery_unopened; Type: INDEX; Schema: notice; Owner: rcm_owner_tables
+--
+
+CREATE INDEX delivery_unopened ON notice.delivery USING btree (firm_id, account_id, queued_at) WHERE ((channel = 'in_app'::text) AND (state = 'listed'::text));
+
+
+--
 -- Name: kind_recipient_in_force; Type: INDEX; Schema: notice; Owner: rcm_owner_tables
 --
 
@@ -9333,6 +9472,13 @@ CREATE POLICY rcm_owner_notice_select ON notice.notification FOR SELECT TO rcm_o
 
 
 --
+-- Name: delivery rcm_owner_notice_update; Type: POLICY; Schema: notice; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_notice_update ON notice.delivery FOR UPDATE TO rcm_owner_notice USING ((firm_id = ( SELECT platform.scope_firm() AS scope_firm))) WITH CHECK ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
+
+
+--
 -- Name: request_key rcm_application_insert; Type: POLICY; Schema: platform; Owner: rcm_owner_tables
 --
 
@@ -9824,6 +9970,7 @@ GRANT ALL ON FUNCTION platform.scope_all() TO rcm_job_interactive;
 GRANT ALL ON FUNCTION platform.scope_all() TO rcm_job_normal;
 GRANT ALL ON FUNCTION platform.scope_all() TO rcm_job_bulk;
 GRANT ALL ON FUNCTION platform.scope_all() TO rcm_owner_files;
+GRANT ALL ON FUNCTION platform.scope_all() TO rcm_owner_notice;
 
 
 --
@@ -9857,6 +10004,7 @@ GRANT ALL ON FUNCTION platform.scope_practices() TO rcm_job_interactive;
 GRANT ALL ON FUNCTION platform.scope_practices() TO rcm_job_normal;
 GRANT ALL ON FUNCTION platform.scope_practices() TO rcm_job_bulk;
 GRANT ALL ON FUNCTION platform.scope_practices() TO rcm_owner_files;
+GRANT ALL ON FUNCTION platform.scope_practices() TO rcm_owner_notice;
 
 
 --
@@ -10474,6 +10622,14 @@ REVOKE ALL ON FUNCTION platform.job_practice_kept() FROM PUBLIC;
 
 
 --
+-- Name: FUNCTION notice_open_of_self(delivery uuid); Type: ACL; Schema: platform; Owner: rcm_owner_notice
+--
+
+REVOKE ALL ON FUNCTION platform.notice_open_of_self(delivery uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.notice_open_of_self(delivery uuid) TO rcm_application;
+
+
+--
 -- Name: FUNCTION notice_raise(kind text, practice uuid, subject_type text, subject_id uuid, event_count integer, event_date date, source_key text); Type: ACL; Schema: platform; Owner: rcm_owner_notice
 --
 
@@ -10482,6 +10638,29 @@ GRANT ALL ON FUNCTION platform.notice_raise(kind text, practice uuid, subject_ty
 GRANT ALL ON FUNCTION platform.notice_raise(kind text, practice uuid, subject_type text, subject_id uuid, event_count integer, event_date date, source_key text) TO rcm_job_interactive;
 GRANT ALL ON FUNCTION platform.notice_raise(kind text, practice uuid, subject_type text, subject_id uuid, event_count integer, event_date date, source_key text) TO rcm_job_normal;
 GRANT ALL ON FUNCTION platform.notice_raise(kind text, practice uuid, subject_type text, subject_id uuid, event_count integer, event_date date, source_key text) TO rcm_job_bulk;
+
+
+--
+-- Name: FUNCTION notice_scope_checked(); Type: ACL; Schema: platform; Owner: rcm_owner_notice
+--
+
+REVOKE ALL ON FUNCTION platform.notice_scope_checked() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION notices_of_self(before uuid, page integer); Type: ACL; Schema: platform; Owner: rcm_owner_notice
+--
+
+REVOKE ALL ON FUNCTION platform.notices_of_self(before uuid, page integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.notices_of_self(before uuid, page integer) TO rcm_application;
+
+
+--
+-- Name: FUNCTION notices_unopened_of_self(); Type: ACL; Schema: platform; Owner: rcm_owner_notice
+--
+
+REVOKE ALL ON FUNCTION platform.notices_unopened_of_self() FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.notices_unopened_of_self() TO rcm_application;
 
 
 --
@@ -12117,6 +12296,27 @@ GRANT UPDATE(end_cause) ON TABLE identity.session TO rcm_owner_session;
 --
 
 GRANT SELECT,INSERT ON TABLE notice.delivery TO rcm_owner_notice;
+
+
+--
+-- Name: COLUMN delivery.opened_at; Type: ACL; Schema: notice; Owner: rcm_owner_tables
+--
+
+GRANT UPDATE(opened_at) ON TABLE notice.delivery TO rcm_owner_notice;
+
+
+--
+-- Name: COLUMN delivery.state; Type: ACL; Schema: notice; Owner: rcm_owner_tables
+--
+
+GRANT UPDATE(state) ON TABLE notice.delivery TO rcm_owner_notice;
+
+
+--
+-- Name: COLUMN delivery.version; Type: ACL; Schema: notice; Owner: rcm_owner_tables
+--
+
+GRANT UPDATE(version) ON TABLE notice.delivery TO rcm_owner_notice;
 
 
 --

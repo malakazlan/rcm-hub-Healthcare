@@ -237,6 +237,9 @@ test('resolve: whether it is an activity the catalogue says, and an operation th
     ['session.sign_out', false],
     ['session.end_own', false],
     ['user.sessions.end', true],
+    ['notice.list_own', false],
+    ['notice.count_own', false],
+    ['notice.open_own', true],
     ['sample.not_there', false],
     ['toString', false],
     ['__proto__', false],
@@ -382,6 +385,39 @@ test('server: a dead session is signed out with its body unread, and a live one 
   for (const login of ['rcm_application', 'rcm_resolve']) {
     assert.match(pooler.log(), new RegExp(`/${login}@\\S+ closing because: client close request`));
   }
+});
+
+test('server: a page that only polls its notices keeps no session alive, and any other call does [FR-P5-027, FR-P1-021, SR-P1-013, LD-230]', async (t) => {
+  const { port, stop } = await running(t);
+  const [polling, working] = [signedIn('10 minutes'), signedIn('10 minutes')];
+  const lastUsed = ({ id }: Session): string =>
+    server.sql(database, `SELECT last_activity_at FROM identity.session WHERE id = '${id}'`);
+  const was = lastUsed(polling);
+  const polls = ['notice.count_own', 'notice.list_own'].map(op);
+  for (let turn = 0; turn < 20; turn += 1) {
+    for (const poll of polls) {
+      assert.equal((await ask(port, poll, polling.page, '{}')).answer, 'ok');
+    }
+  }
+  assert.equal(lastUsed(polling), was);
+  assert.equal((await ask(port, list, working.page, '{}')).answer, 'ok');
+  assert.equal(standing(working), 'active used');
+
+  // Six minutes later, of the 15 that the session may rest: the poll itself finds it ended.
+  for (const { id } of [polling, working]) {
+    server.sql(
+      database,
+      `UPDATE identity.session SET last_activity_at = last_activity_at - interval '6 minutes' WHERE id = '${id}'`,
+    );
+  }
+  for (const poll of polls) {
+    assert.equal((await ask(port, poll, polling.page, '{}')).answer, 'signed_out');
+    assert.equal((await ask(port, poll, working.page, '{}')).answer, 'ok');
+  }
+  assert.equal(standing(polling), 'ended idle_limit');
+  assert.equal(standing(working), 'active');
+  const { status, output } = await stop();
+  assert.equal(status, 0, output);
 });
 
 test('server: without the resolver’s database nobody is let in or signed out, the proof is still given, and it is not ready [NFR-AVL, LD-216]', async (t) => {
