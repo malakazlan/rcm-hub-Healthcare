@@ -100,6 +100,8 @@ const mayExecute: Record<string, string[]> = {
     'files.hold_set(text,uuid,uuid,text)',
     'files.holds_of(uuid,uuid,integer)',
     'files.kind_decide(uuid,text,text)',
+    'files.page_keep_masked(uuid,integer,uuid,bytea)',
+    'files.page_open(uuid)',
     'files.part_download(uuid)',
     'files.part_open(uuid)',
     'files.part_remove(uuid,integer,text)',
