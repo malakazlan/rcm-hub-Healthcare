@@ -390,31 +390,99 @@ test('user.sessions.end: every session of the user ends, and nobody else’s [FR
   ]);
 });
 
-test('user.sessions.end: a user of another firm and one of nobody are not found, and the trail names neither [FR-P1-151, FR-P2-001]', async (t) => {
+test('user.sessions.end: a user of another firm and one of nobody are not found, and the trail names the two alike [FR-P1-151, FR-P2-001, FR-P3-040, LD-220]', async (t) => {
   const { ask } = await running(t);
   const [here, abroad] = [signedIn('admin'), signedIn('adminB')];
+  /** What the trail of the firm that asks keeps of who is named: of which practice, and how it stands. */
   const named = (id: string): string =>
     server.sql(
       name,
-      `SELECT count(*) FROM audit.identity_record WHERE firm_id = '${firmA}' AND subject_id = '${id}'`,
+      `SELECT string_agg(concat_ws(' ', coalesce(practice_id::text, 'none'), subject_type, state), ',')
+         FROM audit.identity_record WHERE firm_id = '${firmA}' AND subject_id = '${id}'`,
     );
   for (const other of [accounts.adminB.id, nobody]) {
+    assert.equal(named(other), '');
     assert.deepEqual(await ask('user.sessions.end', here, { user_account: other }), notFound);
-    assert.equal(named(other), '0');
+    // Whether another firm has it, nothing says.
+    assert.equal(named(other), 'none account current');
   }
   assert.equal(standing(abroad), 'active');
   assert.equal((await ask(list, abroad)).status, 200);
-  assert.deepEqual(eventsBy(here), Array(2).fill('user.sessions.ended refused'));
+  assert.deepEqual(
+    eventsBy(here),
+    [accounts.adminB.id, nobody].map((id) => `user.sessions.ended refused account ${id}`),
+  );
 });
 
-test('user.sessions.end: without the permission it is refused, and nothing ends [FR-P1-151]', async (t) => {
+test('user.sessions.end: its target is the firm and the account that is asked for [FR-P3-003, LD-220]', () => {
+  const registry = catalogue(operations, actions);
+  assert.ok(registry.ok);
+  const { id } = accounts.colleague;
+  assert.deepEqual(registry.find('user.sessions.end')?.target({ user_account: id }), {
+    firm: true,
+    records: [{ type: 'account', id }],
+  });
+  for (const own of [list, 'session.sign_out', 'session.end_own']) {
+    assert.deepEqual(registry.find(own)?.target({ session: id }), { firm: true }, own);
+  }
+});
+
+test('user.sessions.end: one that fails and one that is sent again name the account, without a practice [FR-P1-151, FR-P3-040, LD-220]', async (t) => {
+  const { ask } = await running(t);
+  const [here, theirs] = [signedIn('admin'), signedIn('colleague')];
+  const { id: account } = accounts.colleague;
+  const key = randomUUID();
+  server.sql(
+    name,
+    `CREATE FUNCTION public.stop_for_test() RETURNS trigger LANGUAGE plpgsql
+       AS $$ BEGIN RAISE EXCEPTION 'invented' USING ERRCODE = 'data_exception'; END $$;
+     CREATE TRIGGER stop_for_test BEFORE UPDATE ON identity.session FOR EACH ROW
+       WHEN (OLD.id = '${theirs.id}') EXECUTE FUNCTION public.stop_for_test();`,
+  );
+  try {
+    const { status, said } = await ask('user.sessions.end', here, { user_account: account }, key);
+    assert.deepEqual([status, said.answer], [500, 'failed']);
+  } finally {
+    server.sql(
+      name,
+      `DROP TRIGGER stop_for_test ON identity.session; DROP FUNCTION public.stop_for_test();`,
+    );
+  }
+  assert.equal(standing(theirs), 'active');
+  assert.deepEqual(
+    await ask('user.sessions.end', here, { user_account: account }, key),
+    done({ ended: 1 }),
+  );
+  assert.deepEqual(await ask('user.sessions.end', here, { user_account: account }, key), {
+    status: 200,
+    said: { answer: 'ok', replayed: true, made: { account } },
+  });
+  assert.deepEqual(eventsBy(here), [
+    `user.sessions.ended failed account ${account}`,
+    `user.sessions.ended done account ${account} {"count": 1}`,
+    `user.sessions.ended done account ${account} {"replay": true}`,
+  ]);
+  assert.equal(
+    server.sql(
+      name,
+      `SELECT count(*) FROM audit.event WHERE session_id = '${here.id}' AND practice_id IS NOT NULL`,
+    ),
+    '0',
+  );
+});
+
+test('user.sessions.end: without the permission it is refused, nothing ends, and the event names the account [FR-P1-151, FR-P3-040, LD-220]', async (t) => {
   const { ask } = await running(t);
   const [here, theirs] = [signedIn('worker'), signedIn('colleague')];
-  for (const account of [accounts.colleague.id, accounts.worker.id]) {
+  const asked = [accounts.colleague.id, accounts.worker.id];
+  for (const account of asked) {
     assert.deepEqual(await ask('user.sessions.end', here, { user_account: account }), refused);
   }
   assert.deepEqual([here, theirs].map(standing), ['active', 'active']);
-  assert.deepEqual(eventsBy(here), Array(2).fill('user.sessions.ended refused'));
+  assert.deepEqual(
+    eventsBy(here),
+    asked.map((account) => `user.sessions.ended refused account ${account}`),
+  );
 });
 
 test('user.sessions.end: an administrator who ends their own sessions is answered, and signed out after it [FR-P1-151]', async (t) => {

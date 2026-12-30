@@ -593,6 +593,32 @@ test('dispatchStep: a step does nothing that its person may not do now [FR-P2-02
   assert.deepEqual([late.ran(), outcomesOf(of)], [0, ['refused']]);
 });
 
+test('dispatchStep: a refused or failed step on the firm names its record [FR-P3-003, FR-P3-040, LD-220]', async () => {
+  const firm = newFirm(server, name);
+  const target = () => ({ firm: true, records: [{ type: 'account', id: firm.person }] });
+  const told = ({ job }: Taken): string =>
+    sql(`SELECT string_agg(concat_ws(' ', e.outcome, coalesce(e.practice_id::text, 'none'), e.record_type, r.subject_id), ',' ORDER BY e.id)
+           FROM audit.event e
+           LEFT JOIN audit.identity_record r
+             ON r.firm_id = e.firm_id AND r.internal_identifier = e.record_identifier
+          WHERE e.job_id = '${job}'`);
+  // The permission reaches the practices alone.
+  const refused = leased(server, name, firm);
+  const runsNot = sample(never, { target });
+  assert.deepEqual(await runsNot.run(refused), { outcome: 'failed', because: 'refused' });
+  assert.deepEqual([runsNot.ran(), told(refused)], [0, `refused none account ${firm.person}`]);
+
+  sql(`UPDATE identity.role_permission SET scope_mark = 'firm'`);
+  try {
+    const failed = leased(server, name, firm);
+    const runs = sample(throwing(new Error('of the handler')), { target });
+    assert.deepEqual(await runs.run(failed), failedOnce);
+    assert.deepEqual([runs.ran(), told(failed)], [1, `failed none account ${firm.person}`]);
+  } finally {
+    sql(`UPDATE identity.role_permission SET scope_mark = 'assigned'`);
+  }
+});
+
 test('dispatchStep: a step of a suspended firm waits, uncounted and without an event [ADR-014, LD-201]', async () => {
   const runsFor = { outcome: 'waits', because: 'firm_state' };
   const suspended = newFirm(server, name, { state: 'suspended_contract' });

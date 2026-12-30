@@ -24,9 +24,14 @@ export const firmStates = Object.freeze([
 ] as const);
 export type FirmState = (typeof firmStates)[number];
 
-/** What a call touches: the firm as a whole, or practices and records of theirs. */
+/**
+ * What a call touches: the firm as a whole, or practices, and records of the one or the others.
+ * The records decide nothing: the event of the call names the first of them. Whether a record is
+ * of the firm or of a practice is read from its row, never taken from the input alone.
+ */
 export type Target =
-  { firm: true } | { practices: string[]; records?: { type: string; id: string }[] };
+  | { firm: true; records?: { type: string; id: string }[] }
+  | { practices: string[]; records?: { type: string; id: string }[] };
 
 /** A Zod object whose parsed value is a `Value`. */
 export type Schema<Value> = $ZodObject & $ZodType<Value>;

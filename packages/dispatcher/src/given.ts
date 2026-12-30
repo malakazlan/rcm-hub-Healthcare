@@ -61,14 +61,11 @@ export function targetFrom(value: unknown): Target {
     Promise.resolve(value).catch(() => undefined);
     throw new Error('a target is told at once, not promised');
   }
-  if (firm !== undefined) {
-    if (firm !== true || practices !== undefined || records !== undefined) {
-      throw new Error('a target is the whole firm, or names practices');
-    }
-    return { firm };
+  if (firm !== undefined && (firm !== true || practices !== undefined)) {
+    throw new Error('a target is the whole firm, or names practices');
   }
   return {
-    practices: listOf(practices, textOf),
+    ...(firm ? { firm } : { practices: listOf(practices, textOf) }),
     ...(records !== undefined && {
       records: listOf(records, (held) => {
         const { type, id } = held as Record<string, unknown>;
@@ -78,10 +75,9 @@ export function targetFrom(value: unknown): Target {
   };
 }
 
-/** What a refused or failed event says the call was about. */
+/** What a refused, failed or replayed event says the call was about: the first of each. */
 export function subjectOf(target: Target): NonNullable<Act['subject']> {
-  if ('firm' in target) return {};
-  const [practice] = target.practices;
+  const [practice] = 'firm' in target ? [] : target.practices;
   const [record] = target.records ?? [];
   return { ...(practice !== undefined && { practice }), ...(record && { record }) };
 }
