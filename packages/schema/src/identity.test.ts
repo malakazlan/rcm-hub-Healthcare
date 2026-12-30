@@ -755,6 +755,7 @@ test('tables: the scope owner reads the opener’s columns and no other [ADR-002
       'identity.session rcm_owner_session id,firm_id,account_id,started_at,last_activity_at,last_authenticated_at,state,sign_in_method,device_type,approximate_location',
       ...lists.map((list) => `identity.${list} rcm_owner_scope all`),
       'identity.role_grant rcm_owner_scope firm_id,account_id,account_kind,role_code,role_side,state',
+      'identity.role_grant rcm_owner_audit firm_id,account_id,role_code,state',
       'identity.practice_assignment rcm_owner_scope firm_id,account_id,all_practices,practice_id,state',
       'identity.location_setting rcm_owner_scope firm_id,level,practice_id,matter,allowed,state',
       // The queue is written by functions of its owner, and the scope of a job is read.

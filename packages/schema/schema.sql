@@ -1864,7 +1864,8 @@ BEGIN
 
   INSERT INTO audit.event
          (id, firm_id, practice_id, practice_identifier, occurred_at, actor_identifier,
-          on_behalf, action, record_type, record_identifier, patient_identifier, page_number,
+          actor_roles, on_behalf, action, record_type, record_identifier, patient_identifier,
+          page_number,
           outcome, session_id, job_id, source_address, country, reason_code, record_version_before,
           record_version_after, content_hash, second_person_identifier, record_count,
           part_count, detail)
@@ -1873,6 +1874,11 @@ BEGIN
                                     audit_append.practice),
           append.moment,
           platform.audit_identifier(append.firm, NULL, 'account', platform.scope_account()),
+          -- Each once, by its code. Null where there is none: the column takes no empty list.
+          (SELECT array_agg(DISTINCT g.role_code COLLATE "C" ORDER BY g.role_code COLLATE "C")
+             FROM identity.role_grant AS g
+            WHERE g.firm_id = append.firm AND g.account_id = (SELECT platform.scope_account())
+              AND g.state = 'in_force'),
           CASE WHEN platform.scope_origin() = 'agent' THEN 'agent' ELSE 'none' END,
           audit_append.action, audit_append.record_type,
           platform.audit_identifier(append.firm, audit_append.practice,
@@ -7926,6 +7932,13 @@ CREATE POLICY rcm_owner_audit_select ON identity.practice FOR SELECT TO rcm_owne
 
 
 --
+-- Name: role_grant rcm_owner_audit_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_audit_select ON identity.role_grant FOR SELECT TO rcm_owner_audit USING ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
+
+
+--
 -- Name: job rcm_owner_queue_delete; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
 --
 
@@ -10303,6 +10316,7 @@ GRANT SELECT ON TABLE identity.role_grant TO rcm_application;
 --
 
 GRANT SELECT(firm_id) ON TABLE identity.role_grant TO rcm_owner_scope;
+GRANT SELECT(firm_id) ON TABLE identity.role_grant TO rcm_owner_audit;
 
 
 --
@@ -10310,6 +10324,7 @@ GRANT SELECT(firm_id) ON TABLE identity.role_grant TO rcm_owner_scope;
 --
 
 GRANT SELECT(account_id) ON TABLE identity.role_grant TO rcm_owner_scope;
+GRANT SELECT(account_id) ON TABLE identity.role_grant TO rcm_owner_audit;
 
 
 --
@@ -10324,6 +10339,7 @@ GRANT SELECT(account_kind) ON TABLE identity.role_grant TO rcm_owner_scope;
 --
 
 GRANT SELECT(role_code) ON TABLE identity.role_grant TO rcm_owner_scope;
+GRANT SELECT(role_code) ON TABLE identity.role_grant TO rcm_owner_audit;
 
 
 --
@@ -10338,6 +10354,7 @@ GRANT SELECT(role_side) ON TABLE identity.role_grant TO rcm_owner_scope;
 --
 
 GRANT SELECT(state) ON TABLE identity.role_grant TO rcm_owner_scope;
+GRANT SELECT(state) ON TABLE identity.role_grant TO rcm_owner_audit;
 
 
 --

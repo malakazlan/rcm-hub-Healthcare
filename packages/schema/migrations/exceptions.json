@@ -520,17 +520,22 @@
     "reason": "Both tables are empty on every server: no release has written a permission yet, so no row is read and nobody waits for the two locks. Its check of 400 characters is exchanged for one of 600, its key of name and release for one of name and version, and the reference by name and group for one by name; the key of the other table, which only that reference used, goes after it. No program writes either table, and the openers that read the first read none of these."
   },
   {
-    "file": "20261230020000_check_object_policy.sql",
-    "rule": "grant",
-    "reason": "The right to make things in the schema of files, for the owner of its functions and for the one file that makes those of the object of a check (20261230020100): the file after it takes the right away, and the check of the catalogue reports it where it is still held."
+    "file": "20261230030100_audit_append_actor_roles.sql",
+    "rule": "definer",
+    "reason": "The one writer of audit events, replaced with the same arguments, owner, settings and rights: it fills one column more, the roles that the person of the scope holds in its firm, which it reads itself and no caller states (records 002 and 005, LD 219). It is declared in functions.ts and its definition is pinned."
   },
   {
-    "file": "20261230020100_check_object_functions.sql",
+    "file": "20261230040000_check_object_policy.sql",
+    "rule": "grant",
+    "reason": "The right to make things in the schema of files, for the owner of its functions and for the one file that makes those of the object of a check (20261230040100): the file after it takes the right away, and the check of the catalogue reports it where it is still held."
+  },
+  {
+    "file": "20261230040100_check_object_functions.sql",
     "rule": "definer",
     "reason": "The functions by which the step that checks a file begins, opens the object of the file and writes the rows of the objects of its parts, on tables that its login holds no right on (SR-P4-029). Each asks files.check_held for the scope of a step and a file of its firm and its practices, is declared in functions.ts, and its definition is pinned."
   },
   {
-    "file": "20261230020100_check_object_functions.sql",
+    "file": "20261230040100_check_object_functions.sql",
     "rule": "function-replaced",
     "reason": "The wall of the functions of the check, replaced with the same arguments, owner, settings and rights: it refuses a file of a practice that the scope lacks (LD F-61), and allows nothing that it did not allow. Only those functions call it, under the scope of a step, and no program begins a check yet."
   }
