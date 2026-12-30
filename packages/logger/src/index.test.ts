@@ -311,6 +311,7 @@ test('logger: the codes are these, and no others [ADR-044]', () => {
     'files.location_unknown',
     'download.storage_unavailable',
     'download.not_withheld',
+    'mask.old_image_kept',
   ]);
 });
 

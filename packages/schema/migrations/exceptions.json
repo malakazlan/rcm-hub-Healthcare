@@ -638,5 +638,30 @@
     "file": "20261231110300_invitation_functions.sql",
     "rule": "definer",
     "reason": "The three functions by which a person is invited, invited again and no longer invited, and the one that keeps the hashes of a sending, on a table that no role that logs in may write (record 003, FR-P1-003, FR-P1-004). The three take the firm and who invites from the scope and ask that a person of the staff opened it whose permission reaches the firm; the fourth writes in the firm of the scope and may be executed by no role yet. The making writes the event of one that expired, and no other event. Each is declared in functions.ts, and its definition is pinned."
+  },
+  {
+    "file": "20261231120000_object_discarded.sql",
+    "rule": "removal",
+    "reason": "The check of the states of an object is exchanged for one that allows one word more, \"discarded\", in one statement: every row that is there satisfies both, no program writes the new word before the functions of the same release, and the next file validates it."
+  },
+  {
+    "file": "20261231120200_page_mask_guard.sql",
+    "rule": "not-listed",
+    "reason": "The trigger that keeps one person from covering less of a page (FR-P4-148), and anybody from it once the unmasked images are gone (FR-P4-145). It is declared in tables.ts and its function in functions.ts."
+  },
+  {
+    "file": "20261231120300_mask_functions_begin.sql",
+    "rule": "grant",
+    "reason": "The right to make things in the schema of files, for the owner of its functions and for the one file that makes those of the masks (20261231120400): the file after it takes the right away, and the check of the catalogue reports it where it is still held."
+  },
+  {
+    "file": "20261231120400_mask_functions.sql",
+    "rule": "definer",
+    "reason": "The five functions by which a person sets the masks of a page and sees them, on tables that no role that logs in holds a right on (SR-P4-029). Each takes the firm and the person from the scope, asks the gate of the documents and for the permission in the practice of the page, is declared in functions.ts, and its definition is pinned."
+  },
+  {
+    "file": "20261231120600_object_discarded_guard.sql",
+    "rule": "not-listed",
+    "reason": "The trigger that keeps an object discarded once it is, whoever may write its state (FR-P4-144). It is declared in tables.ts and its function in functions.ts."
   }
 ]
