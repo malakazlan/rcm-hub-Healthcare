@@ -286,7 +286,7 @@ const objectsOf = (of: string | undefined): string[] =>
     .split('\n')
     .filter(Boolean);
 
-test('page: the served bytes are a PNG our decoder reads, of the size of the row: one bit for black on white, grey for a grey page, colour for a colour page [FR-P4-082, FR-P4-021]', async () => {
+test('page: the served bytes are a PNG our decoder reads, of the size of the row: one bit for a page of two tones, eight for one of greys, three times eight for one in colour [FR-P4-082, FR-P4-021]', async () => {
   const bytes = pdf({
     pages: [page(`0 g ${square}`), page(`.5 g ${square}`), page(`1 0 0 rg ${square}`)],
   });
@@ -493,7 +493,7 @@ test('page: with a mask proposed, a holder of file.view alone is refused and a h
   assert.deepEqual(new Set(events().map(({ record }) => record)), new Set([one]));
 });
 
-test('page: with a whole-page mask in force every point served is white; the picture is never drawn without the blanking [FR-P4-143]', async () => {
+test('page: with a whole-page mask in force every point served is blank; the picture is never drawn without the blanking [FR-P4-143]', async () => {
   const {
     pages: [one],
   } = await put(oneBlack(), [letter]);

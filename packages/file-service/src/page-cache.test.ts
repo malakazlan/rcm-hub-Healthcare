@@ -14,7 +14,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, beforeEach, test } from 'node:test';
-import { CacheError, pageCache } from './index.ts';
+import { CacheError, pageCache } from './page-cache.ts';
 
 const folder = mkdtempSync(join(tmpdir(), 'rcm-page-cache-'));
 let directory: string;
