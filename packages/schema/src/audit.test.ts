@@ -1163,12 +1163,14 @@ test('audit: an event names the roles that its person holds, sorted and each onc
   // For a scope of nobody, though the firm has a person with a role.
   assert.equal((await eventOf(await appended({ firm: firmA }, base))).actor_roles, null);
 
-  // Given in another order; one was ended and given again, and one stands there twice.
+  // Given in another order; one was ended and given again, and one stands there twice: the table
+  // lets nobody hold a role twice, and without that the event would still name it once.
   assert.deepEqual(
     await rolesOf(
       inOne,
       base,
       run(
+        'DROP INDEX identity.role_grant_in_force',
         ofBiller('team_lead'),
         ofBiller('poster', 'ended'),
         ofBiller('biller'),
@@ -1435,7 +1437,7 @@ test('audit: the roles are read once an event, by their index, and without a loc
   // How often this transaction began to read the table and each of its indexes.
   const begun = `SELECT c.relname::text AS of, pg_catalog.pg_stat_get_xact_numscans(c.oid)::integer AS times
      FROM pg_catalog.pg_class AS c
-    WHERE c.relname IN ('role_grant', 'role_grant_account', 'role_grant_pkey') ORDER BY 1`;
+    WHERE c.relname IN ('role_grant', 'role_grant_in_force', 'role_grant_pkey') ORDER BY 1`;
   const records = JSON.stringify(Array.from({ length: 100 }, () => ({ type: 'role', id: other })));
   await asSuperuser((client) =>
     inTransaction(client, async () => {
@@ -1464,7 +1466,7 @@ test('audit: the roles are read once an event, by their index, and without a loc
         after.map(({ of, times }, index) => [of, times - (before[index]?.times ?? 0)]),
         [
           ['role_grant', 0],
-          ['role_grant_account', 1],
+          ['role_grant_in_force', 1],
           ['role_grant_pkey', 0],
         ],
       );

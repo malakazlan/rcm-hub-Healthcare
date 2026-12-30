@@ -169,8 +169,8 @@ export function generate(table: Table): Generated {
         name: `${owner}_update`,
         command: 'UPDATE' as const,
         role: owner,
-        using: ofTheFirm,
-        check: ofTheFirm,
+        using: ofItsFirm,
+        check: ofItsFirm,
       })),
     ],
   };
@@ -316,8 +316,10 @@ export function declarationProblems(
         ...(new Set(updated).size === updated.length
           ? []
           : [said(`${one} updates a column twice`)]),
-        // Its wall is the firm of the row.
-        ...(updated.includes('firm_id') ? [said('no owner updates the firm of a row')] : []),
+        // Its wall is the firm of the row: in the table of the firms that is the key.
+        ...(updated.includes('firm_id') || (shape.by === 'tenant' && updated.includes('id'))
+          ? [said('no owner updates the firm of a row')]
+          : []),
         ...(one === (table.owner ?? owners[0]?.name)
           ? [said(`${one} owns the table and needs no updating of its own`)]
           : []),
@@ -341,9 +343,10 @@ export function declarationProblems(
       ...(ownerReads.some(({ within }) => within === 'firm') && shape.by === 'platform'
         ? [said('an owner reads for a firm only of a table that holds a firm')]
         : []),
-      // Its policy holds a row to the firm of the scope: the table has to hold the firm.
-      ...(ownerWrites.length + ownerUpdates.length > 0 &&
-      (shape.by === 'platform' || shape.by === 'tenant')
+      // Its policy holds a row to the firm of the scope: the table has to hold the firm. That of
+      // the firms holds it as its key, by which an owner may change a row and never add one.
+      ...((ownerWrites.length > 0 && shape.by === 'tenant') ||
+      (ownerWrites.length + ownerUpdates.length > 0 && shape.by === 'platform')
         ? [said('an owner writes only a table that holds firm_id')]
         : []),
       // A table that was given an owner of its own is kept from every other owner.

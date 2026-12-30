@@ -26,7 +26,12 @@ export {
   type Schema,
   type Target,
 } from './operation.ts';
-export type { Grantable, Permission, PermissionGroup } from './permissions.ts';
+export {
+  secondPersonPermissions,
+  type Grantable,
+  type Permission,
+  type PermissionGroup,
+} from './permissions.ts';
 export {
   noAuditReasons,
   noChangeAuditReasons,

@@ -782,7 +782,7 @@ function roleProblems(given: readonly Readonly<Role>[]): string[] {
 }
 
 function cellProblems(
-  { role: code, permission: name, mark }: RoleCell,
+  { role: code, permission: name, mark, secondPerson }: RoleCell,
   roleOf: ReadonlyMap<string, Role>,
   permissionOf: ReadonlyMap<string, Permission>,
 ): string[] {
@@ -800,6 +800,10 @@ function cellProblems(
       : []),
     ...(side === 'client' && permission.grantable === 'yes'
       ? ['a permission of the client role is given only through the role']
+      : []),
+    // The rules of two people of the operator are its own (P6), and no firm gives its roles.
+    ...(side !== 'operator' && secondPerson && !permission.secondPerson
+      ? ['it asks for a second person, and its permission is not on that list']
       : []),
   ];
 }

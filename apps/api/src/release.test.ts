@@ -48,6 +48,7 @@ const sampleKind: StepKind = {
 };
 const samplePermission = (name: string): Permission => ({
   ...{ name, group: 'work', dataClass: 'C3', grantable: 'yes', agent: false, allows: 'Invented' },
+  secondPerson: false,
 });
 /** The product with the permissions of the samples, which no role holds. */
 const sampleAccess: Access = {
@@ -179,6 +180,11 @@ test('release rows: a release brings the lists of the product into a new databas
     ),
     'assigned 126, firm 71, own 7, team 1, none 48',
   );
+  // Those that one administrator gives to nobody.
+  assert.equal(
+    server.sql(database, `SELECT count(*) FROM identity.permission WHERE second_person`),
+    '66',
+  );
   const before = held(database);
   assert.deepEqual(
     await release(['apply'], environmentOf(database, second)),
@@ -277,8 +283,8 @@ test('release rows: the command says what it did, what differs and what it refus
     done(
       'apply: permissions: 2 added, 0 replaced, 0 withdrawn, 253 left',
       'apply: roles: 0 added, 0 replaced, 14 left',
-      'apply: actions: 2 added, 0 extended, 0 retired, 34 left',
-      'apply: operations: 6 added, 0 changed, 0 removed, 33 left',
+      'apply: actions: 2 added, 0 extended, 0 retired, 36 left',
+      'apply: operations: 6 added, 0 changed, 0 removed, 35 left',
       'apply: step kinds: 1 added, 0 changed, 1 removed, 0 left',
     ),
   );
@@ -317,8 +323,8 @@ test('release rows: the command says what it did, what differs and what it refus
     done(
       'apply: permissions: 0 added, 0 replaced, 2 withdrawn, 253 left',
       'apply: roles: 0 added, 0 replaced, 14 left',
-      'apply: actions: 0 added, 1 extended, 2 retired, 34 left',
-      'apply: operations: 0 added, 0 changed, 6 removed, 33 left',
+      'apply: actions: 0 added, 1 extended, 2 retired, 36 left',
+      'apply: operations: 0 added, 0 changed, 6 removed, 35 left',
       'apply: step kinds: 0 added, 0 changed, 1 removed, 0 left',
     ),
   );

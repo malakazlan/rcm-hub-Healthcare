@@ -214,6 +214,8 @@ test('stored object table: its declaration and its rights [FR-P4-020, NFR-ISO, A
         },
       ],
       ownerWrites: ['rcm_owner_files'],
+      // The image of a page of which more is covered now is discarded with that.
+      ownerUpdates: [{ owner: 'rcm_owner_files', columns: ['state'] }],
       dataClass: 'C4',
       erase: { with: 'firm' },
       export: { not: 'the bytes leave with the record that owns them' },
@@ -251,6 +253,7 @@ test('stored object table: its declaration and its rights [FR-P4-020, NFR-ISO, A
       'rcm_application UPDATE last_checked_at,state',
       'rcm_owner_files INSERT content_hash,firm_id,id,key_reference,last_checked_at,location,object_token,owner_id,owner_type,practice_id,size,state,stored_at,wrapped_by',
       'rcm_owner_files SELECT content_hash,firm_id,id,key_reference,object_token,owner_id,owner_type,practice_id,state',
+      'rcm_owner_files UPDATE state',
     ].join('\n'),
   );
 });

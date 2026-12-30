@@ -85,6 +85,8 @@ const ofSessions = [
   'platform.sessions_end_of(uuid)',
   'platform.sessions_of_self()',
 ];
+/** What an administrator does with who holds which role. */
+const ofRoles = ['platform.role_end(uuid,text)', 'platform.role_give(uuid,text)'];
 /** What an administrator does with who may see which practice. */
 const ofAssignments = [
   'platform.practice_assign(uuid,uuid)',
@@ -126,6 +128,7 @@ const mayExecute: Record<string, string[]> = {
     'platform.scope_begin(text)',
     ...ofSessions,
     ...ofAssignments,
+    ...ofRoles,
     enqueues,
     'queue.job_open(text,boolean,uuid[],text,text,uuid,timestamp with time zone,smallint)',
   ],

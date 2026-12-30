@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { writeContext } from './context.ts';
 import { digestOf, isThisBuild } from './digest.ts';
+import { readAgain, reasonAtRegistry } from './registry.ts';
 
 /**
  * `pnpm deploy:publish` builds the two images from the commit, pushes them to the registry
@@ -69,14 +70,6 @@ function refuseOtherTree(commit: string): void {
   if (first !== '') throw new NotTheCommit(`${first.slice(3)} is not as it was committed`);
 }
 
-/**
- * What is told of a failure at the registry. Nothing else that Docker printed is: a registry
- * may repeat in its answer what it was sent, the token included.
- */
-const reasons =
-  /unauthorized|denied|forbidden|connection refused|no such host|certificate|timeout/i;
-const reasonAtRegistry = (printed: string): string =>
-  reasons.exec(printed)?.[0].toLowerCase() ?? 'Docker gave no reason that is known';
 /** A build knows no token, so its own last word is told. */
 const reasonOfBuild = (printed: string): string =>
   /^ERROR: (.*)$/m.exec(printed)?.[1] ?? 'Docker gave no reason';
@@ -109,8 +102,11 @@ async function publish(settings: Settings, folder: string): Promise<string[]> {
       (error: unknown) => failed((error as { stderr?: string }).stderr ?? ''),
     );
   }
+  const tags = images.map((name) => `${registry}/${prefix}/${name}:${commit}`);
+  const atRegistry = (printed: string): string =>
+    reasonAtRegistry(printed, settings.RCM_REGISTRY_TOKEN, tags);
   const failure =
-    (what: string, reason = reasonAtRegistry) =>
+    (what: string, reason = atRegistry) =>
     (printed: string): never => {
       throw new Error(`${what} failed: ${reason(printed)}`);
     };
@@ -178,7 +174,10 @@ async function publish(settings: Settings, folder: string): Promise<string[]> {
       let digest = there.get(name) ?? null;
       if (digest === null) {
         const pushed = await docker(['push', tag], failure(`the push of ${name}`));
-        digest = digestOf(pushed, await heldBy(tag, failure(`reading the digest of ${name}`)));
+        const unread = failure(`reading the digest of ${name}`);
+        // It was pushed a moment ago, and a registry may not show it at once.
+        const held = await readAgain(() => heldBy(tag, unread), stop.signal, say);
+        digest = digestOf(pushed, held);
       } else say(`${name} of this commit is there already`);
       if (digest === null) {
         throw new Error(`the registry holds another image under the name of ${name}`);

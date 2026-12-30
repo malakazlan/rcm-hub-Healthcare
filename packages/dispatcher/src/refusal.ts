@@ -17,6 +17,10 @@ const isRefusal = (answer: unknown): answer is RefusalAnswer =>
 const handlerReasons = Object.freeze([
   // A change of one's own rights (FR-P2-085).
   'own_rights',
+  // A role that one person alone does not give (FR-P2-128).
+  'second_person',
+  // Fewer than two active administrators would be left to the firm (FR-P1-032).
+  'last_administrators',
 ] as const);
 export type HandlerReason = (typeof handlerReasons)[number];
 
