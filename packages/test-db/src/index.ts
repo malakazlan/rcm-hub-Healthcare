@@ -15,7 +15,7 @@ export {
   type Ended,
 } from './deployed.ts';
 export { stackSuite, type Project, type StackSuite } from './stack-project.ts';
-export { pins } from './pins.ts';
+export { nodeImage, pins } from './pins.ts';
 export { poolerPlace } from './pooler.ts';
 export { startProgram, waitFor, type Program } from './program.ts';
 export {

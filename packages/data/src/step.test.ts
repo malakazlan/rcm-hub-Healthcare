@@ -219,6 +219,7 @@ async function relay(t: TestContext): Promise<{
       far.destroy();
     };
     socket.on('data', (sent) => {
+      assert.ok(typeof sent !== 'string');
       stream.push(sent);
       const isCommit = sent.includes('COMMIT');
       if (isCommit && losing === 'before') {

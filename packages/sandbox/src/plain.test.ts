@@ -1,7 +1,15 @@
 import assert from 'node:assert/strict';
 import { isUtf8 } from 'node:buffer';
 import { execFileSync } from 'node:child_process';
-import { openSync, closeSync, readFileSync, readdirSync, watch, type FSWatcher } from 'node:fs';
+import {
+  existsSync,
+  openSync,
+  closeSync,
+  readFileSync,
+  readdirSync,
+  watch,
+  type FSWatcher,
+} from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout } from 'node:timers/promises';
@@ -137,16 +145,22 @@ test('sandbox: a child that loops is killed at the time limit, one that allocate
       assert.deepEqual(readdirSync(root), []);
     }
 
-    const memoryBytes = 1024 ** 3;
+    // The engine takes more than 1 GiB of addresses before the first line of a child, and one
+    // that does not get them ends by a signal too: so each says that its first line has run.
+    const memoryBytes = 2 * 1024 ** 3;
+    const filling = async (name: string, what: string): Promise<Outcome<unknown>> => {
+      const begun = `${input}-${name}`;
+      const text = `closeSync(openSync(${JSON.stringify(begun)}, 'wx'));
+        const all = []; for (;;) all.push(${what});`;
+      const outcome = await run(text, { memoryBytes });
+      assert.ok(existsSync(begun), `the child of ${name} never began`);
+      return outcome;
+    };
     // Beyond what the engine may hold it ends by a signal.
-    const heap = await run('const all = []; for (;;) all.push(new Array(1000).fill({}));', {
-      memoryBytes,
-    });
+    const heap = await filling('heap', 'new Array(1000).fill({})');
     assert.equal(!heap.ok && heap.reason, 'memory');
     // Room for bytes is refused to it, and it ends by itself.
-    const bytes = await run('const all = []; for (;;) all.push(Buffer.alloc(5e7, 1));', {
-      memoryBytes,
-    });
+    const bytes = await filling('bytes', 'Buffer.alloc(5e7, 1)');
     assert.equal(!bytes.ok && bytes.reason, 'crashed');
     assert.equal(!bytes.ok && bytes.exitCode, 1);
     // A file longer than its limit.
