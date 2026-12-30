@@ -17,12 +17,14 @@
     "@rcm/keyed-hash": "workspace:*",
     "@rcm/logger": "workspace:*",
     "@rcm/object-store": "workspace:*",
+    "@rcm/page-child-contract": "workspace:*",
     "@rcm/sandbox": "workspace:*",
     "@rcm/scanner": "workspace:*",
     "@rcm/sealed-object": "workspace:*",
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@rcm/page-child-test": "workspace:*",
     "@rcm/test-db": "workspace:*",
     "@rcm/test-product": "workspace:*"
   }
