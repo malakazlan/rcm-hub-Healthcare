@@ -1,5 +1,6 @@
 import type { KeyObject } from 'node:crypto';
 import type { Logger } from '@rcm/logger';
+import type { DiscardPorts } from './discard-object.ts';
 import type { Child, Sandbox } from '@rcm/sandbox';
 import type { FileServicePorts } from './file-service.ts';
 import type { PageCache } from './page-cache.ts';
@@ -46,6 +47,8 @@ export interface PagePorts {
 
 /** What the operations of files work with. */
 export interface UploadPorts extends FileServicePorts {
+  /** Without `release` the bytes of an object go and its key stays, which is logged. */
+  keys: FileServicePorts['keys'] & Partial<DiscardPorts['keys']>;
   hashKeys: FirmHashKeys;
   quarantine: Quarantine;
   /**

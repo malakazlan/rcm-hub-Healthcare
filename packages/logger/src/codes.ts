@@ -66,13 +66,13 @@ export const codes = [
   'download.not_withheld',
   'page.draw_failed',
   'page.draw_refused',
-  'page.size_differs',
   'page.kind_unknown',
   'page.needs_remask',
   'page.kept_image_differs',
   'page.object_missing',
   'page.cache_differs',
   'page.cache_full',
+  'mask.old_image_kept',
 ] as const;
 
 export type Code = (typeof codes)[number];

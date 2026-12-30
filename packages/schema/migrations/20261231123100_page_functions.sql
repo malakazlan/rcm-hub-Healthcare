@@ -2,9 +2,9 @@
 -- migrate:up
 -- What the picture of a page is made of, for a member of the staff who may see its document
 -- (SR-P4-029, FR-P4-142). The owner sees the rows of the whole firm: the conditions below are
--- the wall, and which document a caller may see is what `files.part_visible` says. Whether the
--- caller may see a mask that is only proposed is told beside it. Nothing says what kind of file
--- the content of an archive is.
+-- the wall, and which document a caller may see is what `files.mask_part_visible` says, as it
+-- does for who marks a page. Whether the caller may see a mask that is only proposed is told
+-- beside it.
 CREATE FUNCTION files.page_open(page uuid) RETURNS TABLE (
   practice_id uuid, part_id uuid, file_page_number integer, width integer, height integer,
   turn_corrected integer, tilt_corrected numeric, drawing_version text, mask_state text,
@@ -15,8 +15,7 @@ CREATE FUNCTION files.page_open(page uuid) RETURNS TABLE (
 AS $$
   SELECT g.practice_id, g.part_id, g.file_page_number, g.width, g.height, g.turn_corrected,
          g.tilt_corrected, g.drawing_version, g.mask_state, g.masked_image, g.image_hash,
-         g.unmasked_destroyed_at, g.version, p.restricted_kind, p.object,
-         CASE WHEN f.file_kind <> 'zip' THEN f.file_kind END,
+         g.unmasked_destroyed_at, g.version, p.restricted_kind, p.object, p.file_kind,
          (SELECT coalesce(jsonb_agg(jsonb_build_object('id', m.id, 'whole_page', m.whole_page, 'area', m.area)
                                     ORDER BY m.id), '[]')
             FROM files.page_mask AS m
@@ -24,9 +23,8 @@ AS $$
          coalesce(platform.scope_reaches('file.classify.confirm', p.practice_id), false)
     FROM files.page AS g
     JOIN files.part AS p ON p.firm_id = g.firm_id AND p.id = g.part_id
-    LEFT JOIN files.received_file AS f ON f.firm_id = p.firm_id AND f.id = p.received_file_id
    WHERE g.firm_id = platform.scope_firm() AND platform.scope_is_of_staff() AND g.id = page_open.page
-     AND files.part_visible(p.state, p.file_state_ok, p.restricted_kind, p.document_kind, p.practice_id)
+     AND files.mask_part_visible(p)
 $$;
 
 -- Keeps the masked picture of a page as its one image (FR-P4-144). Its version says that no

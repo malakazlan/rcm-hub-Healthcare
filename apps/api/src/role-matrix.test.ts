@@ -23,7 +23,7 @@ const codesOf = ({ permission }: Operation): readonly string[] | null =>
 function targetOf(operation: Operation, practice: string | null): Target | undefined {
   // One form of input leaves the practice out where the others say that there is none.
   const inputs = [practice, ...(practice === null ? [undefined] : [])].map((one) => ({
-    ...{ practice: one, part: record, page: record, removal: record, upload: record },
+    ...{ practice: one, part: record, removal: record, upload: record, page: record },
     ...{ user_account: record, invitation: record },
   }));
   return inputs
@@ -65,7 +65,7 @@ function reachOfRole(operation: Operation, ...roles: string[]): string {
 }
 
 test('role matrix: what each role of a firm may call, operation by operation [FR-P2-021, SR-P2-050, SR-P2-052]', () => {
-  assert.equal(operations.length, 39);
+  assert.equal(operations.length, 44);
   const wide = Math.max(...operations.map(({ name }) => name.length)) + 2;
   const line = (first: string, words: string[], ...asked: string[]): string =>
     [first.padEnd(wide), ...words.map((one) => one.padEnd(6)), ...asked].join('').trimEnd();
@@ -137,6 +137,11 @@ part.remove             -     -     -     -     -     P1    P1    -     -     se
 part.restore            -     -     -     -     -     P1    P1    -     -     session  file.remove
 removal.list            -     -     -     -     -     P1    P1    -     -     session  file.remove
 file.give_up            -     -     -     -     -     P1    P1    -     -     session  file.remove
+mask.mark               P1    P1    -     -     -     P1    P1    -     -     session  file.classify.confirm
+mask.confirm            P1    P1    -     -     -     P1    P1    -     -     session  file.classify.confirm
+mask.correct            P1    P1    -     -     -     P1    P1    -     -     session  file.classify.confirm
+mask.enlarge            P1    P1    -     -     -     P1    P1    -     -     session  file.classify.confirm
+mask.view               P1    P1    -     -     -     P1    P1    -     -     session  file.classify.confirm
 `,
   );
 });

@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { after, before, beforeEach, test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { catalogue, rows, stepKindList, stepKindRows, stepKinds } from '@rcm/catalogue';
 import { openDatabase, type Database } from '@rcm/data';
 import { dispatcher, unrecordedTo, type Dispatcher, type Result } from '@rcm/dispatcher';
@@ -291,6 +292,21 @@ test('page_open: a document that is marked as restricted, whatever its kind, is 
   assert.equal((await opened('pricing', page))[0]?.restricted_kind, 'fee_schedule');
 });
 
+test('page_open: a document that is held for card data is told to those who mask it, and to nobody else [FR-P4-142, FR-P4-145]', async () => {
+  const page = newPage();
+  const because = (reason: string): string =>
+    server.sql(
+      name,
+      `UPDATE files.part SET state = 'held', reason = '${reason}'
+        WHERE id = (SELECT part_id FROM files.page WHERE id = '${page}')`,
+    );
+  because('card_data');
+  assert.equal((await opened('ordinary', page))[0]?.may_confirm, true);
+  assert.deepEqual(await opened('manager', page), []);
+  because('failed_later_scan');
+  assert.deepEqual(await opened('ordinary', page), []);
+});
+
 test('page_open: a scope that is not of a member of the staff is told of no page [SR-P4-029, FR-P4-142]', () => {
   const page = newPage();
   const seenBy = (kind: string): string =>
@@ -358,6 +374,26 @@ test('encodedPage: a mask that does not lie in the picture is an error, and give
   const outside = { left: 0, top: 0, width: 2, height: 1 };
   await assert.rejects(encodedPage({ picture, masks: [outside] }), /picture\.rectangle/);
 });
+
+test(
+  'encodedPage: a thread that ends without a picture is an error, and is not waited for [FR-P4-082]',
+  { timeout: 10_000 },
+  async () => {
+    const ending = join(folder, 'ending.mjs');
+    writeFileSync(ending, 'process.exit(0);');
+    const picture = {
+      width: 1,
+      height: 1,
+      channels: 3,
+      bits: 8,
+      points: new Uint8Array(3),
+    } as const;
+    await assert.rejects(
+      encodedPage({ picture, masks: [] }, pathToFileURL(ending)),
+      /page\.encoder_ended/,
+    );
+  },
+);
 
 test('page.keep: only what the cache holds of the page as it is now is kept, with the hash that was told; else nothing is left in the store [FR-P4-144]', async () => {
   const page = newPage({}, true);

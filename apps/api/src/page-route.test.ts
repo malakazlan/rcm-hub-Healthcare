@@ -221,7 +221,7 @@ const by = {
 const put = (
   bytes: Uint8Array,
   sizes: readonly Size[],
-  more: { kind?: string; givenName?: string } = {},
+  more: { kind?: string | null; received?: string; givenName?: string } = {},
 ): Promise<Paged> => pagedDocument(by, bytes, sizes, more);
 const pathOf = (page: string | undefined, practice: string = a1): string =>
   `/api/page/${practice}/${page ?? ''}`;
@@ -269,10 +269,11 @@ const mask = (
   of: string | undefined,
   state: 'proposed' | 'in_force',
   area: Record<string, number> | null,
+  replaces?: string,
 ): string =>
-  `INSERT INTO files.page_mask (firm_id, practice_id, page_id, whole_page, area, reason, proposed_by_code, marked_by, state)
+  `INSERT INTO files.page_mask (firm_id, practice_id, page_id, whole_page, area, reason, proposed_by_code, marked_by, replaces_id, state)
    VALUES ('${firmA}', '${a1}', '${of ?? ''}', ${String(area === null)}, ${area === null ? 'NULL' : `'${JSON.stringify(area)}'`},
-           'cheque', false, (SELECT id FROM identity.account WHERE firm_id = '${firmA}' LIMIT 1), '${state}');
+           'cheque', false, (SELECT id FROM identity.account WHERE firm_id = '${firmA}' LIMIT 1), ${replaces === undefined ? 'NULL' : `'${replaces}'`}, '${state}');
    UPDATE files.page SET mask_state = '${state}', version = version + 1 WHERE id = '${of ?? ''}';`;
 const pageRow = (of: string | undefined): Record<string, unknown> =>
   JSON.parse(
@@ -640,10 +641,12 @@ test('page: a mask that is enlarged while the page is drawn leaves no older imag
   } = await put(oneBlack(), [letter]);
   const half = { left: 100, top: 2000, width: 50, height: 100 };
   server.sql(name, mask(one, 'in_force', half));
+  const older = server.sql(name, `SELECT id FROM files.page_mask WHERE page_id = '${one ?? ''}'`);
   whileDrawing = () => {
     server.sql(
       name,
-      `UPDATE files.page_mask SET state = 'replaced' WHERE page_id = '${one ?? ''}'; ${mask(one, 'in_force', { ...half, width: 100 })}`,
+      `${mask(one, 'in_force', { ...half, width: 100 }, older)}
+       UPDATE files.page_mask SET state = 'replaced' WHERE id = '${older}'`,
     );
   };
   assert.deepEqual(said(await ask(pathOf(one))), [503, 'busy']);
@@ -729,10 +732,20 @@ test('page: a masked page whose file is destroyed and whose image is not kept is
   assert.equal(actions().at(-1), 'page.viewed refused');
 });
 
-test('page: a page of an archive, whose kind no row tells, is a conflict with its log code [FR-P4-082]', async () => {
+test("page: a ZIP's page is drawn, by the kind of the file that its document is of [FR-P4-082]", async () => {
   const {
     pages: [one],
-  } = await put(oneBlack(), [letter], { kind: 'zip' });
+  } = await put(oneBlack(), [letter], { kind: 'pdf', received: 'zip' });
+  const answer = await ask(pathOf(one));
+  assert.equal(answer.status, 200, JSON.stringify(told()));
+  const { width, height, at } = readPng(answer.body);
+  assert.deepEqual([width, height, at(150, 2050)], [...letter, black]);
+});
+
+test('page: a page of a document whose kind of file no row tells is a conflict with its log code [FR-P4-082]', async () => {
+  const {
+    pages: [one],
+  } = await put(oneBlack(), [letter], { kind: null });
   assert.deepEqual(said(await ask(pathOf(one))), [409, 'conflict']);
   assert.deepEqual([told(), actions()], [['page.kind_unknown'], ['page.viewed refused']]);
   const row = await database.inScope(tokenOf('viewer'), ({ query }) =>
@@ -796,13 +809,15 @@ test('page: a turned page is as wide as its row is high, and a mask lies on the 
   const covered = readPng(masked.body);
   assert.deepEqual([covered.at(149, 150), covered.at(150, 150)], [white, black]);
 
-  // A tilt leaves the size; and each of the two makes another picture.
+  // Upside down and leaning, it is of the size that it was.
+  const {
+    pages: [next],
+  } = await put(oneBlack(), [letter]);
   server.sql(
     name,
-    `UPDATE files.page SET turn_corrected = 180, tilt_corrected = 2.5, mask_state = 'none' WHERE id = '${one ?? ''}';
-     UPDATE files.page SET masked_image = NULL, image_hash = NULL; UPDATE files.page_mask SET state = 'removed'`,
+    `UPDATE files.page SET turn_corrected = 180, tilt_corrected = 2.5 WHERE id = '${next ?? ''}'`,
   );
-  const tilted = readPng((await ask(pathOf(one))).body);
+  const tilted = readPng((await ask(pathOf(next))).body);
   assert.deepEqual([tilted.width, tilted.height, tilted.at(1550, 150)], [1700, 2200, black]);
 });
 

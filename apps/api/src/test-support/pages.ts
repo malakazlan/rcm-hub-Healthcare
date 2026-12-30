@@ -54,12 +54,17 @@ export async function pagedDocument(
   by: Parameters<typeof letterWith>[0],
   bytes: Uint8Array,
   sizes: readonly Size[],
-  { kind = 'pdf', givenName = 'invented' }: { kind?: string; givenName?: string } = {},
+  {
+    kind = 'pdf',
+    received = kind,
+    givenName = 'invented',
+  }: { kind?: string | null; received?: string | null; givenName?: string } = {},
 ): Promise<Paged> {
   const stored = await letterWith(by, bytes, givenName);
   const pages = sizes.map(() => randomUUID());
   by.sql(
-    `UPDATE files.received_file SET file_kind = '${kind}' WHERE object = '${stored.object}';
+    `UPDATE files.received_file SET file_kind = '${received ?? 'pdf'}' WHERE object = '${stored.object}';
+     UPDATE files.part SET file_kind = ${kind === null ? 'NULL' : `'${kind}'`} WHERE id = '${stored.part}';
      INSERT INTO files.page (id, firm_id, practice_id, part_id, file_page_number, part_page_number,
                              width, height, drawing_version)
      VALUES ${sizes
