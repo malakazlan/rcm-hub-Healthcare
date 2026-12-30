@@ -159,8 +159,10 @@ test('sandbox: a child that loops is killed at the time limit, one that allocate
     // Beyond what the engine may hold it ends by a signal.
     const heap = await filling('heap', 'new Array(1000).fill({})');
     assert.equal(!heap.ok && heap.reason, 'memory');
-    // Room for bytes is refused to it, and it ends by itself.
-    const bytes = await filling('bytes', 'Buffer.alloc(5e7, 1)');
+    // Room for bytes is refused to it, and it ends by itself. Each piece is large, so that much
+    // room is left when one is refused: with little left, the engine itself may find none for
+    // its own needs and end by a signal instead.
+    const bytes = await filling('bytes', 'Buffer.alloc(5e8, 1)');
     assert.equal(!bytes.ok && bytes.reason, 'crashed');
     assert.equal(!bytes.ok && bytes.exitCode, 1);
     // A file longer than its limit.
