@@ -94,6 +94,8 @@ export const owners: Owner[] = [
   { name: 'rcm_owner_session' },
   // The functions that say who may see which practice, the only writers of it (record 003).
   { name: 'rcm_owner_access' },
+  // The function that keeps a notice for its readers, the only writer of them (record 014).
+  { name: 'rcm_owner_notice' },
 ];
 
 /**

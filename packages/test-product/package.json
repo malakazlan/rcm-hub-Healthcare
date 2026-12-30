@@ -13,6 +13,7 @@
     "@rcm/authorize": "workspace:*",
     "@rcm/catalogue": "workspace:*",
     "@rcm/data": "workspace:*",
+    "@rcm/notices": "workspace:*",
     "@rcm/schema": "workspace:*",
     "@rcm/synthetic": "workspace:*",
     "@rcm/test-db": "workspace:*"

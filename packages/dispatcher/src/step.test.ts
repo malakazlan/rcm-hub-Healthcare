@@ -980,6 +980,19 @@ test('dispatchStep: a failure before the step was opened is not counted, and lea
   assert.deepEqual([outcomesOf(of), stands(of)], [['failed', 'failed'], hasFailed]);
 });
 
+test('dispatchStep: why a notice was refused by the database is told to the log by its name [FR-P5-005, NFR-SEC-09, LD-224]', async () => {
+  const of = leased(server, name, newFirm(server, name));
+  const error = new DatabaseError('defect', '55000', 'notice_not_ready');
+  const runs = sample(() => Promise.reject(error));
+  assert.deepEqual(await runs.run(of), { outcome: 'waits', because: 'failed' });
+  assert.deepEqual(runs.said(), [
+    {
+      ...{ level: 'error', code: 'operation.failed', op: 'sample.note_run', job: of.job },
+      ...{ answer: 'failed', reason: 'notice_not_ready', error: 'DatabaseError' },
+    },
+  ]);
+});
+
 test('dispatchStep: a refusal that comes after the limit of the work is not told [NFR-RES-06, LD-201]', async () => {
   const of = leased(server, name, newFirm(server, name));
   const limit = Promise.withResolvers<never>();

@@ -1,5 +1,16 @@
 import type { NoticeKind, Wording } from './kinds.ts';
-import { cases, chains, channels, classes, moments, recipients, type Reader } from './lists.ts';
+import {
+  cases,
+  chains,
+  channels,
+  classes,
+  moments,
+  recipients,
+  type Case,
+  type Chain,
+  type Reader,
+  type RecipientCode,
+} from './lists.ts';
 import { emailPiecesOf, inAppPiecesOf, type EmailTemplate } from './template.ts';
 
 /** The kinds whose email may carry a single-use link. */
@@ -8,7 +19,7 @@ export const singleUseLinkKinds: readonly string[] = Object.freeze(['NT-01']);
 export interface NoticeCatalogue {
   readonly kinds: readonly NoticeKind[];
   /** The wording of a kind. One without wording can be neither rendered nor raised. */
-  wordingOf(code: string): Wording | 'not_ready';
+  readonly wordingOf: (code: string) => Wording | 'not_ready';
 }
 
 export interface Problem {
@@ -34,6 +45,28 @@ export class NoticeKindsRefused extends Error {
 /** For whom an email of the kind is worded. */
 export const readersOf = (kind: NoticeKind): ReadonlySet<Reader> =>
   new Set(kind.rules.flatMap(({ to }) => to.map(({ who }) => recipients[who])));
+
+/** That a kind tells a recipient, and what its rule asks beside that. */
+export interface ToldRow {
+  readonly kind: string;
+  /** The place of the rule in its kind, from 1. */
+  readonly rule: number;
+  readonly recipient: RecipientCode;
+  readonly chain: Chain | null;
+  readonly only: Case | null;
+}
+
+/** Whom the ready kinds tell. One that is not ready tells nobody, for nothing can raise it. */
+export const recipientRules = ({ kinds, wordingOf }: NoticeCatalogue): ToldRow[] =>
+  kinds
+    .filter(({ code }) => wordingOf(code) !== 'not_ready')
+    .flatMap(({ code, rules }) =>
+      rules.flatMap(({ to, chain }, at) =>
+        to.map(({ who, only = null }) => ({
+          ...{ kind: code, rule: at + 1, recipient: who, chain, only },
+        })),
+      ),
+    );
 
 type Fields = Readonly<Record<string, unknown>>;
 const isObject = (value: unknown): value is Fields => typeof value === 'object' && value !== null;
