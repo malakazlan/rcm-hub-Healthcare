@@ -82,6 +82,7 @@ const targetsOf: Record<Mount['source'], string[]> = {
   certificates: [
     '/run/rcm/certificates',
     '/run/rcm/certificates/pooler',
+    '/run/rcm/resolver',
     '/run/rcm/identity',
     '/run/rcm/keys',
   ],
@@ -103,7 +104,11 @@ const networksOf: Record<string, string[]> = {
 /** The folders of certificates that a service sees, each at its one place. */
 const certificatesOf: Record<string, Record<string, string>> = {
   'rcm-pooler': { '/run/rcm/certificates/pooler': 'pooler' },
-  'rcm-api': { '/run/rcm/certificates': 'rcm_application', '/run/rcm/identity': 'id_api' },
+  'rcm-api': {
+    '/run/rcm/certificates': 'rcm_application',
+    '/run/rcm/resolver': 'rcm_resolve',
+    '/run/rcm/identity': 'id_api',
+  },
   'rcm-keys': { '/run/rcm/certificates': 'rcm_key_service', '/run/rcm/keys': 'keys' },
   'rcm-keyinit': { '/run/rcm/certificates': 'rcm_key_service' },
   'rcm-taker': { '/run/rcm/certificates': 'rcm_queue' },
@@ -135,15 +140,14 @@ const knocks = [
   'rcm-keymigrate',
   'rcm-keycheck',
 ];
-const throughPooler = (role: string, database: string): string =>
+const throughPooler = (role: string, database: string, at = '/run/rcm/certificates'): string =>
   `postgres://${role}@rcm-pooler:6432/${database}?sslmode=verify-full` +
-  '&sslrootcert=/run/rcm/certificates/authority.crt' +
-  '&sslcert=/run/rcm/certificates/client.crt&sslkey=/run/rcm/certificates/client.key';
+  `&sslrootcert=${at}/authority.crt&sslcert=${at}/client.crt&sslkey=${at}/client.key`;
 const onSocket = (role: string, database: string): string =>
   `postgres://${role}@localhost/${database}?host=/run/rcm/socket`;
 /**
  * The one address of a database that a service is given, with its variable; nobody else is
- * given one. This holds what a service is told, not what it could reach: the superuser on the
+ * given one, and the server alone has a second, below. This holds what a service is told, not what it could reach: the superuser on the
  * socket is let into every database, so a service of it is also tied to its program below.
  */
 const addressOf: Record<string, [variable: string, address: string]> = {
@@ -168,6 +172,12 @@ const settingsOfKeys = {
   RCM_KEYS_DATABASE_URL: throughPooler('rcm_key_service', 'rcm_keys'),
   RCM_KEYS_ROOT_FILE: '/run/rcm/root/root.key',
 };
+/** The second address of the server, as the login that asks whose session a token names. */
+const resolver = {
+  service: 'rcm-api',
+  variable: 'RCM_RESOLVE_DATABASE_URL',
+  address: throughPooler('rcm_resolve', 'rcm', '/run/rcm/resolver'),
+};
 /** The one address that is of no database: where the server asks for keys. */
 const keyDoor = { service: 'rcm-api', variable: 'RCM_KEYS_URL', address: 'https://rcm-keys:4200' };
 /** Every setting of a runner. */
@@ -188,6 +198,7 @@ const environmentOf: Record<string, Record<string, string>> = {
     BUILD: build,
     RCM_DATABASE_CONNECTIONS: '10',
     RCM_DATABASE_URL: throughPooler('rcm_application', 'rcm'),
+    [resolver.variable]: resolver.address,
     [keyDoor.variable]: keyDoor.address,
     RCM_KEYS_CERTIFICATE: '/run/rcm/identity/client.crt',
     RCM_KEYS_KEY: '/run/rcm/identity/client.key',
@@ -231,10 +242,12 @@ const programOf: Record<string, string[]> = {
   'rcm-jobsbulk': ['node', 'apps/runner/src/main.ts'],
   'rcm-certificates': [
     ...['rcm-certificates', '/run/rcm/certificates', '--pooler-names', 'rcm-pooler'],
-    ...['--owner', 'rcm_application=1000', '--owner', 'rcm_emergency=1103'],
+    ...['--owner', 'rcm_application=1000', '--owner', 'rcm_resolve=1000'],
+    ...['--owner', 'rcm_emergency=1103'],
     ...['--owner', 'rcm_queue=1106', '--owner', 'rcm_job_interactive=1107'],
     ...['--owner', 'rcm_job_normal=1108', '--owner', 'rcm_job_bulk=1109'],
     ...['--owner', 'rcm_key_service=1105'],
+    ...['--together', 'rcm_application,rcm_resolve'],
     ...['--proof-secret', 'api'],
     ...['--key-door-names', 'rcm-keys', '--identity', 'api=1000'],
   ],
@@ -552,7 +565,7 @@ function* faultsOfProgram(name: string, { command, entrypoint }: Service): Gener
     yield 'its program is not the one that is written down';
   }
   // A word can hand a program an address as well as a setting can: `env NAME=...` is one.
-  const variables = Object.values(addressOf).map(([variable]) => variable);
+  const variables = [...Object.values(addressOf).map(([variable]) => variable), resolver.variable];
   const isAddress = (word: unknown): boolean =>
     /postgres(?:ql)?:/i.test(String(word)) || variables.some((one) => String(word).includes(one));
   if ([command, entrypoint].flat().some(isAddress)) {
@@ -564,7 +577,9 @@ function* faultsOfAddresses(name: string, { environment = {} }: Service): Genera
   const addresses = Object.entries(environment).filter(
     ([variable, value]) =>
       (variable.endsWith('_URL') || /^postgres(?:ql)?:/i.test(value)) &&
-      !isDeepStrictEqual({ service: name, variable, address: value }, keyDoor),
+      ![keyDoor, resolver].some((one) =>
+        isDeepStrictEqual({ service: name, variable, address: value }, one),
+      ),
   );
   const own = addressOf[name];
   if (!isDeepStrictEqual(addresses, own === undefined ? [] : [own])) {

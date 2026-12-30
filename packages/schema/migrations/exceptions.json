@@ -540,17 +540,32 @@
     "reason": "The wall of the functions of the check, replaced with the same arguments, owner, settings and rights: it refuses a file of a practice that the scope lacks (LD F-61), and allows nothing that it did not allow. Only those functions call it, under the scope of a step, and no program begins a check yet."
   },
   {
-    "file": "20261230050000_pages.sql",
+    "file": "20261230070000_resolver_and_last_activity.sql",
+    "rule": "rows",
+    "reason": "The action of the event of a session that ends at a limit is a row of a list that is there already: no old row is changed. It comes with the function that writes the event, because one that is not on the list makes that function fail, in whatever order a release runs (LD 216)."
+  },
+  {
+    "file": "20261230070200_session_end_not_before_activity.sql",
+    "rule": "definer",
+    "reason": "The two functions by which a person ends sessions, replaced with the same arguments, owner, settings and rights: an end is written no earlier than the last activity. And one new function, which ends a session past its limit and which only the owner of the resolver may call (record 004, LD 216). Each is declared in functions.ts and its definition is pinned."
+  },
+  {
+    "file": "20261230070300_session_resolve.sql",
+    "rule": "definer",
+    "reason": "The function that finds a session by the hash of its token, which no role that logs in may read, and keeps its activity or ends it (record 004, LD 216). It is declared in functions.ts and its definition is pinned."
+  },
+  {
+    "file": "20261230090000_pages.sql",
     "rule": "rows",
     "reason": "The kind of record that an event about a page names is one new row of the list that ships with a release (audit.record_type): no old row is changed."
   },
   {
-    "file": "20261230050000_pages.sql",
+    "file": "20261230090000_pages.sql",
     "rule": "grant",
-    "reason": "The right to make things in the schema of files, for the owner of its functions and for the one file that replaces two of them (20261230050100): the file after it takes the right away, and the check of the catalogue reports it where it is still held."
+    "reason": "The right to make things in the schema of files, for the owner of its functions and for the one file that replaces two of them (20261230090100): the file after it takes the right away, and the check of the catalogue reports it where it is still held."
   },
   {
-    "file": "20261230050100_check_seal_pages.sql",
+    "file": "20261230090100_check_seal_pages.sql",
     "rule": "definer",
     "reason": "The two functions replaced with the same arguments, owner, settings and rights. The seal of a file asks for the pages of each part, and no program checks a file yet; the download of a document is refused in one more case, with a page that is masked, and allows nothing that it did not allow (FR-P4-143). Both read tables that no role that logs in holds a right on (SR-P4-029), are declared in functions.ts, and their definitions are pinned."
   }

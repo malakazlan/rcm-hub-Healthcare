@@ -154,6 +154,7 @@ export const sessionOperations = (): readonly unknown[] => [
     idempotency: 'client_key',
     // Not `account`: no input names its caller, and this is another one's.
     input: z.strictObject({ user_account: z.uuid().toLowerCase() }),
+    target: ({ user_account: id }) => ({ firm: true, records: [{ type: 'account', id }] }),
     output: z.object({ ended: z.int() }),
     audit: { action: 'user.sessions.ended' },
     handler: async ({ user_account: account }, { audit, made, query }: HandlerContext) => {
@@ -162,7 +163,7 @@ export const sessionOperations = (): readonly unknown[] => [
         [account],
       );
       if (row === undefined) throw new Error('the number is not told');
-      // No user of the firm: one of another firm and none are one answer, and no event names it.
+      // No user of the firm: one of another firm and none are one answer and one event.
       if (row.ended === null) throw new RefusedWith('not_found');
       await audit({ record: { type: 'account', id: account }, detail: { count: row.ended } });
       made({ account });

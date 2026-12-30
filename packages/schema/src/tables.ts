@@ -486,7 +486,11 @@ export const tables: Table[] = [
         ],
       },
     ],
-    ownerUpdates: [{ owner: sessionOwner, columns: ['state', 'ended_at', 'end_cause'] }],
+    ownerUpdates: [
+      // The time of the last input, by the one function that finds a session by its token.
+      { owner: scopeOwner, columns: ['last_activity_at'] },
+      { owner: sessionOwner, columns: ['state', 'ended_at', 'end_cause'] },
+    ],
     export: { not: 'it is of the working of the server, and its hash is a secret' },
     text: {
       identifier_hash: 'secret',

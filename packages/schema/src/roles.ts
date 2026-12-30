@@ -127,6 +127,16 @@ export const logins: Login[] = [
     actsAsOwners: false,
     pool: { wait: seconds(2), clients: 120 },
   },
+  // Asks whose session a token names, before a request is read, and nothing else (record 004). The
+  // server holds it beside the one above, so its callers are as many as two servers at a change.
+  {
+    name: 'rcm_resolve',
+    connections: 5,
+    limits: screen,
+    readOnly: false,
+    actsAsOwners: false,
+    pool: { wait: seconds(2), clients: 10 },
+  },
   {
     name: 'rcm_emergency',
     connections: 2,

@@ -15,6 +15,7 @@ import {
   type OperationRow,
   type ReleaseRows,
 } from './release-rows.ts';
+import { shippedActions } from './test-support/samples.ts';
 import { attempt, connected, inTransaction } from './test-support/client.ts';
 import { openerSql, opens } from './test-support/scope.ts';
 
@@ -51,12 +52,6 @@ const action = (code: string, more: Partial<ActionRow> = {}): ActionRow => ({
   retired: false,
   ...more,
 });
-/** The action that a migration ships: every list of the product holds it. */
-const shipped = action('setting.change', {
-  class: 'change',
-  detailKeys: ['key', 'version', 'replaced_version', 'weakens'],
-});
-
 /** The two lists as they stand, each row with the transaction that wrote it. */
 const held = (database: string): string[] =>
   ['platform.operation', 'audit.action']
@@ -69,7 +64,11 @@ const listed = (database: string): string[] =>
   held(database).map((line) => line.slice(line.indexOf('|') + 1));
 /** What a step says of the third list when it holds nothing: see `step-kinds.test.ts`. */
 const noKinds = { added: 0, changed: 0, removed: 0, left: 0 };
-const shippedLine = '(setting.change,change,"{key,version,replaced_version,weakens}",f)';
+/** The actions that the migrations ship. */
+const shippedLines = [
+  '(session.ended_at_limit,other,{cause},f)',
+  '(setting.change,change,"{key,version,replaced_version,weakens}",f)',
+];
 
 const refusedWith =
   (...problems: string[]) =>
@@ -209,7 +208,7 @@ test('release rows: nobody but the migration login writes the two lists [ADR-003
   assert.deepEqual(await answers('rcm_migration', 'rcm_owner_audit'), refused);
   assert.deepEqual(await answers('rcm_migration', 'rcm_owner_scope'), refused);
   // It may act as the owner of tables, and only so are the lists written. The list of
-  // actions holds the one that a migration shipped; events refer to it, so nobody at all
+  // actions holds the two that migrations shipped; events refer to it, so nobody at all
   // empties it.
   assert.deepEqual(await answers('rcm_migration', 'rcm_owner_tables'), [
     1,
@@ -217,7 +216,7 @@ test('release rows: nobody but the migration login writes the two lists [ADR-003
     1,
     0,
     1,
-    2,
+    3,
     neverTaken,
     '0A000',
   ]);
@@ -242,7 +241,7 @@ test('action list: plain SQL cannot change what old events mean, not even as the
       stepKinds: [],
       operations: [],
       actions: [
-        shipped,
+        ...shippedActions,
         action('note.viewed', { detailKeys: ['count', 'filter'] }),
         action('note.gone', { retired: true }),
       ],
@@ -321,14 +320,14 @@ test('release rows: after the step the database holds the list, and nothing else
       operation('sample.note_open', { permissions: [] }),
       operation('sample.note_old'),
     ],
-    actions: [shipped, action('note.viewed'), action('note.gone', { retired: true })],
+    actions: [...shippedActions, action('note.viewed'), action('note.gone', { retired: true })],
   };
   assert.deepEqual(await applyRows(url, rows, first), {
-    actions: { added: 2, extended: 0, retired: 0, left: 1 },
+    actions: { added: 2, extended: 0, retired: 0, left: 2 },
     operations: { added: 4, changed: 0, removed: 0, left: 0 },
     stepKinds: noKinds,
   });
-  const actions = ['(note.gone,view,{},t)', '(note.viewed,view,{},f)', shippedLine];
+  const actions = ['(note.gone,view,{},t)', '(note.viewed,view,{},f)', ...shippedLines];
   assert.deepEqual(listed(database), [
     '(sample.note_add,"{sample.note.add,sample.note.read}",light_change,aaaaaaa,none,none)',
     '(sample.note_old,{sample.note.read},,aaaaaaa,none,none)',
@@ -353,7 +352,7 @@ test('release rows: after the step the database holds the list, and nothing else
     actions: rows.actions,
   };
   assert.deepEqual(await applyRows(url, next, second), {
-    actions: { added: 0, extended: 0, retired: 0, left: 3 },
+    actions: { added: 0, extended: 0, retired: 0, left: 4 },
     operations: { added: 1, changed: 2, removed: 1, left: 1 },
     stepKinds: noKinds,
   });
@@ -397,7 +396,11 @@ test('release rows: an action is added or retired, never changed in kind or drop
     // An operation that is new: a refusal keeps it out too.
     applyRows(url, { stepKinds: [], operations: [operation('sample.note_read')], actions }, first);
   const viewed = action('note.viewed', { detailKeys: ['count', 'filter'] });
-  await applyRows(url, { stepKinds: [], operations: [], actions: [shipped, viewed] }, first);
+  await applyRows(
+    url,
+    { stepKinds: [], operations: [], actions: [...shippedActions, viewed] },
+    first,
+  );
 
   const before = held(database);
   const refused = async (rows: ActionRow[], ...problems: string[]): Promise<void> => {
@@ -412,60 +415,72 @@ test('release rows: an action is added or retired, never changed in kind or drop
     `action ${code}: it is not on the list any more: declare it with retired: true`;
   const inUseAgain =
     'action note.viewed: it was retired and is in use again: give what is new a code of its own';
-  await refused([shipped, { ...viewed, class: 'list' }], ofAnotherClass);
-  await refused([shipped, { ...viewed, detailKeys: ['filter', 'since'] }], without('count'));
-  await refused([shipped], dropped('note.viewed'));
+  await refused([...shippedActions, { ...viewed, class: 'list' }], ofAnotherClass);
+  await refused(
+    [...shippedActions, { ...viewed, detailKeys: ['filter', 'since'] }],
+    without('count'),
+  );
+  await refused([...shippedActions], dropped('note.viewed'));
   // Everything that is wrong at once, in order. Nor does retiring one let anything else pass.
   await refused(
     [{ ...viewed, class: 'export', detailKeys: [], retired: true }],
     ofAnotherClass,
     without('count'),
     without('filter'),
+    dropped('session.ended_at_limit'),
     dropped('setting.change'),
   );
 
   // Grown, and in another order: the new keys come, and the old ones stay.
   const grown = { ...viewed, detailKeys: ['since', 'filter', 'count'] };
-  assert.deepEqual((await apply(shipped, grown)).actions, {
-    ...{ added: 0, extended: 1, retired: 0, left: 1 },
+  assert.deepEqual((await apply(...shippedActions, grown)).actions, {
+    ...{ added: 0, extended: 1, retired: 0, left: 2 },
   });
   assert.deepEqual(listed(database).slice(1), [
     '(note.viewed,view,"{since,filter,count}",f)',
-    shippedLine,
+    ...shippedLines,
   ]);
   // The order alone is no difference.
   const grownRow = held(database);
   assert.deepEqual(
-    (await apply(shipped, { ...viewed, detailKeys: ['count', 'filter', 'since'] })).actions,
+    (await apply(...shippedActions, { ...viewed, detailKeys: ['count', 'filter', 'since'] }))
+      .actions,
     {
-      ...{ added: 0, extended: 0, retired: 0, left: 2 },
+      ...{ added: 0, extended: 0, retired: 0, left: 3 },
     },
   );
   assert.deepEqual(held(database), grownRow);
 
   // Retired, with a key more at once; then never in use again.
   const retired = { ...grown, detailKeys: [...grown.detailKeys, 'kind'], retired: true };
-  assert.deepEqual((await apply(shipped, retired)).actions, {
-    ...{ added: 0, extended: 1, retired: 1, left: 1 },
+  assert.deepEqual((await apply(...shippedActions, retired)).actions, {
+    ...{ added: 0, extended: 1, retired: 1, left: 2 },
   });
   assert.deepEqual(listed(database).slice(1), [
     '(note.viewed,view,"{since,filter,count,kind}",t)',
-    shippedLine,
+    ...shippedLines,
   ]);
   const after = held(database);
-  await assert.rejects(apply(shipped, { ...retired, retired: false }), refusedWith(inUseAgain));
+  await assert.rejects(
+    apply(...shippedActions, { ...retired, retired: false }),
+    refusedWith(inUseAgain),
+  );
   assert.deepEqual(held(database), after);
-  assert.deepEqual((await apply(shipped, retired)).actions, {
-    ...{ added: 0, extended: 0, retired: 0, left: 2 },
+  assert.deepEqual((await apply(...shippedActions, retired)).actions, {
+    ...{ added: 0, extended: 0, retired: 0, left: 3 },
   });
   // It stays among the rows: retired is not dropped.
-  await assert.rejects(apply(shipped), refusedWith(dropped('note.viewed')));
+  await assert.rejects(apply(...shippedActions), refusedWith(dropped('note.viewed')));
   assert.deepEqual(held(database), after);
 });
 
 test('release rows: nobody but the migration login takes the step [ADR-003]', async () => {
   const database = await released();
-  const rows = { stepKinds: [], operations: [operation('sample.note_read')], actions: [shipped] };
+  const rows = {
+    stepKinds: [],
+    operations: [operation('sample.note_read')],
+    actions: shippedActions,
+  };
   const before = held(database);
   const superuser = server.url(database);
   await connected(superuser, async (other) => {
@@ -518,12 +533,12 @@ test('release rows: the step is whole or not at all, and a second run changes no
   const large = {
     stepKinds: [],
     operations: names.map((name) => operation(name)),
-    actions: [shipped],
+    actions: shippedActions,
   };
   const small = {
     stepKinds: [],
     operations: [operation('sample.gone'), operation('sample.op_0000', { permissions: [] })],
-    actions: [shipped, action('note.viewed')],
+    actions: [...shippedActions, action('note.viewed')],
   };
   await applyRows(url, small, first);
   const before = held(database);
@@ -531,7 +546,7 @@ test('release rows: the step is whole or not at all, and a second run changes no
   const next: ReleaseRows = {
     stepKinds: [],
     operations: large.operations,
-    actions: [shipped, action('note.viewed', { retired: true }), action('note.added')],
+    actions: [...shippedActions, action('note.viewed', { retired: true }), action('note.added')],
   };
 
   // A failure at each stage: at one row in the middle, and at the very end.
@@ -573,7 +588,7 @@ test('release rows: the step is whole or not at all, and a second run changes no
   await assert.rejects(
     applyRows(
       url,
-      { ...next, actions: [...many, shipped, action('note.viewed', { class: 'list' })] },
+      { ...next, actions: [...many, ...shippedActions, action('note.viewed', { class: 'list' })] },
       second,
     ),
     RowsRefused,
@@ -608,15 +623,15 @@ test('release rows: the step is whole or not at all, and a second run changes no
   // Then it goes through, and a second run writes nothing, not even the same.
   const begun = Date.now();
   assert.deepEqual(await applyRows(url, next, second), {
-    actions: { added: 1, extended: 0, retired: 1, left: 1 },
+    actions: { added: 1, extended: 0, retired: 1, left: 2 },
     operations: { added: 4999, changed: 1, removed: 1, left: 0 },
     stepKinds: noKinds,
   });
   t.diagnostic(`5,000 operations in ${String(Date.now() - begun)} ms`);
   const whole = held(database);
-  assert.equal(whole.length, 5003);
+  assert.equal(whole.length, 5004);
   assert.deepEqual(await applyRows(url, next, third), {
-    actions: { added: 0, extended: 0, retired: 0, left: 3 },
+    actions: { added: 0, extended: 0, retired: 0, left: 4 },
     operations: { added: 0, changed: 0, removed: 0, left: 5000 },
     stepKinds: noKinds,
   });
@@ -626,7 +641,11 @@ test('release rows: the step is whole or not at all, and a second run changes no
 test('release rows: a step waits for a migration run and for another step [NFR-OPS]', async () => {
   const database = await released();
   const url = asMigration(database);
-  const rows = { stepKinds: [], operations: [operation('sample.note_read')], actions: [shipped] };
+  const rows = {
+    stepKinds: [],
+    operations: [operation('sample.note_read')],
+    actions: shippedActions,
+  };
   const before = held(database);
   await connected(server.url(database), async (other) => {
     await other.query('SELECT pg_advisory_lock($1)', [runLock]);
@@ -657,7 +676,7 @@ test('release rows: the check names each difference and writes nothing [NFR-OPS]
       operation('sample.d'),
     ],
     actions: [
-      shipped,
+      ...shippedActions,
       action('note.a', { detailKeys: ['one', 'two'] }),
       action('note.b'),
       action('note.c'),
@@ -692,6 +711,7 @@ test('release rows: the check names each difference and writes nothing [NFR-OPS]
       { kind: 'action differs', name: 'note.c' },
       { kind: 'action differs', name: 'note.e' },
       { kind: 'action missing', name: 'note.f' },
+      { kind: 'action not in the list', name: 'session.ended_at_limit' },
       { kind: 'action not in the list', name: 'setting.change' },
       { kind: 'action not retired', name: 'note.d' },
       { kind: 'operation differs', name: 'sample.b' },
@@ -826,7 +846,7 @@ test('release rows: a row of a wrong form is told before anything is sent [ADR-0
   const rows: ReleaseRows = {
     stepKinds: [],
     operations: [operation(longest, { permissions: ten })],
-    actions: [shipped, action(part('n', 63), { detailKeys: [part('k', 63)] })],
+    actions: [...shippedActions, action(part('n', 63), { detailKeys: [part('k', 63)] })],
   };
   await applyRows(asMigration(database), rows, part('a', 40));
   assert.deepEqual(await rowDifferences(asMigration(database), rows), []);
@@ -861,13 +881,17 @@ test('release rows: an event takes a new action right after the step, and a reti
   const url = asMigration(database);
   await applyRows(
     url,
-    { stepKinds: [], operations: [], actions: [shipped, action('note.viewed')] },
+    { stepKinds: [], operations: [], actions: [...shippedActions, action('note.viewed')] },
     first,
   );
   assert.equal(await write('note.viewed'), 1);
   assert.equal(await write('note.never'), notOnTheList);
   const retired = action('note.viewed', { retired: true });
-  await applyRows(url, { stepKinds: [], operations: [], actions: [shipped, retired] }, second);
+  await applyRows(
+    url,
+    { stepKinds: [], operations: [], actions: [...shippedActions, retired] },
+    second,
+  );
   assert.equal(await write('note.viewed'), 1);
 });
 
@@ -876,7 +900,7 @@ test('release rows: the check sees the lists as of one moment, and cannot write 
   const rows: ReleaseRows = {
     stepKinds: [],
     operations: [operation('sample.note_read')],
-    actions: [shipped],
+    actions: shippedActions,
   };
   await applyRows(asMigration(database), rows, first);
   const url = server.url(database);
@@ -959,7 +983,7 @@ test('release rows: the step fills the proof and the second person, and the chec
   const wanted: ReleaseRows = {
     stepKinds: [],
     operations: [operation('sample.a'), operation('sample.b')],
-    actions: [shipped],
+    actions: shippedActions,
   };
   assert.deepEqual(await rowDifferences(url, wanted), [
     { kind: 'operation differs', name: 'sample.a' },

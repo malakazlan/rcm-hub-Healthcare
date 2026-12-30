@@ -59,6 +59,9 @@ importers:
       '@rcm/schema':
         specifier: workspace:*
         version: link:../../packages/schema
+      '@rcm/work-channel':
+        specifier: workspace:*
+        version: link:../../packages/work-channel
       fastify:
         specifier: 5.12.10
         version: 5.12.10

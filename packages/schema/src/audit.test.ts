@@ -795,7 +795,8 @@ test('audit: no login and not the audit owner changes or removes an event [FR-P3
       await client.query('ROLLBACK');
     });
   }
-  // Only the application and the logins of the jobs call the function, and nobody its helpers.
+  // The application, the logins of the jobs and the owner of the resolver, which writes the end
+  // of a session at its limit, call the function, and nobody its helpers.
   assert.deepEqual(
     await read(
       `SELECT p.proname::text AS function, r.rolname::text AS role
@@ -805,7 +806,10 @@ test('audit: no login and not the audit owner changes or removes an event [FR-P3
           AND pg_catalog.has_function_privilege(r.oid, p.oid, 'EXECUTE')
         ORDER BY 1, 2`,
     ),
-    ['rcm_application', 'rcm_job_bulk', 'rcm_job_interactive', 'rcm_job_normal'].map((role) => ({
+    [
+      ...['rcm_application', 'rcm_job_bulk', 'rcm_job_interactive', 'rcm_job_normal'],
+      'rcm_owner_scope',
+    ].map((role) => ({
       function: 'audit_append',
       role,
     })),
@@ -955,6 +959,42 @@ test('audit: the firm and the actor are those of the scope, whatever the caller 
   assert.deepEqual(
     await read('SELECT practice_id FROM audit.event_record WHERE event_id = $1', [under]),
     [{ practice_id: a1 }],
+  );
+});
+
+test('audit: an account of another firm that is named tells nothing of that firm [FR-P2-001, FR-P3-039, ADR-002, LD-220]', async () => {
+  // Known in the second firm, under an identifier of its own.
+  const inB: Stated = { firm: firmB, account: adminB, all: true, session };
+  const ofAccount = (record: string): Given => ({ ...base, record_type: 'account', record });
+  await appended(inB, ofAccount(adminB));
+  const its = 'SELECT * FROM audit.identity_record WHERE firm_id = $1 ORDER BY id';
+  const before = await read(its, [firmB]);
+
+  // The one that the second firm has and one that nobody has leave the same event.
+  const there = await eventOf(await appended(everywhere, ofAccount(adminB)));
+  const nowhere = await eventOf(await appended(everywhere, ofAccount(uuid('96'))));
+  const rest = ({ id, occurred_at, record_identifier, ...columns }: Row): Row => {
+    assert.ok(id !== undefined && occurred_at !== undefined && record_identifier !== null);
+    return columns;
+  };
+  assert.deepEqual(rest(there), rest(nowhere));
+  assert.deepEqual([there.firm_id, there.practice_id], [firmA, null]);
+  // No column holds what the row of the second firm says, and that row is as it was.
+  const values = Object.values(there).map(String);
+  const theirs = before.filter(({ subject_id: of }) => of === adminB);
+  assert.equal(theirs.length, 1);
+  for (const one of [theirs[0]?.id, theirs[0]?.internal_identifier, adminB, firmB]) {
+    assert.equal(values.includes(String(one)), false);
+  }
+  assert.deepEqual(await read(its, [firmB]), before);
+  // What the first firm keeps of it: that it named this key, of no practice.
+  assert.deepEqual(
+    await read(
+      `SELECT internal_identifier, practice_id, state FROM audit.identity_record
+        WHERE firm_id = $1 AND subject_type = 'account' AND subject_id = $2`,
+      [firmA, adminB],
+    ),
+    [{ internal_identifier: there.record_identifier, practice_id: null, state: 'current' }],
   );
 });
 
@@ -1338,7 +1378,7 @@ test('audit: a caller cannot say which roles, and the arguments are what they we
         ].join(', '),
         definer: true,
         owner: 'rcm_owner_audit',
-        execute: 'rcm_application,rcm_job_bulk,rcm_job_interactive,rcm_job_normal',
+        execute: 'rcm_application,rcm_job_bulk,rcm_job_interactive,rcm_job_normal,rcm_owner_scope',
       },
     ],
   );

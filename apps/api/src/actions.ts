@@ -11,6 +11,13 @@ export const actionsWith = (hasFiles: boolean): readonly unknown[] => [
     // No operation changes a setting yet: the function of the settings store writes it.
     writtenBy: 'function',
   }),
+  defineAction({
+    code: 'session.ended_at_limit',
+    class: 'other',
+    detailKeys: ['cause'],
+    // The function that finds a session by its token writes it, and nobody acts.
+    writtenBy: 'function',
+  }),
   ...sessionActions,
   ...(hasFiles ? fileActions : []),
 ];

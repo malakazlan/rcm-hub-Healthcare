@@ -43,6 +43,7 @@ const [databaseName, poolerName] = ['rcm-database', 'rcm-pooler'];
 /** The number of the key service holds its certificate for the pooler, and its root. */
 const numbers = {
   rcm_application: 2001,
+  rcm_resolve: 2008,
   rcm_emergency: 2002,
   rcm_queue: 2004,
   rcm_job_interactive: 2005,

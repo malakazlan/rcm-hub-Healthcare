@@ -38,6 +38,7 @@ const root = resolve(import.meta.dirname, '../../..');
 /** The numbers that hold the certificates of the pooled roles. */
 const numbers = {
   rcm_application: 2001,
+  rcm_resolve: 2008,
   rcm_emergency: 2002,
   rcm_queue: 2004,
   rcm_job_interactive: 2005,
@@ -410,6 +411,7 @@ test('key door: on the socket each user is its own logins in their own database,
     pgbouncer: {
       rcm: [
         'rcm_application',
+        'rcm_resolve',
         'rcm_emergency',
         'rcm_queue',
         'rcm_job_interactive',
@@ -452,11 +454,11 @@ test('key door: on the socket each user is its own logins in their own database,
            FROM pg_roles, pg_database
           WHERE rolname IN ('rcm_application', 'rcm_emergency', 'rcm_migration', 'rcm_queue',
                             'rcm_job_interactive', 'rcm_job_normal', 'rcm_job_bulk',
-                            'rcm_key_service', 'rcm_keys_migration')
+                            'rcm_resolve', 'rcm_key_service', 'rcm_keys_migration')
             AND datname LIKE 'rcm%' AND has_database_privilege(rolname, datname, 'CONNECT')`),
     'rcm_application rcm, rcm_emergency rcm, rcm_job_bulk rcm, rcm_job_interactive rcm, ' +
       'rcm_job_normal rcm, rcm_key_service rcm_keys, rcm_keys_migration rcm_keys, ' +
-      'rcm_migration rcm, rcm_queue rcm',
+      'rcm_migration rcm, rcm_queue rcm, rcm_resolve rcm',
   );
 });
 
@@ -470,8 +472,8 @@ const atWork = (role: string, name: string): number =>
 const heldIn = (name: string): number =>
   Number(
     sql(`SELECT count(*) FROM pg_stat_activity WHERE datname = '${name}'
-          AND usename IN ('rcm_application', 'rcm_emergency', 'rcm_queue', 'rcm_job_interactive',
-                          'rcm_job_normal', 'rcm_job_bulk', 'rcm_key_service')`),
+          AND usename IN ('rcm_application', 'rcm_resolve', 'rcm_emergency', 'rcm_queue',
+                          'rcm_job_interactive', 'rcm_job_normal', 'rcm_job_bulk', 'rcm_key_service')`),
   );
 /** As many callers as this, each with one statement that lasts so long; and how each ended. */
 const crowd = (role: Role, name: string, count: number, seconds: number, door = pooler) =>
@@ -528,7 +530,7 @@ test('key door: a crowd at one database takes no place of the other, and neither
   });
   assert.equal(await entry(at(service, pairs[service], 'rcm_keys')), 'rcm_key_service in rcm_keys');
   assert.equal(atWork('rcm_application', 'rcm'), 60, 'the crowd was there all the time');
-  assert.ok(heldIn('rcm') <= 79, String(heldIn('rcm')));
+  assert.ok(heldIn('rcm') <= 84, String(heldIn('rcm')));
   assert.deepEqual(tally(await application), { answered: 60, query_wait_timeout: 20 });
 
   const keysCrowd = crowd(service, 'rcm_keys', 40, 4);
@@ -545,6 +547,7 @@ test('key door: a crowd at one database takes no place of the other, and neither
 test('key door: the server has a place for every login of both databases and the superuser [LD-181]', async () => {
   const callers = [
     crowd('rcm_application', 'rcm', 60, 5),
+    crowd('rcm_resolve', 'rcm', 5, 5),
     crowd('rcm_emergency', 'rcm', 2, 5),
     crowd('rcm_queue', 'rcm', 3, 5),
     crowd('rcm_job_interactive', 'rcm', 6, 5),
@@ -566,8 +569,8 @@ test('key door: the server has a place for every login of both databases and the
   }
   const everybody = `SELECT count(*) FROM pg_stat_activity
     WHERE state = 'active' AND query LIKE 'SELECT pg_sleep(%'`;
-  await until('all 103 are at work', 20, () => sql(everybody) === '103');
-  assert.deepEqual(tally((await Promise.all(callers)).flat()), { answered: 99 });
+  await until('all 108 are at work', 20, () => sql(everybody) === '108');
+  assert.deepEqual(tally((await Promise.all(callers)).flat()), { answered: 104 });
 });
 
 test('key door: after a restart of the server both databases are there, and the store works again [LD-181]', async () => {

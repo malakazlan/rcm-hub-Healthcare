@@ -35,6 +35,7 @@ test('deployment: the files beside the Dockerfile are what the lists of both dat
 test('deployment: each login has a door into its own database and no other [ADR-003, LD-181]', () => {
   assert.deepEqual(lines('pg_hba.conf'), [
     'local rcm rcm_application peer map=pooler',
+    'local rcm rcm_resolve peer map=pooler',
     'local rcm rcm_emergency peer map=pooler',
     'local rcm rcm_queue peer map=pooler',
     'local rcm rcm_job_interactive peer map=pooler',
@@ -49,6 +50,7 @@ test('deployment: each login has a door into its own database and no other [ADR-
   ]);
   assert.deepEqual(lines('pg_ident.conf'), [
     'pooler pgbouncer rcm_application',
+    'pooler pgbouncer rcm_resolve',
     'pooler pgbouncer rcm_emergency',
     'pooler pgbouncer rcm_queue',
     'pooler pgbouncer rcm_job_interactive',
@@ -60,6 +62,7 @@ test('deployment: each login has a door into its own database and no other [ADR-
   ]);
   assert.deepEqual(lines('pgbouncer_hba.conf'), [
     'hostssl rcm rcm_application 0.0.0.0/0 cert',
+    'hostssl rcm rcm_resolve 0.0.0.0/0 cert',
     'hostssl rcm rcm_emergency 0.0.0.0/0 cert',
     'hostssl rcm rcm_queue 0.0.0.0/0 cert',
     'hostssl rcm rcm_job_interactive 0.0.0.0/0 cert',
@@ -72,6 +75,7 @@ test('deployment: each login has a door into its own database and no other [ADR-
   ]);
   assert.deepEqual(lines('pgbouncer_users.txt'), [
     '"rcm_application" ""',
+    '"rcm_resolve" ""',
     '"rcm_emergency" ""',
     '"rcm_queue" ""',
     '"rcm_job_interactive" ""',
@@ -82,15 +86,15 @@ test('deployment: each login has a door into its own database and no other [ADR-
 });
 
 test('deployment: the limits leave room for every login of both databases [ADR-031, LD-181]', () => {
-  assert.ok(lines('postgresql.conf').includes('max_connections = 109'));
+  assert.ok(lines('postgresql.conf').includes('max_connections = 114'));
   const pooler = lines('pgbouncer.ini');
   assert.deepEqual(pooler.slice(0, 4), [
     '[databases]',
-    'rcm = host=/run/rcm/socket port=5432 max_db_connections=79',
+    'rcm = host=/run/rcm/socket port=5432 max_db_connections=84',
     'rcm_keys = host=/run/rcm/socket port=5432 max_db_connections=20',
     '[pgbouncer]',
   ]);
-  assert.ok(pooler.includes('max_client_conn = 398'));
+  assert.ok(pooler.includes('max_client_conn = 408'));
   assert.ok(pooler.includes('pool_mode = transaction'));
   assert.deepEqual(
     pooler.filter((line) => line.startsWith('max_db_connections')),

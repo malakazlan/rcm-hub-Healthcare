@@ -88,7 +88,7 @@ test('isolation: without a scope every login reads nothing and writes nothing [S
   // permissions, three of the audit trail, and the operations by the two logins for people),
   // and the insert of the migration login into its own record.
   assert.equal(count('notApplicable'), 14);
-  // The six logins of the pooler went through it: the application alone does something else here.
+  // The seven logins of the pooler went through it: the application alone does something else here.
   for (const login of logins.filter(({ pool }) => pool !== null)) {
     assert.match(pooler.log(), new RegExp(`user=${login.name}\\b`), login.name);
   }
@@ -103,6 +103,7 @@ test('isolation: without a scope every login reads nothing and writes nothing [S
   );
   const holdsNothing = [
     'rcm_migration',
+    'rcm_resolve',
     'rcm_queue',
     'rcm_job_interactive',
     'rcm_job_normal',

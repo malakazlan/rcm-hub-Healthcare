@@ -457,6 +457,7 @@ test("stack: a process sees its own keys and no other's [LD-171]", () => {
     'rcm-pooler': [socket, 'certificates/pooler /run/rcm/certificates/pooler closed'],
     'rcm-api': [
       'certificates/rcm_application /run/rcm/certificates closed',
+      'certificates/rcm_resolve /run/rcm/resolver closed',
       'certificates/id_api /run/rcm/identity closed',
     ],
     'rcm-keys': [
@@ -516,6 +517,8 @@ test("stack: a process sees its own keys and no other's [LD-171]", () => {
   for (const mount of [
     folder('pooler'),
     folder('rcm_emergency'),
+    folder('rcm_resolve'),
+    { ...folder(own), target: '/run/rcm/resolver' },
     folder('rcm_key_service'),
     folder('keys'),
     // Its own, in the place of the other.
@@ -553,6 +556,7 @@ test("stack: a process sees its own keys and no other's [LD-171]", () => {
     rcm_key_service: ['/run/rcm/certificates', 'rcm-keys', 'rcm-keyinit'],
     keys: ['/run/rcm/keys', 'rcm-keys'],
     id_api: ['/run/rcm/identity', 'rcm-api'],
+    rcm_resolve: ['/run/rcm/resolver', 'rcm-api'],
     rcm_queue: ['/run/rcm/certificates', 'rcm-taker'],
     rcm_job_interactive: ['/run/rcm/certificates', 'rcm-jobsfast'],
     rcm_job_normal: ['/run/rcm/certificates', 'rcm-jobs'],
@@ -789,6 +793,7 @@ test('stack: the programs of the keys have their settings and their words, and n
     ['rcm-certificates', certificates.with(1, '/run/rcm/other')],
     ...[
       'rcm_application=1105',
+      'rcm_resolve=1103',
       'rcm_emergency=1000',
       'rcm_queue=1000',
       'rcm_job_interactive=1106',
@@ -799,6 +804,8 @@ test('stack: the programs of the keys have their settings and their words, and n
       'rcm-certificates',
       certificates.map((word) => (word.startsWith(owner.replace(/\d+/, '')) ? owner : word)),
     ]),
+    ['rcm-certificates', certificates.filter((word) => !/^(--together|.*,.*)$/.test(word))],
+    ['rcm-certificates', certificates.map((word) => word.replace(',rcm_resolve', ',rcm_queue'))],
     ['rcm-certificates', certificates.map((word) => word.replace('api=1000', 'api=1001'))],
     ['rcm-certificates', certificates.map((word) => word.replace('rcm-keys', 'rcm-api'))],
     ['rcm-certificates', certificates.slice(0, -2)],
@@ -1040,6 +1047,11 @@ test('stack: it holds no secret, and asks for four values that are none [NFR-SEC
       '&sslrootcert=/run/rcm/certificates/authority.crt' +
       '&sslcert=/run/rcm/certificates/client.crt' +
       '&sslkey=/run/rcm/certificates/client.key',
+    RCM_RESOLVE_DATABASE_URL:
+      'postgres://rcm_resolve@rcm-pooler:6432/rcm?sslmode=verify-full' +
+      '&sslrootcert=/run/rcm/resolver/authority.crt' +
+      '&sslcert=/run/rcm/resolver/client.crt' +
+      '&sslkey=/run/rcm/resolver/client.key',
     RCM_KEYS_URL: doorOfKeys,
     RCM_KEYS_CERTIFICATE: '/run/rcm/identity/client.crt',
     RCM_KEYS_KEY: '/run/rcm/identity/client.key',
@@ -1151,9 +1163,11 @@ test('stack: each runs the program that it is named for, as the user that the pi
     'rcm-certificates': [
       'root',
       'rcm-certificates /run/rcm/certificates --pooler-names rcm-pooler' +
-        ' --owner rcm_application=1000 --owner rcm_emergency=1103 --owner rcm_queue=1106' +
+        ' --owner rcm_application=1000 --owner rcm_resolve=1000 --owner rcm_emergency=1103' +
+        ' --owner rcm_queue=1106' +
         ' --owner rcm_job_interactive=1107 --owner rcm_job_normal=1108 --owner rcm_job_bulk=1109' +
-        ' --owner rcm_key_service=1105 --proof-secret api' +
+        ' --owner rcm_key_service=1105 --together rcm_application,rcm_resolve' +
+        ' --proof-secret api' +
         ' --key-door-names rcm-keys --identity api=1000',
     ],
     'rcm-keyroot': ['root', program('root.ts make')],
@@ -1168,13 +1182,14 @@ test('stack: each runs the program that it is named for, as the user that the pi
     'rcm-keycheck': [socketOf('postgres'), ofKeys('check')],
     'rcm-keyinit': ['1105:1105', program('init.ts')],
   });
-  // Every role of the pooler has an owner. The second runs nothing yet, and none but the first is
-  // somebody of the images: the four after it are the workers, and the last is the key service.
+  // Every role of the pooler has an owner. The third runs nothing yet, and none but the first two
+  // is somebody of the images, the server: the four after it are the workers, and the last is the key service.
   const roles = [...readText('deploy/database/pgbouncer_users.txt').matchAll(/^"(\w+)"/gm)];
   assert.deepEqual(
     roles.map(([, name]) => name),
     [
       'rcm_application',
+      'rcm_resolve',
       'rcm_emergency',
       'rcm_queue',
       'rcm_job_interactive',

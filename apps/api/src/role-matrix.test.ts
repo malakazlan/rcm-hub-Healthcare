@@ -23,7 +23,7 @@ const codesOf = ({ permission }: Operation): readonly string[] | null =>
 function targetOf(operation: Operation, practice: string | null): Target | undefined {
   // One form of input leaves the practice out where the others say that there is none.
   const inputs = [practice, ...(practice === null ? [undefined] : [])].map((one) => ({
-    ...{ practice: one, part: record, removal: record, upload: record },
+    ...{ practice: one, part: record, removal: record, upload: record, user_account: record },
   }));
   return inputs
     .map((input) => operation.target(input))
