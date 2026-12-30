@@ -473,7 +473,7 @@ test('role matrix: nobody reads a row of the other firm, whatever they hold in t
   }
 });
 
-test('role matrix: the lists of this build are released, and once more changes nothing [FR-P2-021, SR-P2-052]', async () => {
+test('role matrix: the lists of this build are released, once more changes nothing, and an old role gives nothing [FR-P2-021, SR-P2-052]', async () => {
   const lists = ['permission_key', 'permission', 'role_key', 'role', 'role_permission'];
   /** How many rows, and what they hold with the transaction that wrote each. */
   const held = (): string[][] =>
@@ -491,8 +491,24 @@ test('role matrix: the lists of this build are released, and once more changes n
     first.map(([count]) => count),
     ['253', '253', '14', '14', '592'],
   );
-  await bringRows(server, product.database, { operations: [], actions: [], access });
+  const release = (cells = access.cells): Promise<void> =>
+    bringRows(server, product.database, {
+      ...{ operations: [], actions: [] },
+      access: { ...access, cells },
+    });
+  await release();
   assert.deepEqual(held(), first);
+
+  // A release that changes a role leaves its old version there, and nobody holds that one.
+  const { token } = member('biller');
+  const ofBiller = async (): Promise<string[]> => pairsOf(await principalOf(token));
+  await release(access.cells.filter(({ role, mark }) => role !== 'biller' || mark !== 'assigned'));
+  assert.deepEqual(
+    await ofBiller(),
+    cellsOf('biller').filter((pair) => !pair.endsWith(' assigned')),
+  );
+  await release();
+  assert.deepEqual(await ofBiller(), cellsOf('biller'));
 });
 
 test('role matrix: a scope opens and is judged within the time of a request [NF-P2-01]', async (t) => {
