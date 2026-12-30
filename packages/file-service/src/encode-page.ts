@@ -1,11 +1,6 @@
 import { once } from 'node:events';
 import { Worker } from 'node:worker_threads';
-import type { Picture, Rectangle } from '@rcm/picture';
-
-export interface PageToEncode {
-  picture: Picture;
-  masks: readonly Rectangle[];
-}
+import type { PageToEncode } from './encode-worker.ts';
 
 /**
  * The PNG of a picture, white under its masks, made in a thread of its own: the largest page
