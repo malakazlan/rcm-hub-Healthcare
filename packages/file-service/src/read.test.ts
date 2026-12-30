@@ -1224,6 +1224,30 @@ test('reading: an object and a directory that cannot be removed are told in the 
   const words = engine(saw([['BALANCE', box, 90]]));
   assert.deepEqual(await read(part, { ...words, keys: stuck }), { outcome: 'again' });
   assert.deepEqual(codes(), ['file.read.object_not_removed', 'file.read.keys_unavailable']);
+
+  // A file in the place of the step's directory once the last picture is read: no user can take
+  // a directory out of it, an administrator neither.
+  lines.length = 0;
+  let inTheWay = '';
+  const blocking: ObjectStore = {
+    ...store,
+    put: (...given) => {
+      const [step = ''] = readdirSync(sandboxRoot);
+      inTheWay = join(sandboxRoot, step);
+      rmSync(inTheWay, { recursive: true });
+      writeFileSync(inTheWay, '');
+      return store.put(...given);
+    },
+  };
+  const other = await placed([small], { sizes: [smallSize] });
+  try {
+    assert.deepEqual(await read(other, { ...words, store: blocking }), {
+      ...{ outcome: 'ready', pages: 1 },
+    });
+  } finally {
+    rmSync(inTheWay, { force: true });
+  }
+  assert.deepEqual(codes(), ['file.read.directory_not_removed']);
 });
 
 test('reading: the document of a firm that is suspended waits, and without the permission to upload its step has failed; neither changes it [FR-P4-010, ADR-014]', async () => {
