@@ -296,6 +296,12 @@ importers:
       '@rcm/page-child-contract':
         specifier: workspace:*
         version: link:../page-child-contract
+      '@rcm/picture':
+        specifier: workspace:*
+        version: link:../picture
+      '@rcm/read-child-contract':
+        specifier: workspace:*
+        version: link:../read-child-contract
       '@rcm/sandbox':
         specifier: workspace:*
         version: link:../sandbox
@@ -312,6 +318,9 @@ importers:
       '@rcm/page-child-test':
         specifier: workspace:*
         version: link:../page-child-test
+      '@rcm/read-child-test':
+        specifier: workspace:*
+        version: link:../read-child-test
       '@rcm/test-db':
         specifier: workspace:*
         version: link:../test-db
