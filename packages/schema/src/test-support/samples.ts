@@ -10,6 +10,12 @@ export const shippedActions: ActionRow[] = [
     detailKeys: ['cause'],
     retired: false,
   },
+  ...['session.sign_in_failed', 'session.signed_in'].map((code) => ({
+    code,
+    class: 'other',
+    detailKeys: [],
+    retired: false,
+  })),
   {
     code: 'setting.change',
     class: 'change',

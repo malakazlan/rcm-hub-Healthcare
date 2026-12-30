@@ -6,7 +6,7 @@ DO $$
 DECLARE
   wanted text;
 BEGIN
-  FOREACH wanted IN ARRAY ARRAY['rcm_owner_tables', 'rcm_owner_scope', 'rcm_owner_audit', 'rcm_owner_queue', 'rcm_owner_files', 'rcm_owner_session', 'rcm_owner_access', 'rcm_owner_notice', 'rcm_migration', 'rcm_application', 'rcm_resolve', 'rcm_emergency', 'rcm_queue', 'rcm_job_interactive', 'rcm_job_normal', 'rcm_job_bulk'] LOOP
+  FOREACH wanted IN ARRAY ARRAY['rcm_owner_tables', 'rcm_owner_scope', 'rcm_owner_audit', 'rcm_owner_queue', 'rcm_owner_files', 'rcm_owner_session', 'rcm_owner_access', 'rcm_owner_notice', 'rcm_owner_short', 'rcm_migration', 'rcm_application', 'rcm_resolve', 'rcm_sign_in', 'rcm_emergency', 'rcm_queue', 'rcm_job_interactive', 'rcm_job_normal', 'rcm_job_bulk'] LOOP
     IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = wanted) THEN
       EXECUTE pg_catalog.format('CREATE ROLE %I', wanted);
     END IF;
@@ -22,6 +22,7 @@ ALTER ROLE rcm_owner_files NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICA
 ALTER ROLE rcm_owner_session NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD NULL;
 ALTER ROLE rcm_owner_access NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD NULL;
 ALTER ROLE rcm_owner_notice NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD NULL;
+ALTER ROLE rcm_owner_short NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD NULL;
 
 ALTER ROLE rcm_migration LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD NULL CONNECTION LIMIT 2;
 ALTER ROLE rcm_migration RESET ALL;
@@ -52,6 +53,16 @@ ALTER ROLE rcm_resolve SET lock_timeout = 300;
 ALTER ROLE rcm_resolve SET deadlock_timeout = 100;
 ALTER ROLE rcm_resolve SET client_connection_check_interval = 1000;
 ALTER ROLE rcm_resolve SET search_path = pg_catalog, pg_temp;
+
+ALTER ROLE rcm_sign_in LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD NULL CONNECTION LIMIT 4;
+ALTER ROLE rcm_sign_in RESET ALL;
+ALTER ROLE rcm_sign_in SET statement_timeout = 10000;
+ALTER ROLE rcm_sign_in SET idle_in_transaction_session_timeout = 5000;
+ALTER ROLE rcm_sign_in SET transaction_timeout = 15000;
+ALTER ROLE rcm_sign_in SET lock_timeout = 300;
+ALTER ROLE rcm_sign_in SET deadlock_timeout = 100;
+ALTER ROLE rcm_sign_in SET client_connection_check_interval = 1000;
+ALTER ROLE rcm_sign_in SET search_path = pg_catalog, pg_temp;
 
 ALTER ROLE rcm_emergency LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD NULL CONNECTION LIMIT 2;
 ALTER ROLE rcm_emergency RESET ALL;
@@ -121,6 +132,8 @@ GRANT rcm_owner_access TO rcm_migration WITH INHERIT FALSE, SET TRUE;
 REVOKE ADMIN OPTION FOR rcm_owner_access FROM rcm_migration;
 GRANT rcm_owner_notice TO rcm_migration WITH INHERIT FALSE, SET TRUE;
 REVOKE ADMIN OPTION FOR rcm_owner_notice FROM rcm_migration;
+GRANT rcm_owner_short TO rcm_migration WITH INHERIT FALSE, SET TRUE;
+REVOKE ADMIN OPTION FOR rcm_owner_short FROM rcm_migration;
 
 -- What every role would otherwise have without being given it.
 DO $$
@@ -130,7 +143,7 @@ DECLARE
   ours text;
 BEGIN
   -- A limit can also be set for one role in one database, where it wins over the role's own.
-  FOREACH ours IN ARRAY ARRAY['rcm_owner_tables', 'rcm_owner_scope', 'rcm_owner_audit', 'rcm_owner_queue', 'rcm_owner_files', 'rcm_owner_session', 'rcm_owner_access', 'rcm_owner_notice', 'rcm_migration', 'rcm_application', 'rcm_resolve', 'rcm_emergency', 'rcm_queue', 'rcm_job_interactive', 'rcm_job_normal', 'rcm_job_bulk'] LOOP
+  FOREACH ours IN ARRAY ARRAY['rcm_owner_tables', 'rcm_owner_scope', 'rcm_owner_audit', 'rcm_owner_queue', 'rcm_owner_files', 'rcm_owner_session', 'rcm_owner_access', 'rcm_owner_notice', 'rcm_owner_short', 'rcm_migration', 'rcm_application', 'rcm_resolve', 'rcm_sign_in', 'rcm_emergency', 'rcm_queue', 'rcm_job_interactive', 'rcm_job_normal', 'rcm_job_bulk'] LOOP
     EXECUTE pg_catalog.format('ALTER ROLE %I IN DATABASE %I RESET ALL', ours, pg_catalog.current_database());
   END LOOP;
   -- The other databases of the server are no way round: there the lists below are whole.
@@ -140,9 +153,9 @@ BEGIN
   LOOP
     EXECUTE pg_catalog.format('REVOKE CONNECT ON DATABASE %I FROM PUBLIC', other);
   END LOOP;
-  EXECUTE pg_catalog.format('REVOKE ALL ON DATABASE %I FROM PUBLIC, rcm_owner_tables, rcm_owner_scope, rcm_owner_audit, rcm_owner_queue, rcm_owner_files, rcm_owner_session, rcm_owner_access, rcm_owner_notice, rcm_migration, rcm_application, rcm_resolve, rcm_emergency, rcm_queue, rcm_job_interactive, rcm_job_normal, rcm_job_bulk', pg_catalog.current_database());
-  EXECUTE pg_catalog.format('GRANT CONNECT ON DATABASE %I TO rcm_migration, rcm_application, rcm_resolve, rcm_emergency, rcm_queue, rcm_job_interactive, rcm_job_normal, rcm_job_bulk', pg_catalog.current_database());
-  EXECUTE pg_catalog.format('GRANT CREATE ON DATABASE %I TO rcm_owner_tables, rcm_owner_scope, rcm_owner_audit, rcm_owner_queue, rcm_owner_files, rcm_owner_session, rcm_owner_access, rcm_owner_notice', pg_catalog.current_database());
+  EXECUTE pg_catalog.format('REVOKE ALL ON DATABASE %I FROM PUBLIC, rcm_owner_tables, rcm_owner_scope, rcm_owner_audit, rcm_owner_queue, rcm_owner_files, rcm_owner_session, rcm_owner_access, rcm_owner_notice, rcm_owner_short, rcm_migration, rcm_application, rcm_resolve, rcm_sign_in, rcm_emergency, rcm_queue, rcm_job_interactive, rcm_job_normal, rcm_job_bulk', pg_catalog.current_database());
+  EXECUTE pg_catalog.format('GRANT CONNECT ON DATABASE %I TO rcm_migration, rcm_application, rcm_resolve, rcm_sign_in, rcm_emergency, rcm_queue, rcm_job_interactive, rcm_job_normal, rcm_job_bulk', pg_catalog.current_database());
+  EXECUTE pg_catalog.format('GRANT CREATE ON DATABASE %I TO rcm_owner_tables, rcm_owner_scope, rcm_owner_audit, rcm_owner_queue, rcm_owner_files, rcm_owner_session, rcm_owner_access, rcm_owner_notice, rcm_owner_short', pg_catalog.current_database());
   FOR found IN
     SELECT p.oid FROM pg_catalog.pg_proc p
      WHERE p.pronamespace = 'pg_catalog'::pg_catalog.regnamespace
@@ -157,7 +170,7 @@ GRANT EXECUTE ON FUNCTION pg_catalog.pg_advisory_xact_lock(integer,integer) TO r
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
 REVOKE USAGE ON LANGUAGE plpgsql FROM PUBLIC;
 -- An owner writes functions in it; a role that logs in could run any block of it.
-GRANT USAGE ON LANGUAGE plpgsql TO rcm_owner_tables, rcm_owner_scope, rcm_owner_audit, rcm_owner_queue, rcm_owner_files, rcm_owner_session, rcm_owner_access, rcm_owner_notice;
+GRANT USAGE ON LANGUAGE plpgsql TO rcm_owner_tables, rcm_owner_scope, rcm_owner_audit, rcm_owner_queue, rcm_owner_files, rcm_owner_session, rcm_owner_access, rcm_owner_notice, rcm_owner_short;
 ALTER DEFAULT PRIVILEGES FOR ROLE rcm_owner_tables REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
 ALTER DEFAULT PRIVILEGES FOR ROLE rcm_owner_scope REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
 ALTER DEFAULT PRIVILEGES FOR ROLE rcm_owner_audit REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
@@ -166,6 +179,7 @@ ALTER DEFAULT PRIVILEGES FOR ROLE rcm_owner_files REVOKE EXECUTE ON FUNCTIONS FR
 ALTER DEFAULT PRIVILEGES FOR ROLE rcm_owner_session REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
 ALTER DEFAULT PRIVILEGES FOR ROLE rcm_owner_access REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
 ALTER DEFAULT PRIVILEGES FOR ROLE rcm_owner_notice REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
+ALTER DEFAULT PRIVILEGES FOR ROLE rcm_owner_short REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
 
 -- Where the migration run records what it applied. One run at a time holds the lock.
 CREATE SCHEMA IF NOT EXISTS platform AUTHORIZATION rcm_owner_tables;
@@ -189,6 +203,8 @@ GRANT USAGE, CREATE ON SCHEMA platform TO rcm_owner_session;
 GRANT USAGE, CREATE ON SCHEMA platform TO rcm_owner_access;
 -- Each other owner makes its own things in that schema, and owns nothing else there.
 GRANT USAGE, CREATE ON SCHEMA platform TO rcm_owner_notice;
+-- Each other owner makes its own things in that schema, and owns nothing else there.
+GRANT USAGE, CREATE ON SCHEMA platform TO rcm_owner_short;
 GRANT USAGE ON SCHEMA platform TO rcm_migration;
 GRANT SELECT, INSERT ON platform.schema_migration TO rcm_migration;
 GRANT EXECUTE ON FUNCTION pg_catalog.pg_advisory_lock(bigint), pg_catalog.pg_advisory_unlock(bigint) TO rcm_migration;

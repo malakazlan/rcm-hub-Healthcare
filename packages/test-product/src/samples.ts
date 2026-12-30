@@ -179,6 +179,14 @@ export const samples: Samples = {
     // As with a practice.
     given_by: () => null,
   },
+  'identity.passkey': {
+    public_key: () => '\\x00',
+    // Its authenticator says no model, and it was never used.
+    authenticator_model: () => null,
+    transports: () => '{usb}',
+    device_name: () => null,
+    last_used_at: () => null,
+  },
   'identity.practice_assignment': {
     // The one account of the place holds it, and nobody gives their own.
     given_by: () => null,

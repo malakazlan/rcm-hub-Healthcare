@@ -552,6 +552,12 @@ importers:
       '@rcm/notices':
         specifier: workspace:*
         version: link:../notices
+      '@rcm/passkey':
+        specifier: workspace:*
+        version: link:../passkey
+      '@rcm/passkey-test':
+        specifier: workspace:*
+        version: link:../passkey-test
       '@rcm/schema':
         specifier: workspace:*
         version: link:../schema

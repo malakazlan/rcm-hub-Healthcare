@@ -916,6 +916,7 @@ test('queue functions: the application opens and queues, a job queues, and nobod
       rcm_migration: [notPermitted, notPermitted, notPermitted, notPermitted],
       rcm_application: [1, 1, notPermitted, notPermitted],
       rcm_resolve: [notPermitted, notPermitted, notPermitted, notPermitted],
+      rcm_sign_in: [notPermitted, notPermitted, notPermitted, notPermitted],
       rcm_emergency: [notPermitted, notPermitted, notPermitted, notPermitted],
       rcm_queue: [notPermitted, notPermitted, notPermitted, notPermitted],
       rcm_job_interactive: [notPermitted, 1, notPermitted, notPermitted],

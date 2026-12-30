@@ -19,6 +19,10 @@ export const actionsWith = (hasFiles: boolean): readonly unknown[] => [
     // The function that finds a session by its token writes it, and nobody acts.
     writtenBy: 'function',
   }),
+  // Those of a sign-in: the functions that the sign-in program calls write them.
+  ...['session.signed_in', 'session.sign_in_failed'].map((code) =>
+    defineAction({ code, class: 'other', detailKeys: [], writtenBy: 'function' }),
+  ),
   ...sessionActions,
   ...accessActions,
   ...(hasFiles ? fileActions : []),

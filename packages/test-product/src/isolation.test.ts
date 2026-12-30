@@ -104,6 +104,7 @@ test('isolation: without a scope every login reads nothing and writes nothing [S
   const holdsNothing = [
     'rcm_migration',
     'rcm_resolve',
+    'rcm_sign_in',
     'rcm_queue',
     'rcm_job_interactive',
     'rcm_job_normal',
@@ -732,6 +733,8 @@ const byHand: Record<string, Table['shape']['by']> = {
   'identity.practice': 'practice',
   'identity.account': 'account',
   'identity.session': 'none',
+  'identity.passkey': 'none',
+  'short.challenge': 'none',
   'identity.permission_key': 'platform',
   'identity.permission': 'platform',
   'identity.role_key': 'platform',

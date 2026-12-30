@@ -548,6 +548,7 @@ test('platform step scope: for each login, the policies that would let it throug
     rcm_migration: [],
     rcm_application: [],
     rcm_resolve: [],
+    rcm_sign_in: [],
     rcm_emergency: [],
     rcm_queue: [],
     rcm_job_interactive: [],
@@ -942,6 +943,36 @@ const judged: Record<
     call: `(SELECT count(*) FROM platform.session_resolve('${'A'.repeat(43)}', 'staff', true))`,
     none: '0',
     run: '0',
+  },
+  // A sign-in begins before anybody is known, so in no scope, and ends in the scope of its own
+  // begin alone.
+  'platform.challenge_keep(text,text,text)': {
+    verdict: 'asks no scope',
+    as: 'rcm_sign_in',
+    call: `(SELECT count(*) FROM platform.challenge_keep('approval', '${'A'.repeat(43)}', '${'A'.repeat(43)}'))`,
+    none: '1',
+    run: '1',
+  },
+  'platform.sign_in_begin(text,text,text)': {
+    verdict: 'refuses',
+    as: 'rcm_sign_in',
+    call: `(SELECT count(*) FROM platform.sign_in_begin('A', 'A', 'A'))`,
+    none: '0',
+    run: alreadyUnderWay,
+  },
+  'platform.session_open(text,bigint,boolean,text,text,inet,text)': {
+    verdict: 'refuses',
+    as: 'rcm_sign_in',
+    call: `platform.session_open('A', 1, false, '${'A'.repeat(43)}', NULL, '203.0.113.7', NULL)`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'platform.sign_in_failed(text,text,inet)': {
+    verdict: 'refuses',
+    as: 'rcm_sign_in',
+    call: `(SELECT count(*) FROM platform.sign_in_failed('A', 'form', '203.0.113.7'))`,
+    none: notPermitted,
+    run: notPermitted,
   },
   'platform.sessions_end_of(uuid)': {
     verdict: 'refuses',

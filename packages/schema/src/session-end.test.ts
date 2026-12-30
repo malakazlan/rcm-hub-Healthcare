@@ -258,6 +258,7 @@ test('session columns: a cause stands with an end and with nothing else, and eac
       'account_deactivated',
       'operator_end',
       'before_causes',
+      'signed_in_again',
     ],
     sign_in_method: ['passkey', 'password_and_factor', 'recovery'],
     device_type: ['desktop', 'phone', 'tablet', 'unknown'],
