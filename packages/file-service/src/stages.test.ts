@@ -843,7 +843,7 @@ test('pages: page_mask takes a proposed cheque area and a whole-page card mask u
   assert.equal(refusedBy(mask({ replaces_id: ofB })), 'page_mask_replaces');
 });
 
-test('pages: no login role reads or writes files.page or files.page_mask, and the owner of files writes for the firm of the scope alone, never the size or the place of a page [SR-P4-029, NFR-ISO]', () => {
+test('pages: no login role reads or writes files.page or files.page_mask, and the owner of files reads and writes for the firm of the scope alone, never the size or the place of a page [SR-P4-029, NFR-ISO]', () => {
   const { page, part } = placedPage();
   const row = rowOfPage({ part_id: part, part_page_number: 2 });
   const mask = insertOf('files.page_mask', {
@@ -883,7 +883,14 @@ test('pages: no login role reads or writes files.page or files.page_mask, and th
   assert.equal(said(owner, updated('turn_corrected = 90, version = version + 1')), '1');
   assert.equal(said(owner, row), '');
   assert.equal(said(owner, mask), '');
-  // Of another firm: nothing is found to change, and nothing is added.
+  // Of another firm: nothing is read, nothing is found to change, and nothing is added.
+  const read = 'SELECT count(*) FROM files.page';
+  const readMask = `${mask}; SELECT count(*) FROM files.page_mask`;
+  assert.deepEqual([said(owner, read), said(owner, readMask)], ['1', '1']);
+  server.sql(name, mask);
+  for (const table of ['page', 'page_mask']) {
+    assert.equal(said(owner, `SELECT count(*) FROM files.${table}`, firmB), '0', table);
+  }
   assert.equal(said(owner, updated('turn_corrected = 90'), firmB), '0');
   for (const insert of [row, mask]) {
     assert.match(said(owner, insert, firmB), /^new row violates row-level security policy/);
