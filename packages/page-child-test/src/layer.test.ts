@@ -272,11 +272,14 @@ test('layer child: a page with too many words, or too long a file, has none, and
       asks('layer', 'pdf', all[0] ?? {}, { number: 2 }),
     );
     assert.equal(verdict(outcome), 'layered over_limit 2');
-    // By hand: 10,600 words of 200 signs are 2,120,000, past the 2,097,152 that a file may have.
-    const signs = [textPage(lines(1_060, `${'a'.repeat(200)} `.repeat(10)), { box })];
-    const past = await ask(pdf({ pages: signs }), asks('layer', 'pdf'));
-    assert.equal(verdict(past), 'layered over_limit');
-    assert.deepEqual(past.ok ? past.answer.layers : null, []);
+    // By hand: 2,000 words of 200 signs are 400,000, and 10,600 are 2,120,000, past the 2,097,152
+    // that a file may have.
+    const signs = [200, 1_060].map((count) =>
+      textPage(lines(count, `${'a'.repeat(200)} `.repeat(10)), { box }),
+    );
+    const past = await ask(pdf({ pages: signs }), asks('layer', 'pdf', ...all.slice(0, 2)));
+    assert.equal(verdict(past), 'layered 2000 over_limit');
+    assert.equal(past.ok ? past.answer.layers.length : null, 1);
   }));
 
 test('layer child: only a PDF has a text layer, and a page that is not there is refused [SR-P4-007]', () =>
