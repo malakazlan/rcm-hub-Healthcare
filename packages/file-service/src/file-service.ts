@@ -275,6 +275,7 @@ export function fileService(ports: FileServicePorts): FileService {
       [id],
     );
     if (row === undefined) throw new FileServiceError('not_found');
+    if (row.state === 'discarded') throw new FileServiceError('not_found');
     // Before the key is asked for. A state this code does not know is not served either.
     if (row.state !== 'stored') throw new FileServiceError('withheld');
     const object: InStore = {
@@ -313,7 +314,10 @@ export function fileService(ports: FileServicePorts): FileService {
     }
     await tx.takeLocks([{ table, ids: [id] }]);
     if (!sound) {
-      await tx.query(`UPDATE ${table} SET state = 'withheld' WHERE id = $1`, [id]);
+      // One that was discarded meanwhile stays so.
+      await tx.query(`UPDATE ${table} SET state = 'withheld' WHERE id = $1 AND state = 'stored'`, [
+        id,
+      ]);
       return 'withheld';
     }
     // Another may have withheld it while this one read: then it stays so.

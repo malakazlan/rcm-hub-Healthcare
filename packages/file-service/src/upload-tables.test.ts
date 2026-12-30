@@ -198,6 +198,8 @@ test('receipt: no login role reads or writes files.received_file; the function a
     `check_${does} rcm_owner_files true search_path=pg_catalog, pg_temp rcm_job_normal,rcm_owner_files`;
   const ofAPerson = (does: string): string =>
     `${does} rcm_owner_files true search_path=pg_catalog, pg_temp rcm_application,rcm_owner_files`;
+  const ofItsOwner = (does: string): string =>
+    `${does} rcm_owner_files false search_path=pg_catalog, pg_temp rcm_owner_files`;
   assert.equal(
     server.sql(
       name,
@@ -208,6 +210,7 @@ test('receipt: no login role reads or writes files.received_file; the function a
          FROM pg_proc WHERE pronamespace = 'files'::regnamespace`,
     ),
     [
+      ofItsOwner('area_in_page'),
       ...['begin', 'fail'].map(ofTheCheck),
       'check_held rcm_owner_files false search_path=pg_catalog, pg_temp rcm_owner_files',
       ofTheCheck('object'),
@@ -226,7 +229,12 @@ test('receipt: no login role reads or writes files.received_file; the function a
       'kind_held rcm_owner_files false search_path=pg_catalog, pg_temp rcm_owner_files',
       'kind_move rcm_owner_files false search_path=pg_catalog, pg_temp rcm_owner_files',
       'kind_propose rcm_owner_files true search_path=pg_catalog, pg_temp rcm_job_normal,rcm_owner_files',
+      ofItsOwner('mask_allowed'),
+      ...['confirm', 'correct', 'enlarge', 'mark'].map((does) => ofAPerson(`mask_${does}`)),
+      ...['of', 'page', 'part_visible', 'put', 'settle'].map((does) => ofItsOwner(`mask_${does}`)),
+      ofAPerson('masks_of'),
       'object_record rcm_owner_files true search_path=pg_catalog, pg_temp rcm_job_normal,rcm_owner_files',
+      'page_mask_guard rcm_owner_tables false search_path=pg_catalog, pg_temp rcm_owner_tables',
       'part_download rcm_owner_files true search_path=pg_catalog, pg_temp rcm_application,rcm_owner_files',
       // The gate and its two parts are parsed when they are made, and find no name later.
       'part_in_scope rcm_owner_files false - rcm_owner_files',
