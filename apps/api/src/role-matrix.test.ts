@@ -23,7 +23,14 @@ const codesOf = ({ permission }: Operation): readonly string[] | null =>
 function targetOf(operation: Operation, practice: string | null): Target | undefined {
   // One form of input leaves the practice out where the others say that there is none.
   const inputs = [practice, ...(practice === null ? [undefined] : [])].map((one) => ({
-    ...{ practice: one, part: record, removal: record, upload: record, user_account: record },
+    ...{
+      practice: one,
+      part: record,
+      page: record,
+      removal: record,
+      upload: record,
+      user_account: record,
+    },
   }));
   return inputs
     .map((input) => operation.target(input))
@@ -64,7 +71,7 @@ function reachOfRole(operation: Operation, ...roles: string[]): string {
 }
 
 test('role matrix: what each role of a firm may call, operation by operation [FR-P2-021, SR-P2-050, SR-P2-052]', () => {
-  assert.equal(operations.length, 28);
+  assert.equal(operations.length, 30);
   const wide = Math.max(...operations.map(({ name }) => name.length)) + 2;
   const line = (first: string, words: string[], ...asked: string[]): string =>
     [first.padEnd(wide), ...words.map((one) => one.padEnd(6)), ...asked].join('').trimEnd();
@@ -111,6 +118,8 @@ file.upload.cancel      P1    P1    -     -     -     P1    P1    -     -     se
 file.check              -     -     -     -     -     -     -     -     -     job      file.upload
 document.open           both  both  both  both  both  both  both  both  both  session  file.view, feeschedule.view, coverage.answer.open, playbook.view
 document.list           both  both  both  both  both  both  both  both  both  session  file.view, feeschedule.view, coverage.answer.open, playbook.view
+page.image              both  both  both  both  both  both  both  both  both  session  file.view, feeschedule.view, coverage.answer.open, playbook.view
+page.keep               both  both  both  both  both  both  both  both  both  machine  file.view, feeschedule.view, coverage.answer.open, playbook.view
 document.kind.decide    P1    P1    -     -     -     P1    P1    -     -     session  file.classify.confirm
 retention.lengthen      -     -     -     -     -     -     -     firm  -     session  file.retention.manage
 retention.list          -     -     -     -     -     -     -     firm  -     session  file.retention.manage
