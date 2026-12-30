@@ -49,6 +49,7 @@ export const codes = [
   'file.read.failed',
   'file.read.keys_unavailable',
   'file.read.storage_unavailable',
+  'file.read.kind_unknown',
   'file.read.object_missing',
   'file.read.object_unreadable',
   'file.read.reader_version',

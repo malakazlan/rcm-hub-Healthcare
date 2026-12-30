@@ -239,6 +239,34 @@ test('reading: read_begin begins what waits, is read already or failed fewer tha
   assert.deepEqual(stageOf(gone.part), ['waiting', 0, null, 1]);
 });
 
+test('reading: read_begin takes the kind of a document that is its whole file from the file, and leaves one whose kind nobody knows [LD-F-72, FR-P4-010]', async () => {
+  for (const [ofFile, answer] of [
+    ['pdf', { outcome: 'begun', reason: null, file_kind: 'pdf' }],
+    // An entry of an archive is of another kind than the archive, and nothing tells which.
+    ['zip', { outcome: 'not_now', reason: 'kind_unknown', file_kind: null }],
+    [null, { outcome: 'not_now', reason: 'kind_unknown', file_kind: null }],
+  ] as const) {
+    const made = placed({ kind: null, attempts: 1, state: 'failed', reason: 'worker_failed' });
+    const kind = ofFile === null ? 'NULL' : `'${ofFile}'`;
+    server.sql(
+      name,
+      `UPDATE files.received_file SET file_kind = ${kind} WHERE id = '${made.file}'`,
+    );
+    const { outcome, reason, file_kind } = await ask('begin', made.part);
+    assert.deepEqual({ outcome, reason, file_kind }, answer);
+    assert.deepEqual(
+      stageOf(made.part),
+      ofFile === 'pdf' ? ['reading', 1, null, 2] : ['failed', 1, 'worker_failed', 1],
+    );
+  }
+  // What is handled otherwise is so whatever its kind, and the kind of the part itself counts first.
+  const done = await ask('begin', placed({ kind: null, state: 'ready' }).part);
+  assert.deepEqual([done.outcome, done.reason], ['not_now', null]);
+  const entry = placed({ kind: 'png' });
+  server.sql(name, `UPDATE files.received_file SET file_kind = 'zip' WHERE id = '${entry.file}'`);
+  assert.equal((await ask('begin', entry.part)).file_kind, 'png');
+});
+
 test('reading: read_begin tells the pages in their order, each with its size, its turn and the masks in force [FR-P4-144]', async () => {
   const made = placed({ kind: 'tiff', practice: a2, who: 'neighbour' });
   const [one = '', two = '', three = ''] = made.pages;
@@ -256,7 +284,7 @@ test('reading: read_begin tells the pages in their order, each with its size, it
   );
   const by = { who: 'neighbour', practice: a2 } as const;
   const { pages, ...answer } = await ask('begin', made.part, [], by);
-  assert.deepEqual(answer, { outcome: 'begun', file_kind: 'tiff', practice: a2 });
+  assert.deepEqual(answer, { outcome: 'begun', reason: null, file_kind: 'tiff', practice: a2 });
   const size = { width: 1700, height: 2200, version: 1, has_text: false };
   const told = pages as (Row & { masks: { left?: number }[] })[];
   told[0]?.masks.sort((a, b) => Number(b.left) - Number(a.left));
@@ -439,6 +467,18 @@ test('reading: a cheque that is proposed gives a mask that waits, and no text of
   assert.equal(rowsOf('page_mask').length, 2);
 });
 
+test('reading: a page that shows a card stays one when it is read blank and when a cheque is proposed on it [FR-P4-145]', async () => {
+  const made = placed({ state: 'reading', pages: 2 });
+  const [one = '', two = ''] = made.pages;
+  server.sql(name, `UPDATE files.page SET page_kind = 'card' WHERE part_id = '${made.part}'`);
+  const pages = [without(one, 'blank'), without(two, 'proposed', [cheque])];
+  assert.equal((await ask('store', made.part, reading(pages))).outcome, 'ready');
+  assert.deepEqual(
+    pagesOf().map((page) => page.page_kind),
+    ['card', 'card'],
+  );
+});
+
 test('reading: a card that is proposed holds the part and its file, and there is no text version [FR-P4-145]', async () => {
   const made = placed({ state: 'reading', attempts: 1 });
   const [one = '', two = '', three = ''] = made.pages;
@@ -450,7 +490,8 @@ test('reading: a card that is proposed holds the part and its file, and there is
   assert.deepEqual(await ask('store', made.part, reading(pages)), {
     ...{ outcome: 'held', text_version: null },
   });
-  assert.deepEqual(stageOf(made.part), ['held', 1, 'card_data', 2]);
+  // The reading itself came to its end: what failed before counts no more.
+  assert.deepEqual(stageOf(made.part), ['held', 0, 'card_data', 2]);
   const file = rowOf('received_file', made.file);
   assert.deepEqual([file.state, file.version], ['held_unread', 2]);
   assert.deepEqual([rowsOf('text_version'), rowsOf('text_version_page', 'page_id')], [[], []]);
@@ -522,12 +563,17 @@ test('reading: when a page is turned, each mask of it moves with it: the old one
   }
   // In the middle of the page it lies where it lay, and from a turn to another it moves by the
   // difference, in the page as it lies.
-  const made = placed({ state: 'reading', pages: 2 });
-  const [one = '', two = ''] = made.pages;
+  const made = placed({ state: 'reading', pages: 3 });
+  const [one = '', two = '', three = ''] = made.pages;
+  mask(three, { left: 1950, top: 100, width: 50, height: 300 });
   mask(one, { left: 800, top: 1000, width: 100, height: 200 });
   mask(two, { left: 1950, top: 100, width: 50, height: 300 });
-  server.sql(name, `UPDATE files.page SET turn_corrected = 90 WHERE id = '${two}'`);
-  const pages = [readPage(one, { turn: 180 }), readPage(two, { turn: 180 })];
+  server.sql(name, `UPDATE files.page SET turn_corrected = 90 WHERE id IN ('${two}', '${three}')`);
+  const pages = [
+    readPage(one, { turn: 180 }),
+    readPage(two, { turn: 180 }),
+    readPage(three, { turn: 270 }),
+  ];
   await ask('store', made.part, reading(pages));
   const standing = (page: string): unknown[] =>
     rowsOf('page_mask')
@@ -535,6 +581,107 @@ test('reading: when a page is turned, each mask of it moves with it: the old one
       .map((row) => row.area);
   assert.deepEqual(standing(one), [{ left: 800, top: 1000, width: 100, height: 200 }]);
   assert.deepEqual(standing(two), [{ left: 1300, top: 1950, width: 300, height: 50 }]);
+  // Upside down from its side: of a page that lies 2200 by 1700.
+  assert.deepEqual(standing(three), [{ left: 200, top: 1300, width: 50, height: 300 }]);
+});
+
+test('reading: masks that exchange places when their page is turned, and one that moves to where another lay, are each in force once [LD-F-72, LD-F-37, FR-P4-144]', async () => {
+  // Of a page of 1700 by 2200 points, by hand: a head and a foot of one height on a page that
+  // lies upside down, and a square that a quarter turn brings to where another one was.
+  const foot = { left: 0, top: 2100, width: 1700, height: 100 };
+  const head = { left: 0, top: 0, width: 1700, height: 100 };
+  const [low, high, right] = [
+    { left: 100, top: 2000, width: 100, height: 100 },
+    { left: 100, top: 100, width: 100, height: 100 },
+    { left: 2000, top: 100, width: 100, height: 100 },
+  ];
+  for (const [turn, moves] of [
+    [
+      180,
+      [
+        [head, foot],
+        [foot, head],
+      ],
+    ],
+    [
+      90,
+      [
+        [low, high],
+        [high, right],
+      ],
+    ],
+  ] as const) {
+    const made = placed({ state: 'reading', pages: 1 });
+    const [page = ''] = made.pages;
+    const old = moves.map(([area]) => mask(page, area));
+    const stored = await ask('store', made.part, reading([readPage(page, { turn })]));
+    assert.equal(stored.outcome, 'ready');
+    const masks = rowsOf('page_mask').filter((row) => row.page_id === page);
+    assert.equal(masks.length, 4);
+    old.forEach((id, at) => {
+      const next = masks.filter((row) => row.replaces_id === id);
+      assert.deepEqual(
+        next.map((row) => [row.state, row.area]),
+        [['in_force', moves[at]?.[1]]],
+      );
+      assert.equal(masks.find((row) => row.id === id)?.state, 'replaced');
+    });
+  }
+});
+
+test('reading: a page that is turned loses the image that was kept of it, which lies the old way, and one that stays keeps it [LD-F-72, FR-P4-144]', async () => {
+  const made = placed({ state: 'reading', pages: 2 });
+  const images = made.pages.map((page) => {
+    const image = randomUUID();
+    server.sql(
+      name,
+      `${objectSql(image, 'page', page, firmA, a1)};
+       UPDATE files.page SET masked_image = '${image}', image_hash = '${plainHash(3)}' WHERE id = '${page}'`,
+    );
+    return image;
+  });
+  const [one = '', two = ''] = made.pages;
+  await ask('store', made.part, reading([readPage(one, { turn: 180 }), readPage(two)]));
+  assert.deepEqual(
+    pagesOf().map((page) => [page.masked_image, page.image_hash]),
+    [
+      [null, null],
+      [images[1], plainHash(3)],
+    ],
+  );
+  // The object of the one that is gone stays until it is swept.
+  assert.equal(rowOf('stored_object', images[0] ?? '').state, 'stored');
+});
+
+test('reading: a page whose proposal was decided while its document was read is one that changed [LD-F-72, FR-P4-144]', async () => {
+  const made = placed({ state: 'reading' });
+  const [one = '', two = '', three = ''] = made.pages;
+  const proposal = mask(two, word, { state: 'proposed', proposed_by_code: true, marked_by: null });
+  const rest = [readPage(one), readPage(three)];
+  const decide = (state: string): string =>
+    server.sql(
+      name,
+      `UPDATE files.page_mask SET state = 'removed' WHERE id = '${proposal}';
+       UPDATE files.page SET mask_state = '${state}' WHERE id = '${two}'`,
+    );
+  for (const state of ['in_force', 'none']) {
+    decide(state);
+    assert.equal(
+      await refusal(ask('store', made.part, reading(rest, { waiting: [two] }))),
+      'check 23514 page_changed',
+      state,
+    );
+    // Nobody left it out for a person: it was forgotten.
+    assert.equal(await refusal(ask('store', made.part, reading(rest))), 'check 23514');
+  }
+  // One that was read and is proposed now has changed too.
+  server.sql(
+    name,
+    `UPDATE files.page SET version = 2, mask_state = 'proposed' WHERE id = '${one}'`,
+  );
+  const stale = [{ ...rest[0], version: 1 }, readPage(two), rest[1] ?? {}];
+  assert.equal(await refusal(ask('store', made.part, reading(stale))), 'check 23514 page_changed');
+  assert.deepEqual(stageOf(made.part), ['reading', 0, null, 1]);
 });
 
 test('reading: what is told of a reading is whole and of the document, or nothing of it is kept [FR-P4-012, SR-P4-007, NFR-ISO]', async () => {
@@ -625,7 +772,11 @@ test('reading: each function refuses a change Table 6 does not list [ST-P4-024]'
       ['fail', ['worker_failed']],
       ['store', wholeReading(made)],
     ] as const) {
-      assert.equal(await refusal(ask(of, made.part, [...given])), 'check 23514', `${of} ${state}`);
+      assert.equal(
+        await refusal(ask(of, made.part, [...given])),
+        'check 23514 part_not_reading',
+        `${of} ${state}`,
+      );
       assert.deepEqual(stageOf(made.part), was);
     }
   }
@@ -641,11 +792,19 @@ const letGo = (
     practices = a1,
     kind = 'staff',
     permissions = [permission, 'file.view'],
-  }: { who?: Person; practices?: string; kind?: string; permissions?: string[] } = {},
+    mark = 'assigned',
+  }: {
+    who?: Person;
+    practices?: string;
+    kind?: string;
+    permissions?: string[];
+    /** How far the first of them reaches; the others reach the practices. */
+    mark?: string;
+  } = {},
 ): string => {
   const { firm, account } = people[who];
   const session = ['staff', 'portal', 'operator'].includes(kind) ? 'gen_random_uuid()' : 'NULL';
-  const marks = permissions.map(() => 'assigned').join();
+  const marks = permissions.map((_, at) => (at === 0 ? mark : 'assigned')).join();
   return server.sql(
     name,
     `BEGIN;
@@ -702,6 +861,8 @@ test('reading: read_release is for a person of the staff who may confirm a kind 
     assert.throws(() => letGo(made.part, { kind }), denied, kind);
   }
   assert.throws(() => letGo(made.part, { permissions: ['file.view'] }), denied);
+  // The scope holds the permission and the practice, and the one does not reach the other.
+  assert.throws(() => letGo(made.part, { mark: 'own' }), denied);
   // What a person may not see has one answer with what is not there.
   const hidden = /not_found/;
   assert.throws(() => letGo(randomUUID()), hidden);

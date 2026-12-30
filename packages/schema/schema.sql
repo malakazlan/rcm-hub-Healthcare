@@ -1304,25 +1304,31 @@ ALTER FUNCTION files.parts_list(practice uuid, states text[], kinds text[], afte
 -- Name: read_begin(uuid); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
 --
 
-CREATE FUNCTION files.read_begin(part uuid) RETURNS TABLE(outcome text, file_kind text, practice uuid, pages jsonb)
+CREATE FUNCTION files.read_begin(part uuid) RETURNS TABLE(outcome text, reason text, file_kind text, practice uuid, pages jsonb)
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
 DECLARE
   held constant files.part := files.read_held(part, false);
+  kind constant text := coalesce(held.file_kind, (SELECT f.file_kind FROM files.received_file AS f
+                                                   WHERE f.firm_id = held.firm_id AND f.id = held.received_file_id
+                                                     AND f.file_kind <> 'zip'));
 BEGIN
   IF held.state NOT IN ('waiting', 'reading', 'failed') OR held.reason IS NOT DISTINCT FROM 'over_plan_limit'
      OR held.page_count IS NULL OR NOT held.file_state_ok THEN
     outcome := 'not_now';
   ELSIF held.state = 'failed' AND held.failed_attempts >= 3 THEN
     outcome := 'needs_person';
+  ELSIF kind IS NULL THEN
+    outcome := 'not_now';
+    reason := 'kind_unknown';
   ELSE
     PERFORM FROM files.page AS g
       WHERE g.firm_id = held.firm_id AND g.part_id = held.id
       ORDER BY g.id
         FOR NO KEY UPDATE;
     outcome := 'begun';
-    file_kind := held.file_kind;
+    file_kind := kind;
     practice := held.practice_id;
     SELECT jsonb_agg(jsonb_build_object(
              'id', g.id, 'number', g.file_page_number, 'width', g.width, 'height', g.height,
@@ -1410,7 +1416,7 @@ BEGIN
     RAISE EXCEPTION 'the practice of the part is not known' USING ERRCODE = 'check_violation';
   END IF;
   IF reading AND held.state <> 'reading' THEN
-    RAISE EXCEPTION 'the part is not being read' USING ERRCODE = 'check_violation';
+    RAISE EXCEPTION 'part_not_reading' USING ERRCODE = 'check_violation', CONSTRAINT = 'part_not_reading';
   END IF;
   RETURN held;
 END
@@ -1511,6 +1517,16 @@ BEGIN
     WHERE g.firm_id = held.firm_id AND g.part_id = held.id
     ORDER BY g.id
       FOR NO KEY UPDATE;
+  -- Whoever changed a page meanwhile may have masked what was read of it, or have decided on the
+  -- mask for which it was left out: `waiting` names the pages that were.
+  IF EXISTS (SELECT FROM jsonb_to_recordset(pages) AS t (id uuid, version integer)
+               JOIN files.page AS g ON g.firm_id = held.firm_id AND g.part_id = held.id AND g.id = t.id
+              WHERE g.version IS DISTINCT FROM t.version)
+     OR EXISTS (SELECT FROM jsonb_array_elements_text(reading -> 'waiting') AS w (id)
+                  JOIN files.page AS g ON g.firm_id = held.firm_id AND g.part_id = held.id AND g.id = w.id::uuid
+                 WHERE g.mask_state <> 'proposed') THEN
+    RAISE EXCEPTION 'page_changed' USING ERRCODE = 'check_violation', CONSTRAINT = 'page_changed';
+  END IF;
   -- Each page of the document is told once, and none of another one. A page that waits for a
   -- person with a mask is not read, and nothing is told of it.
   IF (SELECT count(*) <> count(DISTINCT t.id) FROM jsonb_to_recordset(pages) AS t (id uuid))
@@ -1519,12 +1535,6 @@ BEGIN
                                    WHERE g.firm_id = held.firm_id AND g.part_id = held.id) AS g ON g.id = t.id
                  WHERE g.id IS NULL OR (t.id IS NULL) IS DISTINCT FROM (g.mask_state = 'proposed')) THEN
     RAISE EXCEPTION 'a reading does not tell of every page once' USING ERRCODE = 'check_violation';
-  END IF;
-  -- Whoever changed a page meanwhile may have masked what was read of it.
-  IF EXISTS (SELECT FROM jsonb_to_recordset(pages) AS t (id uuid, version integer)
-              WHERE NOT EXISTS (SELECT FROM files.page AS g
-                                 WHERE g.firm_id = held.firm_id AND g.id = t.id AND g.version = t.version)) THEN
-    RAISE EXCEPTION 'page_changed' USING ERRCODE = 'check_violation', CONSTRAINT = 'page_changed';
   END IF;
   IF EXISTS (SELECT FROM jsonb_to_recordset(pages) AS t (turn integer, outcome text, text_page jsonb, proposals jsonb)
               WHERE (t.turn IN (0, 90, 180, 270)
@@ -1558,7 +1568,9 @@ BEGIN
     RAISE EXCEPTION 'what is proposed is not a cheque or a card within its page' USING ERRCODE = 'check_violation';
   END IF;
 
-  -- The masks of a page move with it. The new one is there before the old one goes.
+  -- The masks of a page move with it. The new one is there before the old one goes, and can lie
+  -- where another one still does: that each area is masked once is asked when all of them moved.
+  SET CONSTRAINTS files.page_mask_in_force_once DEFERRED;
   INSERT INTO files.page_mask (firm_id, practice_id, page_id, whole_page, area, reason, proposed_by_code,
                                marked_by, confirmed_by, confirmed_under, confirmed_at, replaces_id, state)
   SELECT m.firm_id, m.practice_id, m.page_id, false, moved.area, m.reason, m.proposed_by_code,
@@ -1595,6 +1607,9 @@ BEGIN
            WHEN g.page_kind = 'cheque' OR t.outcome = 'proposed' THEN 'cheque'
            WHEN t.outcome = 'blank' THEN 'blank_or_separator'
            ELSE g.page_kind END,
+         -- The image that was kept of the page lies the old way. Its object stays.
+         masked_image = CASE t.turn WHEN g.turn_corrected THEN g.masked_image END,
+         image_hash = CASE t.turn WHEN g.turn_corrected THEN g.image_hash END,
          version = g.version + 1
     FROM jsonb_to_recordset(pages) AS t (
            id uuid, turn integer, drawing_version text, outcome text, text_page jsonb, proposals jsonb)
@@ -1612,7 +1627,7 @@ BEGIN
   IF EXISTS (SELECT FROM jsonb_to_recordset(pages) AS t (proposals jsonb)
               WHERE t.proposals @> '[{"kind": "card"}]') THEN
     UPDATE files.part AS p
-       SET state = 'held', reason = 'card_data', version = p.version + 1
+       SET state = 'held', reason = 'card_data', failed_attempts = 0, version = p.version + 1
      WHERE p.firm_id = held.firm_id AND p.id = held.id;
     UPDATE files.received_file AS f
        SET state = 'held_unread', version = f.version + 1
@@ -6991,6 +7006,14 @@ ALTER TABLE ONLY files.legal_hold
 
 
 --
+-- Name: page_mask page_mask_in_force_once; Type: CONSTRAINT; Schema: files; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY files.page_mask
+    ADD CONSTRAINT page_mask_in_force_once EXCLUDE USING btree (firm_id WITH =, page_id WITH =, COALESCE(area, '"whole"'::jsonb) WITH =) WHERE ((state = 'in_force'::text)) DEFERRABLE;
+
+
+--
 -- Name: page_mask page_mask_of_firm; Type: CONSTRAINT; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -7706,13 +7729,6 @@ CREATE UNIQUE INDEX classification_and_link_subject_once ON files.classification
 --
 
 CREATE INDEX legal_hold_active ON files.legal_hold USING btree (firm_id, part_id) WHERE (state = 'active'::text);
-
-
---
--- Name: page_mask_in_force_once; Type: INDEX; Schema: files; Owner: rcm_owner_tables
---
-
-CREATE UNIQUE INDEX page_mask_in_force_once ON files.page_mask USING btree (firm_id, page_id, area) NULLS NOT DISTINCT WHERE (state = 'in_force'::text);
 
 
 --

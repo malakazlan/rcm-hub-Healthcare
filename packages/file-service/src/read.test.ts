@@ -1102,6 +1102,85 @@ test('reading: a page that is masked while its document is read gives no word: t
   assert.equal(await textOf(id), text[0]?.[0]);
 });
 
+/** The store, which does this before it takes the first object. */
+function storeAfter(act: () => void): { store: ObjectStore } {
+  let isDone = false;
+  const put: ObjectStore['put'] = (...given) => {
+    if (!isDone) act();
+    isDone = true;
+    return store.put(...given);
+  };
+  return { store: { ...store, put } };
+}
+
+test('reading: a proposal that is confirmed while its document is read has the reading come again, uncounted, with the mask [LD-F-72, FR-P4-144]', async () => {
+  const part = await placed(pagesOf(2));
+  const [, second] = part.pages;
+  const low = { left: 0, top: 230, width: 1_700, height: 1_970 };
+  mask(second, low);
+  server.sql(
+    name,
+    `UPDATE files.page_mask SET state = 'proposed' WHERE page_id = '${second ?? ''}';
+     UPDATE files.page SET mask_state = 'proposed' WHERE id = '${second ?? ''}'`,
+  );
+  const meanwhile = storeAfter(() => {
+    server.sql(
+      name,
+      `UPDATE files.page_mask SET state = 'in_force' WHERE page_id = '${second ?? ''}';
+       UPDATE files.page SET mask_state = 'in_force', version = version + 1 WHERE id = '${second ?? ''}'`,
+    );
+  });
+  assert.deepEqual(await read(part, meanwhile), { outcome: 'again' });
+  await nothingRead();
+  assert.deepEqual([stageOf(part), stepOf(part)], [['reading', 0, null], 'ready 0 later']);
+  assert.deepEqual([events(), lines], [[], []]);
+  assert.deepEqual(await read(part), { outcome: 'ready', pages: 2 });
+  assert.equal(await textOf(second), text[1]?.[0]);
+});
+
+test('reading: a document that is removed while it is read is left alone, whether its reading came to an end or failed [LD-F-72, FR-P4-010, ST-P4-024]', async () => {
+  for (const more of [{}, engine(`${noTurn}def words_of(picture):\n    raise ValueError\n`)]) {
+    const part = await placed(pagesOf(2));
+    const remove = (): void => {
+      server.sql(name, `UPDATE files.part SET state = 'removed' WHERE id = '${part.part}'`);
+    };
+    const halves = halvesFor(part);
+    let extensions = 0;
+    const removed: TestHalves = {
+      ...halves,
+      extend: () => {
+        // While the first page is read: its document is drawn already.
+        if ((extensions += 1) === 3) remove();
+        return halves.extend();
+      },
+    };
+    lines.length = 0;
+    assert.deepEqual(await read(part, more, removed), { outcome: 'not_now' });
+    assert.deepEqual(stageOf(part), ['removed', 0, null]);
+    assert.deepEqual([rowsOf('text_version'), rowsOf('text_page')], [[], []]);
+    assert.equal(
+      server.sql(name, `SELECT count(*) FROM queue.step WHERE subject_id = '${part.part}'`),
+      '0',
+    );
+    assert.ok(!codes().includes('file.read.crashed'));
+    assert.deepEqual(events(), []);
+  }
+  // The clear objects of the two documents, and nothing of a page.
+  assert.equal((await store.list()).length, 2);
+});
+
+test('reading: a document whose kind nobody knows is left as it is, uncounted, and the log says so [LD-F-72, SR-P4-007]', async () => {
+  const part = await placed([small], { sizes: [smallSize], kind: null });
+  assert.deepEqual(await read(part), { outcome: 'not_now' });
+  assert.deepEqual(codes(), ['file.read.kind_unknown']);
+  assert.deepEqual(stageOf(part), ['waiting', 0, null]);
+  assert.deepEqual(events(), []);
+  // One that is its whole file is of the kind of the file.
+  const old = await placed([small], { sizes: [smallSize], kind: null });
+  server.sql(name, `UPDATE files.received_file SET file_kind = 'pdf' WHERE id = '${old.file}'`);
+  assert.deepEqual(await read(old, engine(saw([]))), { outcome: 'ready', pages: 1 });
+});
+
 test('reading: a document of another kind of pages, of no kind that has any, and one that is handled otherwise [FR-P4-010, ST-P4-024]', async () => {
   const picture = await sealedPart(
     Buffer.concat([

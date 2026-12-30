@@ -56,6 +56,8 @@ const waits = { needed: 300, failed: 60 };
 
 interface BegunRow {
   outcome: 'begun' | 'not_now' | 'needs_person';
+  /** Why a document is not read now, where somebody should know. */
+  reason: 'kind_unknown' | null;
   file_kind: string | null;
   practice: string | null;
   pages: PageRow[] | null;
@@ -87,7 +89,8 @@ interface Document {
   pages: PageRow[];
 }
 type Begun = { step: Step } & (
-  { state: 'begun'; document: Document } | { state: 'not_now' | 'needs_person' | Bar }
+  | { state: 'begun'; document: Document }
+  | { state: 'not_now' | 'needs_person' | 'kind_unknown' | Bar }
 );
 
 /** The first half: takes the document under a reading. */
@@ -102,11 +105,11 @@ async function beginning(tx: StepTransaction): Promise<Begun> {
   const bar = barOf(tx.principal);
   if (bar !== null) return { state: bar, step: step() };
   const [begun] = await tx.query<BegunRow>(
-    'SELECT outcome, file_kind, practice, pages FROM files.read_begin($1)',
+    'SELECT outcome, reason, file_kind, practice, pages FROM files.read_begin($1)',
     [part],
   );
   if (begun === undefined) throw new Error('a reading was not begun');
-  if (begun.outcome !== 'begun') return { state: begun.outcome, step: step() };
+  if (begun.outcome !== 'begun') return { state: begun.reason ?? begun.outcome, step: step() };
   const { practice, file_kind: kind, pages } = begun;
   if (practice === null || pages === null) throw new Error('a document is not whole');
   const [object] = await tx.query<ObjectRow>(
@@ -148,8 +151,18 @@ export async function readPart(ports: ReadPorts, halves: Halves): Promise<ReadOu
     const ends = endsOf(ports, halves, step);
     const { state } = began.value;
     if (state === 'firm_state' || state === 'denied') return await ends.barred(state);
+    if (state === 'kind_unknown') {
+      logger.warn('file.read.kind_unknown', log);
+      return await ends.nothingToDo('not_now');
+    }
     if (state !== 'begun') return await ends.nothingToDo(state);
-    return await read({ ports, halves, step, document: began.value.document, ends });
+    try {
+      return await read({ ports, halves, step, document: began.value.document, ends });
+    } catch (error) {
+      // Whoever removed the document while it was read has handled it otherwise.
+      if (refusedBy(error) === 'part_not_reading') return await ends.nothingToDo('not_now');
+      throw error;
+    }
   } catch (error) {
     if (error instanceof LeaseEnded) return { outcome: 'not_stored', because: 'gone' };
     logger.error('file.read.crashed', error, log);
@@ -179,7 +192,8 @@ async function read(work: Work): Promise<ReadOutcome> {
     const hashKeys = await ports.hashKeys.hashKeys(step.firm);
     if (!hashKeys.ok) throw new FileServiceError('keys_unavailable');
     const pages = await pagesOf(work, sealed);
-    const outcome = await ends.stored(pages, hashKeys.keyOf).catch((error: unknown) => {
+    const waiting = document.pages.filter(waitsForPerson).map(({ id }) => id);
+    const outcome = await ends.stored(pages, waiting, hashKeys.keyOf).catch((error: unknown) => {
       // The answer of the commit was lost, and the rows can be there: the objects stay.
       if (error instanceof DatabaseError && error.kind === 'gone') sealed.length = 0;
       throw error;
@@ -193,9 +207,7 @@ async function read(work: Work): Promise<ReadOutcome> {
       return ends.failed();
     }
     // Whoever masks a page while it is read may have masked what was read of it.
-    if (error instanceof DatabaseError && error.constraint === 'page_changed') {
-      return ends.again(waits.needed);
-    }
+    if (refusedBy(error) === 'page_changed') return ends.again(waits.needed);
     const reason = error instanceof FileServiceError ? error.reason : null;
     switch (reason) {
       case 'keys_unavailable':
@@ -218,6 +230,12 @@ async function read(work: Work): Promise<ReadOutcome> {
   }
 }
 
+/** The name of the rule by which the database refused a statement. */
+const refusedBy = (error: unknown): string | null =>
+  error instanceof DatabaseError ? error.constraint : null;
+
+const waitsForPerson = (page: PageRow): boolean => page.mask_state === 'proposed';
+
 /** What the children find of the pages, with the clear bytes in a directory of this run alone. */
 async function pagesOf(work: Work, sealed: Sealed[]): Promise<PageRead[]> {
   const { ports, halves, step, document } = work;
@@ -232,7 +250,7 @@ async function pagesOf(work: Work, sealed: Sealed[]): Promise<PageRead[]> {
       await files.write(open());
     });
     // One that waits for a person with a mask gives no word before that (FR-P4-141).
-    const open = pages.filter((page) => page.mask_state !== 'proposed');
+    const open = pages.filter((page) => !waitsForPerson(page));
     const { firm, actor } = step;
     return await readPages(
       {
@@ -317,7 +335,8 @@ function endsOf(ports: ReadPorts, halves: Halves, step: Step) {
       );
     },
 
-    stored: (read: readonly PageRead[], keyOf: HashKeys) =>
+    /** `waiting` names the pages that were left out, each for a mask that is proposed. */
+    stored: (read: readonly PageRead[], waiting: string[], keyOf: HashKeys) =>
       stored(
         'file.read',
         async (tx) => {
@@ -329,6 +348,7 @@ function endsOf(ports: ReadPorts, halves: Halves, step: Step) {
             reader_version: readerVersion,
             content_hash: bytea(hashOf(purpose('text_version'), keyOf, { sha256: together })),
             pages: rows.map(({ row }) => row),
+            waiting,
           };
           const [kept] = await tx.query<{ outcome: 'ready' | 'held' }>(
             'SELECT outcome FROM files.read_store($1, $2)',

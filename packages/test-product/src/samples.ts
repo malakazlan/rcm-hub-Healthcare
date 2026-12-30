@@ -138,7 +138,7 @@ export const samples: Samples = {
     previous_id: () => null,
   },
   'files.text_version_state': {
-    // The one that a trigger writes beside each version is in force.
+    // One version of a document is in force at the most, and two rows can be of one document.
     state: () => 'superseded',
   },
   'files.text_page': {
