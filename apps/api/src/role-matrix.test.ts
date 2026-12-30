@@ -71,7 +71,7 @@ function reachOfRole(operation: Operation, ...roles: string[]): string {
 }
 
 test('role matrix: what each role of a firm may call, operation by operation [FR-P2-021, SR-P2-050, SR-P2-052]', () => {
-  assert.equal(operations.length, 32);
+  assert.equal(operations.length, 35);
   const wide = Math.max(...operations.map(({ name }) => name.length)) + 2;
   const line = (first: string, words: string[], ...asked: string[]): string =>
     [first.padEnd(wide), ...words.map((one) => one.padEnd(6)), ...asked].join('').trimEnd();
@@ -112,6 +112,9 @@ practice.assign         -     -     -     -     -     -     -     firm  -     se
 practice.unassign       -     -     -     -     -     -     -     firm  -     session  practice.assign
 user.role.give          -     -     -     -     -     -     -     firm  -     session  user.role.assign
 user.role.end           -     -     -     -     -     -     -     firm  -     session  user.role.assign
+notice.list_own         firm  firm  firm  firm  firm  firm  firm  firm  firm  session  everybody
+notice.count_own        firm  firm  firm  firm  firm  firm  firm  firm  firm  session  everybody
+notice.open_own         firm  firm  firm  firm  firm  firm  firm  firm  firm  session  everybody
 file.upload.begin       P1    P1    -     -     -     P1    P1    -     -     session  file.upload
 file.upload.chunk       P1    P1    -     -     -     P1    P1    -     -     session  file.upload
 file.upload.view        P1    P1    -     -     -     P1    P1    -     -     session  file.upload
@@ -140,10 +143,13 @@ file.give_up            -     -     -     -     -     P1    P1    -     -     se
   );
 });
 
-test('role matrix: without a role only the own sessions are left [ST-P2-002, SR-P2-050]', () => {
+test('role matrix: without a role only the own sessions and the own notices are left [ST-P2-002, SR-P2-050]', () => {
   assert.deepEqual(
     operations.filter((one) => reachOfRole(one) !== '-').map(({ name }) => name),
-    ['session.list_own', 'session.sign_out', 'session.end_own'],
+    [
+      ...['session.list_own', 'session.sign_out', 'session.end_own'],
+      ...['notice.list_own', 'notice.count_own', 'notice.open_own'],
+    ],
   );
 });
 

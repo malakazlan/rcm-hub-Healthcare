@@ -598,5 +598,10 @@
     "file": "20261231110100_page_functions.sql",
     "rule": "definer",
     "reason": "The two functions by which the picture of a page is drawn and the masked one is kept, on tables that no role that logs in holds a right on (SR-P4-029, FR-P4-142, FR-P4-144). Each takes the firm from the scope of a member of its staff and asks files.part_visible whether the document may be seen, is declared in functions.ts, and its definition is pinned."
+  },
+  {
+    "file": "20261231030300_notices_of_self.sql",
+    "rule": "definer",
+    "reason": "The three functions by which a person lists, counts and opens the notices told to them, on tables that no role that logs in may read or write (FR-P5-002, SR-P5-08, LD 230). Each takes the reader and the firm from the scope and has no argument that names either, asks that a person of the staff opened it, is declared in functions.ts, and its definition is pinned."
   }
 ]

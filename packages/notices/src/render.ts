@@ -151,3 +151,38 @@ export function noticeRenderer(catalogue: NoticeCatalogue, address: string): Not
     },
   });
 }
+
+/** What a list shows of a notice: its title and its line. */
+export interface ListedWords {
+  readonly title: string;
+  readonly line: string;
+}
+
+/** For a notice that has no words here. It says that, and nothing of what the notice is about. */
+const neutral: ListedWords = Object.freeze({
+  title: 'A notice',
+  line: 'The words of this notice are not available.',
+});
+
+/**
+ * The words of a notice in the list of its reader, made when it is read. The kind of an old
+ * notice can have lost its wording by a release, and that of a new one can be unknown to a
+ * server that has not been replaced yet: such a notice is shown with the neutral line, and so
+ * is one whose wording asks for a value that a list does not hold. It throws for none.
+ */
+export function listedWords(
+  { kinds }: NoticeCatalogue,
+  code: string,
+  held: { readonly count: number; readonly date: string | null },
+): ListedWords {
+  const template = kinds.find((kind) => kind.code === code)?.wording?.inApp;
+  const pieces = template && inAppPiecesOf(template);
+  if (pieces === undefined) return neutral;
+  const values: Partial<Record<Variable, unknown>> = held;
+  const isHeld = (piece: Piece): boolean =>
+    'words' in piece || checks[piece.variable].isRight(values[piece.variable]);
+  if (![...pieces.title, ...pieces.line].every(isHeld)) return neutral;
+  const written = (part: readonly Piece[]): string =>
+    part.map((piece) => ('words' in piece ? piece.words : String(values[piece.variable]))).join('');
+  return { title: written(pieces.title), line: written(pieces.line) };
+}

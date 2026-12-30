@@ -975,6 +975,25 @@ const judged: Record<
     none: notPermitted,
     run: notPermitted,
   },
+  // And these a person of the staff alone, who reads what was told to them.
+  'platform.notices_of_self(uuid,integer)': {
+    verdict: 'refuses',
+    call: '(SELECT count(*) FROM platform.notices_of_self(NULL, 20))',
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'platform.notices_unopened_of_self()': {
+    verdict: 'refuses',
+    call: 'platform.notices_unopened_of_self()',
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'platform.notice_open_of_self(uuid)': {
+    verdict: 'refuses',
+    call: `platform.notice_open_of_self('${uuid(1)}')`,
+    none: notPermitted,
+    run: notPermitted,
+  },
   // As do those that say who may see which practice.
   'platform.practice_assign(uuid,uuid)': {
     verdict: 'refuses',
