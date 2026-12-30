@@ -2354,6 +2354,45 @@ test('dispatch: a refusal is made with an answer of the list alone [SR-P2-050]',
   }
 });
 
+test('dispatch: the reason that a handler gives with its refusal is of the list, and only the log tells it [SR-P2-050, FR-P2-085, NFR-SEC-09]', async () => {
+  const withReason = (reason: unknown): RefusedWith =>
+    new RefusedWith('refused', reason as 'own_rights');
+  // Those of `authorize` are its own: a handler that said one would say what it did not check.
+  const words = ['permission', 'no_such_reason', 'toString', '', null, ['own_rights'], 1];
+  for (const word of [...words, { toString: () => 'own_rights' }]) {
+    assert.throws(() => withReason(word), TypeError);
+  }
+
+  const of = sample(noteAdd, () => {
+    throw withReason('own_rights');
+  });
+  const sent = adding('refused with a reason');
+  assert.deepEqual(await of.dispatch(sent), { answer: 'refused' });
+  const line = { level: 'warn', code: 'operation.refused', op: sent.name, answer: 'refused' };
+  assert.deepEqual(of.said(), [{ ...line, reason: 'own_rights' }]);
+  assert.deepEqual([of.ran(), outcomes(of)], [1, ['refused']]);
+  assert.equal(
+    server.sql(name, `SELECT count(*) FROM audit.event e WHERE e::text LIKE '%own_rights%'`),
+    '0',
+  );
+
+  // Without one the log tells none, whatever is put beside the refusal, and one that was given stays.
+  for (const [made, reason] of [
+    [new RefusedWith('refused'), undefined],
+    [withReason('own_rights'), 'own_rights'],
+  ] as const) {
+    const changed = sample(noteAdd, () => {
+      Object.assign(made, { reason: 'put_beside' });
+      assert.throws(() => Object.assign(made, { why: 'put_beside' }), TypeError);
+      throw made;
+    });
+    assert.deepEqual(await changed.dispatch(adding('refused, and more beside')), {
+      answer: 'refused',
+    });
+    assert.deepEqual(changed.said(), [{ ...line, ...(reason && { reason }) }]);
+  }
+});
+
 // The last test: it reads what every one above wrote.
 test('dispatch: the log names the operation and the answer, and nothing of the call [NFR-SEC-09]', () => {
   assert.ok(lines.length > 60, String(lines.length));

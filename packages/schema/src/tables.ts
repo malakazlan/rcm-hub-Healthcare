@@ -250,6 +250,9 @@ const filesOwner = 'rcm_owner_files';
 /** The owner of the functions that list and end sessions (record 004). */
 const sessionOwner = 'rcm_owner_session';
 
+/** The owner of the functions that write who may see which practice (record 003). */
+const accessOwner = 'rcm_owner_access';
+
 /** A table of files: the functions of one owner are the only door. */
 const ofReceivedFiles = {
   kind: 'editable',
@@ -429,6 +432,8 @@ export const tables: Table[] = [
       { owner: scopeOwner, columns: ['id', 'firm_id', 'state'] },
       { owner: auditOwner, columns: ['id', 'firm_id'] },
       { owner: queueOwner, columns: ['id', 'firm_id'] },
+      // Whether a practice that a user is assigned to is of the firm.
+      { owner: accessOwner, columns: ['id', 'firm_id'], within: 'firm' },
     ],
     text: { state: 'code' },
     // 1/1 is the place of the firm's own roles.
@@ -444,7 +449,11 @@ export const tables: Table[] = [
       { owner: scopeOwner, columns: ['id', 'firm_id', 'kind', 'state'] },
       // Whether an account is a user of the firm.
       { owner: sessionOwner, columns: ['id', 'firm_id'], within: 'firm' },
+      { owner: accessOwner, columns: ['id', 'firm_id', 'kind', 'state'], within: 'firm' },
     ],
+    // PostgreSQL asks a right to update for a lock of the row. No function of the owner uses it
+    // for anything else: an account is changed by none of them.
+    ownerUpdates: [{ owner: accessOwner, columns: ['version'] }],
     text: { kind: 'code', state: 'code' },
     lockPlace: { place: 1, within: 3 },
   },
@@ -575,7 +584,16 @@ export const tables: Table[] = [
         owner: scopeOwner,
         columns: ['firm_id', 'account_id', 'all_practices', 'practice_id', 'state'],
       },
+      {
+        owner: accessOwner,
+        columns: [
+          ...['id', 'firm_id', 'account_id', 'all_practices', 'practice_id', 'state', 'version'],
+        ],
+        within: 'firm',
+      },
     ],
+    ownerWrites: [accessOwner],
+    ownerUpdates: [{ owner: accessOwner, columns: ['state', 'ended_at', 'version'] }],
     text: { account_kind: 'code', state: 'code' },
   },
   {

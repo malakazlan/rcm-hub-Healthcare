@@ -555,6 +555,11 @@
     "reason": "The function that finds a session by the hash of its token, which no role that logs in may read, and keeps its activity or ends it (record 004, LD 216). It is declared in functions.ts and its definition is pinned."
   },
   {
+    "file": "20261230080500_practice_assignment_functions.sql",
+    "rule": "definer",
+    "reason": "The four functions by which a practice, or every practice, is given to a user and taken away, on a table that no role that logs in may write (record 003, FR-P2-004). Each takes the firm and who gives from the scope, asks that a person of the staff opened it whose permission reaches the firm and that nobody changes their own, is declared in functions.ts, and its definition is pinned."
+  },
+  {
     "file": "20261230090000_pages.sql",
     "rule": "rows",
     "reason": "The kind of record that an event about a page names is one new row of the list that ships with a release (audit.record_type): no old row is changed."

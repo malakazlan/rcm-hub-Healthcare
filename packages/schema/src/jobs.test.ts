@@ -193,7 +193,7 @@ test('jobs: the migration goes on an empty database and on one of the release be
     );
     const database = server.createDatabase();
     const withoutTheQueue = owners.filter(({ name }) => name !== queueOwner);
-    assert.equal(withoutTheQueue.length, 5);
+    assert.equal(withoutTheQueue.length, 6);
     server.sql(database, renderBootstrap(withoutTheQueue, logins));
     const url = server.url(database, 'rcm_migration');
     const earlier = tables.filter(({ name }) => !(six as readonly string[]).includes(name));

@@ -165,6 +165,10 @@ export const samples: Samples = {
   'files.refused_file_record': {
     content_hash: (n) => `\\x01${n.toString(16).padStart(64, '0')}`,
   },
+  'identity.practice_assignment': {
+    // The one account of the place holds it, and nobody gives their own.
+    given_by: () => null,
+  },
   'identity.location_setting': {
     // A row that names a practice is of the level of practices.
     level: () => 'practice',
