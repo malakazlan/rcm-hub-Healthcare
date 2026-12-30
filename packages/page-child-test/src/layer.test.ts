@@ -144,7 +144,7 @@ test('layer child: the words of a text layer stand on the ink that is drawn for 
     }
   }));
 
-test('layer child: words keep the order of the file, break at white space and at a wide gap, and lose no sign [FR-P4-071]', () =>
+test('layer child: words keep the order of the file, break at a space and at a wide gap, and lose no sign [FR-P4-071]', () =>
   withPageChild(async ({ ask }) => {
     const words = async (lines: TextLine[]): Promise<string[]> =>
       texts(await layerOf(ask, pdf({ pages: [textPage(lines)] })));
@@ -202,14 +202,14 @@ const unseen = [
   ),
 ];
 
-test('layer child: text that nobody sees is told of too: white, tiny, beside the page and without a shape [FR-P4-072]', () =>
+test('layer child: text that nobody sees is told of too: pale, tiny, beside the page and without a shape [FR-P4-072]', () =>
   withPageChild(async ({ ask }) => {
     const hidden = await layerOf(
       ask,
       pdf({
         pages: [
           textPage([
-            { text: 'WHITE', x: 72, y: 700, colour: '1 g' },
+            { text: 'PALER', x: 72, y: 700, colour: '1 g' },
             { text: 'tiny', x: 72, y: 600, size: 4 },
             { text: 'beside', x: 700, y: 500 },
             { text: 'PAID', x: 72, y: 400, colour: '1 g' },
@@ -221,7 +221,7 @@ test('layer child: text that nobody sees is told of too: white, tiny, beside the
     assert.deepEqual(
       hidden.map(({ text, fontSize }) => [text, fontSize]),
       [
-        ['WHITE', 12],
+        ['PALER', 12],
         ['tiny', 4],
         ['beside', 12],
         ['PAID', 12],

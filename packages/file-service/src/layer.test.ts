@@ -206,11 +206,11 @@ test('layer: the region is the smallest rectangle around every word that is flag
   const words = read(['seen', seen], ['denied', false_]);
   const found = compared(
     words,
-    [said('seen', seen), said('white', white), said('paid', false_)],
+    [said('seen', seen), said('pale', white), said('paid', false_)],
     page([seen, false_]),
     dpi,
   );
-  assert.deepEqual(statesOf(found), ['white hidden', 'paid differing']);
+  assert.deepEqual(statesOf(found), ['pale hidden', 'paid differing']);
   assert.deepEqual(found.region, { left: 150, top: 30, width: 200, height: 190 });
   assert.deepEqual([found.source, textsOf(found)], ['text_layer', ['seen', 'denied']]);
 });
