@@ -617,6 +617,18 @@ test('masks: who confirmed a mask, under what and when is kept once it is said [
 
 test('masks: a proposal goes without a request while a mask in force covers it, and for as long alone [FR-P4-142, FR-P4-148]', () => {
   const two = 'page_mask_removal_needs_change_request';
+  // One edge at a time short of it is not all of it.
+  for (const at of [
+    area(101, 200, 300, 40),
+    area(100, 201, 300, 40),
+    area(100, 200, 299, 40),
+    area(100, 200, 300, 39),
+  ]) {
+    const page = placed();
+    const proposal = masked(page);
+    masked(page, { state: 'in_force', at });
+    assert.equal(byOwner(moved(proposal, 'removed')), two, JSON.stringify(at));
+  }
   for (const destroyed of [false, true]) {
     const page = placed({ destroyed });
     const proposal = masked(page);
@@ -689,6 +701,11 @@ test('masks: a proposal that a mask in force covers already is answered with tha
   // So it is where another proposal covers it, or a mask in force that does not cover the proposal.
   for (const [inForce, beside, at] of [
     [wider, null, beyond],
+    // One edge at a time beyond the mask in force.
+    [wider, null, area(89, 200, 10, 40)],
+    [wider, null, area(90, 199, 10, 10)],
+    [wider, null, area(390, 200, 11, 10)],
+    [wider, null, area(90, 230, 10, 11)],
     [area(110, 210, 10, 10), null, area(111, 211, 2, 2)],
     [area(110, 210, 10, 10), number, area(111, 211, 2, 2)],
   ] as const) {

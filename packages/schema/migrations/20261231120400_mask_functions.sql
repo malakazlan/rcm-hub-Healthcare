@@ -141,6 +141,21 @@ BEGIN
 END
 $$;
 
+-- Whether one mask covers all that another does, as the guard measures it. The guard has another
+-- owner, and no owner runs a function of another one with its own rights.
+CREATE FUNCTION files.mask_covers(whole boolean, area jsonb, other_whole boolean, other jsonb) RETURNS boolean
+  LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp
+AS $$
+  SELECT (whole
+          OR (NOT other_whole
+              AND (area ->> 'left')::numeric <= (other ->> 'left')::numeric
+              AND (area ->> 'top')::numeric <= (other ->> 'top')::numeric
+              AND (area ->> 'left')::numeric + (area ->> 'width')::numeric
+                    >= (other ->> 'left')::numeric + (other ->> 'width')::numeric
+              AND (area ->> 'top')::numeric + (area ->> 'height')::numeric
+                    >= (other ->> 'top')::numeric + (other ->> 'height')::numeric)) IS TRUE
+$$;
+
 -- The mask in force that makes a proposal needless: the proposal is covered, and so is the area
 -- wanted in its place, by the mask that is given. Null where one of them is not.
 CREATE FUNCTION files.mask_in_place(proposed files.page_mask, whole boolean, area jsonb) RETURNS uuid

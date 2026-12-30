@@ -1,20 +1,5 @@
 -- owner: rcm_owner_tables
 -- migrate:up
--- Whether one mask covers all that another does.
-CREATE FUNCTION files.mask_covers(whole boolean, area jsonb, other_whole boolean, other jsonb) RETURNS boolean
-  LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp
-AS $$
-  SELECT (whole
-          OR (NOT other_whole
-              AND (area ->> 'left')::numeric <= (other ->> 'left')::numeric
-              AND (area ->> 'top')::numeric <= (other ->> 'top')::numeric
-              AND (area ->> 'left')::numeric + (area ->> 'width')::numeric
-                    >= (other ->> 'left')::numeric + (other ->> 'width')::numeric
-              AND (area ->> 'top')::numeric + (area ->> 'height')::numeric
-                    >= (other ->> 'top')::numeric + (other ->> 'height')::numeric)) IS TRUE
-$$;
-GRANT EXECUTE ON FUNCTION files.mask_covers(boolean, jsonb, boolean, jsonb) TO rcm_owner_files;
-
 -- What one person may do to a mask of a page, whoever writes the row (FR-P4-145, FR-P4-148). A
 -- mask is kept as it was written: another area is another row, which names the one it replaces
 -- and is written before that one is replaced. Less than a confirmed mask, and none, needs the
@@ -72,7 +57,13 @@ BEGIN
     IF OLD.state = 'proposed'
        AND EXISTS (SELECT FROM files.page_mask AS m
                     WHERE m.firm_id = OLD.firm_id AND m.page_id = OLD.page_id AND m.state = 'in_force'
-                      AND files.mask_covers(m.whole_page, m.area, OLD.whole_page, OLD.area)) THEN
+                      AND (m.whole_page
+                           OR ((m.area ->> 'left')::numeric <= (OLD.area ->> 'left')::numeric
+                               AND (m.area ->> 'top')::numeric <= (OLD.area ->> 'top')::numeric
+                               AND (m.area ->> 'left')::numeric + (m.area ->> 'width')::numeric
+                                     >= (OLD.area ->> 'left')::numeric + (OLD.area ->> 'width')::numeric
+                               AND (m.area ->> 'top')::numeric + (m.area ->> 'height')::numeric
+                                     >= (OLD.area ->> 'top')::numeric + (OLD.area ->> 'height')::numeric))) THEN
       RETURN NEW;
     END IF;
     IF is_destroyed THEN
@@ -101,7 +92,13 @@ BEGIN
      WHERE m.firm_id = OLD.firm_id AND m.replaces_id = OLD.id AND m.state IN ('proposed', 'in_force')
      ORDER BY m.state = 'in_force' DESC, m.id LIMIT 1;
   END IF;
-  covers := files.mask_covers(next.whole_page, next.area, was.whole_page, was.area);
+  covers := (next.whole_page
+            OR ((next.area ->> 'left')::numeric <= (was.area ->> 'left')::numeric
+                AND (next.area ->> 'top')::numeric <= (was.area ->> 'top')::numeric
+                AND (next.area ->> 'left')::numeric + (next.area ->> 'width')::numeric
+                      >= (was.area ->> 'left')::numeric + (was.area ->> 'width')::numeric
+                AND (next.area ->> 'top')::numeric + (next.area ->> 'height')::numeric
+                      >= (was.area ->> 'top')::numeric + (was.area ->> 'height')::numeric)) IS TRUE;
   -- A step that turns a page turns its masks with it: each keeps its size. One with its sides as
   -- they were lies in the page as it is seen, and one with its sides exchanged in a page whose
   -- sides are exchanged as well, which it is to become.

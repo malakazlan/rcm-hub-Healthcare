@@ -610,6 +610,7 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
       ['mask_of', 'files.page', 'uuid', 'text'],
       ['mask_put', 'files.page', 'text', 'boolean', 'jsonb', 'uuid'],
       ['mask_settle', 'files.page', 'uuid'],
+      ['mask_covers', 'boolean', 'jsonb', 'boolean', 'jsonb'],
       ['mask_in_place', 'files.page_mask', 'boolean', 'jsonb'],
       ['mask_drop', 'files.page_mask', 'uuid'],
     ] as const
@@ -627,14 +628,6 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     owner: 'rcm_owner_tables',
     definer: false,
     execute: [],
-  },
-  // What the guard and the functions of the masks both ask.
-  {
-    name: 'files.mask_covers',
-    arguments: ['boolean', 'jsonb', 'boolean', 'jsonb'],
-    owner: 'rcm_owner_tables',
-    definer: false,
-    execute: ['rcm_owner_files'],
   },
   // The trigger that keeps an object discarded (FR-P4-144).
   {

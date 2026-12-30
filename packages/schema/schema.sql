@@ -1032,7 +1032,7 @@ $$;
 ALTER FUNCTION files.mask_correct(practice uuid, page uuid, proposal uuid, whole boolean, area jsonb) OWNER TO rcm_owner_files;
 
 --
--- Name: mask_covers(boolean, jsonb, boolean, jsonb); Type: FUNCTION; Schema: files; Owner: rcm_owner_tables
+-- Name: mask_covers(boolean, jsonb, boolean, jsonb); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
 --
 
 CREATE FUNCTION files.mask_covers(whole boolean, area jsonb, other_whole boolean, other jsonb) RETURNS boolean
@@ -1050,7 +1050,7 @@ CREATE FUNCTION files.mask_covers(whole boolean, area jsonb, other_whole boolean
 $$;
 
 
-ALTER FUNCTION files.mask_covers(whole boolean, area jsonb, other_whole boolean, other jsonb) OWNER TO rcm_owner_tables;
+ALTER FUNCTION files.mask_covers(whole boolean, area jsonb, other_whole boolean, other jsonb) OWNER TO rcm_owner_files;
 
 --
 -- Name: page_mask; Type: TABLE; Schema: files; Owner: rcm_owner_tables
@@ -1406,7 +1406,13 @@ BEGIN
     IF OLD.state = 'proposed'
        AND EXISTS (SELECT FROM files.page_mask AS m
                     WHERE m.firm_id = OLD.firm_id AND m.page_id = OLD.page_id AND m.state = 'in_force'
-                      AND files.mask_covers(m.whole_page, m.area, OLD.whole_page, OLD.area)) THEN
+                      AND (m.whole_page
+                           OR ((m.area ->> 'left')::numeric <= (OLD.area ->> 'left')::numeric
+                               AND (m.area ->> 'top')::numeric <= (OLD.area ->> 'top')::numeric
+                               AND (m.area ->> 'left')::numeric + (m.area ->> 'width')::numeric
+                                     >= (OLD.area ->> 'left')::numeric + (OLD.area ->> 'width')::numeric
+                               AND (m.area ->> 'top')::numeric + (m.area ->> 'height')::numeric
+                                     >= (OLD.area ->> 'top')::numeric + (OLD.area ->> 'height')::numeric))) THEN
       RETURN NEW;
     END IF;
     IF is_destroyed THEN
@@ -1435,7 +1441,13 @@ BEGIN
      WHERE m.firm_id = OLD.firm_id AND m.replaces_id = OLD.id AND m.state IN ('proposed', 'in_force')
      ORDER BY m.state = 'in_force' DESC, m.id LIMIT 1;
   END IF;
-  covers := files.mask_covers(next.whole_page, next.area, was.whole_page, was.area);
+  covers := (next.whole_page
+            OR ((next.area ->> 'left')::numeric <= (was.area ->> 'left')::numeric
+                AND (next.area ->> 'top')::numeric <= (was.area ->> 'top')::numeric
+                AND (next.area ->> 'left')::numeric + (next.area ->> 'width')::numeric
+                      >= (was.area ->> 'left')::numeric + (was.area ->> 'width')::numeric
+                AND (next.area ->> 'top')::numeric + (next.area ->> 'height')::numeric
+                      >= (was.area ->> 'top')::numeric + (was.area ->> 'height')::numeric)) IS TRUE;
   -- A step that turns a page turns its masks with it: each keeps its size. One with its sides as
   -- they were lies in the page as it is seen, and one with its sides exchanged in a page whose
   -- sides are exchanged as well, which it is to become.
@@ -10602,11 +10614,10 @@ GRANT ALL ON FUNCTION files.mask_correct(practice uuid, page uuid, proposal uuid
 
 
 --
--- Name: FUNCTION mask_covers(whole boolean, area jsonb, other_whole boolean, other jsonb); Type: ACL; Schema: files; Owner: rcm_owner_tables
+-- Name: FUNCTION mask_covers(whole boolean, area jsonb, other_whole boolean, other jsonb); Type: ACL; Schema: files; Owner: rcm_owner_files
 --
 
 REVOKE ALL ON FUNCTION files.mask_covers(whole boolean, area jsonb, other_whole boolean, other jsonb) FROM PUBLIC;
-GRANT ALL ON FUNCTION files.mask_covers(whole boolean, area jsonb, other_whole boolean, other jsonb) TO rcm_owner_files;
 
 
 --
