@@ -2010,6 +2010,23 @@ $$;
 ALTER FUNCTION platform.audit_identifier(firm uuid, practice uuid, kind text, subject uuid) OWNER TO rcm_owner_audit;
 
 --
+-- Name: challenge_end(uuid); Type: FUNCTION; Schema: platform; Owner: rcm_owner_short
+--
+
+CREATE FUNCTION platform.challenge_end(by uuid) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  DELETE FROM short.challenge AS c WHERE c.spent_by = challenge_end.by;
+  RETURN FOUND;
+END
+$$;
+
+
+ALTER FUNCTION platform.challenge_end(by uuid) OWNER TO rcm_owner_short;
+
+--
 -- Name: challenge_keep(text, text, text); Type: FUNCTION; Schema: platform; Owner: rcm_owner_short
 --
 
@@ -2025,7 +2042,7 @@ BEGIN
       USING ERRCODE = 'invalid_parameter_value';
   END IF;
   -- What is past its time goes here, and not by a job alone: whoever fills the table empties it.
-  -- One that another call removes at this moment is left to it.
+  -- One that another call has at this moment is left to it.
   WITH old AS MATERIALIZED (
     SELECT c.id FROM short.challenge AS c WHERE c.expires_at <= now()
      ORDER BY c.expires_at LIMIT 100 FOR NO KEY UPDATE SKIP LOCKED
@@ -2045,6 +2062,27 @@ $_$;
 ALTER FUNCTION platform.challenge_keep(kind text, challenge text, pre_session text) OWNER TO rcm_owner_short;
 
 --
+-- Name: challenge_mark(text, text, text, uuid); Type: FUNCTION; Schema: platform; Owner: rcm_owner_short
+--
+
+CREATE FUNCTION platform.challenge_mark(kind text, challenge text, pre_session text, by uuid) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  UPDATE short.challenge AS c SET spent_by = challenge_mark.by
+   WHERE c.kind = challenge_mark.kind
+     AND c.value_hash = sha256(convert_to(challenge_mark.challenge, 'UTF8'))
+     AND c.pre_session_hash = sha256(convert_to(challenge_mark.pre_session, 'UTF8'))
+     AND c.expires_at > now() AND c.spent_by IS NULL;
+  RETURN FOUND;
+END
+$$;
+
+
+ALTER FUNCTION platform.challenge_mark(kind text, challenge text, pre_session text, by uuid) OWNER TO rcm_owner_short;
+
+--
 -- Name: challenge_spend(text, text, text); Type: FUNCTION; Schema: platform; Owner: rcm_owner_short
 --
 
@@ -2057,7 +2095,7 @@ BEGIN
    WHERE c.kind = challenge_spend.kind
      AND c.value_hash = sha256(convert_to(challenge_spend.challenge, 'UTF8'))
      AND c.pre_session_hash = sha256(convert_to(challenge_spend.pre_session, 'UTF8'))
-     AND c.expires_at > now();
+     AND c.expires_at > now() AND c.spent_by IS NULL;
   RETURN FOUND;
 END
 $$;
@@ -3735,7 +3773,7 @@ CREATE FUNCTION platform.session_open(credential text, counter bigint, backup_st
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $_$
 DECLARE
-  begun constant uuid := platform.sign_in_begun(session_open.credential);
+  begun constant uuid := platform.sign_in_ended(session_open.credential);
   hash constant bytea := sha256(convert_to(session_open.token, 'UTF8'));
   opened constant uuid := platform.scope_session();
   written record;
@@ -3755,7 +3793,7 @@ BEGIN
     RAISE EXCEPTION 'a session has this token' USING ERRCODE = 'unique_violation';
   END IF;
 
-  -- By the rules of the opener.
+  -- By the rules of the opener. The account is held since the begin.
   IF NOT EXISTS (SELECT FROM identity.account AS a JOIN identity.firm AS f ON f.id = a.firm_id
                   WHERE a.id = platform.scope_account() AND a.firm_id = platform.scope_firm()
                     AND a.kind = 'firm_user' AND a.state = 'active' AND f.state <> 'closed') THEN
@@ -3772,7 +3810,7 @@ BEGIN
     END IF;
   END IF;
   IF why IS NOT NULL THEN
-    PERFORM platform.sign_in_failed(session_open.credential, why, session_open.source_address);
+    PERFORM platform.sign_in_refused(why, session_open.source_address);
     RETURN NULL;
   END IF;
   PERFORM platform.audit_append('session.signed_in', 'done', record_type => 'session', record => opened,
@@ -3974,6 +4012,7 @@ CREATE FUNCTION platform.sign_in_begin(credential text, challenge text, pre_sess
 <<beginning>>
 DECLARE
   kind constant text := 'passkey_sign_in';
+  coming constant uuid := uuidv7();
   found_now record;
 BEGIN
   IF pg_current_xact_id_if_assigned() IS NOT NULL THEN
@@ -3999,14 +4038,15 @@ BEGIN
   -- that is caught here takes the scope away again.
   BEGIN
     PERFORM platform.scope_write(found_now.firm_id, found_now.account_id, 'staff', 'platform', false,
-      '{}', '{}', '{}', uuidv7(), 'session.open.' || replace(found_now.id::text, '-', ''));
-    IF platform.challenge_spend(beginning.kind, sign_in_begin.challenge, sign_in_begin.pre_session)
+      '{}', '{}', '{}', coming, 'session.open.' || replace(found_now.id::text, '-', ''));
+    IF platform.challenge_mark(beginning.kind, sign_in_begin.challenge, sign_in_begin.pre_session, coming)
        IS NOT TRUE THEN
       RAISE EXCEPTION 'the challenge is not there' USING ERRCODE = 'no_data_found';
     END IF;
   EXCEPTION WHEN no_data_found THEN
     RETURN;
   END;
+  PERFORM platform.signer_hold(found_now.account_id);
   RETURN QUERY SELECT * FROM platform.passkey_hold(found_now.id);
 END
 $$;
@@ -4015,10 +4055,10 @@ $$;
 ALTER FUNCTION platform.sign_in_begin(credential text, challenge text, pre_session text) OWNER TO rcm_owner_scope;
 
 --
--- Name: sign_in_begun(text); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
+-- Name: sign_in_ended(text); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
 --
 
-CREATE FUNCTION platform.sign_in_begun(credential text) RETURNS uuid
+CREATE FUNCTION platform.sign_in_ended(credential text) RETURNS uuid
     LANGUAGE plpgsql
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $_$
@@ -4027,8 +4067,9 @@ DECLARE
     substring(platform.scope_purpose() FROM '^session\.open\.([0-9a-f]{32})$')::uuid;
 BEGIN
   IF NOT EXISTS (SELECT FROM identity.passkey AS p
-                  WHERE p.id = begun AND p.credential_identifier = sign_in_begun.credential) THEN
-    RAISE EXCEPTION 'no sign-in with this passkey has begun in this transaction'
+                  WHERE p.id = begun AND p.credential_identifier = sign_in_ended.credential)
+     OR platform.challenge_end(platform.scope_session()) IS NOT TRUE THEN
+    RAISE EXCEPTION 'no sign-in with this passkey is begun in this transaction'
       USING ERRCODE = 'insufficient_privilege';
   END IF;
   RETURN begun;
@@ -4036,7 +4077,7 @@ END
 $_$;
 
 
-ALTER FUNCTION platform.sign_in_begun(credential text) OWNER TO rcm_owner_scope;
+ALTER FUNCTION platform.sign_in_ended(credential text) OWNER TO rcm_owner_scope;
 
 --
 -- Name: sign_in_failed(text, text, inet); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
@@ -4047,7 +4088,7 @@ CREATE FUNCTION platform.sign_in_failed(credential text, why text, source_addres
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
 BEGIN
-  PERFORM platform.sign_in_begun(sign_in_failed.credential);
+  PERFORM platform.sign_in_ended(sign_in_failed.credential);
   IF (sign_in_failed.why IN ('origin', 'relying_party', 'challenge', 'user_verification', 'signature',
         'counter', 'backup', 'form', 'algorithm', 'account_state')) IS NOT TRUE THEN
     RAISE EXCEPTION 'a sign-in fails for a reason of the list' USING ERRCODE = 'invalid_parameter_value';
@@ -4055,15 +4096,49 @@ BEGIN
   IF sign_in_failed.source_address IS NULL THEN
     RAISE EXCEPTION 'a sign-in fails from somewhere' USING ERRCODE = 'null_value_not_allowed';
   END IF;
-  -- The session of the scope never came to be; the writer of events asks for the scope's own.
-  PERFORM platform.audit_append('session.sign_in_failed', 'failed', record_type => 'account',
-    record => platform.scope_account(), reason_code => sign_in_failed.why,
-    session => platform.scope_session(), source_address => sign_in_failed.source_address);
+  PERFORM platform.sign_in_refused(sign_in_failed.why, sign_in_failed.source_address);
 END
 $$;
 
 
 ALTER FUNCTION platform.sign_in_failed(credential text, why text, source_address inet) OWNER TO rcm_owner_scope;
+
+--
+-- Name: sign_in_refused(text, inet); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
+--
+
+CREATE FUNCTION platform.sign_in_refused(why text, source_address inet) RETURNS void
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  -- The session of the scope never came to be; the writer of events asks for the scope's own.
+  PERFORM platform.audit_append('session.sign_in_failed', 'failed', record_type => 'account',
+    record => platform.scope_account(), reason_code => sign_in_refused.why,
+    session => platform.scope_session(), source_address => sign_in_refused.source_address);
+END
+$$;
+
+
+ALTER FUNCTION platform.sign_in_refused(why text, source_address inet) OWNER TO rcm_owner_scope;
+
+--
+-- Name: signer_hold(uuid); Type: FUNCTION; Schema: platform; Owner: rcm_owner_access
+--
+
+CREATE FUNCTION platform.signer_hold(account uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  PERFORM FROM identity.account AS a
+    WHERE a.id = signer_hold.account AND a.firm_id = (SELECT platform.scope_firm())
+      FOR SHARE;
+END
+$$;
+
+
+ALTER FUNCTION platform.signer_hold(account uuid) OWNER TO rcm_owner_access;
 
 --
 -- Name: step_cause(uuid, bytea); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
@@ -6125,6 +6200,7 @@ CREATE TABLE identity.passkey (
     last_used_at timestamp with time zone,
     version integer DEFAULT 1 NOT NULL,
     CONSTRAINT passkey_authenticator_model CHECK ((authenticator_model ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'::text)),
+    CONSTRAINT passkey_backup CHECK ((backup_eligible OR (NOT backup_state))),
     CONSTRAINT passkey_credential_identifier CHECK (((credential_identifier ~ '^[A-Za-z0-9_-]+$'::text) AND (length(credential_identifier) <= 1400))),
     CONSTRAINT passkey_device_name CHECK (((length(device_name) >= 1) AND (length(device_name) <= 100))),
     CONSTRAINT passkey_public_key CHECK (((octet_length(public_key) >= 1) AND (octet_length(public_key) <= 1024))),
@@ -6782,6 +6858,7 @@ CREATE TABLE short.challenge (
     value_hash bytea NOT NULL,
     pre_session_hash bytea NOT NULL,
     expires_at timestamp with time zone NOT NULL,
+    spent_by uuid,
     CONSTRAINT challenge_kind CHECK ((kind = ANY (ARRAY['passkey_sign_in'::text, 'approval'::text, 'sign_on_request'::text, 'sign_on_response'::text]))),
     CONSTRAINT challenge_pre_session_hash CHECK ((octet_length(pre_session_hash) = 32)),
     CONSTRAINT challenge_value_hash CHECK ((octet_length(value_hash) = 32))
@@ -7574,6 +7651,14 @@ ALTER TABLE ONLY short.challenge
 
 ALTER TABLE ONLY short.challenge
     ADD CONSTRAINT challenge_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: challenge challenge_spent_by; Type: CONSTRAINT; Schema: short; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY short.challenge
+    ADD CONSTRAINT challenge_spent_by UNIQUE (spent_by);
 
 
 --
@@ -10998,11 +11083,27 @@ REVOKE ALL ON FUNCTION platform.audit_identifier(firm uuid, practice uuid, kind 
 
 
 --
+-- Name: FUNCTION challenge_end(by uuid); Type: ACL; Schema: platform; Owner: rcm_owner_short
+--
+
+REVOKE ALL ON FUNCTION platform.challenge_end(by uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.challenge_end(by uuid) TO rcm_owner_scope;
+
+
+--
 -- Name: FUNCTION challenge_keep(kind text, challenge text, pre_session text); Type: ACL; Schema: platform; Owner: rcm_owner_short
 --
 
 REVOKE ALL ON FUNCTION platform.challenge_keep(kind text, challenge text, pre_session text) FROM PUBLIC;
 GRANT ALL ON FUNCTION platform.challenge_keep(kind text, challenge text, pre_session text) TO rcm_sign_in;
+
+
+--
+-- Name: FUNCTION challenge_mark(kind text, challenge text, pre_session text, by uuid); Type: ACL; Schema: platform; Owner: rcm_owner_short
+--
+
+REVOKE ALL ON FUNCTION platform.challenge_mark(kind text, challenge text, pre_session text, by uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.challenge_mark(kind text, challenge text, pre_session text, by uuid) TO rcm_owner_scope;
 
 
 --
@@ -11504,10 +11605,10 @@ GRANT ALL ON FUNCTION platform.sign_in_begin(credential text, challenge text, pr
 
 
 --
--- Name: FUNCTION sign_in_begun(credential text); Type: ACL; Schema: platform; Owner: rcm_owner_scope
+-- Name: FUNCTION sign_in_ended(credential text); Type: ACL; Schema: platform; Owner: rcm_owner_scope
 --
 
-REVOKE ALL ON FUNCTION platform.sign_in_begun(credential text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION platform.sign_in_ended(credential text) FROM PUBLIC;
 
 
 --
@@ -11516,6 +11617,21 @@ REVOKE ALL ON FUNCTION platform.sign_in_begun(credential text) FROM PUBLIC;
 
 REVOKE ALL ON FUNCTION platform.sign_in_failed(credential text, why text, source_address inet) FROM PUBLIC;
 GRANT ALL ON FUNCTION platform.sign_in_failed(credential text, why text, source_address inet) TO rcm_sign_in;
+
+
+--
+-- Name: FUNCTION sign_in_refused(why text, source_address inet); Type: ACL; Schema: platform; Owner: rcm_owner_scope
+--
+
+REVOKE ALL ON FUNCTION platform.sign_in_refused(why text, source_address inet) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION signer_hold(account uuid); Type: ACL; Schema: platform; Owner: rcm_owner_access
+--
+
+REVOKE ALL ON FUNCTION platform.signer_hold(account uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.signer_hold(account uuid) TO rcm_owner_scope;
 
 
 --

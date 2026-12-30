@@ -297,8 +297,12 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
         ...(['text', 'text', 'inet', 'text'] as const),
       ],
       ['sign_in_failed', scope, true, ['rcm_sign_in'], 'text', 'text', 'inet'],
-      ['sign_in_begun', scope, false, [], 'text'],
+      ['sign_in_ended', scope, false, [], 'text'],
+      ['sign_in_refused', scope, false, [], 'text', 'inet'],
       ['challenge_spend', short, true, [scope], 'text', 'text', 'text'],
+      ['challenge_mark', short, true, [scope], 'text', 'text', 'text', 'uuid'],
+      ['challenge_end', short, true, [scope], 'uuid'],
+      ['signer_hold', access, true, [scope], 'uuid'],
       ['passkey_hold', sessions, true, [scope], 'uuid'],
       [
         ...(['session_add', sessions, true, [scope], 'uuid', 'bigint', 'boolean'] as const),

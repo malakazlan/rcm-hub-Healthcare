@@ -14,7 +14,7 @@ BEGIN
       USING ERRCODE = 'invalid_parameter_value';
   END IF;
   -- What is past its time goes here, and not by a job alone: whoever fills the table empties it.
-  -- One that another call removes at this moment is left to it.
+  -- One that another call has at this moment is left to it.
   WITH old AS MATERIALIZED (
     SELECT c.id FROM short.challenge AS c WHERE c.expires_at <= now()
      ORDER BY c.expires_at LIMIT 100 FOR NO KEY UPDATE SKIP LOCKED
@@ -31,8 +31,7 @@ END
 $$;
 GRANT EXECUTE ON FUNCTION platform.challenge_keep(text, text, text) TO rcm_sign_in;
 
--- Spends a challenge by removing it: one statement that names all it is bound to, so that of any
--- number at once one removes it, and none where the transaction of that one is undone.
+-- Spends a challenge that nothing can come of, by removing it. One that is marked is spent.
 CREATE FUNCTION platform.challenge_spend(kind text, challenge text, pre_session text) RETURNS boolean
   LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS $$
@@ -41,9 +40,38 @@ BEGIN
    WHERE c.kind = challenge_spend.kind
      AND c.value_hash = sha256(convert_to(challenge_spend.challenge, 'UTF8'))
      AND c.pre_session_hash = sha256(convert_to(challenge_spend.pre_session, 'UTF8'))
-     AND c.expires_at > now();
+     AND c.expires_at > now() AND c.spent_by IS NULL;
   RETURN FOUND;
 END
 $$;
 GRANT EXECUTE ON FUNCTION platform.challenge_spend(text, text, text) TO rcm_owner_scope;
+
+-- Spends a challenge for a session that is to come, by marking it: one statement that names all
+-- it is bound to, so that of any number at once one marks it. The mark and not the scope is the
+-- proof that a sign-in began: going back to a savepoint takes it away, and nobody puts it back.
+CREATE FUNCTION platform.challenge_mark(kind text, challenge text, pre_session text, by uuid) RETURNS boolean
+  LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  UPDATE short.challenge AS c SET spent_by = challenge_mark.by
+   WHERE c.kind = challenge_mark.kind
+     AND c.value_hash = sha256(convert_to(challenge_mark.challenge, 'UTF8'))
+     AND c.pre_session_hash = sha256(convert_to(challenge_mark.pre_session, 'UTF8'))
+     AND c.expires_at > now() AND c.spent_by IS NULL;
+  RETURN FOUND;
+END
+$$;
+
+-- Takes the marked one away at the end of its sign-in, and says whether it was there: so a
+-- sign-in ends once.
+CREATE FUNCTION platform.challenge_end(by uuid) RETURNS boolean
+  LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  DELETE FROM short.challenge AS c WHERE c.spent_by = challenge_end.by;
+  RETURN FOUND;
+END
+$$;
+GRANT EXECUTE ON FUNCTION platform.challenge_mark(text, text, text, uuid), platform.challenge_end(uuid)
+  TO rcm_owner_scope;
 -- migrate:down

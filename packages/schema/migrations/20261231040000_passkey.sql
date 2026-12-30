@@ -19,6 +19,8 @@ CREATE TABLE identity.passkey (
     transports <@ ARRAY['ble', 'cable', 'hybrid', 'internal', 'nfc', 'smart-card', 'usb']),
   backup_eligible boolean NOT NULL,
   backup_state boolean NOT NULL,
+  -- Only one that can be synced is.
+  CONSTRAINT passkey_backup CHECK (backup_eligible OR NOT backup_state),
   enrolled_at timestamp with time zone NOT NULL DEFAULT pg_catalog.clock_timestamp(),
   device_name text CONSTRAINT passkey_device_name CHECK (
     pg_catalog.length(device_name) BETWEEN 1 AND 100),

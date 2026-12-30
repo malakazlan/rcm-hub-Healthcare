@@ -77,6 +77,8 @@ const allowed: Record<string, string[]> = {
   'packages/schema/migrations/20261231000500_role_grant_functions.sql': ['FOR NO KEY UPDATE'],
   // What is past its time in the short-lived store, on the way to its removal: it waits for nobody.
   'packages/schema/migrations/20261231040500_challenge_functions.sql': ['FOR NO KEY UPDATE'],
+  // The account of a sign-in, whose state is not changed until it is over, before its passkey.
+  'packages/schema/migrations/20261231040650_signer_hold.sql': ['FOR SHARE'],
   // The passkey of a sign-in, before the session that the sign-in ends.
   'packages/schema/migrations/20261231040600_session_add.sql': ['FOR NO KEY UPDATE'],
   'packages/schema/schema.sql': ['FOR NO KEY UPDATE', 'FOR SHARE', 'pg_advisory'],
