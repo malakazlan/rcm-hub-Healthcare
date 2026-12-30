@@ -103,6 +103,16 @@ export const fileActions: readonly Action[] = [
     class: 'change',
     detailKeys: ['part', 'outcome', 'replay'],
   }),
+  // What is covered of a page (SR-P4-043). No event tells where on the page.
+  // `page` names one of a document of the firm, whose event has no record.
+  ...['mask.marked', 'mask.confirmed', 'mask.corrected', 'mask.enlarged'].map((code) =>
+    defineAction({
+      code,
+      class: 'change',
+      detailKeys: ['page', 'reason', 'whole_page', 'replaces', 'replay'],
+    }),
+  ),
+  defineAction({ code: 'page.masks_viewed', class: 'view', detailKeys: ['page'] }),
   // What is taken out of use, and what comes back (SR-P4-043).
   defineAction({
     code: 'part.removed',

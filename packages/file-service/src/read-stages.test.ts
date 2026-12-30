@@ -712,10 +712,11 @@ test('reading: a page whose proposal was decided while its document was read is 
   const [one = '', two = '', three = ''] = made.pages;
   const proposal = mask(two, word, { state: 'proposed', proposed_by_code: true, marked_by: null });
   const rest = [readPage(one), readPage(three)];
+  const request = randomUUID();
   const decide = (state: string): string =>
     server.sql(
       name,
-      `UPDATE files.page_mask SET state = 'removed' WHERE id = '${proposal}';
+      `UPDATE files.page_mask SET state = 'removed', change_request_id = '${request}' WHERE id = '${proposal}';
        UPDATE files.page SET mask_state = '${state}' WHERE id = '${two}'`,
     );
   for (const state of ['in_force', 'none']) {

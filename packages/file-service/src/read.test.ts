@@ -375,14 +375,14 @@ const rawHashOf = (id: string | undefined): unknown =>
   rowsOf('text_version_page', 'page_id').findLast((row) => row.page_id === id)?.raw_picture_hash;
 
 /** A mask that a person marked. */
-const mask = (id: string | undefined, area: Rectangle | null): string =>
+const mask = (id: string | undefined, area: Rectangle | null, state = 'in_force'): string =>
   server.sql(
     name,
-    `UPDATE files.page SET mask_state = 'in_force', version = version + 1 WHERE id = '${id ?? ''}';
+    `UPDATE files.page SET mask_state = '${state}', version = version + 1 WHERE id = '${id ?? ''}';
      INSERT INTO files.page_mask (firm_id, practice_id, page_id, whole_page, area, reason, proposed_by_code, marked_by, state)
      VALUES ('${firmA}', '${a1}', '${id ?? ''}', ${String(area === null)},
              ${area === null ? 'NULL' : `'${JSON.stringify(area)}'`}, 'cheque', false,
-             '${people.biller.account}', 'in_force')`,
+             '${people.biller.account}', '${state}')`,
   );
 const masksOf = (id: string | undefined): unknown[] =>
   rowsOf('page_mask')
@@ -1382,12 +1382,7 @@ test('reading: a proposal that is confirmed while its document is read has the r
   const part = await placed(pagesOf(2));
   const [, second] = part.pages;
   const low = { left: 0, top: 230, width: 1_700, height: 1_970 };
-  mask(second, low);
-  server.sql(
-    name,
-    `UPDATE files.page_mask SET state = 'proposed' WHERE page_id = '${second ?? ''}';
-     UPDATE files.page SET mask_state = 'proposed' WHERE id = '${second ?? ''}'`,
-  );
+  mask(second, low, 'proposed');
   const meanwhile = storeAfter(() => {
     server.sql(
       name,
