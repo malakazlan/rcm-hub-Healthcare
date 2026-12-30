@@ -1,0 +1,12 @@
+{
+  "name": "@rcm/passkey-test",
+  "version": "0.0.0",
+  "private": true,
+  "description": "An authenticator made of software, for tests of passkeys, able to state what is false",
+  "license": "UNLICENSED",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "rcm": {
+    "kind": "support"
+  }
+}

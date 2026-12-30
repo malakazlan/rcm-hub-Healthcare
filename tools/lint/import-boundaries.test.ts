@@ -22,6 +22,7 @@ const packages: WorkspacePackage[] = [
   { folder: 'packages/denials', kind: 'context' },
   { folder: 'apps/server', kind: 'server' },
   { folder: 'workers/packets', kind: 'worker' },
+  { folder: 'packages/passkey', kind: 'core' },
   { folder: 'packages/test-db', kind: 'support' },
   { folder: 'packages/test-people', kind: 'support' },
   { folder: 'packages/kindless', kind: null },
@@ -41,6 +42,7 @@ const worker = 'A sandboxed child knows only the contract it answers.';
 const support = 'Test support builds on the lower layers only, never on a context or a program.';
 const forTests = 'Test support is for tests. Product code may not depend on it.';
 const byPath = 'Import another package by its name, not by a path.';
+const passkeys = 'Only packages/passkey imports the WebAuthn library. Use @rcm/passkey.';
 const deep = 'Import a package through its name, never a file inside it.';
 const kindless =
   'This package states no kind. Add "rcm": { "kind": "..." } to its package.json; the kinds are in tools/lint/layers.ts.';
@@ -94,6 +96,24 @@ const rows: [file: string, allowed: string[], refused: string[], message: string
   ['packages/data/src/test.ts', [], ['@rcm/test-db'], forTests],
   ['apps/server/src/a.ts', [], ['@rcm/test-db'], forTests],
   ['tools/sample/a.test.ts', [], ['@rcm/test-db'], forTests],
+  // The WebAuthn library has one importer; tests, support and tools are no exception.
+  ...['src/a.test.ts', 'src/a.tsx', 'src/test-support/a.ts'].flatMap((file) =>
+    ['packages/logger', 'packages/test-db', 'packages/kindless', 'apps/server', 'tools'].map(
+      (folder): [string, string[], string[], string] => [
+        `${folder}/${file}`,
+        ['simplewebauthn', '@simplewebauthn-other/server'],
+        ['@simplewebauthn/server', '@simplewebauthn/server/helpers', '@simplewebauthn/browser'],
+        passkeys,
+      ],
+    ),
+  ),
+  [
+    'packages/passkey/src/a.ts',
+    ['@simplewebauthn/server', '@simplewebauthn/server/helpers', '@rcm/logger'],
+    ['@rcm/claims'],
+    core,
+  ],
+  ['packages/passkey-two/src/a.ts', [], ['@simplewebauthn/server'], passkeys],
   // A path may not leave the package, whatever the kinds are.
   [
     'packages/dispatcher/src/deep/a.ts',
@@ -128,7 +148,45 @@ const forms = [
   (from: string): string => `type A = import('${from}').A;`,
 ];
 
-test('boundaries: each forbidden import fails with its message; its allowed twin passes [ADR-001]', () => {
+/** Ways to load the library that name no module for the reader of the code. */
+const hidden = [
+  'await import(`@simplewebauthn/server`);',
+  "await import('@simple' + 'webauthn/server');",
+  "await import('@' + `simplewebauthn/${'server'}` + '/helpers');",
+  'await import(`@simplewebauthn/${name}`);',
+  "await import('@simplewebauthn/' + name);",
+  "require('@simplewebauthn/server');",
+  "createRequire(import.meta.url)('@simplewebauthn/server');",
+  "createRequire(import.meta.url)('@simplewebauthn' + '/server');",
+  "import.meta.resolve('@simplewebauthn/server');",
+];
+
+test('boundaries: the WebAuthn library is named by no other package in any way [ADR-043]', () => {
+  const tester = new RuleTester({ languageOptions: { parser: tseslint.parser } });
+  const at = (folder: string) => (code: string) => ({
+    filename: join(root, folder, 'src/a.test.ts'),
+    code,
+  });
+  tester.run('import-boundaries', importBoundaries(root, packages), {
+    valid: [
+      ...hidden.map(at('packages/passkey')),
+      ...[
+        "await import('zod' + name);",
+        'await import(name);',
+        "require('simplewebauthn');",
+        "say('imports @simplewebauthn/server');",
+        "name.startsWith('@simplewebauthn/');",
+        'say(1 + 2, -name);',
+        'say();',
+      ].map(at('packages/logger')),
+    ],
+    invalid: ['packages/logger', 'packages/test-db', 'apps/server', 'tools'].flatMap((folder) =>
+      hidden.map(at(folder)).map((each) => ({ ...each, errors: [{ message: passkeys }] })),
+    ),
+  });
+});
+
+test('boundaries: each forbidden import fails with its message; its allowed twin passes [ADR-001, ADR-043]', () => {
   const tester = new RuleTester({ languageOptions: { parser: tseslint.parser } });
   tester.run('import-boundaries', importBoundaries(root, packages), {
     valid: rows.flatMap(([file, allowed]) =>
