@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
-import { catalogue, rows, type Operation } from '@rcm/catalogue';
+import { access, catalogue, rows, type Operation } from '@rcm/catalogue';
 import { notices } from '@rcm/notices';
 import { startServer, type Pooler } from '@rcm/test-db';
 import {
@@ -21,12 +21,23 @@ assert.ok(registry.ok);
 const operations: Operation[] = Object.values(registry.operations);
 const actionOf = ({ audit }: Operation): string | null => ('action' in audit ? audit.action : null);
 
+/** A role that one person may give: of those that the product brings, none is one. */
+const helper = 'sample_helper';
+const withHelper = {
+  permissions: access.permissions,
+  roles: [...access.roles, { code: helper, side: 'firm', name: 'Helper' }],
+  cells: [
+    ...access.cells,
+    { role: helper, permission: 'practice.view', mark: 'assigned', secondPerson: false },
+  ],
+};
+
 const server = startServer();
 let released: Released;
 let pooler: Pooler;
 before(async () => {
   released = await releasedDatabase(server);
-  await bringRows(server, released.database, rows(registry));
+  await bringRows(server, released.database, { ...rows(registry), access: withHelper });
   pooler = await productPooler(server);
 });
 after(() => {
@@ -42,6 +53,8 @@ const mustTell: readonly string[] = [
   'user.sessions.ended',
   'practice.assigned',
   'practice.unassigned',
+  'user.role.given',
+  'user.role.ended',
 ];
 /** The other changes of access or of an account. A new one is put on one of the two lists. */
 const tellsNobody: Readonly<Record<string, string>> = {
@@ -54,6 +67,8 @@ test('notices of acts: which operation tells of which kinds [FR-P2-081, FR-P1-17
     'user.sessions.end': ['NT-02', 'NT-04'],
     'practice.assign': ['NT-09'],
     'practice.unassign': ['NT-09'],
+    'user.role.give': ['NT-09'],
+    'user.role.end': ['NT-09'],
   });
   const kindsOf = (name: string): readonly string[] =>
     (raisedBy as Record<string, readonly string[]>)[name] ?? [];
@@ -90,7 +105,7 @@ const trueOf: Readonly<Record<string, { says: string; of: readonly string[] }>> 
   },
   'NT-09': {
     says: 'a role or a practice assignment in the firm changed',
-    of: ['practice.assign', 'practice.unassign'],
+    of: ['practice.assign', 'practice.unassign', 'user.role.give', 'user.role.end'],
   },
 };
 
@@ -137,7 +152,7 @@ test('notices of acts: every change of access or of an account is one that tells
   );
 });
 
-/** Whom an operation is run on: a user with a session, who is assigned to the first practice. */
+/** Whom an operation is run on: a coder with a session, who is assigned to the first practice. */
 interface On {
   user: Person;
   practices: string[];
@@ -153,6 +168,8 @@ const runs: Readonly<Record<string, (on: On) => unknown>> = {
     user_account: user.account,
     practice: practices[0],
   }),
+  'user.role.give': ({ user }) => ({ user_account: user.account, user_role: helper }),
+  'user.role.end': ({ user }) => ({ user_account: user.account, user_role: 'coder' }),
 };
 
 test('notices of acts: each operation of the table, when it is run, keeps notices of exactly the kinds that the table names [FR-P5-005, FR-P2-081, FR-P1-176, LD-224]', async (t) => {
@@ -169,7 +186,7 @@ test('notices of acts: each operation of the table, when it is run, keeps notice
     // A firm for each, so that every notice in it is of this act.
     const { id: firm, practices } = released.firm('active', 'active');
     const by = released.person(firm, ['firm_administrator'], []);
-    const user = released.person(firm, [], practices.slice(0, 1));
+    const user = released.person(firm, ['coder'], practices.slice(0, 1));
     const response = await fetch(`${address}/api/op/${operation}`, {
       method: 'POST',
       headers: {

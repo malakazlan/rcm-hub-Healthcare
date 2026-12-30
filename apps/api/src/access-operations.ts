@@ -112,9 +112,15 @@ const roleOutput = z.object({
   changed: z.boolean(),
 });
 
-/** As with a practice: the database knows who may and what stands, and the event is of the act. */
+/** An operation on a role, and its function of the database. */
+interface RoleAsked {
+  operation: 'user.role.give' | 'user.role.end';
+  name: 'role_give' | 'role_end';
+}
+
+/** As with a practice: the database knows who may and what stands, and a change is told of. */
 async function writeRole(
-  name: 'role_give' | 'role_end',
+  { operation, name }: RoleAsked,
   { user_account: account, user_role: role }: z.infer<ReturnType<typeof roleInput>>,
   { audit, made, query }: HandlerContext,
 ): Promise<z.infer<typeof roleOutput>> {
@@ -125,7 +131,11 @@ async function writeRole(
   );
   // No user or no role of the firm, or nothing to take away: one answer and one event.
   if (role_grant === null) throw new RefusedWith('not_found');
-  await audit({ record: { type: 'account', id: account }, detail: { role, changed } });
+  const event = await audit({
+    record: { type: 'account', id: account },
+    detail: { role, changed },
+  });
+  if (changed) await tellOfUser(operation, { query }, { account, event });
   made({ role_grant });
   return { role_grant, changed };
 }
@@ -209,7 +219,8 @@ export const accessOperations = (): readonly unknown[] => [
     target,
     output: roleOutput,
     audit: { action: 'user.role.given' },
-    handler: (wanted, context: HandlerContext) => writeRole('role_give', wanted, context),
+    handler: (wanted, context: HandlerContext) =>
+      writeRole({ operation: 'user.role.give', name: 'role_give' }, wanted, context),
   }),
   defineOperation({
     ...shared(),
@@ -219,6 +230,7 @@ export const accessOperations = (): readonly unknown[] => [
     target,
     output: roleOutput,
     audit: { action: 'user.role.ended' },
-    handler: (wanted, context: HandlerContext) => writeRole('role_end', wanted, context),
+    handler: (wanted, context: HandlerContext) =>
+      writeRole({ operation: 'user.role.end', name: 'role_end' }, wanted, context),
   }),
 ];

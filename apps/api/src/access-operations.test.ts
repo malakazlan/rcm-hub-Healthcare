@@ -694,6 +694,41 @@ test('user.role.give: the user holds the cells of the role at the next request, 
   ]);
 });
 
+test('role operations: the user and the other administrators are told of each change, once, and nobody of what changed nothing [FR-P2-081, FR-P5-005, LD-224]', async (t) => {
+  const { ask, output } = await running(t);
+  const { admins, person } = smallFirm();
+  const [by, second, third] = admins;
+  assert.ok(by);
+  const whom = person();
+  const told = `NT-09 no practice account ${whom.account} ${readers(whom, second, third)}`;
+  const input = { user_account: whom.account, user_role: helper };
+  const key = randomUUID();
+  granted(await ask(giveRole, by, input, key));
+  assert.deepEqual(noticesBy(by), [told]);
+  // What stands already, what is sent again and what is refused tell nobody.
+  assert.equal(granted(await ask(giveRole, by, input)).changed, false);
+  assert.equal((await ask(giveRole, by, input, key)).said.replayed, true);
+  assert.deepEqual(await ask(giveRole, by, { ...input, user_role: 'coder' }), refused);
+  assert.deepEqual(await ask(endRole, by, { ...input, user_role: 'coder' }), notFound);
+  assert.deepEqual(await ask(giveRole, by, { ...input, user_account: by.account }), refused);
+  assert.deepEqual(noticesBy(by), [told]);
+  assert.equal(granted(await ask(endRole, by, input)).changed, true);
+  assert.deepEqual(noticesBy(by), [told, told]);
+
+  // An administrator whose role ends is told as the user of the act, and once.
+  const fourth = released.person(
+    sql(`SELECT firm_id FROM identity.account WHERE id = '${by.account}'`),
+    [administrator],
+    [],
+  );
+  granted(await ask(endRole, by, { user_account: fourth.account, user_role: administrator }));
+  assert.equal(
+    noticesBy(by).at(-1),
+    `NT-09 no practice account ${fourth.account} ${readers(fourth, second, third)}`,
+  );
+  assertNotLogged(output(), whom.account, fourth.account, ...eventsOfNotices(by));
+});
+
 test('user.role.give: of the nine roles one person gives none, for each holds what only two people give [FR-P2-029, FR-P2-128, SR-P2-057, LD-226]', async (t) => {
   const { ask, output } = await running(t);
   const by = newAdmin();

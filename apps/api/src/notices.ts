@@ -10,6 +10,8 @@ export const raisedBy = {
   'user.sessions.end': ['NT-02', 'NT-04'],
   'practice.assign': ['NT-09'],
   'practice.unassign': ['NT-09'],
+  'user.role.give': ['NT-09'],
+  'user.role.end': ['NT-09'],
 } as const satisfies Record<string, readonly string[]>;
 
 /** Tells whoever has to know of an act of the operation on the account of a user. */
