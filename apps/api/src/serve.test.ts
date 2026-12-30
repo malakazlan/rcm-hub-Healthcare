@@ -5,13 +5,14 @@ import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
 import { networkInterfaces, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { after, before, test, type TestContext } from 'node:test';
 import { openDatabase } from '@rcm/data';
 import { fileService } from '@rcm/file-service';
 import { hashOf, purpose } from '@rcm/keyed-hash';
 import { createLogger } from '@rcm/logger';
 import { directoryStore } from '@rcm/object-store';
+import { pageDrawChild, workerFolder } from '@rcm/page-child-test';
 import { startProgram, startServer, waitFor, type Program } from '@rcm/test-db';
 import { productDatabase, productPooler, tables } from '@rcm/test-product';
 import { createApp } from './app.ts';
@@ -317,6 +318,57 @@ test('serve: a server gives no ticket and no download, since it cannot tell wher
   );
   assert.deepEqual(inside(downloads), []);
   assert.deepEqual(await filesLines(one), on('dev'));
+});
+
+test('serve: pages are shown where their settings are, by the jail alone outside of dev; without them there is no route [FR-P4-082, LD-F-15]', async (t) => {
+  const directories = newDirectories();
+  const [cache, runs] = ['cache-', 'runs-'].map((of) => mkdtempSync(join(folder, of))) as [
+    string,
+    string,
+  ];
+  const [interpreter = ''] = pageDrawChild().program;
+  const pages = {
+    ...{ RCM_PAGE_CACHE_DIR: cache, RCM_PAGE_CACHE_BYTES: '104857600', RCM_SANDBOX_DIR: runs },
+    RCM_PAGE_DRAW_VENV: dirname(dirname(interpreter)),
+    RCM_PAGE_DRAW_CODE: join(workerFolder, 'page_draw'),
+  };
+  // What a server that was killed while it drew leaves there: the original in clear.
+  mkdirSync(join(runs, 'view', randomUUID()), { recursive: true });
+  const [stale = ''] = readdirSync(join(runs, 'view'));
+  writeFileSync(join(runs, 'view', stale, 'file'), 'an invented original');
+  const path = `/api/page/${a1}/${randomUUID()}`;
+  const seen = async (one: RunningServer): Promise<unknown[]> => {
+    const headers = { 'x-sample-token': tokenOf('worker') };
+    const answer = await fetch(`${one.address}${path}`, { headers });
+    return [answer.status, await answer.json()];
+  };
+  const one = await running(t, 'product with keys', { ...directories, ...pages });
+  assert.deepEqual(await seen(one), [404, { answer: 'not_found', words: 'This was not found.' }]);
+  assert.deepEqual(inside(runs), []);
+  // The next one finds nothing there, and starts too.
+  await running(t, 'product with keys', { ...directories, ...pages });
+  const without = await running(t, 'product with keys', newDirectories());
+  assert.deepEqual(await seen(without), [404, { error: 'not_found' }]);
+
+  const list = join(folder, 'accepted-pages');
+  writeFileSync(list, '');
+  for (const [more, code] of [
+    [{ RCM_PAGE_CACHE_BYTES: '1' }, 'setting.rcm_page_cache_bytes'],
+    [
+      { RCM_PROFILE: 'start', RCM_ACCEPTED_FILES: list, RCM_NSJAIL: undefined },
+      'setting.rcm_nsjail',
+    ],
+  ] as const) {
+    const { status, stdout, stderr } = spawnSync(process.execPath, [main], {
+      env: { ...process.env, PORT: '1', ...directories, ...pages, ...more },
+      encoding: 'utf8',
+      timeout: 20_000,
+    });
+    assert.deepEqual([status, stderr], [1, '']);
+    const { error } = JSON.parse(stdout) as { error: { code: string } };
+    assert.equal(error.code, code);
+    assert.equal(stdout.includes(folder), false);
+  }
 });
 
 test('serve: without RCM_FILE_STORE_DIR the file operations are not registered and the server starts as before [LD-F-15]', async (t) => {

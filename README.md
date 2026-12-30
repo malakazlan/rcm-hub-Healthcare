@@ -41,6 +41,12 @@ pnpm dev
 | `RCM_FILE_STORE_DIR`       | The directory of the stored files; with `RCM_UPLOAD_DIR`, or neither       | None: no files   |
 | `RCM_UPLOAD_DIR`           | The directory of uploads that are not complete, apart from the store       | None: no files   |
 | `RCM_DOWNLOAD_DIR`         | Where a file is checked before it leaves; mode 0700, apart from both       | None: no route   |
+| `RCM_PAGE_CACHE_DIR`       | Where drawn pages stand; mode 0700, apart from all others                  | None: no pages   |
+| `RCM_PAGE_CACHE_BYTES`     | With it: how much they may take, 104857600 to 1099511627776 bytes          | None: no start   |
+| `RCM_SANDBOX_DIR`          | With it: where the child that draws runs; mode 0700, apart from all        | None: no start   |
+| `RCM_PAGE_DRAW_VENV`       | With it: the `.venv` that `uv sync --locked` made in `workers/page-draw`   | None: no start   |
+| `RCM_PAGE_DRAW_CODE`       | With it: the folder `workers/page-draw/page_draw`                          | None: no start   |
+| `RCM_NSJAIL`               | The program of the jail of a child; only `dev` runs one without it         | None             |
 | `RCM_PROFILE`              | `dev`, or `start`, under which only the files of a list are received       | `dev`            |
 | `RCM_ACCEPTED_FILES`       | That list, under `start` alone: a file with one SHA-256 in hex a line      | None             |
 | `RCM_ORIGIN`               | Our address, `https://host[:port]`; with the secret, sessions are on       | None: signed out |

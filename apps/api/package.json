@@ -16,6 +16,7 @@
     "@rcm/notice-store": "workspace:*",
     "@rcm/notices": "workspace:*",
     "@rcm/object-store": "workspace:*",
+    "@rcm/sandbox": "workspace:*",
     "@rcm/schema": "workspace:*",
     "@rcm/work-channel": "workspace:*",
     "fastify": "5.12.10",
@@ -25,6 +26,7 @@
     "@rcm/authorize": "workspace:*",
     "@rcm/key-store": "workspace:*",
     "@rcm/keyed-hash": "workspace:*",
+    "@rcm/page-child-test": "workspace:*",
     "@rcm/synthetic": "workspace:*",
     "@rcm/test-db": "workspace:*",
     "@rcm/test-product": "workspace:*"

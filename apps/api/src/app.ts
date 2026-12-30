@@ -4,6 +4,7 @@ import type { Logger } from '@rcm/logger';
 import fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import { downloadRoute } from './download-route.ts';
 import { operationRoute, type Operations } from './operation-route.ts';
+import { pageRoute, type PageOptions } from './page-route.ts';
 import { markAnswer, proofRoute, sessionGate, type SessionSettings } from './session-gate.ts';
 import { uploadRoute } from './upload-route.ts';
 
@@ -30,6 +31,8 @@ export interface AppOptions {
   proxyHops?: number;
   /** The directory of the downloads. Without one there is no route by which a file leaves. */
   downloads?: string | null;
+  /** What the pictures of pages are drawn with. Without it there is no route to one. */
+  pages?: PageOptions['pages'] | null;
   /** How long a request has to arrive, in milliseconds; its headers have half of it. */
   timeLimit?: number | undefined;
 }
@@ -48,6 +51,7 @@ export function createApp(
     sessions = null,
     proxyHops = 0,
     downloads = null,
+    pages = null,
     timeLimit = 10_000,
   }: AppOptions = {},
 ): FastifyInstance {
@@ -143,6 +147,7 @@ export function createApp(
       if (downloads !== null) {
         void routes.register(downloadRoute({ ...behind, directory: downloads, log }));
       }
+      if (pages !== null) void routes.register(pageRoute({ ...behind, pages, log }));
       done();
     });
   }
