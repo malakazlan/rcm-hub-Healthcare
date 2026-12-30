@@ -19,9 +19,10 @@ GRANT EXECUTE ON FUNCTION platform.passkey_hold(uuid) TO rcm_owner_scope;
 
 -- Writes a session that a passkey opened. Whose it is and its identifier are those of the scope
 -- and stand in no argument. It answers whether the counter rose, or was and stays 0: where it did
--- not, nothing is written. The passkey is held before a session, always in this order.
+-- not, nothing is written. `over` is the session that it takes the place of: which one that ended
+-- is answered too. The passkey is held before a session, always in this order.
 CREATE FUNCTION platform.session_add(passkey uuid, counter bigint, backup_state boolean,
-    token_hash bytea, ended uuid, source_address inet, device_type text) RETURNS boolean
+    token_hash bytea, over uuid, source_address inet, device_type text) RETURNS TABLE (added boolean, ended uuid)
   LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS $$
 #variable_conflict use_column
@@ -35,8 +36,10 @@ BEGIN
      AND p.account_id = (SELECT platform.scope_account())
      AND (session_add.counter > p.signature_count
           OR (session_add.counter = 0 AND p.signature_count = 0));
-  IF NOT FOUND THEN
-    RETURN false;
+  added := FOUND;
+  IF NOT added THEN
+    RETURN NEXT;
+    RETURN;
   END IF;
   INSERT INTO identity.session
          (id, firm_id, account_id, identifier_hash, started_at, last_activity_at,
@@ -46,9 +49,10 @@ BEGIN
           session_add.source_address, session_add.device_type);
   UPDATE identity.session AS s
      SET state = 'ended', ended_at = greatest(moment, s.last_activity_at), end_cause = 'signed_in_again'
-   WHERE s.id = session_add.ended AND s.firm_id = (SELECT platform.scope_firm())
-     AND s.account_id = (SELECT platform.scope_account()) AND s.state = 'active';
-  RETURN true;
+   WHERE s.id = session_add.over AND s.firm_id = (SELECT platform.scope_firm())
+     AND s.account_id = (SELECT platform.scope_account()) AND s.state = 'active'
+  RETURNING s.id INTO ended;
+  RETURN NEXT;
 END
 $$;
 GRANT EXECUTE ON FUNCTION platform.session_add(uuid, bigint, boolean, bytea, uuid, inet, text) TO rcm_owner_scope;

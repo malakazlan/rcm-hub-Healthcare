@@ -17,7 +17,7 @@ CREATE TABLE short.challenge (
   expires_at timestamp with time zone NOT NULL,
   CONSTRAINT challenge_once UNIQUE (value_hash)
 );
--- For the count of those that are live.
+-- For the count of those that are live, and to find those that are not.
 CREATE INDEX challenge_by_expiry ON short.challenge (expires_at);
 ALTER TABLE short.challenge ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 CREATE POLICY rcm_owner_short_select ON short.challenge FOR SELECT TO rcm_owner_short USING (true);

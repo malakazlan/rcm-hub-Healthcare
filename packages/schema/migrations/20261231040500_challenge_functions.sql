@@ -13,6 +13,13 @@ BEGIN
     RAISE EXCEPTION 'a challenge and the value of its browser are 32 bytes each, in base64url'
       USING ERRCODE = 'invalid_parameter_value';
   END IF;
+  -- What is past its time goes here, and not by a job alone: whoever fills the table empties it.
+  -- One that another call removes at this moment is left to it.
+  WITH old AS MATERIALIZED (
+    SELECT c.id FROM short.challenge AS c WHERE c.expires_at <= now()
+     ORDER BY c.expires_at LIMIT 100 FOR UPDATE SKIP LOCKED
+  )
+  DELETE FROM short.challenge AS c USING old WHERE c.id = old.id;
   IF (SELECT count(*) FROM short.challenge AS c WHERE c.expires_at > now()) >= 10000 THEN
     RAISE EXCEPTION 'too many challenges are live' USING ERRCODE = 'configuration_limit_exceeded';
   END IF;

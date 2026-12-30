@@ -335,7 +335,7 @@ test('step kinds: after the step the database holds the list of kinds, and nothi
     kind('sample.agent', { class: 'interactive', role: 'job_interactive', purposeFrom: 'step' }),
   ];
   assert.deepEqual(await applyRows(url, withKinds(...kinds), first), {
-    actions: { added: 0, extended: 0, retired: 0, left: 2 },
+    actions: { added: 0, extended: 0, retired: 0, left: 4 },
     operations: { added: 0, changed: 0, removed: 0, left: 0 },
     stepKinds: { added: 4, changed: 0, removed: 0, left: 0 },
   });
@@ -498,6 +498,8 @@ test('step kinds: a kind whose step waits is not removed, and nothing of the ste
     applyRows(url, { ...next, actions: [] }, second),
     refusedWith(
       'action session.ended_at_limit: it is not on the list any more: declare it with retired: true',
+      'action session.sign_in_failed: it is not on the list any more: declare it with retired: true',
+      'action session.signed_in: it is not on the list any more: declare it with retired: true',
       'action setting.change: it is not on the list any more: declare it with retired: true',
       ...both,
     ),

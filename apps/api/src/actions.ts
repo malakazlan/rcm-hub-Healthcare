@@ -20,9 +20,19 @@ export const actionsWith = (hasFiles: boolean): readonly unknown[] => [
     writtenBy: 'function',
   }),
   // Those of a sign-in: the functions that the sign-in program calls write them.
-  ...['session.signed_in', 'session.sign_in_failed'].map((code) =>
-    defineAction({ code, class: 'other', detailKeys: [], writtenBy: 'function' }),
-  ),
+  defineAction({
+    code: 'session.signed_in',
+    class: 'other',
+    // The session of the same account that it took the place of, where there was one.
+    detailKeys: ['ended_session'],
+    writtenBy: 'function',
+  }),
+  defineAction({
+    code: 'session.sign_in_failed',
+    class: 'other',
+    detailKeys: [],
+    writtenBy: 'function',
+  }),
   ...sessionActions,
   ...accessActions,
   ...(hasFiles ? fileActions : []),

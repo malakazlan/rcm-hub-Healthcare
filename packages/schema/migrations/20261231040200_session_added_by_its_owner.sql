@@ -9,7 +9,7 @@ GRANT INSERT ON identity.session TO rcm_owner_session;
 -- account or its firm may not. They come with the functions that write them, so that no order of
 -- a release lets those fail.
 INSERT INTO audit.action (code, class, detail_keys) VALUES
-  ('session.signed_in', 'other', '{}'), ('session.sign_in_failed', 'other', '{}');
+  ('session.signed_in', 'other', '{ended_session}'), ('session.sign_in_failed', 'other', '{}');
 INSERT INTO audit.reason_code (code) VALUES
   ('origin'), ('relying_party'), ('challenge'), ('user_verification'), ('signature'), ('counter'),
   ('backup'), ('form'), ('algorithm'), ('account_state');

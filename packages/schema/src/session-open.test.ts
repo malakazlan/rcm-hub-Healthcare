@@ -369,12 +369,13 @@ test('sign_in_begin: a challenge past its 5 minutes, of another kind or with ano
     );
     const seconds = rows[0]?.seconds ?? 0;
     assert.ok(seconds > 290 && seconds <= 300, String(seconds));
+    const other = await kept(login, 'approval');
+    const [mine, theirs] = [await kept(login), await kept(login)];
+    // After the last of them: whoever keeps one removes what is past its time.
     await client.query(
       `UPDATE short.challenge SET expires_at = now() - interval '1 millisecond' WHERE value_hash = $1`,
       [sha256(old.challenge)],
     );
-    const other = await kept(login, 'approval');
-    const [mine, theirs] = [await kept(login), await kept(login)];
     for (const [said, row, asked] of [
       ['past its time', old, old],
       ['of another kind', other, other],
@@ -769,11 +770,19 @@ test('session_open: it ends the session of the old token where that is an active
   await withBoth(async (client, login) => {
     const mine = await passkey(client);
     const [old, beside] = [await session(client), await session(client)];
+    const detailOf = async (id: string | null): Promise<unknown> =>
+      (
+        await client.query<{ detail: unknown }>(
+          'SELECT detail FROM audit.event WHERE session_id = $1',
+          [id],
+        )
+      ).rows.map(({ detail }) => detail);
     // One whose last use is ahead of the clock ends no earlier than that.
     const ahead = await session(client, { ahead: 30 });
     for (const { id, token } of [old, ahead]) {
-      assert.ok((await signIn(login, mine, { old: token })) !== null);
+      const opened = await signIn(login, mine, { old: token });
       assert.equal(await standing(client, id), 'ended signed_in_again t');
+      assert.deepEqual(await detailOf(opened), [{ ended_session: id }]);
     }
     assert.equal(await standing(client, beside.id), 'active');
 
@@ -791,7 +800,8 @@ test('session_open: it ends the session of the old token where that is an active
       [firmB, elsewhere, sha256(twin.token)],
     );
     for (const token of [theirs.token, ofFirmB.token, over.token, newValue(), '', 'garbage\n']) {
-      assert.ok((await signIn(login, mine, { old: token })) !== null);
+      // The one event of the sign-in, which names no session as ended.
+      assert.deepEqual(await detailOf(await signIn(login, mine, { old: token })), [null]);
     }
     assert.deepEqual(
       await Promise.all([theirs, ofFirmB, over, beside].map(({ id }) => standing(client, id))),
@@ -966,6 +976,60 @@ test('challenge_keep: with 10,000 live challenges it refuses, expired ones do no
     await kept(login);
     assert.equal(await codeOf(kept(login)), '53400');
     assert.equal(await isKept(client, last), true);
+  });
+});
+
+test('challenge_keep: each removes what is past its time, up to 100, so the table does not grow [ADR-056, LD-231]', async (t) => {
+  t.after(() => asSuperuser((client) => client.query('DELETE FROM short.challenge')));
+  await withBoth(async (client, login) => {
+    await client.query('DELETE FROM short.challenge');
+    const fill = (many: number, time: string): Promise<unknown> =>
+      client.query(
+        `INSERT INTO short.challenge (kind, value_hash, pre_session_hash, expires_at)
+         SELECT 'passkey_sign_in', sha256(uuid_send(gen_random_uuid())), sha256('invented'), now() + $2::interval
+           FROM generate_series(1, $1::int)`,
+        [many, time],
+      );
+    const there = (): Promise<number> => numberOf(client, 'short.challenge');
+    await fill(150, '-1 second');
+    const live = await kept(login);
+    assert.equal(await there(), 51);
+    await kept(login);
+    assert.equal(await there(), 2);
+    assert.equal(await isKept(client, live), true);
+
+    // 30,000 of them, in three times 5 minutes that are each as full as they can be. The last
+    // 200 of each are kept by the function, the others put there: a call counts what is live, and
+    // so many of them would take a minute.
+    for (let time = 0; time < 3; time += 1) {
+      await client.query(`UPDATE short.challenge SET expires_at = now() - interval '1 second'`);
+      await fill(9_800, '5 minutes');
+      for (let each = 0; each < 200; each += 1) await kept(login);
+      assert.equal(await there(), 10_000);
+    }
+  });
+});
+
+test('challenge_keep: two at once wait neither for each other nor for what holds an old one [ADR-055, ADR-056, LD-231]', async (t) => {
+  t.after(() => asSuperuser((client) => client.query('DELETE FROM short.challenge')));
+  await withBoth(async (client, one) => {
+    await asSignIn(async (two) => {
+      const [old, older] = [await kept(one), await kept(one)];
+      await client.query(`UPDATE short.challenge SET expires_at = now() - interval '1 second'`);
+      await one.query('BEGIN');
+      const first = await kept(one);
+      // The first has removed both and is not done; the login waits 300 ms for a lock at most.
+      const second = await kept(two);
+      await one.query('COMMIT');
+      for (const [each, isThere] of [
+        [old, false],
+        [older, false],
+        [first, true],
+        [second, true],
+      ] as const) {
+        assert.equal(await isKept(client, each), isThere);
+      }
+    });
   });
 });
 
@@ -1185,7 +1249,7 @@ test('passkey_hold and session_add: neither reaches a passkey or a session of an
     );
     assert.equal(stood.length, 3);
     const add = (of: Passkey, ended: string | null = null) => ({
-      text: 'SELECT platform.session_add($1, 1, false, $2, $3, $4, NULL) AS added',
+      text: 'SELECT added, ended FROM platform.session_add($1, 1, false, $2, $3, $4, NULL)',
       values: [of.id, randomBytes(32), ended, address],
     });
     const under = async (work: () => Promise<void>): Promise<void> =>
@@ -1202,12 +1266,14 @@ test('passkey_hold and session_add: neither reaches a passkey or a session of an
       });
       for (const other of [beside, theirs]) {
         await under(async () => {
-          assert.deepEqual((await client.query(add(other))).rows, [{ added: false }]);
+          assert.deepEqual((await client.query(add(other))).rows, [{ added: false, ended: null }]);
         });
       }
       for (const { id } of [ofColleague, ofFirmB]) {
         await under(async () => {
-          assert.deepEqual((await client.query(add(mine, id))).rows, [{ added: true }]);
+          assert.deepEqual((await client.query(add(mine, id))).rows, [
+            { added: true, ended: null },
+          ]);
           assert.equal(await standing(client, id), 'active');
         });
       }
@@ -1238,6 +1304,10 @@ test('session_open: it meets an administrator who ends the sessions of the accou
       const opened = await waits;
       assert.equal(await standing(client, one.id), 'ended ended_by_administrator t');
       assert.equal(await standing(client, opened ?? ''), 'active');
+      assert.equal(
+        await numberOf(client, 'audit.event WHERE session_id = $1 AND detail IS NULL', [opened]),
+        1,
+      );
 
       // The sign-in first: the administrator waits, and ends the rest.
       const [two, beside] = [await session(client), await session(client)];
@@ -1381,7 +1451,7 @@ test('sign-in: its actions, its reasons and the cause of an end are there as soo
       `SELECT string_agg(code || ' ' || class || ' ' || detail_keys::text || ' ' || retired, ',' ORDER BY code COLLATE "C")
          FROM audit.action WHERE code LIKE 'session.sign%'`,
     ),
-    'session.sign_in_failed other {} false,session.signed_in other {} false',
+    'session.sign_in_failed other {} false,session.signed_in other {ended_session} false',
   );
   assert.equal(
     server.sql(database, `SELECT string_agg(code, ' ' ORDER BY code) FROM audit.reason_code`),

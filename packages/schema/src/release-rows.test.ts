@@ -67,6 +67,8 @@ const noKinds = { added: 0, changed: 0, removed: 0, left: 0 };
 /** The actions that the migrations ship. */
 const shippedLines = [
   '(session.ended_at_limit,other,{cause},f)',
+  '(session.signed_in,other,{ended_session},f)',
+  '(session.sign_in_failed,other,{},f)',
   '(setting.change,change,"{key,version,replaced_version,weakens}",f)',
 ];
 
@@ -208,7 +210,7 @@ test('release rows: nobody but the migration login writes the two lists [ADR-003
   assert.deepEqual(await answers('rcm_migration', 'rcm_owner_audit'), refused);
   assert.deepEqual(await answers('rcm_migration', 'rcm_owner_scope'), refused);
   // It may act as the owner of tables, and only so are the lists written. The list of
-  // actions holds the two that migrations shipped; events refer to it, so nobody at all
+  // actions holds the four that migrations shipped; events refer to it, so nobody at all
   // empties it.
   assert.deepEqual(await answers('rcm_migration', 'rcm_owner_tables'), [
     1,
@@ -216,7 +218,7 @@ test('release rows: nobody but the migration login writes the two lists [ADR-003
     1,
     0,
     1,
-    3,
+    5,
     neverTaken,
     '0A000',
   ]);
@@ -323,7 +325,7 @@ test('release rows: after the step the database holds the list, and nothing else
     actions: [...shippedActions, action('note.viewed'), action('note.gone', { retired: true })],
   };
   assert.deepEqual(await applyRows(url, rows, first), {
-    actions: { added: 2, extended: 0, retired: 0, left: 2 },
+    actions: { added: 2, extended: 0, retired: 0, left: 4 },
     operations: { added: 4, changed: 0, removed: 0, left: 0 },
     stepKinds: noKinds,
   });
@@ -352,7 +354,7 @@ test('release rows: after the step the database holds the list, and nothing else
     actions: rows.actions,
   };
   assert.deepEqual(await applyRows(url, next, second), {
-    actions: { added: 0, extended: 0, retired: 0, left: 4 },
+    actions: { added: 0, extended: 0, retired: 0, left: 6 },
     operations: { added: 1, changed: 2, removed: 1, left: 1 },
     stepKinds: noKinds,
   });
@@ -428,13 +430,15 @@ test('release rows: an action is added or retired, never changed in kind or drop
     without('count'),
     without('filter'),
     dropped('session.ended_at_limit'),
+    dropped('session.sign_in_failed'),
+    dropped('session.signed_in'),
     dropped('setting.change'),
   );
 
   // Grown, and in another order: the new keys come, and the old ones stay.
   const grown = { ...viewed, detailKeys: ['since', 'filter', 'count'] };
   assert.deepEqual((await apply(...shippedActions, grown)).actions, {
-    ...{ added: 0, extended: 1, retired: 0, left: 2 },
+    ...{ added: 0, extended: 1, retired: 0, left: 4 },
   });
   assert.deepEqual(listed(database).slice(1), [
     '(note.viewed,view,"{since,filter,count}",f)',
@@ -446,7 +450,7 @@ test('release rows: an action is added or retired, never changed in kind or drop
     (await apply(...shippedActions, { ...viewed, detailKeys: ['count', 'filter', 'since'] }))
       .actions,
     {
-      ...{ added: 0, extended: 0, retired: 0, left: 3 },
+      ...{ added: 0, extended: 0, retired: 0, left: 5 },
     },
   );
   assert.deepEqual(held(database), grownRow);
@@ -454,7 +458,7 @@ test('release rows: an action is added or retired, never changed in kind or drop
   // Retired, with a key more at once; then never in use again.
   const retired = { ...grown, detailKeys: [...grown.detailKeys, 'kind'], retired: true };
   assert.deepEqual((await apply(...shippedActions, retired)).actions, {
-    ...{ added: 0, extended: 1, retired: 1, left: 2 },
+    ...{ added: 0, extended: 1, retired: 1, left: 4 },
   });
   assert.deepEqual(listed(database).slice(1), [
     '(note.viewed,view,"{since,filter,count,kind}",t)',
@@ -467,7 +471,7 @@ test('release rows: an action is added or retired, never changed in kind or drop
   );
   assert.deepEqual(held(database), after);
   assert.deepEqual((await apply(...shippedActions, retired)).actions, {
-    ...{ added: 0, extended: 0, retired: 0, left: 3 },
+    ...{ added: 0, extended: 0, retired: 0, left: 5 },
   });
   // It stays among the rows: retired is not dropped.
   await assert.rejects(apply(...shippedActions), refusedWith(dropped('note.viewed')));
@@ -623,15 +627,15 @@ test('release rows: the step is whole or not at all, and a second run changes no
   // Then it goes through, and a second run writes nothing, not even the same.
   const begun = Date.now();
   assert.deepEqual(await applyRows(url, next, second), {
-    actions: { added: 1, extended: 0, retired: 1, left: 2 },
+    actions: { added: 1, extended: 0, retired: 1, left: 4 },
     operations: { added: 4999, changed: 1, removed: 1, left: 0 },
     stepKinds: noKinds,
   });
   t.diagnostic(`5,000 operations in ${String(Date.now() - begun)} ms`);
   const whole = held(database);
-  assert.equal(whole.length, 5004);
+  assert.equal(whole.length, 5006);
   assert.deepEqual(await applyRows(url, next, third), {
-    actions: { added: 0, extended: 0, retired: 0, left: 4 },
+    actions: { added: 0, extended: 0, retired: 0, left: 6 },
     operations: { added: 0, changed: 0, removed: 0, left: 5000 },
     stepKinds: noKinds,
   });
@@ -712,6 +716,8 @@ test('release rows: the check names each difference and writes nothing [NFR-OPS]
       { kind: 'action differs', name: 'note.e' },
       { kind: 'action missing', name: 'note.f' },
       { kind: 'action not in the list', name: 'session.ended_at_limit' },
+      { kind: 'action not in the list', name: 'session.sign_in_failed' },
+      { kind: 'action not in the list', name: 'session.signed_in' },
       { kind: 'action not in the list', name: 'setting.change' },
       { kind: 'action not retired', name: 'note.d' },
       { kind: 'operation differs', name: 'sample.b' },

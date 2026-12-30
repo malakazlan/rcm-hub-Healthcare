@@ -2024,6 +2024,13 @@ BEGIN
     RAISE EXCEPTION 'a challenge and the value of its browser are 32 bytes each, in base64url'
       USING ERRCODE = 'invalid_parameter_value';
   END IF;
+  -- What is past its time goes here, and not by a job alone: whoever fills the table empties it.
+  -- One that another call removes at this moment is left to it.
+  WITH old AS MATERIALIZED (
+    SELECT c.id FROM short.challenge AS c WHERE c.expires_at <= now()
+     ORDER BY c.expires_at LIMIT 100 FOR UPDATE SKIP LOCKED
+  )
+  DELETE FROM short.challenge AS c USING old WHERE c.id = old.id;
   IF (SELECT count(*) FROM short.challenge AS c WHERE c.expires_at > now()) >= 10000 THEN
     RAISE EXCEPTION 'too many challenges are live' USING ERRCODE = 'configuration_limit_exceeded';
   END IF;
@@ -3461,7 +3468,7 @@ ALTER FUNCTION platform.scope_write(firm uuid, account uuid, kind text, origin t
 -- Name: session_add(uuid, bigint, boolean, bytea, uuid, inet, text); Type: FUNCTION; Schema: platform; Owner: rcm_owner_session
 --
 
-CREATE FUNCTION platform.session_add(passkey uuid, counter bigint, backup_state boolean, token_hash bytea, ended uuid, source_address inet, device_type text) RETURNS boolean
+CREATE FUNCTION platform.session_add(passkey uuid, counter bigint, backup_state boolean, token_hash bytea, over uuid, source_address inet, device_type text) RETURNS TABLE(added boolean, ended uuid)
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
@@ -3476,8 +3483,10 @@ BEGIN
      AND p.account_id = (SELECT platform.scope_account())
      AND (session_add.counter > p.signature_count
           OR (session_add.counter = 0 AND p.signature_count = 0));
-  IF NOT FOUND THEN
-    RETURN false;
+  added := FOUND;
+  IF NOT added THEN
+    RETURN NEXT;
+    RETURN;
   END IF;
   INSERT INTO identity.session
          (id, firm_id, account_id, identifier_hash, started_at, last_activity_at,
@@ -3487,14 +3496,15 @@ BEGIN
           session_add.source_address, session_add.device_type);
   UPDATE identity.session AS s
      SET state = 'ended', ended_at = greatest(moment, s.last_activity_at), end_cause = 'signed_in_again'
-   WHERE s.id = session_add.ended AND s.firm_id = (SELECT platform.scope_firm())
-     AND s.account_id = (SELECT platform.scope_account()) AND s.state = 'active';
-  RETURN true;
+   WHERE s.id = session_add.over AND s.firm_id = (SELECT platform.scope_firm())
+     AND s.account_id = (SELECT platform.scope_account()) AND s.state = 'active'
+  RETURNING s.id INTO ended;
+  RETURN NEXT;
 END
 $$;
 
 
-ALTER FUNCTION platform.session_add(passkey uuid, counter bigint, backup_state boolean, token_hash bytea, ended uuid, source_address inet, device_type text) OWNER TO rcm_owner_session;
+ALTER FUNCTION platform.session_add(passkey uuid, counter bigint, backup_state boolean, token_hash bytea, over uuid, source_address inet, device_type text) OWNER TO rcm_owner_session;
 
 --
 -- Name: session_end(uuid); Type: FUNCTION; Schema: platform; Owner: rcm_owner_session
@@ -3603,6 +3613,7 @@ DECLARE
   begun constant uuid := platform.sign_in_begun(session_open.credential);
   hash constant bytea := sha256(convert_to(session_open.token, 'UTF8'));
   opened constant uuid := platform.scope_session();
+  written record;
   why text;
 BEGIN
   IF (session_open.token ~ '^[A-Za-z0-9_-]{43}$') IS NOT TRUE THEN
@@ -3624,19 +3635,24 @@ BEGIN
                   WHERE a.id = platform.scope_account() AND a.firm_id = platform.scope_firm()
                     AND a.kind = 'firm_user' AND a.state = 'active' AND f.state <> 'closed') THEN
     why := 'account_state';
-  ELSIF NOT platform.session_add(begun, session_open.counter, session_open.backup_state, hash,
-          (SELECT s.id FROM identity.session AS s
-            WHERE s.identifier_hash = sha256(convert_to(session_open.old_token, 'UTF8'))
-              AND s.firm_id = platform.scope_firm()),
-          session_open.source_address, session_open.device_type) THEN
-    why := 'counter';
+  ELSE
+    SELECT w.added, w.ended INTO written
+      FROM platform.session_add(begun, session_open.counter, session_open.backup_state, hash,
+             (SELECT s.id FROM identity.session AS s
+               WHERE s.identifier_hash = sha256(convert_to(session_open.old_token, 'UTF8'))
+                 AND s.firm_id = platform.scope_firm()),
+             session_open.source_address, session_open.device_type) AS w;
+    IF NOT written.added THEN
+      why := 'counter';
+    END IF;
   END IF;
   IF why IS NOT NULL THEN
     PERFORM platform.sign_in_failed(session_open.credential, why, session_open.source_address);
     RETURN NULL;
   END IF;
   PERFORM platform.audit_append('session.signed_in', 'done', record_type => 'session', record => opened,
-    session => opened, source_address => session_open.source_address);
+    session => opened, source_address => session_open.source_address,
+    detail => CASE WHEN written.ended IS NOT NULL THEN jsonb_build_object('ended_session', written.ended) END);
   RETURN opened;
 END
 $_$;
@@ -11227,11 +11243,11 @@ REVOKE ALL ON FUNCTION platform.scope_write(firm uuid, account uuid, kind text, 
 
 
 --
--- Name: FUNCTION session_add(passkey uuid, counter bigint, backup_state boolean, token_hash bytea, ended uuid, source_address inet, device_type text); Type: ACL; Schema: platform; Owner: rcm_owner_session
+-- Name: FUNCTION session_add(passkey uuid, counter bigint, backup_state boolean, token_hash bytea, over uuid, source_address inet, device_type text); Type: ACL; Schema: platform; Owner: rcm_owner_session
 --
 
-REVOKE ALL ON FUNCTION platform.session_add(passkey uuid, counter bigint, backup_state boolean, token_hash bytea, ended uuid, source_address inet, device_type text) FROM PUBLIC;
-GRANT ALL ON FUNCTION platform.session_add(passkey uuid, counter bigint, backup_state boolean, token_hash bytea, ended uuid, source_address inet, device_type text) TO rcm_owner_scope;
+REVOKE ALL ON FUNCTION platform.session_add(passkey uuid, counter bigint, backup_state boolean, token_hash bytea, over uuid, source_address inet, device_type text) FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.session_add(passkey uuid, counter bigint, backup_state boolean, token_hash bytea, over uuid, source_address inet, device_type text) TO rcm_owner_scope;
 
 
 --

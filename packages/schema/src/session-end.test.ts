@@ -337,6 +337,9 @@ test('session rights: two logins run the three functions, no login reaches the t
   const path = 'search_path=pg_catalog, pg_temp';
   const door = `true v ${path} rcm_application,rcm_emergency`;
   assert.deepEqual(held.split('\n'), [
+    // For the owner of the functions of a sign-in: see `session-open.test.ts`.
+    `platform.passkey_hold(uuid) rcm_owner_session true v ${path} rcm_owner_scope`,
+    `platform.session_add(uuid,bigint,boolean,bytea,uuid,inet,text) rcm_owner_session true v ${path} rcm_owner_scope`,
     // For the resolver’s owner alone: see `session-resolve.test.ts`.
     `platform.session_end_at_limit(uuid) rcm_owner_session true v ${path} rcm_owner_scope`,
     `platform.session_end(uuid) rcm_owner_session ${door}`,
@@ -354,6 +357,8 @@ test('session rights: two logins run the three functions, no login reaches the t
           GROUP BY privilege_type) t`,
     ),
     [
+      // It adds a session, and reads neither hash of one.
+      'INSERT account_id,approximate_location,device_hash,device_type,end_cause,ended_at,firm_id,id,identifier_hash,last_activity_at,last_authenticated_at,sign_in_method,source_address,started_at,state',
       'SELECT account_id,approximate_location,device_type,firm_id,id,last_activity_at,last_authenticated_at,sign_in_method,started_at,state',
       'UPDATE end_cause,ended_at,state',
     ].join('\n'),
@@ -384,7 +389,7 @@ test('session rights: two logins run the three functions, no login reaches the t
       `SELECT string_agg(DISTINCT table_schema || '.' || table_name, ',')
          FROM information_schema.column_privileges WHERE grantee = 'rcm_owner_session'`,
     ),
-    'identity.account,identity.firm,identity.session',
+    'identity.account,identity.firm,identity.passkey,identity.session',
   );
 
   for (const { name } of logins) {

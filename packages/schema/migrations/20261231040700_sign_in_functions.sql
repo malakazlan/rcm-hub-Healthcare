@@ -83,6 +83,7 @@ DECLARE
   begun constant uuid := platform.sign_in_begun(session_open.credential);
   hash constant bytea := sha256(convert_to(session_open.token, 'UTF8'));
   opened constant uuid := platform.scope_session();
+  written record;
   why text;
 BEGIN
   IF (session_open.token ~ '^[A-Za-z0-9_-]{43}$') IS NOT TRUE THEN
@@ -104,19 +105,24 @@ BEGIN
                   WHERE a.id = platform.scope_account() AND a.firm_id = platform.scope_firm()
                     AND a.kind = 'firm_user' AND a.state = 'active' AND f.state <> 'closed') THEN
     why := 'account_state';
-  ELSIF NOT platform.session_add(begun, session_open.counter, session_open.backup_state, hash,
-          (SELECT s.id FROM identity.session AS s
-            WHERE s.identifier_hash = sha256(convert_to(session_open.old_token, 'UTF8'))
-              AND s.firm_id = platform.scope_firm()),
-          session_open.source_address, session_open.device_type) THEN
-    why := 'counter';
+  ELSE
+    SELECT w.added, w.ended INTO written
+      FROM platform.session_add(begun, session_open.counter, session_open.backup_state, hash,
+             (SELECT s.id FROM identity.session AS s
+               WHERE s.identifier_hash = sha256(convert_to(session_open.old_token, 'UTF8'))
+                 AND s.firm_id = platform.scope_firm()),
+             session_open.source_address, session_open.device_type) AS w;
+    IF NOT written.added THEN
+      why := 'counter';
+    END IF;
   END IF;
   IF why IS NOT NULL THEN
     PERFORM platform.sign_in_failed(session_open.credential, why, session_open.source_address);
     RETURN NULL;
   END IF;
   PERFORM platform.audit_append('session.signed_in', 'done', record_type => 'session', record => opened,
-    session => opened, source_address => session_open.source_address);
+    session => opened, source_address => session_open.source_address,
+    detail => CASE WHEN written.ended IS NOT NULL THEN jsonb_build_object('ended_session', written.ended) END);
   RETURN opened;
 END
 $$;
