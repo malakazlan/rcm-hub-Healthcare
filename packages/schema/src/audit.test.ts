@@ -7,6 +7,7 @@ import { eventColumns as sealedColumns, recordColumns } from '@rcm/audit-seal';
 import { startServer } from '@rcm/test-db';
 import type { Client } from 'pg';
 import { catalogueDifferences } from './check-catalogue.ts';
+import { readMigrations } from './files.ts';
 import { migrate } from './migrate.ts';
 import { attempt, connected, inTransaction } from './test-support/client.ts';
 import { isOfAPerson, kinds, openerSql, opens, type Stated } from './test-support/scope.ts';
@@ -70,6 +71,12 @@ const eventColumns = [
   'detail jsonb',
 ];
 
+/** A role given to a person, in force or as it is said to stand. */
+function grantRow(firm: string, person: string, role: string, state = 'in_force'): string {
+  return `INSERT INTO identity.role_grant (firm_id, account_id, account_kind, role_code, role_side, state, ended_at)
+    VALUES ('${firm}', '${person}', 'firm_user', '${role}', 'firm', '${state}', ${state === 'ended' ? 'now()' : 'NULL'})`;
+}
+
 const fixture = `
 INSERT INTO identity.firm (id, state, restricted_administration, time_zone)
 VALUES ('${firmA}', 'active', false, 'America/New_York'), ('${firmB}', 'active', false, 'America/New_York');
@@ -83,6 +90,9 @@ INSERT INTO audit.action (code, class, detail_keys) VALUES
   ('claim.list', 'list', '{filter,count,kinds,found,since}'), ('claim.export', 'export', '{kind}');
 INSERT INTO audit.record_type (code, of_practice) VALUES ('claim', true), ('role', false);
 INSERT INTO audit.reason_code (code) VALUES ('entered_in_error');
+INSERT INTO identity.role_key (code, side) VALUES
+  ('firm_administrator', 'firm'), ('biller', 'firm'), ('team_lead', 'firm'), ('poster', 'firm');
+${grantRow(firmA, admin, 'firm_administrator')};
 `;
 
 let name: string;
@@ -256,7 +266,7 @@ test('audit: an event holds its fixed fields, each present or empty [FR-P3-003]'
       practice_identifier: await identifierOf(firmA, 'practice', a1),
       occurred_at: null,
       actor_identifier: await identifierOf(firmA, 'account', admin),
-      actor_roles: null,
+      actor_roles: ['firm_administrator'],
       job_id: null,
       on_behalf: 'none',
       agent_task_id: null,
@@ -1077,6 +1087,462 @@ test('audit: an event of a person names the session of the scope, and any other 
   assert.equal((await eventOf(id)).session_id, ofBiller);
 });
 
+/** What a superuser does after the scope was opened and before its event is written. */
+type Prepared = (client: Client) => Promise<unknown>;
+const run =
+  (...statements: string[]): Prepared =>
+  async (client) => {
+    for (const statement of statements) await client.query(statement);
+  };
+const ofBiller = (role: string, state?: string): string => grantRow(firmA, biller, role, state);
+
+/**
+ * The roles in an event that is written in the transaction of what comes before it. All of it is
+ * rolled back. The function runs with the rights of its owner here too, and under its policies.
+ */
+const rolesOf = (stated: Stated, given: Given, prepared: Prepared): Promise<unknown> =>
+  asSuperuser((client) =>
+    inTransaction(client, async () => {
+      const { rows: scope } = await client.query<{ session: string | null }>(opens(stated));
+      await prepared(client);
+      return rolesNow(client, scope[0]?.session ? { session: scope[0].session, ...given } : given);
+    }),
+  );
+async function rolesNow(client: Client, given: Given): Promise<unknown> {
+  const { rows } = await client.query<{ id: string }>(call(given));
+  const written = await client.query<{ roles: unknown }>(
+    'SELECT actor_roles AS roles FROM audit.event WHERE id = $1',
+    [rows[0]?.id],
+  );
+  assert.equal(written.rows.length, 1, 'the event is written');
+  return written.rows[0]?.roles;
+}
+
+test('audit: an event names the roles that its person holds, sorted and each once, and none is empty [FR-P3-003, LD-219]', async () => {
+  // As the application writes it, for a person with one role and for one with none.
+  assert.deepEqual((await eventOf(await appended(everywhere, base))).actor_roles, [
+    'firm_administrator',
+  ]);
+  assert.equal((await eventOf(await appended(inOne, base))).actor_roles, null);
+  // For a scope of nobody, though the firm has a person with a role.
+  assert.equal((await eventOf(await appended({ firm: firmA }, base))).actor_roles, null);
+
+  // Given in another order; one was ended and given again, and one stands there twice.
+  assert.deepEqual(
+    await rolesOf(
+      inOne,
+      base,
+      run(
+        ofBiller('team_lead'),
+        ofBiller('poster', 'ended'),
+        ofBiller('biller'),
+        ofBiller('poster'),
+        ofBiller('team_lead'),
+      ),
+    ),
+    ['biller', 'poster', 'team_lead'],
+  );
+  // By the code as it is written, whatever the language of the database: there an underscore
+  // may count for nothing, and `ab` would come first.
+  assert.deepEqual(
+    await rolesOf(
+      inOne,
+      base,
+      run(
+        `INSERT INTO identity.role_key (code, side) VALUES ('ab', 'firm'), ('a_c', 'firm')`,
+        ofBiller('ab'),
+        ofBiller('a_c'),
+      ),
+    ),
+    ['a_c', 'ab'],
+  );
+  // More than any person holds, each as long as a code may be. By hand: a letter and 39 more.
+  const letters = 'abcdefghijklmn'.split('');
+  const long = letters.map((letter) => letter + '_'.repeat(39));
+  assert.deepEqual(
+    await rolesOf(
+      inOne,
+      base,
+      run(
+        ...[...long]
+          .reverse()
+          .flatMap((code) => [
+            `INSERT INTO identity.role_key (code, side) VALUES ('${code}', 'firm')`,
+            ofBiller(code),
+          ]),
+      ),
+    ),
+    long,
+  );
+  // Every kind of a person, and the agent that works for one.
+  for (const kind of kinds.filter(isOfAPerson)) {
+    assert.deepEqual(
+      await rolesOf({ ...inOne, kind }, base, run(ofBiller('biller'))),
+      ['biller'],
+      kind,
+    );
+  }
+  assert.deepEqual(await rolesOf({ ...inOne, origin: 'agent' }, base, run(ofBiller('biller'))), [
+    'biller',
+  ]);
+});
+
+test('audit: a role that has ended is not named, and the roles are those of the moment of the event [FR-P3-003, LD-219]', async () => {
+  assert.equal(await rolesOf(inOne, base, run(ofBiller('biller', 'ended'))), null);
+  assert.deepEqual(
+    await rolesOf(inOne, base, run(ofBiller('biller', 'ended'), ofBiller('poster'))),
+    ['poster'],
+  );
+  // Ended and given in the transaction of the event, before it and between two of them.
+  await asSuperuser((client) =>
+    inTransaction(client, async () => {
+      await client.query(opens({ ...everywhere, session }));
+      const given = { ...base, session };
+      assert.deepEqual(await rolesNow(client, given), ['firm_administrator']);
+      await client.query(grantRow(firmA, admin, 'poster'));
+      assert.deepEqual(await rolesNow(client, given), ['firm_administrator', 'poster']);
+      await client.query(
+        `UPDATE identity.role_grant SET state = 'ended', ended_at = now()
+          WHERE account_id = '${admin}' AND role_code = 'firm_administrator'`,
+      );
+      assert.deepEqual(await rolesNow(client, given), ['poster']);
+    }),
+  );
+});
+
+test('audit: an event of a job names the roles of the person of the job as they are at its moment [FR-P3-003, FR-P3-163, LD-219]', async () => {
+  const ofJob: Stated = { ...inOne, kind: 'job', purpose: 'claim.work' };
+  const given = { ...base, job: jobOfBiller };
+  assert.equal(await rolesOf(ofJob, given, run()), null);
+  await asSuperuser((client) =>
+    inTransaction(client, async () => {
+      await client.query(opens(ofJob));
+      await run(ofBiller('poster'), ofBiller('biller'))(client);
+      assert.deepEqual(await rolesNow(client, given), ['biller', 'poster']);
+      await client.query(
+        `UPDATE identity.role_grant SET state = 'ended', ended_at = now()
+          WHERE account_id = '${biller}' AND role_code = 'biller'`,
+      );
+      assert.deepEqual(await rolesNow(client, given), ['poster']);
+      // A person who is suspended meanwhile holds what the grants say.
+      await client.query(`UPDATE identity.account SET state = 'suspended' WHERE id = '${biller}'`);
+      assert.deepEqual(await rolesNow(client, given), ['poster']);
+    }),
+  );
+});
+
+/** The same account under the other firm, which the keys of the table do not let in. */
+const abroad = run(
+  'SET LOCAL session_replication_role = replica',
+  grantRow(firmB, biller, 'team_lead'),
+  'SET LOCAL session_replication_role = origin',
+);
+
+test('audit: a role of another firm or of another person is never named, by the function and by the wall of its owner [FR-P3-003, FR-P2-001, ADR-002, LD-219]', async () => {
+  const both: Prepared = async (client) => {
+    await abroad(client);
+    await client.query(ofBiller('poster'));
+  };
+  assert.deepEqual(await rolesOf(inOne, base, both), ['poster']);
+  assert.equal(await rolesOf(inOne, base, abroad), null);
+  // The function keeps to the firm and to the person itself, with the wall of the table away.
+  assert.deepEqual(
+    await rolesOf(inOne, base, async (client) => {
+      await both(client);
+      await client.query('ALTER POLICY rcm_owner_audit_select ON identity.role_grant USING (true)');
+    }),
+    ['poster'],
+  );
+
+  // The owner by itself: under a firm the rows of that firm, and of a row four columns.
+  await asSuperuser((client) =>
+    inTransaction(client, async () => {
+      await client.query(opens(inOne));
+      await abroad(client);
+      await client.query(grantRow(firmB, adminB, 'biller'));
+      await client.query('SET LOCAL ROLE rcm_owner_audit');
+      const { rows } = await client.query<Row>(
+        'SELECT firm_id, account_id, role_code, state FROM identity.role_grant',
+      );
+      assert.deepEqual(rows, [
+        { firm_id: firmA, account_id: admin, role_code: 'firm_administrator', state: 'in_force' },
+      ]);
+      for (const column of ['id', 'account_kind', 'role_side', 'given_at', 'ended_at', 'version']) {
+        const statement = `SELECT ${column} FROM identity.role_grant`;
+        assert.equal(await attempt(client, statement), notPermitted, statement);
+      }
+      for (const statement of [
+        `UPDATE identity.role_grant SET state = 'in_force'`,
+        'DELETE FROM identity.role_grant',
+        'INSERT INTO identity.role_grant DEFAULT VALUES',
+      ]) {
+        assert.equal(await attempt(client, statement), notPermitted, statement);
+      }
+    }),
+  );
+  // And without a scope none.
+  await asSuperuser((client) =>
+    inTransaction(client, async () => {
+      await client.query('SET LOCAL ROLE rcm_owner_audit');
+      assert.equal(await attempt(client, 'SELECT role_code FROM identity.role_grant'), 0);
+    }),
+  );
+});
+
+test('audit: a function of another owner that writes an event names the roles of the person of the scope [FR-P3-003, ADR-002, LD-219]', async () => {
+  const made = run(
+    ofBiller('biller'),
+    'GRANT EXECUTE ON FUNCTION platform.audit_append TO rcm_owner_files',
+    'GRANT CREATE ON SCHEMA files TO rcm_owner_files',
+    'SET LOCAL ROLE rcm_owner_files',
+    `CREATE FUNCTION files.event_for_test(session uuid) RETURNS uuid
+       LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+       AS $$ SELECT platform.audit_append('claim.change', 'done', session => session) $$`,
+    'RESET ROLE',
+  );
+  const roles = await asSuperuser((client) =>
+    inTransaction(client, async () => {
+      await client.query(opens({ ...inOne, session }));
+      await made(client);
+      const { rows } = await client.query<{ id: string }>('SELECT files.event_for_test($1) AS id', [
+        session,
+      ]);
+      const written = await client.query<{ roles: unknown }>(
+        'SELECT actor_roles AS roles FROM audit.event WHERE id = $1',
+        [rows[0]?.id],
+      );
+      return written.rows[0]?.roles;
+    }),
+  );
+  assert.deepEqual(roles, ['biller']);
+});
+
+/** An argument as PostgreSQL prints one that may be left out. */
+const orNone = (argument: string): string =>
+  `${argument} DEFAULT NULL::${argument.slice(argument.indexOf(' ') + 1)}`;
+
+test('audit: a caller cannot say which roles, and the arguments are what they were [FR-P3-005, ADR-002, LD-219]', async () => {
+  assert.deepEqual(
+    await read(
+      `SELECT pg_catalog.pg_get_function_arguments(p.oid) AS given, p.prosecdef AS definer,
+              pg_catalog.pg_get_userbyid(p.proowner)::text AS owner,
+              (SELECT pg_catalog.string_agg(a.grantee::regrole::text, ',' ORDER BY a.grantee::regrole::text COLLATE "C")
+                 FROM pg_catalog.aclexplode(p.proacl) AS a WHERE a.grantee <> p.proowner) AS execute
+         FROM pg_catalog.pg_proc AS p WHERE p.proname = 'audit_append'`,
+    ),
+    [
+      {
+        given: [
+          'action text, outcome text',
+          ...['practice uuid', 'record_type text', 'record uuid', 'patient uuid'].map(orNone),
+          ...['page_number integer', 'records jsonb', 'version_before integer'].map(orNone),
+          ...['version_after integer', 'content_hash bytea', 'second_person uuid'].map(orNone),
+          ...['reason_code text', 'record_count integer', 'detail jsonb'].map(orNone),
+          ...['session uuid', 'job uuid', 'source_address inet', 'country text'].map(orNone),
+        ].join(', '),
+        definer: true,
+        owner: 'rcm_owner_audit',
+        execute: 'rcm_application,rcm_job_bulk,rcm_job_interactive,rcm_job_normal,rcm_owner_scope',
+      },
+    ],
+  );
+  await asApplication((client) =>
+    inTransaction(client, async () => {
+      await client.query(opens(everywhere));
+      assert.equal(
+        await attempt(client, {
+          text: `SELECT platform.audit_append('claim.change', 'done', session => $1, actor_roles => '{biller}')`,
+          values: [session],
+        }),
+        '42883',
+      );
+      assert.equal(
+        await attempt(
+          client,
+          `INSERT INTO audit.event (id, firm_id, occurred_at, on_behalf, action, outcome, part_count, actor_roles)
+           VALUES (uuidv7(), '${firmA}', now(), 'none', 'claim.view', 'done', 0, '{biller}')`,
+        ),
+        notPermitted,
+      );
+    }),
+  );
+});
+test('audit: a role whose code an event could not hold cannot be given [FR-P3-003, FR-P3-037, LD-219]', async () => {
+  await asSuperuser((client) =>
+    inTransaction(client, async () => {
+      for (const code of [
+        '',
+        'Biller',
+        'two words',
+        'biller2',
+        'a,b',
+        'a-b',
+        'é',
+        'a'.repeat(41),
+      ]) {
+        const key = `INSERT INTO identity.role_key (code, side) VALUES ('${code}', 'firm')`;
+        assert.equal(await attempt(client, key), notAllowed, code);
+        // And a grant names a role of that list.
+        assert.equal(await attempt(client, ofBiller(code)), noSuchRow, code);
+      }
+      assert.equal(
+        await attempt(client, `UPDATE identity.role_key SET code = 'Biller' WHERE code = 'biller'`),
+        notAllowed,
+      );
+      // Nor is there a grant without a role, which would be one that no event names.
+      assert.equal(await attempt(client, ofBiller('biller').replace(`'biller'`, 'NULL')), '23502');
+    }),
+  );
+});
+
+test('audit: the roles are read once an event, by their index, and without a lock [FR-P3-003, ADR-055, LD-219]', async () => {
+  // How often this transaction began to read the table and each of its indexes.
+  const begun = `SELECT c.relname::text AS of, pg_catalog.pg_stat_get_xact_numscans(c.oid)::integer AS times
+     FROM pg_catalog.pg_class AS c
+    WHERE c.relname IN ('role_grant', 'role_grant_account', 'role_grant_pkey') ORDER BY 1`;
+  const records = JSON.stringify(Array.from({ length: 100 }, () => ({ type: 'role', id: other })));
+  await asSuperuser((client) =>
+    inTransaction(client, async () => {
+      await client.query(opens(inOne));
+      await run(
+        `INSERT INTO identity.account (id, firm_id, kind, state)
+         SELECT ('0193a000-0000-7000-9000-' || lpad(n::text, 12, '0'))::uuid, '${firmA}', 'firm_user', 'active'
+           FROM generate_series(1, 5000) AS n`,
+        `INSERT INTO identity.role_grant (firm_id, account_id, account_kind, role_code, role_side, state)
+         SELECT firm_id, id, kind, 'biller', 'firm', 'in_force' FROM identity.account
+          WHERE id::text LIKE '0193a000-0000-7000-9000-%'`,
+        ofBiller('biller'),
+        'ANALYZE identity.role_grant',
+      )(client);
+      const { rows: before } = await client.query<{ of: string; times: number }>(begun);
+      const { rows: scope } = await client.query<{ session: string }>(
+        'SELECT platform.scope_session() AS session',
+      );
+      const its = { session: scope[0]?.session ?? '' };
+      assert.deepEqual(
+        await rolesNow(client, { ...its, action: 'claim.list', outcome: 'done', records }),
+        ['biller'],
+      );
+      const { rows: after } = await client.query<{ of: string; times: number }>(begun);
+      assert.deepEqual(
+        after.map(({ of, times }, index) => [of, times - (before[index]?.times ?? 0)]),
+        [
+          ['role_grant', 0],
+          ['role_grant_account', 1],
+          ['role_grant_pkey', 0],
+        ],
+      );
+    }),
+  );
+
+  // While another transaction ends a role of the person, an event is written with the roles as
+  // they were: neither waits for the other, and both are kept.
+  await asSuperuser(async (other) => {
+    await other.query('BEGIN');
+    await other.query(
+      `UPDATE identity.role_grant SET state = 'ended', ended_at = now() WHERE account_id = '${admin}'`,
+    );
+    try {
+      await asApplication(async (client) => {
+        await client.query(`SET lock_timeout = '2s'`);
+        await client.query('BEGIN');
+        await client.query(opens(everywhere));
+        const write = async (): Promise<string> =>
+          (await client.query<{ id: string }>(call({ ...base, session }))).rows[0]?.id ?? '';
+        const during = await write();
+        await other.query('COMMIT');
+        const later = await write();
+        await client.query('COMMIT');
+        assert.deepEqual((await eventOf(during)).actor_roles, ['firm_administrator']);
+        assert.equal((await eventOf(later)).actor_roles, null);
+      });
+    } finally {
+      await other.query('ROLLBACK');
+      server.sql(
+        name,
+        `UPDATE identity.role_grant SET state = 'in_force', ended_at = NULL WHERE account_id = '${admin}'`,
+      );
+    }
+  });
+});
+
+test('audit: the roles add at most 0.15 ms to an event, or a quarter of it on a slower machine [LD-219]', async (t) => {
+  // The function as it was before the roles, under a name of its own and beside the new one.
+  const was = readMigrations(join(packageFolder, 'migrations')).find(({ name: file }) =>
+    file.endsWith('_audit_append_session.sql'),
+  )?.up;
+  assert.ok(was);
+  // Nine with the one that the administrator has.
+  const roles = Array.from({ length: 8 }, (_, index) => `role_${'abcdefgh'.charAt(index)}`);
+  await asSuperuser(async (client) => {
+    await inTransaction(client, async () => {
+      await client.query(opens(everywhere));
+      await client.query('SET LOCAL ROLE rcm_owner_audit');
+      await client.query(was.replaceAll('audit_append', 'audit_append_before'));
+      await client.query('RESET ROLE');
+      for (const role of roles) {
+        await client.query(`INSERT INTO identity.role_key (code, side) VALUES ('${role}', 'firm')`);
+        await client.query(grantRow(firmA, admin, role));
+      }
+      // One of each in turn, and each first as often as the other: whatever else the machine does
+      // falls on both.
+      await client.query(
+        `CREATE TEMPORARY TABLE took (turn integer, ms_before float8, ms_now float8) ON COMMIT DROP;
+         DO $do$
+         DECLARE
+           began timestamptz;
+           between_them timestamptz;
+           ended timestamptz;
+         BEGIN
+           FOR turn IN 0..1999 LOOP
+             began := clock_timestamp();
+             IF turn % 2 = 0 THEN
+               PERFORM platform.audit_append_before('claim.change', 'done', session => '${session}');
+               between_them := clock_timestamp();
+               PERFORM platform.audit_append('claim.change', 'done', session => '${session}');
+             ELSE
+               PERFORM platform.audit_append('claim.change', 'done', session => '${session}');
+               between_them := clock_timestamp();
+               PERFORM platform.audit_append_before('claim.change', 'done', session => '${session}');
+             END IF;
+             ended := clock_timestamp();
+             INSERT INTO took
+             SELECT turn, 1000 * extract(epoch FROM CASE turn % 2 WHEN 0 THEN between_them - began ELSE ended - between_them END),
+                    1000 * extract(epoch FROM CASE turn % 2 WHEN 0 THEN ended - between_them ELSE between_them - began END);
+           END LOOP;
+         END $do$`,
+      );
+      const median = 'percentile_cont(0.5) WITHIN GROUP';
+      const { rows } = await client.query<{ before: number; added: number; least: number }>(
+        `SELECT ${median} (ORDER BY ms_before) AS before, ${median} (ORDER BY ms_now - ms_before) AS added,
+                (SELECT min(quarter.added)
+                   FROM (SELECT ${median} (ORDER BY ms_now - ms_before) AS added
+                           FROM took GROUP BY turn / 500) AS quarter) AS least
+           FROM took`,
+      );
+      const [ms] = rows;
+      assert.ok(ms);
+      t.diagnostic(
+        `median of 2000: ${ms.before.toFixed(3)} ms before, and ${ms.added.toFixed(3)} ms more ` +
+          `for a person with 9 roles; ${ms.least.toFixed(3)} ms in the quickest 500`,
+      );
+      // An event cost 0.6 ms where the limit was set. On a slower or busier machine both cost
+      // more, and the limit is the same part of the event: a quarter.
+      const limit = Math.max(0.15, ms.before / 4);
+      assert.ok(ms.least <= limit, `${ms.least.toFixed(3)} ms more, of ${limit.toFixed(3)}`);
+      // Both did their work.
+      const { rows: written } = await client.query(
+        `SELECT cardinality(actor_roles) AS roles, count(*)::integer AS events FROM audit.event
+          WHERE occurred_at >= now() GROUP BY 1 ORDER BY 1`,
+      );
+      assert.deepEqual(written, [
+        { roles: 9, events: 2000 },
+        { roles: null, events: 2000 },
+      ]);
+    });
+  });
+});
+
 test('audit: a call by position that ends with the session is what it was, and only one function has the name [ADR-041, LD-200]', async () => {
   const given = ['claim.change', 'done', ...Array.from({ length: 13 }, () => null), session];
   const id = await asApplication((client) =>
@@ -1119,6 +1585,8 @@ test('catalogue: the function of audit events that is changed or given away is r
        EXECUTE replace(pg_get_functiondef('platform.audit_append'::regproc),
                        $$WHEN 'platform' THEN false$$, $$WHEN 'platform' THEN true$$);
      END $do$;
+     ALTER POLICY rcm_owner_audit_select ON identity.role_grant USING (true);
+     GRANT SELECT (id) ON identity.role_grant TO rcm_owner_audit;
      GRANT EXECUTE ON FUNCTION platform.audit_append TO rcm_emergency;
      GRANT SELECT (purpose) ON identity.job TO rcm_owner_audit;`,
   );
@@ -1126,6 +1594,8 @@ test('catalogue: the function of audit events that is changed or given away is r
     'platform.audit_append(text,text,uuid,text,uuid,uuid,integer,jsonb,integer,integer,bytea,uuid,text,integer,jsonb,uuid,uuid,inet,text)';
   assert.deepEqual(await differences(), [
     'identity.job: rcm_owner_audit SELECT(purpose) is held and not declared',
+    'identity.role_grant: rcm_owner_audit SELECT(id) is held and not declared',
+    'identity.role_grant: the policy rcm_owner_audit_select differs from the generated one',
     `${id}: its definition is not the one in function-bodies.json`,
     `${id}: rcm_emergency may execute it, and functions.ts does not say so`,
   ]);

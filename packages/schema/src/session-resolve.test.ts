@@ -136,6 +136,7 @@ async function eventsOf(client: Client, { id }: Session): Promise<Record<string,
   const { rows } = await client.query<Record<string, unknown>>(
     `SELECT to_jsonb(e) - ARRAY['id', 'occurred_at', 'record_identifier'] AS said,
             r.subject_id AS record,
+            num_nonnulls(e.actor_identifier, e.actor_roles) AS "ofAnActor",
             e.occurred_at BETWEEN clock_timestamp() - interval '1 minute' AND clock_timestamp() AS "isOfNow",
             EXISTS (SELECT FROM audit.event_unsealed u WHERE u.event_id = e.id) AS "isToBeSealed"
        FROM audit.event e
@@ -164,6 +165,8 @@ const limitEvent = (of: Session, cause: string, firm = firmA) => ({
     detail: { cause },
   },
   record: of.id,
+  // Nobody acted: neither a person nor the roles of one.
+  ofAnActor: 0,
   isOfNow: true,
   isToBeSealed: true,
 });

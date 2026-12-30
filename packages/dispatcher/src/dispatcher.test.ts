@@ -230,6 +230,7 @@ interface Event {
   record: string | null;
   address: string | null;
   country: string | null;
+  roles: string[] | null;
 }
 const events = (action: string): Event[] =>
   JSON.parse(
@@ -238,7 +239,7 @@ const events = (action: string): Event[] =>
       `SELECT coalesce(json_agg(json_build_object(
                 'outcome', e.outcome, 'session', e.session_id, 'practice', e.practice_id,
                 'record', r.subject_id, 'address', host(e.source_address),
-                'country', e.country) ORDER BY e.id), '[]')
+                'country', e.country, 'roles', e.actor_roles) ORDER BY e.id), '[]')
          FROM audit.event e
          LEFT JOIN audit.identity_record r
            ON r.firm_id = e.firm_id AND r.internal_identifier = e.record_identifier
@@ -1083,12 +1084,15 @@ test('dispatch: what was done, refused or failed is in the audit trail [FR-P3-04
         // One that the caller does not hold is not named, nor what is in it.
         practice: isHeld ? practice : null,
         record: isHeld ? note1 : null,
+        // Read again in the transaction of the event, and nothing for one who holds none.
+        roles: people[who].hasRole ? ['note_keeper'] : null,
       },
     ]);
   }
 
   const { session } = people.worker;
-  const said = { ...from, session, practice: a1, record: note1 };
+  const roles = ['note_keeper'];
+  const said = { ...from, session, practice: a1, record: note1, roles };
   const done = read();
   assert.deepEqual(await done.dispatch(reading({ origin })), firstNote);
   assert.deepEqual(done.events(), [{ ...said, outcome: 'done' }]);
@@ -1099,7 +1103,17 @@ test('dispatch: what was done, refused or failed is in the audit trail [FR-P3-04
   const gone = read();
   await gone.dispatch(reading({ input: { practice_id: a1, note_id: noNote } }));
   assert.deepEqual(gone.events(), [
-    { outcome: 'refused', session, practice: a1, record: noNote, address: null, country: null },
+    {
+      ...{
+        outcome: 'refused',
+        session,
+        practice: a1,
+        record: noNote,
+        address: null,
+        country: null,
+      },
+      roles,
+    },
   ]);
   // Of the whole firm: an event without a practice, and here a refusal, since the
   // permission reaches the practices alone.
@@ -1459,7 +1473,10 @@ test('dispatch: a call is read once, and nothing that is changed later is used [
   });
   assert.deepEqual(await of.dispatch(call), firstNote);
   assert.deepEqual(seen, Array(2).fill({ practice_id: a1, note_id: note1 }));
-  const said = { session: people.worker.session, address: '203.0.113.7', country: 'US' };
+  const said = {
+    ...{ session: people.worker.session, address: '203.0.113.7', country: 'US' },
+    roles: ['note_keeper'],
+  };
   assert.deepEqual(of.events(), [
     // Written after the change was made.
     { ...said, outcome: 'failed', practice: a1, record: note1 },
@@ -1583,8 +1600,8 @@ test('dispatch: a change with the key of an earlier one is not done again [ADR-0
   // The event of a replay says what the call was about.
   const { session } = people.worker;
   assert.deepEqual(
-    of.events().map((event) => [event.session, event.practice]),
-    Array(3).fill([session, a1]),
+    of.events().map((event) => [event.session, event.practice, event.roles]),
+    Array(3).fill([session, a1, ['note_keeper']]),
   );
   assert.deepEqual(keyRows(), { keys: before.keys + 1, outcomes: before.outcomes + 1 });
   assert.equal(
@@ -1870,7 +1887,10 @@ test('dispatch: a replay is answered only to a caller who may still do the act [
     for (const sent of [call, changed, { ...call, key: randomUUID() }]) {
       assert.deepEqual(await of.dispatch(sent), { answer });
       assert.equal(of.said()[0]?.reason, reason);
-      assert.equal(outcomes(of).at(-1), 'refused');
+      const { outcome, roles } = of.events().at(-1) ?? {};
+      // The roles as they are at the event: none once the role was taken.
+      const now = table === 'role_grant' ? null : ['note_keeper'];
+      assert.deepEqual([outcome, roles], ['refused', now]);
     }
     given(table);
     assert.deepEqual(await of.dispatch(call), replay);

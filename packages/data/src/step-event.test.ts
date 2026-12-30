@@ -85,6 +85,7 @@ interface Seen {
   person: string;
   record: string | null;
   waits: boolean;
+  roles: string[] | null;
 }
 /** The events that name the job, oldest first, with what their identifiers stand for. */
 const eventsOf = ({ job }: Step): Seen[] =>
@@ -98,7 +99,8 @@ const eventsOf = ({ job }: Step): Seen[] =>
                 'record', (SELECT subject_id FROM audit.identity_record r
                             WHERE r.firm_id = e.firm_id AND r.internal_identifier = e.record_identifier),
                 'waits', EXISTS (SELECT FROM audit.event_unsealed u
-                                  WHERE u.event_id = e.id AND u.firm_id = e.firm_id))
+                                  WHERE u.event_id = e.id AND u.firm_id = e.firm_id),
+                'roles', e.actor_roles)
               ORDER BY e.id), '[]')
          FROM audit.event e WHERE e.job_id = '${job}'`,
     ),
@@ -115,6 +117,7 @@ const seen: Seen = {
   person: billerA,
   record: null,
   waits: true,
+  roles: ['biller'],
 };
 const waits = { end: 'retry', waitSeconds: 0, counted: true } as const;
 
@@ -694,7 +697,10 @@ test('actStep: the events of two firms are each of their own firm and job [FR-P2
   const firmsOf = ({ job }: Step): string =>
     sql(`SELECT string_agg(firm_id::text, ' ') FROM audit.event WHERE job_id = '${job}'`);
   assert.deepEqual([firmsOf(ofA), firmsOf(ofB)], [firmA, firmB]);
-  assert.deepEqual([eventsOf(ofA), eventsOf(ofB)], [[seen], [{ ...seen, person: adminB }]]);
+  assert.deepEqual(
+    [eventsOf(ofA), eventsOf(ofB)],
+    [[seen], [{ ...seen, person: adminB, roles: null }]],
+  );
   assert.equal(
     sql(`SELECT count(*) FROM audit.event e JOIN identity.job j ON j.id = e.job_id
           WHERE j.firm_id <> e.firm_id`),
