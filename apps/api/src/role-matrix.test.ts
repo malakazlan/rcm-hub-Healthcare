@@ -71,7 +71,7 @@ function reachOfRole(operation: Operation, ...roles: string[]): string {
 }
 
 test('role matrix: what each role of a firm may call, operation by operation [FR-P2-021, SR-P2-050, SR-P2-052]', () => {
-  assert.equal(operations.length, 30);
+  assert.equal(operations.length, 32);
   const wide = Math.max(...operations.map(({ name }) => name.length)) + 2;
   const line = (first: string, words: string[], ...asked: string[]): string =>
     [first.padEnd(wide), ...words.map((one) => one.padEnd(6)), ...asked].join('').trimEnd();
@@ -110,6 +110,8 @@ session.end_own         firm  firm  firm  firm  firm  firm  firm  firm  firm  se
 user.sessions.end       -     -     -     -     -     -     -     firm  -     session  user.session.end
 practice.assign         -     -     -     -     -     -     -     firm  -     session  practice.assign
 practice.unassign       -     -     -     -     -     -     -     firm  -     session  practice.assign
+user.role.give          -     -     -     -     -     -     -     firm  -     session  user.role.assign
+user.role.end           -     -     -     -     -     -     -     firm  -     session  user.role.assign
 file.upload.begin       P1    P1    -     -     -     P1    P1    -     -     session  file.upload
 file.upload.chunk       P1    P1    -     -     -     P1    P1    -     -     session  file.upload
 file.upload.view        P1    P1    -     -     -     P1    P1    -     -     session  file.upload
@@ -152,6 +154,12 @@ test('role matrix: without a role only the own sessions are left [ST-P2-002, SR-
 const waitsForModule16: Readonly<Record<string, string>> = {
   'hold.set': 'the hold is set by one person until a second can confirm it',
   'retention.lengthen': 'the period is lengthened by one person until a second can confirm it',
+  // The second person of the permission is for some roles alone (FR-P2-128). With module 16 the
+  // giving of those has its confirmation; the taking away of any is one person's act for good, and
+  // is then left out by a word of its own here.
+  'user.role.give':
+    'every predefined role needs a second person: each is refused until module 16 lets one confirm it',
+  'user.role.end': 'one person takes away any role, and the permission says that of none',
 };
 
 test('role matrix: what nobody may do alone declares its second person, or waits on the list [FR-P2-021, SR-P2-052, LD-219]', (t) => {
@@ -209,6 +217,8 @@ const waitsForModule15: Readonly<Record<string, string>> = {
   'practice.assign': 'who may see a practice is changed without a new proof until one can be shown',
   'practice.unassign':
     'who may see a practice is changed without a new proof until one can be shown',
+  'user.role.give': 'a role is given without a new proof until one can be shown',
+  'user.role.end': 'a role is taken away without a new proof until one can be shown',
 };
 
 test('role matrix: what asks for a new proof of identity says so, or waits on the list [FR-P2-004, SR-P2-052, LD-221]', () => {
