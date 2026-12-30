@@ -23,7 +23,8 @@ const codesOf = ({ permission }: Operation): readonly string[] | null =>
 function targetOf(operation: Operation, practice: string | null): Target | undefined {
   // One form of input leaves the practice out where the others say that there is none.
   const inputs = [practice, ...(practice === null ? [undefined] : [])].map((one) => ({
-    ...{ practice: one, part: record, removal: record, upload: record, user_account: record },
+    ...{ practice: one, part: record, removal: record, upload: record },
+    ...{ user_account: record, invitation: record },
   }));
   return inputs
     .map((input) => operation.target(input))
@@ -64,7 +65,7 @@ function reachOfRole(operation: Operation, ...roles: string[]): string {
 }
 
 test('role matrix: what each role of a firm may call, operation by operation [FR-P2-021, SR-P2-050, SR-P2-052]', () => {
-  assert.equal(operations.length, 30);
+  assert.equal(operations.length, 33);
   const wide = Math.max(...operations.map(({ name }) => name.length)) + 2;
   const line = (first: string, words: string[], ...asked: string[]): string =>
     [first.padEnd(wide), ...words.map((one) => one.padEnd(6)), ...asked].join('').trimEnd();
@@ -105,6 +106,9 @@ practice.assign         -     -     -     -     -     -     -     firm  -     se
 practice.unassign       -     -     -     -     -     -     -     firm  -     session  practice.assign
 user.role.give          -     -     -     -     -     -     -     firm  -     session  user.role.assign
 user.role.end           -     -     -     -     -     -     -     firm  -     session  user.role.assign
+user.invite             -     -     -     -     -     -     -     firm  -     session  user.invite
+user.invite.again       -     -     -     -     -     -     -     firm  -     session  user.invite
+user.invite.revoke      -     -     -     -     -     -     -     firm  -     session  user.invite
 file.upload.begin       P1    P1    -     -     -     P1    P1    -     -     session  file.upload
 file.upload.chunk       P1    P1    -     -     -     P1    P1    -     -     session  file.upload
 file.upload.view        P1    P1    -     -     -     P1    P1    -     -     session  file.upload
@@ -189,20 +193,22 @@ test('role matrix: what nobody may do alone declares its second person, or waits
 });
 
 /**
- * The permissions of the acts that ask for a new proof of identity, by the requirements (P1,
- * table A): a change of a role, of a custom role or of a practice assignment. Written here by
- * hand: what an operation says of itself is held to it.
+ * The permissions of the acts that ask for a proof of identity, by the requirements (P1, table
+ * A), and which: a new one for a change of a role, of a custom role or of a practice assignment,
+ * one of the last ten minutes for an invitation. Written here by hand: what an operation says of
+ * itself is held to it.
  */
-const asksForNewProof: readonly string[] = [
-  'user.role.assign',
-  'role.custom.manage',
-  'practice.assign',
-];
+const asksForProof: Readonly<Record<string, 'new' | 'recent'>> = {
+  'user.role.assign': 'new',
+  'role.custom.manage': 'new',
+  'practice.assign': 'new',
+  'user.invite': 'recent',
+};
 
 /**
  * The operations of such an act that do not ask for the proof yet, because `authorize` refuses
  * every one that does until a proof can be shown. No sign-in exists, so none reaches a server.
- * Module 15 builds the proof, lets each say `new`, and empties the list.
+ * Module 15 builds the proof, lets each say which it asks for, and empties the list.
  */
 const waitsForModule15: Readonly<Record<string, string>> = {
   'practice.assign': 'who may see a practice is changed without a new proof until one can be shown',
@@ -210,23 +216,29 @@ const waitsForModule15: Readonly<Record<string, string>> = {
     'who may see a practice is changed without a new proof until one can be shown',
   'user.role.give': 'a role is given without a new proof until one can be shown',
   'user.role.end': 'a role is taken away without a new proof until one can be shown',
+  'user.invite': 'a person is invited without a recent proof until one can be shown',
+  'user.invite.again': 'a person is invited again without a recent proof until one can be shown',
+  'user.invite.revoke': 'an invitation is revoked without a recent proof until one can be shown',
 };
 
-test('role matrix: what asks for a new proof of identity says so, or waits on the list [FR-P2-004, SR-P2-052, LD-221]', () => {
+test('role matrix: what asks for a proof of identity says so, or waits on the list [FR-P2-004, FR-P1-022, SR-P2-052, LD-221]', () => {
   const known = new Set(access.cells.map(({ permission }) => permission));
   assert.deepEqual(
-    asksForNewProof.filter((code) => !known.has(code)),
+    Object.keys(asksForProof).filter((code) => !known.has(code)),
     [],
   );
-  const asking = operations.filter(
+  const silent = operations.filter(
     (operation) =>
       operation.kind !== 'read' &&
-      codesOf(operation)?.some((code) => asksForNewProof.includes(code)),
+      codesOf(operation)?.some(
+        (code) => (asksForProof[code] ?? operation.freshness) !== operation.freshness,
+      ),
   );
-  // Both ways: one that says `new` is taken off the list, and one that does not is put on it.
+  // Both ways: one that says which it asks for is taken off the list, and one that does not is
+  // put on it.
   assert.deepEqual(
-    asking.filter(({ freshness }) => freshness !== 'new').map(({ name }) => name),
+    silent.map(({ name }) => name),
     Object.keys(waitsForModule15),
-    'declare the new proof of the operation, or say why it waits',
+    'declare the proof of the operation, or say why it waits',
   );
 });

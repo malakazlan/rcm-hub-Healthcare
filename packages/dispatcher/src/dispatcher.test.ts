@@ -2363,7 +2363,7 @@ test('dispatch: the reason that a handler gives with its refusal is of the list,
     assert.throws(() => withReason(word), TypeError);
   }
 
-  for (const word of ['own_rights', 'second_person', 'last_administrators']) {
+  for (const word of ['own_rights', 'second_person', 'last_administrators', 'limit']) {
     assert.equal(withReason(word).why, word);
   }
   const of = sample(noteAdd, () => {

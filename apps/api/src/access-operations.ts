@@ -13,6 +13,8 @@ import * as z from 'zod';
 const detailKeys = ['practice', 'all', 'changed', 'replay'];
 /** What an event of a role says. */
 const ofRoles = ['role', 'changed', 'replay'];
+/** What an event of an invitation says: never whom, whose address is of no account yet. */
+const ofInvitations = ['role', 'replay'];
 
 /** The actions of the audit trail that the operations of access write. */
 export const accessActions: readonly Action[] = [
@@ -20,6 +22,9 @@ export const accessActions: readonly Action[] = [
   defineAction({ code: 'practice.unassigned', class: 'change', detailKeys: [...detailKeys] }),
   defineAction({ code: 'user.role.given', class: 'change', detailKeys: [...ofRoles] }),
   defineAction({ code: 'user.role.ended', class: 'change', detailKeys: [...ofRoles] }),
+  defineAction({ code: 'invitation.made', class: 'change', detailKeys: [...ofInvitations] }),
+  defineAction({ code: 'invitation.sent_again', class: 'change', detailKeys: [...ofInvitations] }),
+  defineAction({ code: 'invitation.revoked', class: 'change', detailKeys: [...ofInvitations] }),
 ];
 
 /** A user, and one practice or every one: the choice of every practice is said, never left out. */
@@ -42,16 +47,23 @@ const output = z.object({
 
 /** Why a function of the database says no, by the name that its error carries. */
 const reasons: ReadonlyMap<string | null, HandlerReason> = new Map(
-  (['own_rights', 'second_person', 'last_administrators'] as const).map((one) => [one, one]),
+  (['own_rights', 'second_person', 'last_administrators', 'limit'] as const).map((one) => [
+    one,
+    one,
+  ]),
 );
 
 /** The one row that a function of access answers with. Its no is a refusal with its reason. */
 async function asked<Row extends object>(
   query: HandlerContext['query'],
   text: string,
-  values: string[],
+  values: (string | null)[],
 ): Promise<Row> {
   const [row] = await query<Row>(text, values).catch((error: unknown) => {
+    // One of the address is open in the firm: what is stored refuses it, and not who asks.
+    if (error instanceof DatabaseError && error.constraint === 'invitation_open') {
+      throw new RefusedWith('conflict');
+    }
     const why = error instanceof DatabaseError ? reasons.get(error.constraint) : undefined;
     throw why === undefined ? error : new RefusedWith('refused', why);
   });
@@ -94,12 +106,15 @@ async function write(
   return { assignment, changed };
 }
 
-/** A user, and the code of a role: that of no role is found out by the database. */
+/** The code of a role: that of no role is found out by the database. */
+const roleCode = () => z.string().regex(/^[a-z_]{1,40}$/);
+
+/** A user, and a role. */
 const roleInput = () =>
   z.strictObject({
     user_account: z.uuid().toLowerCase(),
     // Nor `role`: the caller has one too.
-    user_role: z.string().regex(/^[a-z_]{1,40}$/),
+    user_role: roleCode(),
   });
 
 const roleOutput = z.object({
@@ -135,6 +150,51 @@ const target = ({ user_account: id }: { user_account: string }): Target => ({
   records: [{ type: 'account', id }],
 });
 
+/**
+ * Whom to invite: an address with one @ and a dot after it, of the characters of ASCII that are
+ * seen, for whose capitals the database knows the same small letters. An international domain is
+ * written in its ASCII form. Nobody asks here whether there is such an address.
+ */
+const invitedInput = () =>
+  z.strictObject({
+    email_address: z
+      .string()
+      .max(254)
+      .regex(/^[!-?A-~]+@[!-?A-~]+\.[!-?A-~]+$/)
+      .toLowerCase(),
+    user_role: roleCode().optional(),
+  });
+const invitationInput = () => z.strictObject({ invitation: z.uuid().toLowerCase() });
+const invitationOutput = z.object({ invitation: z.uuid() });
+
+/**
+ * As with a role. The event names the invitation and never the address, and the answer is the
+ * same whether that is in use elsewhere or not: no function asks (FR-P1-100).
+ */
+async function writeInvitation(
+  call: string,
+  values: (string | null)[],
+  detail: { role?: string },
+  { audit, made, query }: HandlerContext,
+): Promise<z.infer<typeof invitationOutput>> {
+  const { invitation } = await asked<{ invitation: string | null }>(
+    query,
+    `SELECT platform.${call} AS invitation`,
+    values,
+  );
+  // No role of a firm, or no invitation of this one that is open: one answer and one event.
+  if (invitation === null) throw new RefusedWith('not_found');
+  await audit({ record: { type: 'invitation', id: invitation }, detail });
+  made({ invitation });
+  return { invitation };
+}
+
+/** Of the firm, as all of these: the event of a refusal names the invitation, if there was one. */
+const ofInvitation = ({ invitation: id }: { invitation: string }): Target => ({
+  firm: true,
+  records: [{ type: 'invitation', id }],
+});
+
 /** What is the same for all of them. Lists of their own: a registry freezes what it is given. */
 const shared = () =>
   ({
@@ -159,8 +219,8 @@ const shared = () =>
   }) satisfies Partial<Operation>;
 
 /**
- * What an administrator does with who may see which practice (FR-P2-004), and with who holds which
- * role (FR-P2-027).
+ * What an administrator does with who may see which practice (FR-P2-004), with who holds which
+ * role (FR-P2-027), and with whom the firm invites (FR-P1-006).
  */
 export const accessOperations = (): readonly unknown[] => [
   defineOperation({
@@ -204,5 +264,43 @@ export const accessOperations = (): readonly unknown[] => [
     output: roleOutput,
     audit: { action: 'user.role.ended' },
     handler: (wanted, context: HandlerContext) => writeRole('role_end', wanted, context),
+  }),
+  defineOperation({
+    ...shared(),
+    name: 'user.invite',
+    permission: 'user.invite',
+    input: invitedInput(),
+    target: () => ({ firm: true }),
+    output: invitationOutput,
+    audit: { action: 'invitation.made' },
+    handler: ({ email_address: address, user_role: role }, context: HandlerContext) =>
+      writeInvitation(
+        'invitation_make($1, $2)',
+        [address, role ?? null],
+        { ...(role !== undefined && { role }) },
+        context,
+      ),
+  }),
+  defineOperation({
+    ...shared(),
+    name: 'user.invite.again',
+    permission: 'user.invite',
+    input: invitationInput(),
+    target: ofInvitation,
+    output: invitationOutput,
+    audit: { action: 'invitation.sent_again' },
+    handler: ({ invitation }, context: HandlerContext) =>
+      writeInvitation('invitation_again($1)', [invitation], {}, context),
+  }),
+  defineOperation({
+    ...shared(),
+    name: 'user.invite.revoke',
+    permission: 'user.invite',
+    input: invitationInput(),
+    target: ofInvitation,
+    output: invitationOutput,
+    audit: { action: 'invitation.revoked' },
+    handler: ({ invitation }, context: HandlerContext) =>
+      writeInvitation('invitation_revoke($1)', [invitation], {}, context),
   }),
 ];
