@@ -187,12 +187,25 @@ test('openResolver: a database that falls silent is given up, and one that comes
     relay.close();
   });
   const at = (relay.address() as AddressInfo).port;
-  const one = open(name, { callLimit: 300 }, `postgres://${login}@127.0.0.1:${String(at)}/${name}`);
+  const one = open(
+    name,
+    { callLimit: 2000 },
+    `postgres://${login}@127.0.0.1:${String(at)}/${name}`,
+  );
   const live = session('1 minute');
   assert.equal((await one.resolve(live.token, false))?.sessionId, live.id);
+  // What nobody said otherwise is five seconds, which with the wait for a connection is less
+  // than a request has to arrive.
+  const usual = open(name, {}, `postgres://${login}@127.0.0.1:${String(at)}/${name}`);
+  assert.equal((await usual.resolve(live.token, false))?.sessionId, live.id);
   isSilent = true;
+  const begun = performance.now();
+  const late = new Promise<string>((over) => setTimeout(over, 12_000, 'no answer in 12 s').unref());
+  assert.equal(await Promise.race([seen(usual.resolve(live.token, false)), late]), 'timeout null');
+  const took = performance.now() - begun;
+  assert.ok(took >= 4900, `it was given up after ${String(took)} ms`);
   assert.equal(await seen(one.resolve(live.token, false)), 'timeout null');
-  assert.deepEqual(await one.reach(2000), { reached: false, why: 'late' });
+  assert.deepEqual(await one.reach(1000), { reached: false, why: 'late' });
   isSilent = false;
   assert.equal((await one.resolve(live.token, false))?.sessionId, live.id);
 });

@@ -635,6 +635,14 @@ test('image: with our origin and the secret of the certificates it lets a page o
   const whole = { ...page, 'x-request-proof': proof };
   assert.deepEqual(await call(gated, whole), [404, 'not_found']);
   for (const kept of [token, proof]) assert.equal(logOf(gated).includes(kept), false);
+  // A session that is none is told before the type of the body is looked at: the resolver of the
+  // settings said so, for the opener is asked after it.
+  const unknown = { ...page, cookie: `__Host-sid=${'A'.repeat(43)}` };
+  const other = (await (await fetch(address, { headers: unknown })).json()) as { proof: string };
+  assert.deepEqual(
+    await call(gated, { ...unknown, 'x-request-proof': other.proof, 'content-type': 'text/xml' }),
+    [401, 'signed_out'],
+  );
   await stopped(gated);
 
   // Nor does a word of the tests in its environment open another way: their header is nothing.

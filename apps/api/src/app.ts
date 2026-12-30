@@ -51,6 +51,10 @@ export function createApp(
     timeLimit = 10_000,
   }: AppOptions = {},
 ): FastifyInstance {
+  // Left out, the question would be passed by, and a body read for whoever has a cookie.
+  if (sessions !== null && operations !== undefined && operations.stillLive === undefined) {
+    throw new Error('with sessions on, something has to say whether a session is live');
+  }
   const app = fastify({
     logger: false,
     trustProxy: (address, hop) => hop < proxyHops && (hop > 0 || isInside(address)),

@@ -3027,7 +3027,7 @@ BEGIN
 
   -- One read, with no lock, and by the rules of the opener but for the limits: whatever is wrong,
   -- nothing is written.
-  SELECT s.id, s.firm_id, s.account_id, s.last_activity_at,
+  SELECT s.id, s.firm_id, s.account_id, s.last_activity_at, f.idle_limit_minutes,
          platform.session_limit(s.started_at, s.last_activity_at, f.idle_limit_minutes, resolver.moment) AS passed
     INTO resolver.found_now
     FROM identity.session s
@@ -3063,10 +3063,21 @@ BEGIN
       found_now.id, 'session.activity');
     -- One that is lost with the server ends a session early, and that is all: it waits for no disk.
     PERFORM set_config('synchronous_commit', 'off', true);
-    -- Asked again: the row can have been waited for.
+    -- Asked again, for the row can have been waited for: a session that has ended or passed its
+    -- limit meanwhile is not used once more.
     UPDATE identity.session AS s SET last_activity_at = clock_timestamp()
      WHERE s.id = resolver.found_now.id AND s.state = 'active'
-       AND s.last_activity_at < resolver.moment - interval '10 seconds';
+       AND s.last_activity_at < resolver.moment - interval '10 seconds'
+       AND platform.session_limit(s.started_at, s.last_activity_at, resolver.found_now.idle_limit_minutes,
+             clock_timestamp()) IS NULL;
+    -- Nothing was written: another call used it and it is live, or it is a session no more.
+    IF NOT FOUND AND NOT EXISTS (
+      SELECT FROM identity.session AS s
+       WHERE s.id = resolver.found_now.id AND s.state = 'active'
+         AND platform.session_limit(s.started_at, s.last_activity_at, resolver.found_now.idle_limit_minutes,
+               clock_timestamp()) IS NULL) THEN
+      RETURN;
+    END IF;
   END IF;
   session_id := found_now.id;
   firm_id := found_now.firm_id;

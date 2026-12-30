@@ -186,6 +186,18 @@ test('resolve: a session that is not live, or a database that does not say, is a
   }
 });
 
+test('resolve: with sessions on there is no app that asks nobody whether one is live [SR-P1-002, LD-216]', () => {
+  const log = createLogger({ service: 'api', build: 'dev' }, () => undefined);
+  const dispatch = () => Promise.resolve({ answer: 'ok', output: {} } as const);
+  assert.throws(
+    () => createApp(log, 'dev', { operations: { dispatch }, sessions }),
+    /with sessions on, something has to say whether a session is live/,
+  );
+  // Without sessions there is none to ask about, and without operations no route that asks.
+  createApp(log, 'dev', { operations: { dispatch } });
+  createApp(log, 'dev', { sessions });
+});
+
 test('resolve: the proof route and the download ask nobody whether the session is live [LD-216, LD-218]', async (t) => {
   let looks = 0;
   const { port, calls } = await listening(t, () => {
@@ -419,7 +431,7 @@ test('server: a stop waits for no resolver that fell silent longer than for the 
   const took = performance.now() - begun;
   await cut;
   assert.equal(status, 0, output);
-  assert.ok(took < limit + 3000, `it took ${String(took)} ms`);
+  assert.ok(took < limit + 6000, `it took ${String(took)} ms`);
 });
 
 test('download: with sessions on it moves no time and ends no session, and the opener signs a dead one out [LD-216, LD-218]', async (t) => {

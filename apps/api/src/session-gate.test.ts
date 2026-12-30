@@ -116,7 +116,7 @@ function made(options: AppOptions = {}, result: Result = { answer: 'ok', output:
   };
   return {
     app: createApp(log, 'dev', {
-      operations: { dispatch },
+      operations: { dispatch, stillLive: () => Promise.resolve('live') },
       sessions,
       // Nothing is written there: the dispatcher of these tests gives no document.
       downloads: tmpdir(),

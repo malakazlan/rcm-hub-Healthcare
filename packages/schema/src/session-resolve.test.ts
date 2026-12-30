@@ -238,9 +238,9 @@ test('session_resolve: at its limit a session ends with the cause and one event 
       for (const minutes of [5, 15, 30]) {
         await limited(client, firmA, minutes);
         const cases: [idle: string, old: string, cause: string | null][] = [
-          [`${String(minutes)} minutes -1 second`, '1 hour', null],
+          [`${String(minutes)} minutes -5 seconds`, '1 hour', null],
           [`${String(minutes)} minutes`, '1 hour', 'idle_limit'],
-          ['1 second', '12 hours -1 second', null],
+          ['1 second', '12 hours -5 seconds', null],
           ['1 second', '12 hours', 'absolute_limit'],
           // Both have passed: the one that came first.
           [`${String(minutes + 5)} minutes`, '12 hours 4 minutes', 'idle_limit'],
@@ -529,6 +529,118 @@ test('session_resolve: an activity that meets an end leaves an ended session, wh
         }
       }),
     );
+  });
+});
+
+/** A resolve that counts as activity and waits for the row that `holder` has, until `ends`. */
+async function whileHeld(
+  client: Client,
+  holder: Client,
+  live: Session,
+  holds: () => Promise<unknown>,
+  passes: () => Promise<unknown> = () => Promise.resolve(),
+): Promise<Record<string, unknown>[]> {
+  return asResolver(async (login) => {
+    // Longer than the login waits by itself, so that the end of the wait is the test's.
+    await login.query("SET lock_timeout = '20s'");
+    await holder.query('BEGIN');
+    await holds();
+    const answer = resolve(login, live.token, true);
+    const isWaiting = async (): Promise<boolean> => {
+      const { rows } = await client.query(
+        `SELECT FROM pg_stat_activity WHERE usename = 'rcm_resolve' AND wait_event_type = 'Lock'`,
+      );
+      return rows.length > 0;
+    };
+    while (!(await isWaiting())) await new Promise((next) => setTimeout(next, 10));
+    await passes();
+    await holder.query('COMMIT');
+    return answer;
+  });
+}
+
+test('session_resolve: an activity that waited for the end of its session is no row [ADR-055, LD-216]', async () => {
+  await asSuperuser(async (client) => {
+    await asPeople(async (people) => {
+      for (const [call, isOne] of [
+        ['platform.session_end($1)', true],
+        ['platform.sessions_end_of($1)', false],
+      ] as const) {
+        await client.query('DELETE FROM identity.session');
+        const account = isOne ? me : colleague;
+        const by = await session(client);
+        const live = await session(client, { idle: '1 minute', account });
+        const answer = await whileHeld(client, people, live, async () => {
+          await people.query('SELECT FROM platform.scope_begin($1)', [by.token]);
+          await people.query(`SELECT ${call}`, [isOne ? live.id : account]);
+        });
+        assert.deepEqual(answer, [], call);
+        const now = await standing(client, live);
+        assert.deepEqual([now?.state, now?.endedInTime], ['ended', true], call);
+      }
+      // One that waited for another activity is live, and is not written a second time.
+      const used = await session(client, { idle: '1 minute' });
+      const move = `UPDATE identity.session SET last_activity_at = clock_timestamp() WHERE id = '${used.id}'
+                    RETURNING last_activity_at::text AS at`;
+      let moved: unknown;
+      await asSuperuser(async (holder) => {
+        const answer = await whileHeld(client, holder, used, async () => {
+          moved = (await holder.query<{ at: string }>(move)).rows[0]?.at;
+        });
+        assert.deepEqual(answer, [rowOf(used)]);
+      });
+      const { rows } = await client.query<{ at: string }>(
+        'SELECT last_activity_at::text AS at FROM identity.session WHERE id = $1',
+        [used.id],
+      );
+      assert.equal(rows[0]?.at, moved);
+    });
+  });
+});
+
+test('session_resolve: a session that passed its limit while it was waited for is not revived [FR-P1-021, ADR-055, LD-216]', async () => {
+  await asSuperuser(async (client) => {
+    for (const [idle, old, cause] of [
+      ['16 minutes', '1 hour', 'idle_limit'],
+      ['1 minute', '12 hours 1 minute', 'absolute_limit'],
+    ] as const) {
+      const live = await session(client, { idle: '1 minute' });
+      await asSuperuser(async (holder) => {
+        // As if the wait had lasted that long: a test that waits for a limit would be one of time.
+        const answer = await whileHeld(client, holder, live, () =>
+          holder.query(
+            `UPDATE identity.session SET last_activity_at = clock_timestamp() - $2::interval,
+                    started_at = clock_timestamp() - $3::interval WHERE id = $1`,
+            [live.id, idle, old],
+          ),
+        );
+        assert.deepEqual(answer, [], cause);
+      });
+      const now = await standing(client, live);
+      assert.equal(now?.state, 'active');
+      assert.ok(now.since > 50, String(now.since));
+      // The next one ends it, as any that is past its limit.
+      await asResolver((login) => resolve(login, live.token, true));
+      assert.equal((await standing(client, live))?.cause, cause);
+    }
+    // And one whose limit comes in the wait itself: it had not when the resolve began.
+    const live = await session(client, { idle: '1 minute' });
+    await asSuperuser(async (holder) => {
+      const answer = await whileHeld(
+        client,
+        holder,
+        live,
+        () =>
+          holder.query(
+            `UPDATE identity.session SET last_activity_at = clock_timestamp() - interval '14 minutes 57 seconds' WHERE id = $1`,
+            [live.id],
+          ),
+        () => holder.query('SELECT pg_sleep(3.2)'),
+      );
+      assert.deepEqual(answer, []);
+    });
+    const now = await standing(client, live);
+    assert.ok(now?.state === 'active' && now.since > 890, String(now?.since));
   });
 });
 
