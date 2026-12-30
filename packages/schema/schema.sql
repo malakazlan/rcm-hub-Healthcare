@@ -2547,6 +2547,152 @@ $$;
 ALTER FUNCTION platform.practices_unassign_all(account uuid, OUT assignment uuid, OUT changed boolean) OWNER TO rcm_owner_access;
 
 --
+-- Name: role_change_checked(uuid, text); Type: FUNCTION; Schema: platform; Owner: rcm_owner_access
+--
+
+CREATE FUNCTION platform.role_change_checked(account uuid, role text) RETURNS void
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF (platform.scope_kind() = 'staff' AND platform.scope_origin() = 'person'
+      AND platform.scope_reaches('user.role.assign', NULL)) IS NOT TRUE THEN
+    RAISE EXCEPTION 'roles are given by a person of the staff who may for the whole firm'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF role_change_checked.account IS NULL OR role_change_checked.role IS NULL THEN
+    RAISE EXCEPTION 'the user and the role are named' USING ERRCODE = 'null_value_not_allowed';
+  END IF;
+  -- Nobody changes their own (FR-P2-085).
+  IF (role_change_checked.account <> platform.scope_account()) IS NOT TRUE THEN
+    RAISE EXCEPTION 'own_rights' USING ERRCODE = 'check_violation', CONSTRAINT = 'own_rights';
+  END IF;
+END
+$$;
+
+
+ALTER FUNCTION platform.role_change_checked(account uuid, role text) OWNER TO rcm_owner_access;
+
+--
+-- Name: role_end(uuid, text); Type: FUNCTION; Schema: platform; Owner: rcm_owner_access
+--
+
+CREATE FUNCTION platform.role_end(account uuid, role text, OUT role_grant uuid, OUT changed boolean) RETURNS record
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  is_administrator constant boolean := role_end.role = 'firm_administrator';
+  firm_state text;
+BEGIN
+  changed := false;
+  PERFORM platform.role_change_checked(role_end.account, role_end.role);
+  -- Two at once would each count the other: the one waits here for the other.
+  IF is_administrator THEN
+    SELECT f.state INTO firm_state
+      FROM identity.firm AS f
+     WHERE f.id = (SELECT platform.scope_firm())
+       FOR NO KEY UPDATE;
+  END IF;
+  IF NOT platform.role_holder_held(role_end.account) THEN
+    RETURN;
+  END IF;
+  UPDATE identity.role_grant AS g
+     SET state = 'ended', ended_at = clock_timestamp(), version = g.version + 1
+   WHERE g.firm_id = (SELECT platform.scope_firm()) AND g.account_id = role_end.account
+     AND g.role_code = role_end.role AND g.state = 'in_force'
+  RETURNING g.id INTO role_grant;
+  changed := FOUND;
+  -- A firm out of its set-up keeps two who are active (FR-P1-032).
+  IF changed AND is_administrator AND firm_state IS DISTINCT FROM 'setup' AND (
+    SELECT count(*)
+      FROM identity.role_grant AS g
+      JOIN identity.account AS a ON a.firm_id = g.firm_id AND a.id = g.account_id
+     WHERE g.firm_id = (SELECT platform.scope_firm()) AND g.role_code = role_end.role
+       AND g.state = 'in_force' AND a.state = 'active'
+  ) < 2 THEN
+    RAISE EXCEPTION 'last_administrators'
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'last_administrators';
+  END IF;
+END
+$$;
+
+
+ALTER FUNCTION platform.role_end(account uuid, role text, OUT role_grant uuid, OUT changed boolean) OWNER TO rcm_owner_access;
+
+--
+-- Name: role_give(uuid, text); Type: FUNCTION; Schema: platform; Owner: rcm_owner_access
+--
+
+CREATE FUNCTION platform.role_give(account uuid, role text, OUT role_grant uuid, OUT changed boolean) RETURNS record
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  its_release text;
+  is_of_two boolean;
+BEGIN
+  changed := false;
+  PERFORM platform.role_change_checked(role_give.account, role_give.role);
+  IF NOT platform.role_holder_held(role_give.account) THEN
+    RETURN;
+  END IF;
+  -- The version in force and its cells, in one look: what the grant rests on is what was asked.
+  SELECT r.release,
+         r.code = 'firm_administrator'
+           OR EXISTS (SELECT FROM identity.role_permission AS rp WHERE rp.role_id = r.id AND rp.second_person)
+    INTO its_release, is_of_two
+    FROM identity.role AS r
+    JOIN identity.role_key AS k ON k.code = r.code
+   WHERE r.code = role_give.role AND r.state = 'in_force' AND k.side = 'firm';
+  IF NOT FOUND THEN
+    RETURN;
+  END IF;
+  -- One person alone gives none of these (FR-P2-128).
+  IF is_of_two THEN
+    RAISE EXCEPTION 'second_person' USING ERRCODE = 'check_violation', CONSTRAINT = 'second_person';
+  END IF;
+  INSERT INTO identity.role_grant AS g
+    (firm_id, account_id, account_kind, role_code, role_side, state, given_by, catalogue_release, given_at)
+  VALUES (platform.scope_firm(), role_give.account, 'firm_user', role_give.role, 'firm', 'in_force',
+          platform.scope_account(), its_release, clock_timestamp())
+  ON CONFLICT (firm_id, account_id, role_code) WHERE state = 'in_force' DO NOTHING
+  RETURNING g.id INTO role_grant;
+  changed := FOUND;
+  IF NOT changed THEN
+    SELECT g.id INTO role_grant
+      FROM identity.role_grant AS g
+     WHERE g.firm_id = (SELECT platform.scope_firm()) AND g.account_id = role_give.account
+       AND g.role_code = role_give.role AND g.state = 'in_force';
+  END IF;
+END
+$$;
+
+
+ALTER FUNCTION platform.role_give(account uuid, role text, OUT role_grant uuid, OUT changed boolean) OWNER TO rcm_owner_access;
+
+--
+-- Name: role_holder_held(uuid); Type: FUNCTION; Schema: platform; Owner: rcm_owner_access
+--
+
+CREATE FUNCTION platform.role_holder_held(account uuid) RETURNS boolean
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  -- A state that was changed while this waited is the one that counts.
+  PERFORM FROM identity.account AS a
+    WHERE a.id = role_holder_held.account AND a.firm_id = (SELECT platform.scope_firm())
+      AND a.kind = 'firm_user' AND a.state <> 'deactivated'
+      FOR NO KEY UPDATE;
+  RETURN FOUND;
+END
+$$;
+
+
+ALTER FUNCTION platform.role_holder_held(account uuid) OWNER TO rcm_owner_access;
+
+--
 -- Name: scope_account(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
 --
 
@@ -5491,9 +5637,13 @@ CREATE TABLE identity.role_grant (
     given_at timestamp with time zone DEFAULT now() NOT NULL,
     ended_at timestamp with time zone,
     version integer DEFAULT 1 NOT NULL,
+    given_by uuid,
+    catalogue_release text,
     CONSTRAINT role_grant_account_kind_check CHECK ((account_kind = ANY (ARRAY['firm_user'::text, 'client_user'::text]))),
+    CONSTRAINT role_grant_catalogue_release CHECK ((length(catalogue_release) <= 40)),
     CONSTRAINT role_grant_check CHECK (((role_side = 'firm'::text) = (account_kind = 'firm_user'::text))),
     CONSTRAINT role_grant_check1 CHECK (((state = 'ended'::text) = (ended_at IS NOT NULL))),
+    CONSTRAINT role_grant_given_by_another CHECK ((given_by IS DISTINCT FROM account_id)),
     CONSTRAINT role_grant_role_side_check CHECK ((role_side = ANY (ARRAY['firm'::text, 'client'::text]))),
     CONSTRAINT role_grant_state_check CHECK ((state = ANY (ARRAY['in_force'::text, 'ended'::text]))),
     CONSTRAINT role_grant_version_check CHECK ((version > 0))
@@ -6719,10 +6869,10 @@ CREATE UNIQUE INDEX practice_assignment_named ON identity.practice_assignment US
 
 
 --
--- Name: role_grant_account; Type: INDEX; Schema: identity; Owner: rcm_owner_tables
+-- Name: role_grant_in_force; Type: INDEX; Schema: identity; Owner: rcm_owner_tables
 --
 
-CREATE INDEX role_grant_account ON identity.role_grant USING btree (firm_id, account_id) WHERE (state = 'in_force'::text);
+CREATE UNIQUE INDEX role_grant_in_force ON identity.role_grant USING btree (firm_id, account_id, role_code) WHERE (state = 'in_force'::text);
 
 
 --
@@ -7515,6 +7665,14 @@ ALTER TABLE ONLY identity.role_grant
 
 
 --
+-- Name: role_grant role_grant_given_by; Type: FK CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.role_grant
+    ADD CONSTRAINT role_grant_given_by FOREIGN KEY (firm_id, given_by) REFERENCES identity.account(firm_id, id);
+
+
+--
 -- Name: role_grant role_grant_role_code_role_side_fkey; Type: FK CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
 --
 
@@ -8214,10 +8372,24 @@ CREATE POLICY rcm_owner_access_insert ON identity.practice_assignment FOR INSERT
 
 
 --
+-- Name: role_grant rcm_owner_access_insert; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_access_insert ON identity.role_grant FOR INSERT TO rcm_owner_access WITH CHECK ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
+
+
+--
 -- Name: account rcm_owner_access_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
 --
 
 CREATE POLICY rcm_owner_access_select ON identity.account FOR SELECT TO rcm_owner_access USING ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
+
+
+--
+-- Name: firm rcm_owner_access_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_access_select ON identity.firm FOR SELECT TO rcm_owner_access USING ((id = ( SELECT platform.scope_firm() AS scope_firm)));
 
 
 --
@@ -8235,6 +8407,13 @@ CREATE POLICY rcm_owner_access_select ON identity.practice_assignment FOR SELECT
 
 
 --
+-- Name: role_grant rcm_owner_access_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_access_select ON identity.role_grant FOR SELECT TO rcm_owner_access USING ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
+
+
+--
 -- Name: account rcm_owner_access_update; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
 --
 
@@ -8242,10 +8421,24 @@ CREATE POLICY rcm_owner_access_update ON identity.account FOR UPDATE TO rcm_owne
 
 
 --
+-- Name: firm rcm_owner_access_update; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_access_update ON identity.firm FOR UPDATE TO rcm_owner_access USING ((id = ( SELECT platform.scope_firm() AS scope_firm))) WITH CHECK ((id = ( SELECT platform.scope_firm() AS scope_firm)));
+
+
+--
 -- Name: practice_assignment rcm_owner_access_update; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
 --
 
 CREATE POLICY rcm_owner_access_update ON identity.practice_assignment FOR UPDATE TO rcm_owner_access USING ((firm_id = ( SELECT platform.scope_firm() AS scope_firm))) WITH CHECK ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
+
+
+--
+-- Name: role_grant rcm_owner_access_update; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_access_update ON identity.role_grant FOR UPDATE TO rcm_owner_access USING ((firm_id = ( SELECT platform.scope_firm() AS scope_firm))) WITH CHECK ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
 
 
 --
@@ -9682,6 +9875,36 @@ GRANT ALL ON FUNCTION platform.practices_unassign_all(account uuid, OUT assignme
 
 
 --
+-- Name: FUNCTION role_change_checked(account uuid, role text); Type: ACL; Schema: platform; Owner: rcm_owner_access
+--
+
+REVOKE ALL ON FUNCTION platform.role_change_checked(account uuid, role text) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION role_end(account uuid, role text, OUT role_grant uuid, OUT changed boolean); Type: ACL; Schema: platform; Owner: rcm_owner_access
+--
+
+REVOKE ALL ON FUNCTION platform.role_end(account uuid, role text, OUT role_grant uuid, OUT changed boolean) FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.role_end(account uuid, role text, OUT role_grant uuid, OUT changed boolean) TO rcm_application;
+
+
+--
+-- Name: FUNCTION role_give(account uuid, role text, OUT role_grant uuid, OUT changed boolean); Type: ACL; Schema: platform; Owner: rcm_owner_access
+--
+
+REVOKE ALL ON FUNCTION platform.role_give(account uuid, role text, OUT role_grant uuid, OUT changed boolean) FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.role_give(account uuid, role text, OUT role_grant uuid, OUT changed boolean) TO rcm_application;
+
+
+--
+-- Name: FUNCTION role_holder_held(account uuid); Type: ACL; Schema: platform; Owner: rcm_owner_access
+--
+
+REVOKE ALL ON FUNCTION platform.role_holder_held(account uuid) FROM PUBLIC;
+
+
+--
 -- Name: FUNCTION scope_account(); Type: ACL; Schema: platform; Owner: rcm_owner_scope
 --
 
@@ -10475,6 +10698,7 @@ GRANT SELECT ON TABLE identity.firm TO rcm_application;
 
 GRANT SELECT(id) ON TABLE identity.firm TO rcm_owner_scope;
 GRANT SELECT(id) ON TABLE identity.firm TO rcm_owner_session;
+GRANT SELECT(id) ON TABLE identity.firm TO rcm_owner_access;
 
 
 --
@@ -10482,6 +10706,7 @@ GRANT SELECT(id) ON TABLE identity.firm TO rcm_owner_session;
 --
 
 GRANT SELECT(state) ON TABLE identity.firm TO rcm_owner_scope;
+GRANT SELECT(state) ON TABLE identity.firm TO rcm_owner_access;
 
 
 --
@@ -10489,6 +10714,13 @@ GRANT SELECT(state) ON TABLE identity.firm TO rcm_owner_scope;
 --
 
 GRANT SELECT(restricted_administration) ON TABLE identity.firm TO rcm_owner_scope;
+
+
+--
+-- Name: COLUMN firm.version; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT UPDATE(version) ON TABLE identity.firm TO rcm_owner_access;
 
 
 --
@@ -10748,10 +10980,46 @@ GRANT SELECT ON TABLE identity.role TO rcm_owner_scope;
 
 
 --
+-- Name: COLUMN role.id; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(id) ON TABLE identity.role TO rcm_owner_access;
+
+
+--
+-- Name: COLUMN role.code; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(code) ON TABLE identity.role TO rcm_owner_access;
+
+
+--
+-- Name: COLUMN role.release; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(release) ON TABLE identity.role TO rcm_owner_access;
+
+
+--
+-- Name: COLUMN role.state; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(state) ON TABLE identity.role TO rcm_owner_access;
+
+
+--
 -- Name: TABLE role_grant; Type: ACL; Schema: identity; Owner: rcm_owner_tables
 --
 
 GRANT SELECT ON TABLE identity.role_grant TO rcm_application;
+GRANT INSERT ON TABLE identity.role_grant TO rcm_owner_access;
+
+
+--
+-- Name: COLUMN role_grant.id; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(id) ON TABLE identity.role_grant TO rcm_owner_access;
 
 
 --
@@ -10760,6 +11028,7 @@ GRANT SELECT ON TABLE identity.role_grant TO rcm_application;
 
 GRANT SELECT(firm_id) ON TABLE identity.role_grant TO rcm_owner_scope;
 GRANT SELECT(firm_id) ON TABLE identity.role_grant TO rcm_owner_audit;
+GRANT SELECT(firm_id) ON TABLE identity.role_grant TO rcm_owner_access;
 
 
 --
@@ -10768,6 +11037,7 @@ GRANT SELECT(firm_id) ON TABLE identity.role_grant TO rcm_owner_audit;
 
 GRANT SELECT(account_id) ON TABLE identity.role_grant TO rcm_owner_scope;
 GRANT SELECT(account_id) ON TABLE identity.role_grant TO rcm_owner_audit;
+GRANT SELECT(account_id) ON TABLE identity.role_grant TO rcm_owner_access;
 
 
 --
@@ -10783,6 +11053,7 @@ GRANT SELECT(account_kind) ON TABLE identity.role_grant TO rcm_owner_scope;
 
 GRANT SELECT(role_code) ON TABLE identity.role_grant TO rcm_owner_scope;
 GRANT SELECT(role_code) ON TABLE identity.role_grant TO rcm_owner_audit;
+GRANT SELECT(role_code) ON TABLE identity.role_grant TO rcm_owner_access;
 
 
 --
@@ -10798,6 +11069,21 @@ GRANT SELECT(role_side) ON TABLE identity.role_grant TO rcm_owner_scope;
 
 GRANT SELECT(state) ON TABLE identity.role_grant TO rcm_owner_scope;
 GRANT SELECT(state) ON TABLE identity.role_grant TO rcm_owner_audit;
+GRANT SELECT(state),UPDATE(state) ON TABLE identity.role_grant TO rcm_owner_access;
+
+
+--
+-- Name: COLUMN role_grant.ended_at; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT UPDATE(ended_at) ON TABLE identity.role_grant TO rcm_owner_access;
+
+
+--
+-- Name: COLUMN role_grant.version; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(version),UPDATE(version) ON TABLE identity.role_grant TO rcm_owner_access;
 
 
 --
@@ -10809,11 +11095,39 @@ GRANT SELECT ON TABLE identity.role_key TO rcm_owner_scope;
 
 
 --
+-- Name: COLUMN role_key.code; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(code) ON TABLE identity.role_key TO rcm_owner_access;
+
+
+--
+-- Name: COLUMN role_key.side; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(side) ON TABLE identity.role_key TO rcm_owner_access;
+
+
+--
 -- Name: TABLE role_permission; Type: ACL; Schema: identity; Owner: rcm_owner_tables
 --
 
 GRANT SELECT ON TABLE identity.role_permission TO rcm_application;
 GRANT SELECT ON TABLE identity.role_permission TO rcm_owner_scope;
+
+
+--
+-- Name: COLUMN role_permission.role_id; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(role_id) ON TABLE identity.role_permission TO rcm_owner_access;
+
+
+--
+-- Name: COLUMN role_permission.second_person; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(second_person) ON TABLE identity.role_permission TO rcm_owner_access;
 
 
 --

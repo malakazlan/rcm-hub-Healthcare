@@ -840,12 +840,56 @@ test('policies: an owner that updates gets the named columns alone and a wall at
   for (const kind of ['editable', 'versioned', 'cache'] as const) {
     assert.deepEqual(problems({ kind }), []);
   }
-  assert.deepEqual(problems({ shape: { by: 'tenant' } }), [
-    'sample.visit: an owner writes only a table that holds firm_id',
-  ]);
   assert.deepEqual(problems({ owner: 'rcm_owner_scope' }), [
     'sample.visit: a table with an owner of its own is read by no other owner',
   ]);
+});
+
+test('policies: an owner updates the table of the firms at the firm of the scope alone, and never which firm a row is [ADR-055, FR-P1-032, FR-P2-001]', () => {
+  const firms = (more: Partial<Table>): Table => ({
+    ...sample('signing_key'),
+    name: 'sample.house',
+    shape: { by: 'tenant' },
+    ownerReads: [{ owner: 'rcm_owner_audit', columns: ['id', 'state'], within: 'firm' }],
+    ownerUpdates: [{ owner: 'rcm_owner_audit', columns: ['version'] }],
+    ...more,
+  });
+  const itself = 'id = (select platform.scope_firm())';
+  assert.equal(
+    render(firms({})),
+    [
+      'ALTER TABLE sample.house ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;',
+      `CREATE POLICY rcm_owner_audit_select ON sample.house FOR SELECT TO rcm_owner_audit USING (${itself});`,
+      `CREATE POLICY rcm_owner_audit_update ON sample.house FOR UPDATE TO rcm_owner_audit USING (${itself}) WITH CHECK (${itself});`,
+      'GRANT SELECT (id, state) ON sample.house TO rcm_owner_audit;',
+      'GRANT UPDATE (version) ON sample.house TO rcm_owner_audit;',
+    ].join('\n'),
+  );
+  const problems = (more: Partial<Table>): string[] => declarationProblems([firms(more)]);
+  assert.deepEqual(problems({}), []);
+  // The wall of such a row is its key, as elsewhere the column of the firm.
+  for (const column of ['id', 'firm_id']) {
+    assert.deepEqual(
+      problems({ ownerUpdates: [{ owner: 'rcm_owner_audit', columns: ['version', column] }] }),
+      ['sample.house: no owner updates the firm of a row'],
+      column,
+    );
+  }
+  // No owner adds a firm, and a list of the operator has no firm to be held to.
+  const writes = 'sample.house: an owner writes only a table that holds firm_id';
+  assert.deepEqual(problems({ ownerWrites: ['rcm_owner_audit'] }), [writes]);
+  assert.deepEqual(problems({ ownerUpdates: [], ownerWrites: ['rcm_owner_audit'] }), [writes]);
+  assert.deepEqual(
+    problems({
+      ...{ shape: { by: 'platform', reason: 'a list' }, dataClass: 'C2' },
+      ...{ erase: { kept: 'nothing of a customer' }, export: { not: 'nothing of a firm' } },
+      ownerReads: [{ owner: 'rcm_owner_audit', columns: ['id'] }],
+    }),
+    [writes],
+  );
+  // Of any other table the key is a column as each other.
+  const ofKey = { ownerUpdates: [{ owner: 'rcm_owner_audit', columns: ['id'] }] };
+  assert.deepEqual(problems({ ...ofKey, shape: { by: 'none' } }), []);
 });
 
 test('policies: an owner that reads for the firm of the scope alone sees no row of another [ADR-004, FR-P2-001]', () => {

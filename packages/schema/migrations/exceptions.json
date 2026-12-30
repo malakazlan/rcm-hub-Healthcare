@@ -558,5 +558,15 @@
     "file": "20261230080500_practice_assignment_functions.sql",
     "rule": "definer",
     "reason": "The four functions by which a practice, or every practice, is given to a user and taken away, on a table that no role that logs in may write (record 003, FR-P2-004). Each takes the firm and who gives from the scope, asks that a person of the staff opened it whose permission reaches the firm and that nobody changes their own, is declared in functions.ts, and its definition is pinned."
+  },
+  {
+    "file": "20261231000310_role_grant_one_index.sql",
+    "rule": "removal",
+    "reason": "An index whose two columns are the first two of the unique index made just before it, for the same rows. The opener and the writer of audit events, which read by it, read by that one, and a test holds both to one read of an index. No row goes, the lock lasts for the change of the list of indexes alone, and the table is empty on every server."
+  },
+  {
+    "file": "20261231000500_role_grant_functions.sql",
+    "rule": "definer",
+    "reason": "The two functions by which a role of the firm is given to a user and taken away, on a table that no role that logs in may write (record 003, FR-P2-029, FR-P1-032). Each takes the firm and who gives from the scope, asks that a person of the staff opened it whose permission reaches the firm and that nobody changes their own, is declared in functions.ts, and its definition is pinned."
   }
 ]
