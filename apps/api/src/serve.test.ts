@@ -332,6 +332,10 @@ test('serve: pages are shown where their settings are, by the jail alone outside
     RCM_PAGE_DRAW_VENV: dirname(dirname(interpreter)),
     RCM_PAGE_DRAW_CODE: join(workerFolder, 'page_draw'),
   };
+  // What a server that was killed while it drew leaves there: the original in clear.
+  mkdirSync(join(runs, 'view', randomUUID()), { recursive: true });
+  const [stale = ''] = readdirSync(join(runs, 'view'));
+  writeFileSync(join(runs, 'view', stale, 'file'), 'an invented original');
   const path = `/api/page/${a1}/${randomUUID()}`;
   const seen = async (one: RunningServer): Promise<unknown[]> => {
     const headers = { 'x-sample-token': tokenOf('worker') };
@@ -340,6 +344,9 @@ test('serve: pages are shown where their settings are, by the jail alone outside
   };
   const one = await running(t, 'product with keys', { ...directories, ...pages });
   assert.deepEqual(await seen(one), [404, { answer: 'not_found', words: 'This was not found.' }]);
+  assert.deepEqual(inside(runs), []);
+  // The next one finds nothing there, and starts too.
+  await running(t, 'product with keys', { ...directories, ...pages });
   const without = await running(t, 'product with keys', newDirectories());
   assert.deepEqual(await seen(without), [404, { error: 'not_found' }]);
 

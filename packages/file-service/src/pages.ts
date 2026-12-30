@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { rmSync } from 'node:fs';
 import { lstat, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { RestrictedKind } from '@rcm/catalogue';
@@ -13,9 +14,10 @@ import {
   type PageKind,
   type PageToDraw,
 } from '@rcm/page-child-contract';
-import { blanked, pictureOf, png, reduced, type Picture, type Rectangle } from '@rcm/picture';
+import { pictureOf, type Picture, type Rectangle } from '@rcm/picture';
 import type { Limits } from '@rcm/sandbox';
 import { clearFiles, type ClearFiles } from './clear-files.ts';
+import { encodedPage } from './encode-page.ts';
 import { FileServiceError, type FileServiceReason } from './error.ts';
 import { fileService, type FileService } from './file-service.ts';
 import type { PagePorts, UploadPorts } from './ports.ts';
@@ -28,6 +30,17 @@ const drawLimits: Limits = {
   outputBytes: ofContract.pageBytes,
   answerBytes: ofContract.answer,
   processes: 4,
+};
+/** So many pages are drawn at once in one process. Each may take the memory above. */
+export const mostDrawings = 4;
+let drawings = 0;
+
+/** The directory of the clear bytes that pages are drawn from, under that of the runs. */
+const ofView = 'view';
+
+/** Removes the originals that a server left in clear when it was killed while it drew. */
+export const removeLeftDrawings = (sandboxRoot: string): void => {
+  rmSync(join(sandboxRoot, ofView), { recursive: true, force: true });
 };
 
 export interface OfPage {
@@ -291,19 +304,33 @@ const readerOf =
     return pictureOf(page, await readFile(path));
   };
 
-/**
- * Draws a page, outside of any transaction: white under its masks before anything else is made
- * of it, in the smallest form that loses no point, as a PNG of our own making.
- */
-export async function drawnPage(
-  { pages: { sandbox, sandboxRoot, child }, logger }: { pages: PagePorts; logger: Logger },
+type Drawn = { image: Uint8Array } | { answer: RefusalAnswer };
+interface DrawPorts {
+  pages: PagePorts;
+  logger: Logger;
+}
+
+/** Draws a page, outside of any transaction, or is busy with those that are being drawn. */
+export async function drawnPage(ports: DrawPorts, drawing: Drawing): Promise<Drawn> {
+  if (drawings >= mostDrawings) return { answer: 'busy' };
+  drawings += 1;
+  try {
+    return await drawn(ports, drawing);
+  } finally {
+    drawings -= 1;
+  }
+}
+
+/** White under its masks before anything else is made of it, as a PNG of our own making. */
+async function drawn(
+  { pages: { sandbox, sandboxRoot, child }, logger }: DrawPorts,
   { bytes, kind, page, width, height, masks }: Drawing,
-): Promise<{ image: Uint8Array } | { answer: RefusalAnswer }> {
+): Promise<Drawn> {
   const op = 'page.image';
   let clear: ClearFiles | undefined;
   let picture: Picture;
   try {
-    clear = await clearFiles(sandboxRoot, 'view');
+    clear = await clearFiles(sandboxRoot, ofView);
     await clear.write(bytes);
     const request = { version: 1, mode: 'draw', kind, pages: [page] };
     const outcome = await sandbox.run(
@@ -337,11 +364,8 @@ export async function drawnPage(
     return { answer: 'conflict' };
   }
   const whole = { left: 0, top: 0, width: across, height: down };
-  const covered = blanked(
-    picture,
-    masks.map(({ area }) => area ?? whole),
-  );
-  return { image: png(reduced(covered)) };
+  const areas = masks.map(({ area }) => area ?? whole);
+  return { image: await encodedPage({ picture, masks: areas }) };
 }
 
 /** The bytes of an image that is kept, when they are those of the row (FR-P4-081). */

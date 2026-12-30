@@ -929,7 +929,8 @@ BEGIN
     SELECT FROM files.stored_object AS s
      WHERE s.firm_id = platform.scope_firm() AND s.id = page_keep_masked.object
        AND s.practice_id IS NOT DISTINCT FROM practice
-       AND s.owner_type = 'page' AND s.owner_id = page_keep_masked.page) THEN
+       AND s.owner_type = 'page' AND s.owner_id = page_keep_masked.page
+       AND s.state = 'stored' AND s.content_hash = page_keep_masked.image_hash) THEN
     RAISE EXCEPTION 'the image is not of the page' USING ERRCODE = 'object_not_in_prerequisite_state';
   END IF;
   -- A change that is under way is waited for, and the version is looked at after it.

@@ -21,7 +21,7 @@
   "files.kind_move(files.part,text)": "10eaa0847b416d5e73da9641fd089c9c060ee1d29d2eab5a5f11ffc962a0b50a",
   "files.kind_propose(uuid,text,numeric)": "d8a5fa88c5508533a898a699757a80e4cb5506e81c2065d8ea73be29694c752b",
   "files.object_record(uuid,uuid,uuid,bigint,bytea,uuid)": "37a479225d17d5ff5797c6af4379d7a3e001292264169d62253a8377b1bcec64",
-  "files.page_keep_masked(uuid,integer,uuid,bytea)": "e6cdc447198cf5057be8777de279cbf2911de1ce6f0a1957dcad4d809c80b9b8",
+  "files.page_keep_masked(uuid,integer,uuid,bytea)": "767bf82b78d78c2db8fc15d6f2d250756a0e95d5c22e99728be5d18b57f0609c",
   "files.page_open(uuid)": "49bec2e0bafa81705a03e1909d21abb83ab297faf91b622f3861e0a6f555af16",
   "files.part_download(uuid)": "e9e29492876f39c8827ff7213eb8bb9b8e4141eb0ef542ea2ae8044683543ffb",
   "files.part_in_scope(text,boolean,text,uuid)": "efe7c85f823d6b068c2dc17d99be4b0595ae9d5e250ac16afb76dcf95ab6b3ad",

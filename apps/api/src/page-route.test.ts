@@ -19,7 +19,7 @@ import { join } from 'node:path';
 import { after, afterEach, before, beforeEach, test } from 'node:test';
 import { catalogue } from '@rcm/catalogue';
 import { openDatabase, type Database } from '@rcm/data';
-import { dispatcher, unrecordedTo, type Call, type Result } from '@rcm/dispatcher';
+import { dispatcher, unrecordedTo, type Call, type Dispatcher, type Result } from '@rcm/dispatcher';
 import {
   fileActions,
   fileOperations,
@@ -33,10 +33,11 @@ import { directoryStore, ObjectStoreError } from '@rcm/object-store';
 import { jpeg, pageDrawChild, pdf, png, tiff, type PdfPage } from '@rcm/page-child-test';
 import { plainSandbox, type Child } from '@rcm/sandbox';
 import { people } from '@rcm/synthetic';
-import { startServer } from '@rcm/test-db';
+import { startServer, waitFor } from '@rcm/test-db';
 import { bringRows, productDatabase, productPooler, tables } from '@rcm/test-product';
 import type { FastifyInstance } from 'fastify';
 import { createApp } from './app.ts';
+import { checked } from './test-support/checked.ts';
 import { openingKeys } from './test-support/downloads.ts';
 import {
   pagedDocument,
@@ -53,6 +54,7 @@ const drawing = pageDrawChild();
 const server = startServer();
 let name: string;
 let database: Database;
+let pooler: Awaited<ReturnType<typeof productPooler>>;
 let app: FastifyInstance;
 let port: number;
 const lines: string[] = [];
@@ -111,10 +113,13 @@ const portsWith = (pages: PagePorts | null): UploadPorts => ({
 });
 const ports = portsWith(pagePorts);
 
-const appWith = (pages: PagePorts | null): FastifyInstance => {
-  const registry = catalogue(fileOperations(portsWith(pages)), fileActions);
+const dispatchOf = (of: UploadPorts): Dispatcher['dispatch'] => {
+  const registry = catalogue(fileOperations(of), fileActions);
   assert.ok(registry.ok);
-  const { dispatch } = dispatcher({ registry, database, logger: log });
+  return dispatcher({ registry, database, logger: log }).dispatch;
+};
+const appWith = (pages: PagePorts | null): FastifyInstance => {
+  const dispatch = dispatchOf(portsWith(pages));
   return createApp(log, 'dev', {
     operations: {
       dispatch: (call): Promise<Result> => {
@@ -132,7 +137,7 @@ before(async () => {
   name = await productDatabase(server);
   server.sql(name, pagesFixture);
   await bringRows(server, name, uploadRows(ports));
-  const pooler = await productPooler(server);
+  pooler = await productPooler(server);
   database = openDatabase({
     connectionString: pooler.url(name, 'rcm_application'),
     ...{ tables, connections: 4 },
@@ -763,7 +768,19 @@ test('page: a turned page is as wide as its row is high, and a mask lies on the 
     pages: [one],
   } = await put(oneBlack(), [letter]);
   // Before the turn it is in the cache, and is not taken from there afterwards.
-  assert.equal(readPng((await ask(pathOf(one))).body).width, 1700);
+  const straight = await ask(pathOf(one));
+  assert.equal(readPng(straight.body).width, 1700);
+  // A tilt alone makes another picture of the same size.
+  const tilt = (by: number): string =>
+    server.sql(
+      name,
+      `UPDATE files.page SET tilt_corrected = ${String(by)} WHERE id = '${one ?? ''}'`,
+    );
+  tilt(2.5);
+  const leaning = await ask(pathOf(one));
+  assert.equal(leaning.body.equals(straight.body), false);
+  assert.equal(readPng(leaning.body).width, 1700);
+  tilt(0);
   server.sql(name, `UPDATE files.page SET turn_corrected = 270 WHERE id = '${one ?? ''}'`);
   const other = readPng((await ask(pathOf(one))).body);
   assert.deepEqual([other.width, other.height, other.at(2050, 1550)], [2200, 1700, black]);
@@ -840,6 +857,82 @@ test('page: a child that fails is busy, and one that draws another size or refus
     assert.deepEqual([told(), inCache()], [[code], []]);
     assert.deepEqual(readdirSync(sandboxRoot), []);
   }
+});
+
+test('page: four pages are drawn at once, and a fifth is busy until one of them is done [FR-P4-082]', async () => {
+  const release = join(folder, 'release');
+  const { program } = childThatSays(drawnAnswer(), Buffer.alloc(6));
+  child = {
+    program: [
+      ...['/bin/sh', '-c', 'until [ -e "$1" ]; do sleep 0.05; done; cp -r "$0"/. "$3"'],
+      ...[String(program[3]), release],
+    ],
+    code: [],
+  };
+  const all = [];
+  for (let at = 0; at < 5; at += 1) all.push((await put(oneBlack(), [[2, 1]])).pages[0]);
+  const begun: string[] = [];
+  whileDrawing = () => void begun.push('one');
+  const four = all.slice(0, 4).map((one) => ask(pathOf(one)));
+  try {
+    await waitFor('four drawings', () => begun.length === 4);
+    lines.length = 0;
+    const fifth = await ask(pathOf(all[4]));
+    assert.deepEqual([said(fifth), fifth.headers['retry-after']], [[503, 'busy'], '1']);
+    assert.deepEqual([begun.length, told()], [4, []]);
+  } finally {
+    writeFileSync(release, '');
+    await Promise.allSettled(four);
+  }
+  assert.deepEqual(
+    (await Promise.all(four)).map(({ status }) => status),
+    [200, 200, 200, 200],
+  );
+  assert.equal((await ask(pathOf(all[4]))).status, 200);
+});
+
+test('page: a file that is checked has its pages from the survey, and each is drawn at the size that was surveyed [FR-P4-082, FR-P4-051]', async () => {
+  // One upright, one on its side, one that its file turns, and one of a size that is no whole number of points.
+  const bytes = pdf({
+    pages: [
+      page(`0 g ${square}`),
+      { box: '0 0 792 612', content: `0 g ${square}` },
+      { box: letterBox, content: `0 g ${square}`, more: '/Rotate 90' },
+      { box: '0 0 100.3 200.7', content: `0 g ${square}` },
+    ],
+  });
+  const part = await checked({
+    server,
+    name,
+    pooler,
+    pageDrawChild: drawing,
+    dispatch: dispatchOf(ports),
+    ports,
+    sandboxRoot,
+    bytes,
+  });
+  const rows = JSON.parse(
+    server.sql(
+      name,
+      `SELECT json_agg(json_build_array(id, width, height) ORDER BY file_page_number)
+         FROM files.page WHERE part_id = '${part}'`,
+    ),
+  ) as [id: string, width: number, height: number][];
+  assert.equal(rows.length, 4);
+  const seen = [];
+  for (const [id, width, height] of rows) {
+    const answer = await ask(pathOf(id));
+    assert.equal(answer.status, 200, JSON.stringify(told()));
+    const drawn = readPng(answer.body);
+    assert.deepEqual([drawn.width, drawn.height], [width, height]);
+    seen.push([width, height]);
+  }
+  assert.deepEqual(seen.slice(0, 3), [
+    [1700, 2200],
+    [2200, 1700],
+    [2200, 1700],
+  ]);
+  assert.deepEqual(new Set(actions().slice(-4)), new Set(['page.viewed done']));
 });
 
 test('page: an object that is not there is not found, a store or a key that is away is busy, and changed bytes are a conflict [FR-P4-081, ST-P4-023]', async () => {

@@ -10,9 +10,11 @@ import { openDatabase, type Database } from '@rcm/data';
 import { dispatcher, unrecordedTo, type Dispatcher, type Result } from '@rcm/dispatcher';
 import { createLogger } from '@rcm/logger';
 import { directoryStore } from '@rcm/object-store';
+import type { Outcome } from '@rcm/sandbox';
 import { startServer } from '@rcm/test-db';
 import { bringRows, productDatabase, productPooler, tables } from '@rcm/test-product';
-import { fileActions, fileOperations, fileService, pageCache } from './index.ts';
+import { encodedPage } from './encode-page.ts';
+import { drawnPage, fileActions, fileOperations, fileService, pageCache } from './index.ts';
 import {
   documentsSql,
   newPart,
@@ -128,10 +130,22 @@ const imageOf = async (
   assert.ok(stored.opened);
   return stored.value.id;
 };
-const keepIn = (who: Reader, page: string, version: number, object: string) =>
+/** The hash of the clear bytes of an object, in hexadecimal letters. */
+const hashOfObject = (object: string): string =>
+  server.sql(
+    name,
+    `SELECT encode(content_hash, 'hex') FROM files.stored_object WHERE id = '${object}'`,
+  );
+const keepIn = (
+  who: Reader,
+  page: string,
+  version: number,
+  object: string,
+  hash = hashOfObject(object) || '07'.repeat(32),
+) =>
   db.inScope(readerToken(who), ({ query }) =>
     query<{ version: number }>('SELECT files.page_keep_masked($1, $2, $3, $4) AS version', [
-      ...[page, version, object, Buffer.alloc(32, 7)],
+      ...[page, version, object, Buffer.from(hash, 'hex')],
     ]),
   );
 const isNotReady = (error: unknown): boolean => (error as { code?: unknown }).code === '55000';
@@ -236,7 +250,7 @@ test('page_keep_masked: an image is kept once, for the version that was drawn, o
 
   const kept = await keepIn('ordinary', page, 1, object);
   assert.deepEqual(kept, { opened: true, value: [{ version: 2 }] });
-  assert.deepEqual(rowOf(page), { image: object, hash: '07'.repeat(32), version: 2 });
+  assert.deepEqual(rowOf(page), { image: object, hash: hashOfObject(object), version: 2 });
   // And not a second time, in either version.
   const second = await imageOf(own);
   for (const version of [1, 2]) {
@@ -254,6 +268,96 @@ const call = (called: string, input: unknown, who: Reader = 'ordinary'): Promise
 const objectsInStore = (): number =>
   readdirSync(storeRoot, { recursive: true, withFileTypes: true }).filter((one) => one.isFile())
     .length;
+
+test('page_keep_masked: a withheld object, and a hash that is not that of the object, are refused [FR-P4-144, FR-P4-081]', async () => {
+  const page = newPage({}, true);
+  const object = await imageOf({ type: 'page', id: page });
+  const set = (state: string): string =>
+    server.sql(name, `UPDATE files.stored_object SET state = '${state}' WHERE id = '${object}'`);
+  await assert.rejects(keepIn('ordinary', page, 1, object, '07'.repeat(32)), isNotReady);
+  set('withheld');
+  await assert.rejects(keepIn('ordinary', page, 1, object), isNotReady);
+  set('stored');
+  assert.deepEqual(await keepIn('ordinary', page, 1, object), {
+    ...{ opened: true, value: [{ version: 2 }] },
+  });
+});
+
+test('page_open: a document that is marked as restricted, whatever its kind, is told to those of its mark alone [FR-P4-130, LD-F-49]', async () => {
+  const page = newPage({ kind: 'denial_letter', restricted: 'fee_schedule' });
+  for (const who of ['ordinary', 'manager'] as const) {
+    assert.deepEqual(await opened(who, page), [], who);
+  }
+  assert.equal((await opened('pricing', page))[0]?.restricted_kind, 'fee_schedule');
+});
+
+test('page_open: a scope that is not of a member of the staff is told of no page [SR-P4-029, FR-P4-142]', () => {
+  const page = newPage();
+  const seenBy = (kind: string): string =>
+    server.sql(
+      name,
+      `BEGIN;
+       DO $$ BEGIN PERFORM platform.scope_write('${firmA}', '${readers.ordinary.account}', '${kind}', 'person',
+         true, '{}', '{file.view}', '{firm}', ${['staff', 'portal', 'operator'].includes(kind) ? 'gen_random_uuid()' : 'NULL'}, 'sample.run'); END $$;
+       SET LOCAL ROLE rcm_application;
+       SELECT count(*) FROM files.page_open('${page}');
+       ROLLBACK;`,
+    );
+  assert.equal(seenBy('staff'), '1');
+  for (const kind of ['portal', 'operator', 'job', 'platform', 'link']) {
+    assert.equal(seenBy(kind), '0', kind);
+  }
+});
+
+test('drawnPage: other work goes on while a large picture is made into its PNG [FR-P4-082, NFR-PERF]', async () => {
+  const [width, height] = [5000, 5000];
+  // Two tones, which take the longest to be reduced: a black row after each white one.
+  const points = new Uint8Array(width * height * 3).fill(255);
+  for (let row = 1; row < height; row += 2) {
+    points.fill(0, row * width * 3, (row + 1) * width * 3);
+  }
+  let turns = 0;
+  let timer: NodeJS.Timeout | undefined;
+  const picture = { width, height, channels: 3, bits: 8, points } as const;
+  const pages = {
+    ...{ cache, sandboxRoot: folder, child: { program: [''], code: [] } },
+    sandbox: {
+      run: <T>(): Promise<Outcome<T>> => {
+        timer = setInterval(() => (turns += 1), 1);
+        return Promise.resolve({ ok: true, answer: picture as T, elapsedMs: 0 });
+      },
+    },
+  };
+  const made = await drawnPage(
+    { pages, logger },
+    {
+      ...{ bytes: Readable.from([randomBytes(1)]), kind: 'pdf', width, height, masks: [] },
+      ...{ page: { number: 1, turn: 0, tilt: 0 }, keep: null },
+    },
+  );
+  clearInterval(timer);
+  assert.ok('image' in made);
+  assert.ok(turns >= 10, `${String(turns)} turns`);
+});
+
+test('encodedPage: points that are a piece of a larger buffer are copied, and that buffer stays [FR-P4-082]', async () => {
+  const size = { width: 1, height: 1, channels: 3, bits: 8 } as const;
+  const larger = Uint8Array.from([9, 9, 9, 1, 2, 3, 9]);
+  const piece = { ...size, points: larger.subarray(3, 6) };
+  const whole = { ...size, points: Uint8Array.from([1, 2, 3]) };
+  const [one, other] = [
+    await encodedPage({ picture: piece, masks: [] }),
+    await encodedPage({ picture: whole, masks: [] }),
+  ];
+  assert.deepEqual(one, other);
+  assert.deepEqual([...larger], [9, 9, 9, 1, 2, 3, 9]);
+});
+
+test('encodedPage: a mask that does not lie in the picture is an error, and gives no picture [FR-P4-143]', async () => {
+  const picture = { width: 1, height: 1, channels: 3, bits: 8, points: new Uint8Array(3) } as const;
+  const outside = { left: 0, top: 0, width: 2, height: 1 };
+  await assert.rejects(encodedPage({ picture, masks: [outside] }), /picture\.rectangle/);
+});
 
 test('page.keep: only what the cache holds of the page as it is now is kept, with the hash that was told; else nothing is left in the store [FR-P4-144]', async () => {
   const page = newPage({}, true);

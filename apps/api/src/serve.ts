@@ -1,10 +1,16 @@
 import { catalogue } from '@rcm/catalogue';
 import { openDatabase, openResolver, type Database, type Reach, type Resolver } from '@rcm/data';
 import { dispatcher, unrecordedTo } from '@rcm/dispatcher';
-import { directoryQuarantine, pageCache, placeNotKnown, type PagePorts } from '@rcm/file-service';
+import {
+  directoryQuarantine,
+  pageCache,
+  placeNotKnown,
+  removeLeftDrawings,
+  type PagePorts,
+} from '@rcm/file-service';
 import { createLogger, processOutput } from '@rcm/logger';
 import { directoryStore } from '@rcm/object-store';
-import { sandboxFor } from '@rcm/sandbox';
+import { sandboxFor, type Sandbox } from '@rcm/sandbox';
 import { tables } from '@rcm/schema';
 import type { FastifyInstance } from 'fastify';
 import { actionsWith } from './actions.ts';
@@ -203,17 +209,18 @@ export async function serve(
 function pagePorts({ pages, profile }: Settings): PagePorts | null {
   if (pages === null) return null;
   const { cache, cacheBytes, sandboxRoot, child } = pages;
+  let sandbox: Sandbox;
   try {
-    const sandbox = sandboxFor(profile, sandboxRoot, 'python');
-    return {
-      cache: pageCache({ directory: cache, bytes: cacheBytes }),
-      sandboxRoot,
-      child,
-      sandbox,
-    };
-  } catch {
+    sandbox = sandboxFor(profile, sandboxRoot, 'python');
+  } catch (error) {
+    if (!(error instanceof Error) || error.message !== 'sandbox.nsjail_missing') throw error;
     throw withCode('setting.rcm_nsjail', 'set RCM_NSJAIL to the program of the jail');
   }
+  removeLeftDrawings(sandboxRoot);
+  return {
+    cache: pageCache({ directory: cache, bytes: cacheBytes }),
+    ...{ sandboxRoot, child, sandbox },
+  };
 }
 
 /** On this computer only, unless another address is given. */
