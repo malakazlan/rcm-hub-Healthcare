@@ -10,6 +10,8 @@
     "kind": "support"
   },
   "dependencies": {
+    "@rcm/authorize": "workspace:*",
+    "@rcm/catalogue": "workspace:*",
     "@rcm/data": "workspace:*",
     "@rcm/schema": "workspace:*",
     "@rcm/synthetic": "workspace:*",

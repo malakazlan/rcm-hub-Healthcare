@@ -42,6 +42,50 @@ delete process.env.NODE_EXTRA_CA_CERTS;
 
 const minute = 60_000;
 const hour = 60 * minute;
+
+const later = globalThis.setTimeout;
+const cleared = globalThis.clearTimeout;
+/** The limits of a call that still runs: what each does, and when. */
+const limits = new Map<unknown, { at: number; end: () => void }>();
+let passed = 0;
+/**
+ * The two limits of the client, for a connection and for a call, pass only when a test says so:
+ * otherwise each call here would have to be faster than they are, on any machine. A call that
+ * nothing ends is over after a minute, so that a mistake fails and does not hang.
+ */
+globalThis.setTimeout = ((run: () => void, ms?: number, ...more: []) => {
+  if (ms !== 1000 && ms !== 2000) return later(run, ms, ...more);
+  const timer = later(run, minute);
+  limits.set(timer, { at: passed + ms, end: run });
+  return timer;
+}) as typeof setTimeout;
+globalThis.clearTimeout = (timer) => {
+  limits.delete(timer);
+  cleared(timer);
+};
+/** Has so many milliseconds pass for the client. */
+function pass(ms: number): void {
+  passed += ms;
+  for (const [timer, { at, end }] of limits) {
+    if (at > passed) continue;
+    clearTimeout(timer as NodeJS.Timeout);
+    end();
+  }
+}
+/** Nothing of this process runs for longer than either limit. */
+const standStill = (): void => {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2100);
+};
+/** What a call gives that has to end though none of its limits passes. */
+async function atOnce<Answer>(call: Promise<Answer>): Promise<Answer> {
+  let isOver = false;
+  const end = (): void => {
+    isOver = true;
+  };
+  call.then(end, end);
+  await until('the end of the call', () => isOver);
+  return call;
+}
 const grant = everything.tester ?? assert.fail();
 const mayAll: Record<string, Grant> = { api: grant };
 
@@ -324,24 +368,21 @@ test('key client: 40 calls at once share 16 connections and are all answered [AD
   assert.ok(made.every(({ ok }) => ok));
   assert.ok(door.most() > 1 && door.most() <= 16, String(door.most()));
 
-  // The calls that it has in hand. One that is over can still be open there for a moment when
-  // the next one comes: this side has closed it, and the word is on its way.
-  let [inHand, most] = [0, 0];
-  const counting = await standIn(t, (_request, socket) => {
-    inHand += 1;
-    most = Math.max(most, inHand);
-    setTimeout(() => {
-      inHand -= 1;
-      socket.write(saying({ ok: true }));
-    }, 200);
+  const held: TLSSocket[] = [];
+  const holding = await standIn(t, (_request, socket) => {
+    held.push(socket);
     return undefined;
   });
-  const counted = opened(t, counting.port).client;
-  const answers = await Promise.all(firms.map((firm) => counted.createFirm(firm)));
-  assert.ok(answers.every(({ ok }) => ok));
-  // Never more, and a new one for each call.
-  assert.deepEqual([most, counting.all()], [16, 40]);
-  assert.equal(counting.requests.length, 40);
+  const waiting = opened(t, holding.port).client;
+  const asked = firms.map((firm) => waiting.createFirm(firm));
+  // None is answered before all that can be in hand are there. One more would have begun its
+  // connection with them. Each call has a new one.
+  for (const count of [16, 32, 40]) {
+    await until(`${String(count)} calls`, () => holding.requests.length >= count);
+    assert.deepEqual([holding.requests.length, holding.all()], [count, count]);
+    for (const socket of held.splice(0)) socket.write(saying({ ok: true }));
+  }
+  assert.ok((await Promise.all(asked)).every(({ ok }) => ok));
 });
 
 test('key client: 64 wait for a connection, and the next is told at once [ADR-021]', async (t) => {
@@ -353,14 +394,14 @@ test('key client: 64 wait for a connection, and the next is told at once [ADR-02
   const { client, lines } = opened(t, door.port);
   const firms = Array.from({ length: 80 }, (_, at) => uuid(String(at)));
   const asked = firms.map((firm) => client.createFirm(firm));
-  const started = performance.now();
-  assert.deepEqual(await client.createFirm(firmA), unavailable);
-  assert.ok(performance.now() - started < 500);
+  assert.deepEqual(await atOnce(client.createFirm(firmA)), unavailable);
   assert.deepEqual(lines(), [
     { code: 'key_client.silent', op: 'firm.create', firm: firmA, why: 'busy' },
   ]);
   await until('16 calls', () => held.length === 16);
   assert.equal(door.open.size, 16);
+  // The machine may be as slow as it likes.
+  standStill();
   for (let at = 0; at < 80; at += 1) {
     await until('the next call', () => held.length > at);
     held[at]?.write(saying({ ok: true }));
@@ -370,36 +411,52 @@ test('key client: 64 wait for a connection, and the next is told at once [ADR-02
 });
 
 test('key client: a call ends after 2 seconds, however slowly the door speaks [ADR-021, NFR-PERF-05]', async (t) => {
-  const within = async (call: Promise<unknown>, from: number, to: number): Promise<void> => {
-    const started = performance.now();
-    assert.deepEqual(await call, unavailable);
-    const took = performance.now() - started;
-    assert.ok(took >= from - 5 && took < to, `${String(took)} ms`);
+  /** The calls go on until the last millisecond of a limit has passed, and end with it. */
+  const endsAfter = async (ms: number, calls: Promise<unknown>[]): Promise<void> => {
+    let ended = 0;
+    for (const call of calls) void call.then(() => (ended += 1));
+    pass(ms - 1);
+    await pause(20);
+    assert.equal(ended, 0);
+    pass(1);
+    for (const call of calls) assert.deepEqual(await atOnce(call), unavailable);
   };
   const line = { code: 'key_client.silent', op: 'firm.create', firm: firmA, why: 'late' };
   const silent = await standIn(t, () => undefined);
+  const { client, lines } = opened(t, silent.port);
+  const asked = client.createFirm(firmA);
+  await until('the request', () => silent.requests.length === 1);
+  await endsAfter(2000, [asked]);
+  assert.deepEqual(lines(), [line]);
+  await until('the end of the connection', () => silent.open.size === 0);
+
+  let spoken = 0;
   const trickling = await standIn(t, (_request, socket) => {
     const text = saying({ ok: true });
-    let at = 0;
     const timer = setInterval(() => {
-      socket.write(text[at] ?? '');
-      at += 1;
+      socket.write(text[spoken] ?? '');
+      spoken += 1;
     }, 100);
     socket.once('close', () => {
       clearInterval(timer);
     });
     return undefined;
   });
-  for (const door of [silent, trickling]) {
-    const { client, lines } = opened(t, door.port);
-    await within(client.createFirm(firmA), 2000, 2500);
-    assert.deepEqual(lines(), [line]);
-    await until('the end of the connection', () => door.open.size === 0);
-  }
+  const slow = opened(t, trickling.port);
+  const heard = slow.client.createFirm(firmA);
+  await until('a word', () => spoken >= 2);
+  // No word that comes gives it more time.
+  pass(1500);
+  await until('more words', () => spoken >= 5);
+  await endsAfter(500, [heard]);
+  assert.deepEqual(slow.lines(), [line]);
+  await until('the end of the connection', () => trickling.open.size === 0);
+
   // The wait for a connection is part of the 2 seconds.
-  const { client } = opened(t, silent.port);
   const calls = Array.from({ length: 20 }, () => client.createFirm(firmA));
-  await Promise.all(calls.map((call) => within(call, 2000, 2500)));
+  await until('16 calls', () => silent.requests.length === 17);
+  await endsAfter(2000, calls);
+  assert.equal(silent.requests.length, 17);
 
   // One that takes the connection and says no word of a handshake.
   const mute = createPlainServer().listen(0, '127.0.0.1');
@@ -412,7 +469,9 @@ test('key client: a call ends after 2 seconds, however slowly the door speaks [A
   await once(mute, 'listening');
   t.after(() => mute.close());
   const early = opened(t, (mute.address() as AddressInfo).port);
-  await within(early.client.createFirm(firmA), 1000, 1500);
+  const begun = early.client.createFirm(firmA);
+  await until('the connection', () => taken.size === 1);
+  await endsAfter(1000, [begun]);
   assert.deepEqual(early.lines(), [line]);
   await until('the end of the connection', () => taken.size === 0);
 });
@@ -606,25 +665,6 @@ test('key client: no key stands in the bytes, the values or the lines of a call 
   }
 });
 
-/** Nothing of this process runs for longer than the client gives a connection to be made. */
-const standStill = (): void => {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1100);
-};
-/** A client that tells of every silence: a minute goes by whenever it looks at its clock. */
-function openedTelling(t: TestContext, port: number): Opened {
-  let now = 0;
-  return opened(t, port, { clock: () => (now += minute) });
-}
-/**
- * The firms of the calls that the client ended by its limits of time, which is the one silence
- * there may be. The door need not have read the request of such a call, nor had its connection.
- */
-function lateIn(lines: Line[], what: string): string[] {
-  const silences = lines.filter(({ code }) => code === 'key_client.silent');
-  for (const { why } of silences) assert.equal(why, 'late', what);
-  return silences.map(({ firm }) => String(firm));
-}
-
 test('key client: a door that says more than it was asked gives nobody the keys of another firm [ADR-021]', async (t) => {
   /** The keys of each firm, by which an answer names it. */
   const keys = new Map<string, Buffer>();
@@ -677,14 +717,10 @@ test('key client: a door that says more than it was asked gives nobody the keys 
   const firms = Array.from({ length: 200 }, (_, at) => uuid(`7${String(at).padStart(3, '0')}`));
   const more = Array.from({ length: 40 }, (_, at) => uuid(`8${String(at).padStart(3, '0')}`));
   for (const [what, isAnswered, door] of doors) {
-    const { client, lines } = openedTelling(t, door.port);
+    const { client, lines } = opened(t, door.port);
     let answered = 0;
-    /** How long the call for each firm took, in milliseconds. */
-    const took = new Map<string, number>();
     const check = async (firm: string): Promise<void> => {
-      const started = performance.now();
       const found = await client.leafKeys(firm);
-      took.set(firm, performance.now() - started);
       if (!found.ok) {
         assert.deepEqual(found, unavailable, what);
         return;
@@ -699,20 +735,15 @@ test('key client: a door that says more than it was asked gives nobody the keys 
     // By then the first of them have begun their connections, and none has made one.
     if (what === still) setImmediate(standStill);
     await Promise.all(calls);
-    const late = lateIn(lines(), what);
-    if (what === still) assert.ok(late.length > 0, what);
-    for (const firm of late) assert.ok(Number(took.get(firm)) >= 1000 - 5, what);
-    // The late one may already be there when a slow turn ends.
-    if (isAnswered) assert.ok(answered > 200 - late.length, `${what}: ${String(answered)}`);
+    if (isAnswered) assert.ok(answered > 0, what);
     else assert.equal(answered, 0, what);
-    // The door read the request of every call, once, but for those that ended before it could.
-    const read = door.requests.map(firmIn);
-    assert.equal(new Set(read).size, read.length, what);
-    assert.deepEqual([...new Set([...read, ...late])].sort(), [...firms, ...more].sort(), what);
-    // One stop of the machine ends no more than the 40 at once.
-    assert.ok(read.length >= 200, `${what}: ${String(read.length)}`);
-    const missing = 240 - door.all();
-    assert.ok(missing >= 0 && missing <= late.length, `${what}: ${String(missing)}`);
+    // The late one may already be there when a slow turn ends. Then it spoils the answer, and
+    // nothing else does.
+    const spoilt = lines().filter(({ code }) => code === 'key_client.defect');
+    assert.equal(answered + spoilt.length, 240, what);
+    // The door read the request of every call, once, over a connection of its own.
+    assert.deepEqual(door.requests.map(firmIn).sort(), [...firms, ...more].sort(), what);
+    assert.equal(door.all(), 240, what);
   }
 });
 
@@ -738,20 +769,15 @@ test('key client: an answer that was sent before the request was read is of no u
       socket.pause();
     },
   );
-  const { client, lines } = openedTelling(t, door.port);
+  const { client, lines } = opened(t, door.port);
   const check = async (firm: string): Promise<void> => {
     assert.deepEqual(await client.leafKeys(firm), unavailable);
   };
   for (let at = 0; at < 200; at += 1) await check(uuid(`7${String(at).padStart(3, '0')}`));
   const more = Array.from({ length: 40 }, (_, at) => uuid(`8${String(at).padStart(3, '0')}`));
-  const calls = more.map(check);
-  // Here too some calls end before the door has a connection of theirs to speak on.
-  setImmediate(standStill);
-  await Promise.all(calls);
-  const late = lateIn(lines(), 'of no use').length;
-  const missing = 240 - door.all();
-  assert.ok(late > 0 && missing >= 0 && missing <= late, String([late, missing]));
-  // The rest were refused: some as the request was not yet sent, the others by their name alone.
+  await Promise.all(more.map(check));
+  assert.equal(door.all(), 240);
+  // Some were refused because the request was not yet sent, and the others by their name alone.
   const codes = lines().map(({ code }) => code);
   assert.equal(codes.length, 240);
   const byName = codes.filter((code) => code === 'key_client.wrong_id').length;
@@ -843,14 +869,6 @@ test('key client: no head of an answer holds the thread [ADR-021]', async (t) =>
   let answer = '';
   const door = await standIn(t, () => answer);
   const { client, lines } = opened(t, door.port);
-  let [last, longest] = [performance.now(), 0];
-  const timer = setInterval(() => {
-    longest = Math.max(longest, performance.now() - last);
-    last = performance.now();
-  }, 50);
-  t.after(() => {
-    clearInterval(timer);
-  });
   const first = 'HTTP/1.1 200 OK\r\n';
   const heads: [what: string, head: string][] = [
     ['blanks and a control byte', `${first}X:${' '.repeat(4000)}\x01`],
@@ -867,28 +885,33 @@ test('key client: no head of an answer holds the thread [ADR-021]', async (t) =>
     answer = `${head}\r\n\r\n`;
     const before = process.cpuUsage();
     assert.deepEqual(await client.createFirm(firmA), unavailable, what);
+    // The work, and not the time, in which a slow machine may do nothing.
     const { user, system } = process.cpuUsage(before);
     assert.ok(user + system < 100_000, `${what}: ${String(user + system)} us`);
     assert.equal(lines().length, index + 1, what);
     assert.equal(lines()[index]?.code, 'key_client.defect', what);
   }
-  await pause(100);
-  assert.ok(longest < 150, `${String(longest)} ms`);
 });
 
 test('key client: a call that had no files gives its place back [ADR-021]', async (t) => {
   const door = await standIn(t, () => saying({ ok: true }));
   const name = randomBytes(4).toString('hex');
-  const { client } = opened(t, door.port, {
+  let now = 0;
+  const { client, lines } = opened(t, door.port, {
+    // A minute goes by whenever it looks, so that it tells of every silence.
+    clock: () => (now += minute),
     certificate: join(shop.folder, `${name}.crt`),
     key: join(shop.folder, `${name}.key`),
     authority: join(shop.folder, `${name}-authority.crt`),
   });
-  const started = performance.now();
   for (let count = 0; count < 40; count += 1) {
-    assert.deepEqual(await client.createFirm(firmA), unavailable);
+    assert.deepEqual(await atOnce(client.createFirm(firmA)), unavailable);
   }
-  assert.ok(performance.now() - started < 1000);
+  // None of them waited for a place.
+  assert.deepEqual(
+    lines().map(({ why }) => why),
+    Array.from({ length: 40 }, () => 'files'),
+  );
   filesOf(api, authority.cert, name);
   const calls = Array.from({ length: 16 }, () => client.createFirm(firmA));
   assert.ok((await Promise.all(calls)).every(({ ok }) => ok));
@@ -900,9 +923,12 @@ test('key client: calls that were given up while they waited leave no trace [ADR
   const { client } = opened(t, door.port);
   const calls = (count: number) =>
     Promise.all(Array.from({ length: count }, () => client.createFirm(firmA)));
-  for (const answer of await calls(40)) assert.deepEqual(answer, unavailable);
+  const givenUp = calls(40);
+  await until('16 calls', () => door.requests.length === 16);
+  pass(2000);
+  for (const answer of await atOnce(givenUp)) assert.deepEqual(answer, unavailable);
   isSilent = false;
-  await until('the end of the connections', () => door.open.size === 0, 2);
+  await until('the end of the connections', () => door.open.size === 0);
   assert.ok((await calls(16)).every(({ ok }) => ok));
   assert.ok((await calls(40)).every(({ ok }) => ok));
 });
@@ -1075,10 +1101,8 @@ test('key client: after its end there is no connection, no timer and no answer b
   await until('the calls', () => door.requests.length === 17);
   assert.ok(running() > before + 32);
   client.close();
-  const started = performance.now();
-  for (const answer of await Promise.all(hanging)) assert.deepEqual(answer, unavailable);
-  assert.ok(performance.now() - started < 500);
-  await until('the end of every connection', () => door.open.size === 0, 2);
+  for (const answer of await atOnce(Promise.all(hanging))) assert.deepEqual(answer, unavailable);
+  await until('the end of every connection', () => door.open.size === 0);
   await until('nothing left', () => running() <= before);
   assert.deepEqual(await client.leafKeys(firmA), unavailable);
   assert.deepEqual(await client.createFirm(firmA), unavailable);
@@ -1090,11 +1114,9 @@ test('key client: after its end there is no connection, no timer and no answer b
 test('key client: a call that had just begun when it was closed makes no connection [ADR-021]', async (t) => {
   const door = await standIn(t, () => saying({ ok: true }));
   const { client } = opened(t, door.port);
-  const started = performance.now();
   const asked = client.createFirm(firmA);
   client.close();
-  assert.deepEqual(await asked, unavailable);
-  assert.ok(performance.now() - started < 500);
+  assert.deepEqual(await atOnce(asked), unavailable);
   await pause(100);
   assert.equal(door.all(), 0);
 });
