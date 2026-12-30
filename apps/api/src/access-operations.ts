@@ -8,6 +8,7 @@ import {
 import { DatabaseError } from '@rcm/data';
 import { RefusedWith, type HandlerContext, type HandlerReason } from '@rcm/dispatcher';
 import * as z from 'zod';
+import { tellOfUser } from './notices.ts';
 
 /** What an event of an assignment says: the practice, or that it is about every one. */
 const detailKeys = ['practice', 'all', 'changed', 'replay'];
@@ -71,19 +72,21 @@ async function asked<Row extends object>(
   return row;
 }
 
-/** The function of the database for one practice, and that for every one. */
-interface Functions {
+/** An operation, and its functions of the database: for one practice, and for every one. */
+interface Asked {
+  operation: 'practice.assign' | 'practice.unassign';
   one: 'practice_assign' | 'practice_unassign';
   every: 'practices_assign_all' | 'practices_unassign_all';
 }
 
 /**
- * Asks the function of the database, which knows who may and what stands, and writes the event of
- * the act. The event names the practice among its further values: as the practice of the event
- * the trail takes one that the caller is assigned to alone, which an administrator need not be.
+ * Asks the function of the database, which knows who may and what stands, writes the event of the
+ * act, and tells the user and the other administrators of a change (FR-P2-081). The event names
+ * the practice among its further values: as the practice of the event the trail takes one that the
+ * caller is assigned to alone, which an administrator need not be.
  */
 async function write(
-  { one, every }: Functions,
+  { operation, one, every }: Asked,
   { user_account: account, practice }: Wanted,
   { audit, made, query }: HandlerContext,
 ): Promise<z.infer<typeof output>> {
@@ -98,10 +101,11 @@ async function write(
   );
   // No user or no practice of the firm, or nothing to take away: one answer and one event.
   if (assignment === null) throw new RefusedWith('not_found');
-  await audit({
+  const event = await audit({
     record: { type: 'account', id: account },
     detail: { ...(practice !== undefined && { practice }), all: practice === undefined, changed },
   });
+  if (changed) await tellOfUser(operation, { query }, { account, event });
   made({ assignment });
   return { assignment, changed };
 }
@@ -123,9 +127,15 @@ const roleOutput = z.object({
   changed: z.boolean(),
 });
 
-/** As with a practice: the database knows who may and what stands, and the event is of the act. */
+/** An operation on a role, and its function of the database. */
+interface RoleAsked {
+  operation: 'user.role.give' | 'user.role.end';
+  name: 'role_give' | 'role_end';
+}
+
+/** As with a practice: the database knows who may and what stands, and a change is told of. */
 async function writeRole(
-  name: 'role_give' | 'role_end',
+  { operation, name }: RoleAsked,
   { user_account: account, user_role: role }: z.infer<ReturnType<typeof roleInput>>,
   { audit, made, query }: HandlerContext,
 ): Promise<z.infer<typeof roleOutput>> {
@@ -136,7 +146,11 @@ async function writeRole(
   );
   // No user or no role of the firm, or nothing to take away: one answer and one event.
   if (role_grant === null) throw new RefusedWith('not_found');
-  await audit({ record: { type: 'account', id: account }, detail: { role, changed } });
+  const event = await audit({
+    record: { type: 'account', id: account },
+    detail: { role, changed },
+  });
+  if (changed) await tellOfUser(operation, { query }, { account, event });
   made({ role_grant });
   return { role_grant, changed };
 }
@@ -232,7 +246,11 @@ export const accessOperations = (): readonly unknown[] => [
     output,
     audit: { action: 'practice.assigned' },
     handler: (wanted, context: HandlerContext) =>
-      write({ one: 'practice_assign', every: 'practices_assign_all' }, wanted, context),
+      write(
+        { operation: 'practice.assign', one: 'practice_assign', every: 'practices_assign_all' },
+        wanted,
+        context,
+      ),
   }),
   defineOperation({
     ...shared(),
@@ -243,7 +261,15 @@ export const accessOperations = (): readonly unknown[] => [
     output,
     audit: { action: 'practice.unassigned' },
     handler: (wanted, context: HandlerContext) =>
-      write({ one: 'practice_unassign', every: 'practices_unassign_all' }, wanted, context),
+      write(
+        {
+          operation: 'practice.unassign',
+          one: 'practice_unassign',
+          every: 'practices_unassign_all',
+        },
+        wanted,
+        context,
+      ),
   }),
   defineOperation({
     ...shared(),
@@ -253,7 +279,8 @@ export const accessOperations = (): readonly unknown[] => [
     target,
     output: roleOutput,
     audit: { action: 'user.role.given' },
-    handler: (wanted, context: HandlerContext) => writeRole('role_give', wanted, context),
+    handler: (wanted, context: HandlerContext) =>
+      writeRole({ operation: 'user.role.give', name: 'role_give' }, wanted, context),
   }),
   defineOperation({
     ...shared(),
@@ -263,7 +290,8 @@ export const accessOperations = (): readonly unknown[] => [
     target,
     output: roleOutput,
     audit: { action: 'user.role.ended' },
-    handler: (wanted, context: HandlerContext) => writeRole('role_end', wanted, context),
+    handler: (wanted, context: HandlerContext) =>
+      writeRole({ operation: 'user.role.end', name: 'role_end' }, wanted, context),
   }),
   defineOperation({
     ...shared(),

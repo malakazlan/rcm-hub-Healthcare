@@ -1,6 +1,7 @@
 import { defineAction, defineOperation, type Action, type Operation } from '@rcm/catalogue';
 import { RefusedWith, type HandlerContext } from '@rcm/dispatcher';
 import * as z from 'zod';
+import { tellOfUser } from './notices.ts';
 
 /** The actions of the audit trail that the operations of sessions write. */
 export const sessionActions: readonly Action[] = [
@@ -165,7 +166,12 @@ export const sessionOperations = (): readonly unknown[] => [
       if (row === undefined) throw new Error('the number is not told');
       // No user of the firm: one of another firm and none are one answer and one event.
       if (row.ended === null) throw new RefusedWith('not_found');
-      await audit({ record: { type: 'account', id: account }, detail: { count: row.ended } });
+      const event = await audit({
+        record: { type: 'account', id: account },
+        detail: { count: row.ended },
+      });
+      // Where nothing ended there is nothing to tell.
+      if (row.ended > 0) await tellOfUser('user.sessions.end', { query }, { account, event });
       made({ account });
       return { ended: row.ended };
     },

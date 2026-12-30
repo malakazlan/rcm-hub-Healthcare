@@ -41,6 +41,7 @@ const queue = 'rcm_owner_queue';
 const files = 'rcm_owner_files';
 const sessions = 'rcm_owner_session';
 const access = 'rcm_owner_access';
+const notice = 'rcm_owner_notice';
 const opening = [
   ...['uuid', 'uuid', 'text', 'text', 'boolean', 'uuid[]', 'text[]', 'text[]'],
   ...['uuid', 'text'],
@@ -135,13 +136,14 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
   // The function of audit events reads who acts and where from these (LD 159), and the
   // functions of the queue who opens a job or queues a step, and for what (record 014). The
   // functions of files read whose file it is, and which documents its caller may see; those of
-  // sessions whose they are, and that a person asks; those of access who gives and may.
-  reader('scope_firm', [], [audit, queue, files, sessions, access]),
-  reader('scope_account', [], [audit, queue, files, sessions, access]),
+  // sessions whose they are, and that a person asks; those of access who gives and may; that of
+  // notices who did what is told of.
+  reader('scope_firm', [], [audit, queue, files, sessions, access, notice]),
+  reader('scope_account', [], [audit, queue, files, sessions, access, notice]),
   // Which session the scope was opened with, if a person is there.
   reader('scope_session', [], [audit, queue, files, sessions]),
-  reader('scope_kind', [], [audit, queue, files, sessions, access]),
-  reader('scope_origin', [], [audit, queue, sessions, access]),
+  reader('scope_kind', [], [audit, queue, files, sessions, access, notice]),
+  reader('scope_origin', [], [audit, queue, sessions, access, notice]),
   reader('scope_all', [], [audit, queue, files]),
   reader('scope_practices', [], [audit, queue, files]),
   reader('scope_has', ['text'], [queue, files]),
@@ -269,6 +271,14 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     owner: access,
     definer: false,
     execute: [],
+  },
+  // The one function that keeps a notice for its readers: it works out itself who they are.
+  {
+    name: 'platform.notice_raise',
+    arguments: ['text', 'uuid', 'text', 'uuid', 'integer', 'date', 'text'],
+    owner: notice,
+    definer: true,
+    execute: ['rcm_application', ...jobs],
   },
   // Whose session a token names, for the one login that asks it before a request is read; and the
   // end of one that is past its limit, for that function alone.

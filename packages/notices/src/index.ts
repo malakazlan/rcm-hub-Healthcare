@@ -5,8 +5,10 @@ export {
   noticeCatalogue,
   NoticeKindsRefused,
   readersOf,
+  recipientRules,
   type NoticeCatalogue,
   type Problem,
+  type ToldRow,
 } from './catalogue.ts';
 export type { NoticeKind, Recipient, RecipientRule, Wording } from './kinds.ts';
 export type { Case, Chain, Channel, Moment, NoticeClass, Reader, RecipientCode } from './lists.ts';

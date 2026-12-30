@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { access, type ScopeMark } from '@rcm/catalogue';
+import { notices, recipientRules } from '@rcm/notices';
 import type { Server } from '@rcm/test-db';
 import { bringRows, productDatabase } from './index.ts';
 
@@ -60,13 +61,16 @@ export interface Released {
 }
 
 /**
- * A database as a deployment and a release leave it, with the permissions and roles of this
- * build. Its firms and people are written by the superuser, who is above the walls: whoever
+ * A database as a deployment and a release leave it, with the permissions, the roles and the
+ * recipients of notices of this build. Its firms and people are written by the superuser, who is above the walls: whoever
  * reads goes through the opener, with a token.
  */
 export async function releasedDatabase(server: Server): Promise<Released> {
   const database = await productDatabase(server);
-  await bringRows(server, database, { operations: [], actions: [], access });
+  await bringRows(server, database, {
+    ...{ operations: [], actions: [], access },
+    recipients: recipientRules(notices),
+  });
   return {
     database,
     firm: (...states) => {
