@@ -1131,6 +1131,29 @@ export const tables: Table[] = [
   },
   // The words that a person looked at and called right.
   { ...ofPages, name: 'files.confirmed_word', kind: 'fact', dataClass: 'C3', text: {} },
+  // What a person has to look at before the text of a document is relied on. A decision holds the
+  // page of the flag and then the flag.
+  {
+    ...ofPages,
+    name: 'files.text_flag',
+    kind: 'editable',
+    ownerUpdates: [
+      {
+        owner: filesOwner,
+        columns: ['decision', 'resolved_by', 'resolved_at', 'state', 'version'],
+      },
+    ],
+    dataClass: 'C3',
+    text: {
+      region: 'code',
+      flag_kind: 'code',
+      raised_by: 'code',
+      hit_kind: 'code',
+      decision: 'code',
+      state: 'code',
+    },
+    lockPlace: { place: 5, within: 7 },
+  },
   // How long the firm keeps each kind of document, by version. A version changes in what became
   // of it alone, as its trigger holds: the kind "versioned" lets no owner change a row.
   {

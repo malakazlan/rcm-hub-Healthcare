@@ -16,6 +16,11 @@ export const limits = Object.freeze({
   pageBytes: 300_000_000,
   /** The points an inch at which a page of a PDF is drawn. An image has its own size. */
   dpi: 200,
+  /** The words of the text layer of one page and the bytes of their file: past them it is none. */
+  layerWords: 20_000,
+  layerBytes: 2_097_152,
+  /** The signs of one word. The child makes two of a longer one. */
+  layerChars: 200,
 });
 
 /** What stands in the input directory and in the output directory of the child. */
@@ -29,6 +34,10 @@ export const names = Object.freeze({
 /** Where the child writes the points of a page, under the output directory. */
 export const pageFile = (number: number): string =>
   `${names.pages}/${String(number).padStart(4, '0')}.raw`;
+
+/** Where the child writes the words that the file itself has for a page. */
+export const layerFile = (number: number): string =>
+  `${names.pages}/${String(number).padStart(4, '0')}.layer.json`;
 
 /** The kinds of Table 1 that have pages. */
 export const pageKinds = ['pdf', 'png', 'jpeg', 'tiff'] as const;
@@ -68,7 +77,17 @@ export const DrawRequest = z
   })
   .refine(({ pages }) => rise(pages));
 
-export const Request = z.discriminatedUnion('mode', [SurveyRequest, DrawRequest]);
+/** For the text that the file has beside its picture. Only a PDF can have one. */
+export const LayerRequest = z
+  .strictObject({
+    version: z.literal(1),
+    mode: z.literal('layer'),
+    kind: z.enum(pageKinds),
+    pages: z.array(PageToDraw).min(1).max(limits.drawPages),
+  })
+  .refine(({ pages }) => rise(pages));
+
+export const Request = z.discriminatedUnion('mode', [SurveyRequest, DrawRequest, LayerRequest]);
 export type Request = z.infer<typeof Request>;
 
 export const refusals = [
@@ -134,6 +153,51 @@ const Drawn = z
   })
   .refine(({ pages }) => rise(pages) && areWithin(pages, limits.drawMegapixels));
 
+const Layered = z
+  .strictObject({
+    version: z.literal(1),
+    outcome: z.literal('layered'),
+    pages: z
+      .array(
+        z.union([
+          z.strictObject({
+            number: pageNumber,
+            words: z.int().min(0).max(limits.layerWords),
+            bytes: z.int().min(1).max(limits.layerBytes),
+          }),
+          /** It has more words, or a longer file, than a page may have: there is no file. */
+          z.strictObject({ number: pageNumber, outcome: z.literal('over_limit') }),
+        ]),
+      )
+      .min(1)
+      .max(limits.drawPages),
+    drawingVersion,
+  })
+  .refine(({ pages }) => rise(pages));
+
+/** In points of the picture. That it lies in the picture is for the runner to see. */
+const Rectangle = z.strictObject({
+  left: z.int().min(0),
+  top: z.int().min(0),
+  width: side,
+  height: side,
+});
+
+export const LayerWord = z.strictObject({
+  text: z.string().min(1).max(limits.layerChars),
+  box: Rectangle,
+  /** The size of its type as it is drawn, in points of 1/72 inch, or null where none is known. */
+  fontSize: z.number().min(0).nullable(),
+});
+export type LayerWord = z.infer<typeof LayerWord>;
+
+/** The file of one page, in the order that the text has in the PDF. */
+export const LayerWords = z.strictObject({
+  version: z.literal(1),
+  words: z.array(LayerWord).max(limits.layerWords),
+});
+export type LayerWords = z.infer<typeof LayerWords>;
+
 const Refused = z
   .strictObject({
     version: z.literal(1),
@@ -148,5 +212,5 @@ const Refused = z
       (page === undefined || ofOnePage.includes(reason)),
   );
 
-export const Answer = z.discriminatedUnion('outcome', [Surveyed, Drawn, Refused]);
+export const Answer = z.discriminatedUnion('outcome', [Surveyed, Drawn, Layered, Refused]);
 export type Answer = z.infer<typeof Answer>;

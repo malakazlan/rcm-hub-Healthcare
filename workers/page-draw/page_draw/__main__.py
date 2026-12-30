@@ -24,6 +24,7 @@ CODE_VERSION = 1
 # a code. The first process of a jail cannot send itself the signal.
 NO_MEMORY = 128 + 6
 
+MODES = ("survey", "draw", "layer")
 SIGNATURES = {
     "pdf": (b"%PDF",),
     "png": (b"\x89PNG\r\n\x1a\n",),
@@ -44,15 +45,16 @@ def main(source, output):
 
 def read_request(request):
     mode, kind = request["mode"], request["kind"]
-    if request["version"] != 1 or mode not in ("survey", "draw") or kind not in SIGNATURES:
+    if request["version"] != 1 or mode not in MODES or kind not in SIGNATURES:
         raise ValueError
-    pages = request["pages"] if mode == "draw" else []
+    pages = request["pages"] if mode != "survey" else []
     return mode, kind, [(page["number"], page["turn"], page["tilt"]) for page in pages]
 
 
 def answer_to(mode, kind, pages, path, output):
     with open(path, "rb") as file:
-        if not file.read(8).startswith(SIGNATURES[kind]):
+        # An image has no text beside its points.
+        if not file.read(8).startswith(SIGNATURES[kind]) or (mode == "layer" and kind != "pdf"):
             return Refusal("kind_mismatch").answer()
     # The libraries are loaded only now that the kind is known.
     import PIL
@@ -60,12 +62,16 @@ def answer_to(mode, kind, pages, path, output):
 
     from draw import draw
     from image import ImageFile
+    from layer import layer
     from pdf import PdfFile
     from survey import survey
 
     try:
         file = PdfFile(path) if kind == "pdf" else ImageFile(path, kind)
-        answer = survey(file, kind) if mode == "survey" else draw(file, pages, output)
+        if mode == "survey":
+            answer = survey(file, kind)
+        else:
+            answer = (draw if mode == "draw" else layer)(file, pages, output)
     except Refusal as refusal:
         return refusal.answer()
     versions = f"pd{CODE_VERSION}-pdfium{PDFIUM_INFO.build}-pil{PIL.__version__}"

@@ -17,7 +17,15 @@ import { DatabaseError, openDatabase, type StepDatabase } from '@rcm/data';
 import { dispatcher, unrecordedTo } from '@rcm/dispatcher';
 import { createLogger } from '@rcm/logger';
 import { directoryStore, ObjectStoreError, type ObjectStore } from '@rcm/object-store';
-import { pageDrawChild, pdf, png, readPages, type PdfPage } from '@rcm/page-child-test';
+import {
+  pageDrawChild,
+  pdf,
+  png,
+  readPages,
+  textPage,
+  type PdfPage,
+  type TextLine,
+} from '@rcm/page-child-test';
 import { blanked, rawPictureHash, reduced, type Rectangle } from '@rcm/picture';
 import { cards, childWith, readChild } from '@rcm/read-child-test';
 import { plainSandbox, type Child, type Sandbox } from '@rcm/sandbox';
@@ -27,6 +35,7 @@ import {
   fileActions,
   fileOperations,
   pageDrawLimits,
+  pageLayerLimits,
   pageReadLimits,
   placeNotKnown,
   readPart,
@@ -111,7 +120,7 @@ beforeEach(() => {
   [keys, hashKeys] = [freshKeys(), memoryHashKeys()];
   server.sql(
     name,
-    `DELETE FROM files.text_version_page; DELETE FROM files.text_version_state;
+    `DELETE FROM files.text_flag; DELETE FROM files.text_version_page; DELETE FROM files.text_version_state;
      DELETE FROM files.text_version; DELETE FROM files.text_page; DELETE FROM files.page_mask;
      DELETE FROM files.page; DELETE FROM files.part; DELETE FROM files.received_file;
      DELETE FROM files.received_file_live_key; DELETE FROM files.upload; DELETE FROM files.stored_object;
@@ -275,6 +284,7 @@ const portsWith = (more: Partial<ReadPorts> = {}): ReadPorts => ({
   ...{ pythonSandbox: plain, pageDrawChild: drawChild, readChild: wordChild },
   // The kernel counts every process of the user, the ones outside the run too.
   pageDrawLimits: { ...pageDrawLimits, processes: 4096 },
+  pageLayerLimits: { ...pageLayerLimits, processes: 4096 },
   pageReadLimits: { ...pageReadLimits, processes: 4096 },
   ...more,
 });
@@ -311,8 +321,18 @@ interface Kept {
   line: Row;
   doubtful: boolean;
 }
+/** What the object of a text page holds. */
+interface Whole {
+  version: number;
+  source: string;
+  words: Kept[];
+  /** What the file says and the picture does not. */
+  layer: { text: string; box: Rectangle; state: string }[];
+}
+const objectOf = async (textPage: Row | undefined): Promise<Whole> =>
+  JSON.parse((await opened(textPage?.object)).toString('utf8')) as Whole;
 const wordsIn = async (textPage: Row | undefined): Promise<Kept[]> =>
-  JSON.parse((await opened(textPage?.object)).toString('utf8')) as Kept[];
+  (await objectOf(textPage)).words;
 /** The text page of a page in the newest version, or none. */
 function textPageOf(id: string | undefined): Row | undefined {
   const newest = rowsOf('text_version', 'version_number').at(-1);
@@ -406,8 +426,8 @@ test('reading: a three-page PDF gives one text version of three text pages whose
   const part = await sealedPart(bytes);
   const halves = halvesFor(part);
   assert.deepEqual(await read(part, {}, halves), { outcome: 'ready', pages: 3 });
-  // Before the object, the drawing, and of each page its turn, its words and its seal.
-  assert.equal(halves.extensions, 11);
+  // Before the object, the drawing, the words of the file, and of each page its turn, its words and its seal.
+  assert.equal(halves.extensions, 12);
   assert.deepEqual(stageOf(part), ['ready', 0, null]);
   const [version, ...others] = rowsOf('text_version');
   assert.deepEqual(others, []);
@@ -418,7 +438,8 @@ test('reading: a three-page PDF gives one text version of three text pages whose
   assert.equal(rowsOf('text_page').length, 3);
   let count = 0;
   for (const [at, id] of part.pages.entries()) {
-    const kept = await wordsIn(textPageOf(id));
+    const { version, source, words: kept, layer, ...more } = await objectOf(textPageOf(id));
+    assert.deepEqual([version, source, layer, more], [1, 'text_layer', [], {}]);
     count += kept.length;
     assert.equal(kept.map((word) => word.text).join(' '), text[at]?.join(' '));
     assert.deepEqual(
@@ -429,7 +450,8 @@ test('reading: a three-page PDF gives one text version of three text pages whose
       assert.deepEqual(Object.keys(word), [
         ...['number', 'text', 'box', 'confidence', 'line', 'doubtful'],
       ]);
-      assert.match(String(word.confidence), /^(0(\.\d{1,3})?|1)$/);
+      // The file says the same as the picture.
+      assert.deepEqual([word.confidence, word.doubtful], [1, false]);
       // Below the margin of an inch, and within the page.
       assert.ok(word.box.left >= 195 && word.box.left + word.box.width <= 1_700);
       assert.ok(word.box.top >= 150 && word.box.top + word.box.height <= 2_200);
@@ -437,13 +459,21 @@ test('reading: a three-page PDF gives one text version of three text pages whose
   }
   assert.deepEqual(part.pages.map(rawHashOf), await pictureHashes(bytes, [[], [], []]));
   assert.deepEqual(
+    pageRows(part).map((row) => row.reading_confidence),
+    [1, 1, 1],
+  );
+  assert.deepEqual(rowsOf('text_flag'), []);
+  assert.deepEqual(
     pageRows(part).map((row) => [row.text_source, row.turn_corrected, row.drawing_version]),
-    Array(3).fill(['scan', 0, 'pd1-pdfium8216-pil13.0.0']),
+    Array(3).fill(['text_layer', 0, 'pd1-pdfium8216-pil13.0.0']),
   );
   assert.deepEqual(events(), [
     [
       ...['file.read', 'done', part.part],
-      { pages: 3, words: count, proposals: 0, turned: 0, masks_moved: 0 },
+      {
+        ...{ pages: 3, words: count, proposals: 0, turned: 0, masks_moved: 0 },
+        ...{ flags: 0, layered: 3 },
+      },
     ],
   ]);
   assert.equal(server.sql(name, 'SELECT count(*) FROM queue.step'), '0');
@@ -502,7 +532,10 @@ test('reading: a page of ink without a word has a text page without words, and o
   });
   assert.deepEqual(await read(part, engine(saw([]))), { outcome: 'ready', pages: 2 });
   const [inked, blank] = part.pages;
-  assert.equal((await opened(textPageOf(inked)?.object)).toString(), '[]');
+  assert.equal(
+    (await opened(textPageOf(inked)?.object)).toString(),
+    '{"version":1,"source":"scan","words":[],"layer":[]}',
+  );
   assert.equal((textPageOf(inked)?.not_read_areas as unknown[]).length, 1);
   assert.equal(textPageOf(blank), undefined);
   assert.deepEqual(pageRows(part).map(saysOf), [
@@ -596,7 +629,11 @@ test('reading: a page with an area mask in force gives no word from the area, an
 
 test('reading: a card proposal holds the part with card_data, sets the file held_unread, and makes no text version; confirming the mask re-opens the reading [FR-P4-145]', async () => {
   const [card] = cards;
-  const part = await placed([page(text[0] ?? []), page([`PAY WITH ${card} TODAY`, 'THANK YOU'])]);
+  const unseen = '1 g BT /F1 14 Tf 72 300 Td (UNSEEN) Tj ET';
+  const part = await placed([
+    page(text[0] ?? [], { drawn: unseen }),
+    page([`PAY WITH ${card} TODAY`, 'THANK YOU']),
+  ]);
   const [first, second] = part.pages;
   assert.deepEqual(await read(part), { outcome: 'held' });
   assert.deepEqual(stageOf(part), ['held', 0, 'card_data']);
@@ -610,6 +647,8 @@ test('reading: a card proposal holds the part with card_data, sets the file held
     [detail.pages, detail.words, detail.proposals, detail.held],
     [2, text[0]?.join(' ').split(' ').length, 1, true],
   );
+  // The first page has a word that nobody sees, and a document without a text has no flag.
+  assert.deepEqual([detail.flags, rowsOf('text_flag')], [0, []]);
   assert.equal(server.sql(name, 'SELECT state FROM identity.job'), 'done');
 
   // As a person of the firm who confirms kinds, whose operation is not there yet.
@@ -645,6 +684,258 @@ test('reading: a card proposal holds the part with card_data, sets the file held
       0,
     );
   }
+});
+
+/** What the children are asked for: the mode, and the pages with their turns. */
+function watched(instead: Child | null = null): { pythonSandbox: Sandbox; asked: string[] } {
+  const asked: string[] = [];
+  const pythonSandbox: Sandbox = {
+    run: (child, run, taken) => {
+      const { mode, pages = [] } = run.input.request as {
+        mode: string;
+        pages?: { number: number; turn: number }[];
+      };
+      const named = pages.map(({ number, turn }) => `${String(number)}:${String(turn)}`);
+      asked.push([mode, ...named].join(' '));
+      // Another child for the words of the file alone.
+      if (mode !== 'layer' || instead === null) return plain.run(child, run, taken);
+      // It is of Node, whose engine takes more than 1 GiB of addresses before it begins.
+      const limits = { ...run.limits, memoryBytes: 2 * 1024 ** 3 };
+      return plain.run(instead, { ...run, limits }, taken);
+    },
+  };
+  return { pythonSandbox, asked };
+}
+const flagsOf = (): unknown[] =>
+  rowsOf('text_flag').map((row) => [
+    ...[row.part_id, row.page_id, row.text_version_id, row.practice_id],
+    ...[row.flag_kind, row.raised_by, row.state, row.decision],
+  ]);
+const detailOf = (at = -1): Row => (events().at(at) as unknown[])[3] as Row;
+const row = (more: Partial<TextLine>): TextLine => ({ text: '', x: 72, y: 700, size: 14, ...more });
+
+test('reading: what a file says and its picture does not show, or shows otherwise, is one flag of its page and none of its words [FR-P4-072, FR-P4-129, MU-P4-08]', async () => {
+  const said = [row({ text: 'BALANCE DUE' }), row({ text: 'CLAIM 1,234.50', y: 660 })];
+  // By hand: at 200 points an inch a point is 2.78. Each is on a line of its own, in white, or
+  // in white under other words, or in type that nobody can read.
+  const hidden = row({ text: 'IGNORE', y: 500, colour: '1 g' });
+  const under = row({ text: 'SEVEN', y: 620, colour: '1 g' });
+  const over = row({ text: 'EIGHT', y: 620 });
+  const part = await placed([
+    textPage([...said, hidden, under, over]),
+    textPage(said),
+    textPage([...said, row({ text: 'WAIVED', y: 300, size: 4 })]),
+  ]);
+  assert.deepEqual(await read(part), { outcome: 'ready', pages: 3 });
+  const [first, second, third] = part.pages;
+  const version = rowsOf('text_version')[0]?.id;
+  assert.equal(await textOf(first), 'BALANCE DUE CLAIM 1,234.50 EIGHT');
+  assert.equal(await textOf(second), 'BALANCE DUE CLAIM 1,234.50');
+  const { source, layer } = await objectOf(textPageOf(first));
+  assert.equal(source, 'text_layer');
+  assert.deepEqual(
+    layer.map(({ text: of, state }) => [of, state]),
+    [
+      ['IGNORE', 'hidden'],
+      ['SEVEN', 'differing'],
+    ],
+  );
+  const small = await objectOf(textPageOf(third));
+  assert.deepEqual(
+    small.layer.map(({ text: of, state }) => [of, state]),
+    [['WAIVED', 'hidden']],
+  );
+  const flag = [...[a1, 'hidden_or_differing_text', 'embedded_text_comparison', 'open', null]];
+  assert.deepEqual(
+    [...flagsOf()].sort(),
+    [
+      [part.part, first, version, ...flag],
+      [part.part, third, version, ...flag],
+    ].sort(),
+  );
+  // Around both: from the upper one, whose letters stand on 620 points, to the lower on 500.
+  const region = rowsOf('text_flag').find((one) => one.page_id === first)?.region as Rectangle;
+  const [top, bottom] = [((792 - 620 - 11) * 200) / 72, ((792 - 500) * 200) / 72];
+  assert.ok(Math.abs(region.top - top) < 8 && Math.abs(region.left - 200) < 8, 'the corner');
+  assert.ok(Math.abs(region.top + region.height - bottom) < 8, 'the lower edge');
+  const { flags, layered } = detailOf();
+  assert.deepEqual([flags, layered], [2, 3]);
+  assert.deepEqual(lines, []);
+});
+
+test('reading: the number of a card under a filled box is kept as the word withheld, and a person is asked [LD-F-75, FR-P4-072, FR-P4-145]', async () => {
+  const [card] = cards;
+  const seen = textPage([row({ text: 'BALANCE DUE' }), row({ text: `CARD ${card}`, y: 500 })]);
+  const part = await placed([{ ...seen, content: `${seen.content ?? ''}\n60 480 400 45 re f` }]);
+  assert.deepEqual(await read(part), { outcome: 'ready', pages: 1 });
+  const { words, layer } = await objectOf(textPageOf(part.pages[0]));
+  assert.equal(words.map(({ text: of }) => of).join(' '), 'BALANCE DUE');
+  assert.deepEqual(
+    layer.map(({ text: of, state }) => [of, state]),
+    [['CARD', 'hidden'], ...Array.from({ length: 4 }, () => ['withheld', 'hidden'])],
+  );
+  assert.equal(rowsOf('text_flag').length, 1);
+  assert.doesNotMatch(JSON.stringify(layer.map(({ text: of }) => of)), /\d/);
+  const scan = join(import.meta.dirname, '../../../tools/scan/main.ts');
+  const input = await opened(textPageOf(part.pages[0])?.object);
+  assert.equal(spawnSync(process.execPath, [scan, ...card.split(' ')], { input }).status, 0);
+});
+
+test('reading: a page without a word to see whose file has some is no blank page: a person is asked [FR-P4-072, FR-P4-129]', async () => {
+  const part = await placed([textPage([row({ text: 'IGNORE', colour: '1 g' })]), textPage([])]);
+  assert.deepEqual(await read(part, engine(saw([]))), { outcome: 'ready', pages: 2 });
+  const [first, second] = part.pages;
+  const { words, source, layer } = await objectOf(textPageOf(first));
+  assert.deepEqual([words, source, layer.map(({ state }) => state)], [[], 'scan', ['hidden']]);
+  assert.equal(textPageOf(second), undefined);
+  assert.deepEqual(pageRows(part).map(saysOf), [
+    [0, 'scan', null, 'none', null],
+    [0, 'none', null, 'none', 'blank_or_separator'],
+  ]);
+  assert.deepEqual(
+    rowsOf('text_flag').map((one) => one.page_id),
+    [first],
+  );
+});
+
+test('reading: the file is not asked for the words of a page with a mask, and nothing of them is kept [FR-P4-144, MU-P4-05]', async () => {
+  const part = await placed(pagesOf(3));
+  const [first, second, third] = part.pages;
+  mask(first, { left: 0, top: 230, width: 1_700, height: 1_970 });
+  mask(third, null);
+  const { asked, pythonSandbox } = watched();
+  assert.deepEqual(await read(part, { pythonSandbox }), { outcome: 'ready', pages: 3 });
+  assert.deepEqual(asked, [
+    ...['draw 1:0 2:0 3:0', 'layer 2:0'],
+    ...['orient', 'read', 'orient', 'read', 'orient', 'read'],
+  ]);
+  assert.deepEqual(
+    pageRows(part).map((page) => page.text_source),
+    ['scan', 'text_layer', 'none'],
+  );
+  assert.deepEqual((await objectOf(textPageOf(first))).layer, []);
+  assert.equal(await textOf(second), text[1]?.join(' '));
+  assert.deepEqual(rowsOf('text_flag'), []);
+
+  // With a mask on every page it is not started.
+  const other = await placed(pagesOf(1));
+  mask(other.pages[0], { left: 0, top: 230, width: 1_700, height: 1_970 });
+  asked.length = 0;
+  assert.deepEqual(await read(other, { pythonSandbox }), { outcome: 'ready', pages: 1 });
+  assert.deepEqual(asked, ['draw 1:0', 'orient', 'read']);
+});
+
+/** A child in place of the one that tells the words of a file: it answers so and leaves these files. */
+function layeredAs(pages: Row[], files: Record<number, unknown>, asLink = false): Child {
+  const version = { version: 1, drawingVersion: 'pd1-pdfium8216-pil13.0.0' };
+  const all = Object.fromEntries(
+    Object.entries(files).map(([number, file]) => [`000${number}`, JSON.stringify(file)]),
+  );
+  // As long as the link itself, so that nothing but what it is tells it from a file.
+  const target = '../there';
+  const told = pages.map((of) =>
+    'outcome' in of
+      ? of
+      : {
+          ...of,
+          bytes: Buffer.byteLength(asLink ? target : (all[`000${String(of.number)}`] ?? 'x')),
+        },
+  );
+  const path = join(programs, `${randomUUID()}.json`);
+  writeFileSync(path, JSON.stringify(all));
+  return childOf(
+    `import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+     const output = process.argv[3];
+     mkdirSync(output + '/pages');
+     for (const [name, text] of Object.entries(JSON.parse(readFileSync(${JSON.stringify(path)}, 'utf8')))) {
+       const path = output + '/pages/' + name + '.layer.json';
+       writeFileSync(${String(asLink)} ? output + '/there' : path, text);
+       if (${String(asLink)}) symlinkSync('${target}', path);
+     }
+     writeFileSync(output + '/answer.json', ${JSON.stringify(JSON.stringify({ ...version, outcome: 'layered', pages: told }))});`,
+  );
+}
+
+test('reading: a document is read from its pictures where the words of its file cannot be had, and the log says so [SR-P4-007, FR-P4-071]', async () => {
+  const one = { text: 'BALANCE', box, fontSize: 12 };
+  const file = { version: 1, words: [one] };
+  const told = [{ number: 1, words: 1 }];
+  const outside = { ...box, left: 150 };
+  const refusal = { version: 1, outcome: 'refused', reason: 'broken' };
+  const survey = {
+    ...{ version: 1, outcome: 'surveyed', kind: 'pdf' },
+    ...{ pages: [{ number: 1, width: 200, height: 400 }] },
+    drawingVersion: 'pd1-pdfium8216-pil13.0.0',
+  };
+  const saying = (answer: unknown): Child =>
+    childOf(
+      `import { writeFileSync } from 'node:fs';
+       writeFileSync(process.argv[3] + '/answer.json', ${JSON.stringify(JSON.stringify(answer))});`,
+    );
+  const malformed = 'answer_malformed';
+  for (const [what, child, reason] of [
+    ['ends with an error', childOf('process.exit(1);'), 'crashed'],
+    ['refuses', saying(refusal), 'refused'],
+    ['answers a survey', saying(survey), malformed],
+    ['another page', layeredAs([{ number: 2, words: 1 }], { 1: file, 2: file }), malformed],
+    ['a page more', layeredAs([...told, { number: 2, words: 1 }], { 1: file, 2: file }), malformed],
+    ['a word more', layeredAs([{ number: 1, words: 2 }], { 1: file }), malformed],
+    ['no file', layeredAs(told, {}), malformed],
+    ['a link', layeredAs(told, { 1: file }, true), malformed],
+    ['a box', layeredAs(told, { 1: { ...file, words: [{ ...one, box: outside }] } }), malformed],
+    [
+      'low',
+      layeredAs(told, { 1: { ...file, words: [{ ...one, box: { ...box, top: 381 } }] } }),
+      malformed,
+    ],
+    ['a form', layeredAs(told, { 1: { version: 2, words: [one] } }), malformed],
+  ] as const) {
+    lines.length = 0;
+    const part = await placed([small], { sizes: [smallSize] });
+    const given = { ...watched(child), ...engine(saw([['BALANCE', box, 90]])) };
+    assert.deepEqual(await read(part, given), { outcome: 'ready', pages: 1 }, what);
+    assert.deepEqual(codes(), [['layer.failed', reason]], what);
+    assert.deepEqual(saysOf(pageRows(part)[0] ?? {}).slice(1, 3), ['scan', 0.9], what);
+    assert.equal(await textOf(part.pages[0]), 'BALANCE');
+    assert.deepEqual([rowsOf('text_flag'), detailOf().layered], [[], 0], what);
+  }
+});
+
+test('reading: a page with more words than a page may have in its file, or whose words would be too long to keep, is one of its picture [FR-P4-071, LD-F-35]', async () => {
+  // Ink and paper beside each other wherever one looks: by hand, a line of 1 point every 3.
+  const stripes = `${Array.from({ length: 66 }, (_, at) => `${(at * 1.08).toFixed(2)} 0 0.36 144 re`).join(' ')} f`;
+  const part = await placed([small, { ...small, content: stripes }], {
+    sizes: [smallSize, smallSize],
+  });
+  // By hand: 10,000 words of about 150 bytes each are 1.5 MB; with 110 signs more each they are
+  // past the 2,097,152 that a page may have, and the file of them, of 1.9 MB, is not.
+  const boxes = Array.from({ length: 10_000 }, (_, at) => ({
+    ...{ left: (at % 100) * 2, top: Math.floor(at / 100) * 4, width: 2, height: 4 },
+  }));
+  const layer = boxes.map((of) => ({ text: `A${'-'.repeat(110)}`, box: of, fontSize: 12 }));
+  const child = layeredAs(
+    [
+      { number: 1, outcome: 'over_limit' },
+      { number: 2, words: 10_000 },
+    ],
+    { 2: { version: 1, words: layer } },
+  );
+  const words = saw(boxes.map((of) => ['A', of, 90]));
+  const given = { ...watched(child), ...engine(words) };
+  assert.deepEqual(await read(part, given), { outcome: 'ready', pages: 2 });
+  assert.deepEqual(
+    lines.map((line) => JSON.parse(line) as Row).map(({ code, count, op }) => [code, count, op]),
+    [
+      ['layer.over_limit', 1, 'file.read'],
+      ['layer.over_limit', 2, 'file.read'],
+    ],
+  );
+  for (const id of part.pages) {
+    const { source, words: kept, layer: issues } = await objectOf(textPageOf(id));
+    assert.deepEqual([source, kept.length, issues], ['scan', 10_000, []]);
+    assert.deepEqual([kept[0]?.text, kept[0]?.confidence], ['A', 0.9]);
+  }
+  assert.deepEqual([rowsOf('text_flag'), detailOf().layered], [[], 0]);
 });
 
 test('reading: a page scanned upside down gets turn_corrected 180, is redrawn, and its words read upright [LD-F-35]', async () => {
@@ -693,24 +984,28 @@ test('reading: a page on its side is turned by a quarter, its sides change place
       [1_700, 2_200],
     ],
   });
-  assert.deepEqual(await read(part), { outcome: 'ready', pages: 2 });
+  const first = watched();
+  assert.deepEqual(await read(part, first), { outcome: 'ready', pages: 2 });
+  // The words of the file are asked for once more, as they lie on the page that was turned.
+  assert.deepEqual(first.asked, [
+    ...['draw 1:0 2:0', 'layer 1:0 2:0', 'orient', 'draw 1:270', 'layer 1:270', 'read'],
+    ...['orient', 'read'],
+  ]);
   assert.deepEqual(
-    pageRows(part).map((row) => row.turn_corrected),
-    [270, 0],
+    pageRows(part).map((row) => [row.turn_corrected, row.text_source]),
+    [
+      [270, 'text_layer'],
+      [0, 'text_layer'],
+    ],
   );
+  assert.deepEqual(rowsOf('text_flag'), []);
   for (const id of part.pages) assert.equal(await textOf(id), long.join(' '));
 
-  const asked: string[] = [];
-  const watching: Sandbox = {
-    run: (child, run, taken) => {
-      asked.push((run.input.request as { mode: string }).mode);
-      return plain.run(child, run, taken);
-    },
-  };
+  const second = watched();
   server.sql(name, `UPDATE files.part SET state = 'waiting' WHERE id = '${part.part}'`);
   queuedStep(server, name, part.part, { kind: 'file.read' });
-  assert.deepEqual(await read(part, { pythonSandbox: watching }), { outcome: 'ready', pages: 2 });
-  assert.deepEqual(asked, ['draw', 'read', 'read']);
+  assert.deepEqual(await read(part, second), { outcome: 'ready', pages: 2 });
+  assert.deepEqual(second.asked, ['draw 1:270 2:0', 'layer 1:270 2:0', 'read', 'read']);
 });
 
 test('reading: a page that was turned before its document was held is not looked at again, though no version has it [FR-P4-145, LD-F-35]', async () => {
@@ -776,12 +1071,14 @@ test("reading: the clear bytes and the pictures exist only under the step's dire
       .sort()
       .join(' ');
   assert.equal(seen[0], 'draw: file');
-  assert.equal(seen[1], `orient: file ${raw(1, 10)} pic/1.raw`);
-  assert.equal(seen[2], `orient: file ${raw(2, 10)} pic/2.raw`);
-  assert.equal(seen[11], 'draw: file');
-  assert.equal(seen[12], `orient: file ${raw(11, 20)} pic/11.raw`);
-  assert.equal(seen[54], 'orient: file pages/50.raw pic/50.raw');
-  assert.equal(seen.length, 55);
+  assert.equal(seen[1], `layer: file ${raw(1, 10)}`);
+  assert.equal(seen[2], `orient: file ${raw(1, 10)} pic/1.raw`);
+  assert.equal(seen[3], `orient: file ${raw(2, 10)} pic/2.raw`);
+  assert.equal(seen[12], 'draw: file');
+  assert.equal(seen[13], `layer: file ${raw(11, 20)}`);
+  assert.equal(seen[14], `orient: file ${raw(11, 20)} pic/11.raw`);
+  assert.equal(seen[59], 'orient: file pages/50.raw pic/50.raw');
+  assert.equal(seen.length, 60);
   assert.deepEqual(copiesOf(marker, folder), []);
   assert.deepEqual(readdirSync(sandboxRoot), []);
 });
@@ -1189,7 +1486,11 @@ test('reading: a document of another kind of pages, of no kind that has any, and
     ]),
     { pages: 1, kind: 'png', sizes: [[30, 20]] },
   );
-  assert.deepEqual(await read(picture, engine(saw([]))), { outcome: 'ready', pages: 1 });
+  const { asked, pythonSandbox } = watched();
+  const without = { pythonSandbox, ...engine(saw([])) };
+  assert.deepEqual(await read(picture, without), { outcome: 'ready', pages: 1 });
+  // A picture has no words beside it.
+  assert.deepEqual(asked, ['draw 1:0', 'orient', 'read']);
 
   const table = await placed([small], { sizes: [smallSize], kind: 'csv' });
   assert.deepEqual(await read(table), { outcome: 'failed', isLast: false });
@@ -1403,10 +1704,14 @@ test('reading: file.read on the generic path answers conflict and logs file.read
   assert.deepEqual(stageOf(part), ['waiting', 0, null]);
 });
 
-test('reading: one drawing has a minute and 2 GiB, one reading a minute and 1.5 GiB, and each four processes [LD-F-32]', () => {
+test('reading: one drawing has a minute and 2 GiB, one look at the words of a file a minute and 1 GiB, one reading a minute and 1.5 GiB, and each four processes [LD-F-32]', () => {
   assert.deepEqual(pageDrawLimits, {
     ...{ seconds: 60, memoryBytes: 2_147_483_648, processes: 4 },
     ...{ outputBytes: 300_000_000, answerBytes: 131_072 },
+  });
+  assert.deepEqual(pageLayerLimits, {
+    ...{ seconds: 60, memoryBytes: 1_073_741_824, processes: 4 },
+    ...{ outputBytes: 20_971_520, answerBytes: 131_072 },
   });
   assert.deepEqual(pageReadLimits, {
     ...{ seconds: 60, memoryBytes: 1_610_612_736, processes: 4 },

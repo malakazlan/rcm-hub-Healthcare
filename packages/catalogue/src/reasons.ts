@@ -19,6 +19,7 @@ export const noAuditReasons = Object.freeze({
   public_status: 'It tells the health of the service and nothing of a firm.',
   firm_settings_read:
     'It tells the periods and the counts of the firm, and no record of a patient.',
+  flag_view: 'The flags of a document are read beside the document, whose opening is audited.',
 });
 
 /**

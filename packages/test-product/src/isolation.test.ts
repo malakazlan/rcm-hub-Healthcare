@@ -765,6 +765,7 @@ const byHand: Record<string, Table['shape']['by']> = {
   'files.text_version_state': 'none',
   'files.text_version_page': 'none',
   'files.confirmed_word': 'none',
+  'files.text_flag': 'none',
   'files.retention_rule': 'none',
   'files.legal_hold': 'none',
   'files.ticket': 'none',

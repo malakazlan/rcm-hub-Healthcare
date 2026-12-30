@@ -1404,7 +1404,10 @@ test('stages: a store that fails is no fault of the file: it is not refused, and
   // As are bytes that are not the ones that were stored, and none.
   const [path = ''] = await store.list();
   const whole = readFileSync(join(storeRoot, path));
-  writeFileSync(join(storeRoot, path), Buffer.concat([whole.subarray(0, -1), Buffer.of(1)]));
+  writeFileSync(
+    join(storeRoot, path),
+    Buffer.concat([whole.subarray(0, -1), Buffer.of((whole.at(-1) ?? 0) ^ 1)]),
+  );
   assert.deepEqual(await check(file), { outcome: 'failed', isLast: false });
   await store.delete(path);
   assert.deepEqual(await check(file), { outcome: 'failed', isLast: true });

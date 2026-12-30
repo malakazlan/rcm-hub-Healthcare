@@ -146,6 +146,17 @@ export const samples: Samples = {
     not_read_areas: () => null,
     restricted_kind: () => null,
   },
+  'files.text_flag': {
+    // One that nobody has looked at yet.
+    region: () => '{"left": 10, "top": 20, "width": 300, "height": 40}',
+    flag_kind: () => 'hidden_or_differing_text',
+    raised_by: () => 'embedded_text_comparison',
+    hit_kind: () => null,
+    decision: () => null,
+    resolved_by: () => null,
+    resolved_at: () => null,
+    state: () => 'open',
+  },
   'files.retention_rule': {
     // The first period that two people did not have to agree to is no shorter than the shipped one.
     years: () => '7',
