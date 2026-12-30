@@ -44,6 +44,8 @@ const roles: Record<string, string[]> = {
   poster: ['claim.read', 'claim.post'],
   coder: ['claim.read'],
   lead: ['claim.read', 'claim.write_off 2'],
+  // Its cell asks for nobody, and the permission says that two give it.
+  signer: ['claim.read', 'claim.sign'],
   // Without a cell of two people: it is refused by its name alone.
   [administrator]: [permission],
   client_user: ['claim.read'],
@@ -91,10 +93,11 @@ before(() => {
          ...[adminB, userB].map((id) => account(id, firmB)),
        ].join(', ')};
      INSERT INTO identity.permission_key (name, permission_group) VALUES
-       ('${permission}', 'administration'), ('claim.read', 'read'), ('claim.post', 'work'), ('claim.write_off', 'work');
+       ('${permission}', 'administration'), ('claim.read', 'read'), ('claim.post', 'work'), ('claim.write_off', 'work'), ('claim.sign', 'approval');
      INSERT INTO identity.permission
        (name, allows, permission_group, data_class, grantable, widest_scope, agent, release, state)
      SELECT name, 'invented', permission_group, 'C3', 'yes', 'firm', false, 'r1', 'in_force' FROM identity.permission_key;
+     UPDATE identity.permission SET second_person = true WHERE name = 'claim.sign';
      INSERT INTO identity.role_key (code, side) VALUES
        ${[...Object.keys(roles), 'gone'].map((role) => `('${role}', '${sideOf(role)}')`).join(', ')};
      ${Object.entries(roles)
@@ -255,7 +258,7 @@ test('role grant: a role that asks for a second person, and that of the administ
   hold('lead', other);
   const before = everything();
   await asPeople(async (login) => {
-    for (const role of ['lead', administrator]) {
+    for (const role of ['lead', 'signer', administrator]) {
       for (const account of [user, other]) {
         assert.equal(await give(login, account, role), ofTwo, role);
       }
@@ -287,6 +290,39 @@ test('role grant: the version of the role that is in force says whether one pers
     // The cell of a version that was replaced counts no more.
     wrote(await give(login, other, 'coder'));
     assert.equal(standing().at(-1), 'c5 coder in_force 1 by c1 r3');
+  });
+});
+
+test('role grant: the version of a permission that is in force says whether two people give it [FR-P2-128, FR-P2-131, LD-226]', async () => {
+  /** A version more of a permission, which the version of the role that is in force holds too. */
+  const next = (number: number, isOfTwo: boolean): void => {
+    server.sql(
+      database,
+      `UPDATE identity.permission SET state = 'replaced' WHERE name = 'claim.post' AND state = 'in_force';
+       INSERT INTO identity.permission
+         (name, version, allows, permission_group, data_class, grantable, widest_scope, agent, release, state, second_person)
+       VALUES ('claim.post', ${String(number)}, 'invented', 'work', 'C3', 'yes', 'firm', false, 'r${String(number)}', 'in_force', ${String(isOfTwo)});
+       INSERT INTO identity.role_permission (role_id, permission_id, scope_mark, second_person)
+       SELECT r.id, p.id, 'firm', false FROM identity.role r, identity.permission p
+        WHERE r.code = 'poster' AND r.state = 'in_force' AND p.name = 'claim.post' AND p.state = 'in_force'`,
+    );
+  };
+  const more = `SELECT id FROM identity.permission WHERE name = 'claim.post' AND version > 1`;
+  await asPeople(async (login) => {
+    try {
+      next(2, true);
+      assert.equal(await give(login, user, 'poster'), ofTwo);
+      // The role still names the version that was replaced, by which it opens nothing.
+      next(3, false);
+      wrote(await give(login, user, 'poster'));
+    } finally {
+      server.sql(
+        database,
+        `DELETE FROM identity.role_permission WHERE permission_id IN (${more});
+         DELETE FROM identity.permission WHERE id IN (${more});
+         UPDATE identity.permission SET state = 'in_force' WHERE name = 'claim.post'`,
+      );
+    }
   });
 });
 
@@ -350,6 +386,18 @@ test('role grant: a firm keeps two administrators who are active, unless it is b
     wrote(await end(login, third, 'coder'));
     // Nor is one who does not hold it: there is nothing to take away.
     assert.deepEqual(await end(login, user, administrator), none);
+
+    // Of one who is active and one who is suspended neither is taken away, though the end of the
+    // second would leave as many who are active: module 19 decides whether that stays.
+    server.sql(
+      database,
+      `UPDATE identity.role_grant SET state = 'ended', ended_at = now()
+        WHERE firm_id = '${firmA}' AND account_id <> '${third}' AND state = 'in_force'`,
+    );
+    hold(administrator, suspended);
+    for (const account of [suspended, third]) {
+      assert.equal(await end(login, account, administrator), lastTwo);
+    }
 
     try {
       for (const state of ['suspended_contract', 'suspended_security', 'leaving']) {
@@ -609,6 +657,8 @@ test('role grant: under the scope of a firm the owner reads and writes no row of
             'SELECT scope_mark FROM identity.role_permission',
             'UPDATE identity.role_permission SET second_person = false',
             'SELECT name FROM identity.role',
+            'SELECT name FROM identity.permission',
+            'UPDATE identity.permission SET second_person = false',
             `UPDATE identity.role SET state = 'in_force'`,
             `UPDATE identity.role_key SET side = 'firm'`,
           ]) {

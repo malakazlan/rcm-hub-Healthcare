@@ -671,6 +671,7 @@ test('structure: the package exports the catalogue, the names and the closed lis
     'restrictedKindOf',
     'restrictedKinds',
     'rows',
+    'secondPersonPermissions',
     'stepKindList',
     'stepKindRows',
     'stepKinds',

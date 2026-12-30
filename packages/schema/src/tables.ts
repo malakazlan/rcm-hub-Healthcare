@@ -528,6 +528,11 @@ export const tables: Table[] = [
     ...shipped,
     name: 'identity.permission',
     kind: 'versioned',
+    // Whether a role that holds it is given by two people alone.
+    ownerReads: [
+      ...shipped.ownerReads,
+      { owner: accessOwner, columns: ['id', 'state', 'second_person'] },
+    ],
     text: {
       name: 'code',
       allows: 'code',
@@ -560,10 +565,10 @@ export const tables: Table[] = [
     ...shipped,
     name: 'identity.role_permission',
     kind: 'fact',
-    // Whether a permission of the role asks for a second person.
+    // Whether a permission of the role asks for a second person, in its cell.
     ownerReads: [
       ...shipped.ownerReads,
-      { owner: accessOwner, columns: ['role_id', 'second_person'] },
+      { owner: accessOwner, columns: ['role_id', 'permission_id', 'second_person'] },
     ],
     text: { scope_mark: 'code' },
   },

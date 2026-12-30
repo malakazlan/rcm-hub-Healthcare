@@ -42,6 +42,7 @@ const permission = (name: string, more: Partial<PermissionRow> = {}): Permission
   dataClass: 'C3',
   grantable: 'yes',
   agent: false,
+  secondPerson: false,
   allows: 'Invented',
   ...more,
 });
@@ -67,7 +68,7 @@ const lists: AccessRows = {
     permission('account.see', { group: 'own', grantable: 'no', agent: true }),
     permission('claim.close'),
     permission('claim.read', { group: 'read', dataClass: 'C4' }),
-    permission('claim.work'),
+    permission('claim.work', { secondPerson: true }),
     permission('console.run', { group: 'operator', grantable: 'no' }),
   ],
   roles: [
@@ -242,10 +243,13 @@ test('release access: an empty database gets every list, and a second run writes
   assert.deepEqual(
     linesOf(
       database,
-      `SELECT concat_ws(' ', name, allows, permission_group, data_class, grantable, agent)
-         FROM identity.permission WHERE name IN ('account.see', 'claim.read') ORDER BY name`,
+      `SELECT concat_ws(' ', name, allows, permission_group, data_class, grantable, agent, second_person)
+         FROM identity.permission WHERE name IN ('account.see', 'claim.read', 'claim.work') ORDER BY name`,
     ),
-    ['account.see Invented own C3 no t', 'claim.read Invented read C4 yes f'],
+    [
+      ...['account.see Invented own C3 no t f', 'claim.read Invented read C4 yes f f'],
+      'claim.work Invented work C3 yes f t',
+    ],
   );
   assert.deepEqual(linesOf(database, 'SELECT * FROM identity.role_key ORDER BY code'), [
     ...['biller|firm', 'client_user|client', 'manager|firm', 'support|operator'],
@@ -347,6 +351,7 @@ test('release access: a change of any field of a permission or a name of a role 
     { dataClass: 'C4' },
     { grantable: 'role_only' },
     { agent: true },
+    { secondPerson: true },
     { allows: 'invented' },
   ];
   for (const change of changes) {
@@ -722,6 +727,7 @@ test('release access: lists of a wrong form are told before anything is sent [FR
     ['dataClass', ['', 'C3, C4, C5 ', null], 'its dataClass is not of 1 to 10 characters'],
     ['grantable', [words, null], 'its grantable is not yes, role_only or no'],
     ['agent', ['true', undefined], 'its agent is not a yes or no'],
+    ['secondPerson', ['true', null, undefined], 'its secondPerson is not a yes or no'],
     ['allows', ['', 'a'.repeat(601), null], 'its allows is not of 1 to 600 characters'],
   ];
   assert.deepEqual(wrongPermissions.map(([field]) => field).sort(), Object.keys(one).sort());

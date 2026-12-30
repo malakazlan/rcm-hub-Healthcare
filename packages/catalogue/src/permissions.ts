@@ -27,14 +27,88 @@ export interface Permission {
   grantable: Grantable;
   /** Whether it may ever be used through the agent of the product. */
   agent: boolean;
+  /** Whether a role that holds it is given by two people alone (FR-P2-128). */
+  secondPerson: boolean;
   allows: string;
 }
 
 /**
- * Every permission of the product. The table of the requirements is the source: a change is
- * made there first, and the pins of `roles.test.ts` are changed with it.
+ * The permissions that one administrator alone gives to nobody (FR-P2-128): those with a second
+ * person in the matrix of a firm, and those that confirm what somebody else did or that exclude a
+ * person. The note of the requirements under their table of two people is the source, as it writes
+ * them out for the side of the firm. In the order of the names.
  */
-export const permissions: readonly Readonly<Permission>[] = Object.freeze([
+export const secondPersonPermissions: readonly string[] = Object.freeze([
+  'agent.preferences.manage',
+  'approval.first',
+  'approval.rules.manage',
+  'approval.second',
+  'approval.small_firm.record',
+  'approval.standing_rule.manage',
+  'audit.alert.close',
+  'audit.alertrules.manage',
+  'audit.review.record',
+  'authorization.determination.confirm',
+  'authorization.determination.record',
+  'classification.override.manage',
+  'client.authority.confirm',
+  'client.authority.record',
+  'client.message.approve',
+  'connection.credentials.manage',
+  'coverage.list.confirm',
+  'coverage.rules.manage',
+  'credit.confirm',
+  'denial.coder.decide',
+  'denial.recipient.confirm',
+  'denial.rules.manage',
+  'denial.signoff.clinical',
+  'departure.manage',
+  'deposit.link',
+  'emergency.access.grant',
+  'feeschedule.confirm',
+  'file.delete.permanent',
+  'file.held.release',
+  'file.hold.manage',
+  'file.received.open',
+  'file.retention.manage',
+  'firm.location.manage',
+  'firm.settings.approve',
+  'firm.sso.manage',
+  'form.template.manage',
+  'import.closure.confirm',
+  'import.conflict.decide',
+  'import.outofbalance.accept',
+  'import.reverse',
+  'import.rules.manage',
+  'letter.template.manage',
+  'packet.outline.manage',
+  'packet.protected.confirm',
+  'packet.protected.include',
+  'packet.protected.mark',
+  'playbook.directory.manage',
+  'playbook.insurer.manage',
+  'playbook.insurer.merge',
+  'playbook.rule.confirm',
+  'playbook.rule.manage',
+  'playbook.rule.propose',
+  'playbook.stated_date.confirm',
+  'practice.manage',
+  'quality.score',
+  'statement.accept.unbalanced',
+  'statement.codetable.confirm',
+  'statement.confirm',
+  'statement.confirm.second',
+  'statement.rules.manage',
+  'statement.signature.check',
+  'status.rules.manage',
+  'underpayment.accept',
+  'underpayment.settings.manage',
+  'user.factor.reset.confirm',
+  'user.role.assign',
+]);
+
+/** Every permission as the table of the requirements states it: a change is made there first. */
+const stated: readonly Omit<Permission, 'secondPerson'>[] = [
   // P1 Accounts and access
   {
     name: 'self.account.manage',
@@ -2150,4 +2224,10 @@ export const permissions: readonly Readonly<Permission>[] = Object.freeze([
     agent: false,
     allows: 'Confirm it as second person (FR-P7-025)',
   },
-]);
+];
+
+const ofTwo = new Set(secondPersonPermissions);
+/** Every permission of the product. The pins of `roles.test.ts` are changed with it. */
+export const permissions: readonly Readonly<Permission>[] = Object.freeze(
+  stated.map((one) => ({ ...one, secondPerson: ofTwo.has(one.name) })),
+);

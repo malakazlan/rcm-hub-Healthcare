@@ -48,6 +48,7 @@ const sampleKind: StepKind = {
 };
 const samplePermission = (name: string): Permission => ({
   ...{ name, group: 'work', dataClass: 'C3', grantable: 'yes', agent: false, allows: 'Invented' },
+  secondPerson: false,
 });
 /** The product with the permissions of the samples, which no role holds. */
 const sampleAccess: Access = {
@@ -178,6 +179,11 @@ test('release rows: a release brings the lists of the product into a new databas
          FROM (SELECT widest_scope, count(*) AS held FROM identity.permission GROUP BY 1) AS width`,
     ),
     'assigned 126, firm 71, own 7, team 1, none 48',
+  );
+  // Those that one administrator gives to nobody.
+  assert.equal(
+    server.sql(database, `SELECT count(*) FROM identity.permission WHERE second_person`),
+    '66',
   );
   const before = held(database);
   assert.deepEqual(

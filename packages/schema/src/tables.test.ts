@@ -887,6 +887,15 @@ test('policies: an owner updates the table of the firms at the firm of the scope
     }),
     [writes],
   );
+  // In the product one owner does, for the lock of the row (FR-P1-032).
+  assert.deepEqual(
+    tables
+      .filter(({ shape }) => shape.by === 'tenant')
+      .flatMap(({ name, ownerUpdates = [] }) =>
+        ownerUpdates.map(({ owner, columns }) => `${name} ${owner} ${columns.join()}`),
+      ),
+    ['identity.firm rcm_owner_access version'],
+  );
   // Of any other table the key is a column as each other.
   const ofKey = { ownerUpdates: [{ owner: 'rcm_owner_audit', columns: ['id'] }] };
   assert.deepEqual(problems({ ...ofKey, shape: { by: 'none' } }), []);

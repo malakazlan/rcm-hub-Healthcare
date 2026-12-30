@@ -2664,10 +2664,14 @@ BEGIN
   IF NOT platform.role_holder_held(role_give.account) THEN
     RETURN;
   END IF;
-  -- The version in force and its cells, in one look: what the grant rests on is what was asked.
+  -- The version in force and what it holds, in one look: what the grant rests on is what was asked.
+  -- Two people give a role by its name, by a cell of it, or by a permission in force that it holds.
   SELECT r.release,
          r.code = 'firm_administrator'
            OR EXISTS (SELECT FROM identity.role_permission AS rp WHERE rp.role_id = r.id AND rp.second_person)
+           OR EXISTS (SELECT FROM identity.role_permission AS rp
+                        JOIN identity.permission AS p ON p.id = rp.permission_id
+                       WHERE rp.role_id = r.id AND p.state = 'in_force' AND p.second_person)
     INTO its_release, is_of_two
     FROM identity.role AS r
     JOIN identity.role_key AS k ON k.code = r.code
@@ -5619,6 +5623,7 @@ CREATE TABLE identity.permission (
     release text NOT NULL,
     state text NOT NULL,
     version integer DEFAULT 1 NOT NULL,
+    second_person boolean DEFAULT false NOT NULL,
     CONSTRAINT permission_allows_check CHECK ((length(allows) <= 600)),
     CONSTRAINT permission_data_class_check CHECK ((length(data_class) <= 10)),
     CONSTRAINT permission_grantable_check CHECK ((grantable = ANY (ARRAY['yes'::text, 'role_only'::text, 'no'::text]))),
@@ -11360,6 +11365,27 @@ GRANT SELECT ON TABLE identity.permission TO rcm_owner_scope;
 
 
 --
+-- Name: COLUMN permission.id; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(id) ON TABLE identity.permission TO rcm_owner_access;
+
+
+--
+-- Name: COLUMN permission.state; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(state) ON TABLE identity.permission TO rcm_owner_access;
+
+
+--
+-- Name: COLUMN permission.second_person; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(second_person) ON TABLE identity.permission TO rcm_owner_access;
+
+
+--
 -- Name: TABLE permission_key; Type: ACL; Schema: identity; Owner: rcm_owner_tables
 --
 
@@ -11628,6 +11654,13 @@ GRANT SELECT ON TABLE identity.role_permission TO rcm_owner_scope;
 --
 
 GRANT SELECT(role_id) ON TABLE identity.role_permission TO rcm_owner_access;
+
+
+--
+-- Name: COLUMN role_permission.permission_id; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(permission_id) ON TABLE identity.role_permission TO rcm_owner_access;
 
 
 --

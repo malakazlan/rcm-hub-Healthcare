@@ -148,7 +148,8 @@ const waitsForModule16: Readonly<Record<string, string>> = {
   // The second person of the permission is for some roles alone (FR-P2-128). With module 16 the
   // giving of those has its confirmation; the taking away of any is one person's act for good, and
   // is then left out by a word of its own here.
-  'user.role.give': 'a role that asks for a second person is refused until one can confirm it',
+  'user.role.give':
+    'every predefined role needs a second person: each is refused until module 16 lets one confirm it',
   'user.role.end': 'one person takes away any role, and the permission says that of none',
 };
 

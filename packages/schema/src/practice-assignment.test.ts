@@ -479,6 +479,7 @@ test('practice assignment: one login runs the four functions, and the owner has 
       // Of the firm whether it is being set up, and the lock of its row.
       'identity.firm SELECT id,state',
       'identity.firm UPDATE version',
+      'identity.permission SELECT id,second_person,state',
       'identity.practice SELECT firm_id,id',
       'identity.practice_assignment INSERT account_id,account_kind,all_practices,ended_at,firm_id,given_at,given_by,id,practice_id,state,version',
       'identity.practice_assignment SELECT account_id,all_practices,firm_id,id,practice_id,state,version',
@@ -489,7 +490,7 @@ test('practice assignment: one login runs the four functions, and the owner has 
       'identity.role_grant SELECT account_id,firm_id,id,role_code,state,version',
       'identity.role_grant UPDATE ended_at,state,version',
       'identity.role_key SELECT code,side',
-      'identity.role_permission SELECT role_id,second_person',
+      'identity.role_permission SELECT permission_id,role_id,second_person',
     ],
   );
   // It has the right to change an account, for the lock of its row alone: no function does.
