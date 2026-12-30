@@ -21,7 +21,7 @@ import {
 import { dispatcher, unrecordedTo, type Result } from '@rcm/dispatcher';
 import { createLogger } from '@rcm/logger';
 import { directoryStore } from '@rcm/object-store';
-import { fileActions, fileOperations, placeNotKnown } from '../index.ts';
+import { fileActions, fileOperations, placeNotKnown, type UploadPorts } from '../index.ts';
 import { documentsSql, newPart, readerToken, type Reader, type WantedPart } from './documents.ts';
 import { memoryKeys } from './memory-keys.ts';
 import { memoryHashKeys, testQuarantine } from './quarantine.ts';
@@ -95,8 +95,14 @@ const releaseOf = (registry: Registry, tables: Place['tables']) => ({
   ),
 });
 
-/** The people of the documents in a database, and the operations of files on it. */
-export function openDesk({ name, sql, url, tables }: Place): Desk {
+/**
+ * The people of the documents in a database, and the operations of files on it, with the ports
+ * that a test brings in the place of these.
+ */
+export function openDesk(
+  { name, sql, url, tables }: Place,
+  ports: Partial<UploadPorts> = {},
+): Desk {
   const folder = mkdtempSync(join(tmpdir(), 'rcm-desk-'));
   for (const inside of ['store', 'quarantine']) mkdirSync(join(folder, inside));
   const lines: string[] = [];
@@ -110,6 +116,7 @@ export function openDesk({ name, sql, url, tables }: Place): Desk {
       acceptedHashes: null,
       whereFrom: placeNotKnown,
       logger,
+      ...ports,
     }),
     fileActions,
   );

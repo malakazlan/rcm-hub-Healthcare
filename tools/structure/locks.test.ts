@@ -80,6 +80,8 @@ const allowed: Record<string, string[]> = {
   'packages/schema/migrations/20261231100400_reading_functions.sql': ['FOR NO KEY UPDATE'],
   // The firm that invites, so that two at once count each other.
   'packages/schema/migrations/20261231110300_invitation_functions.sql': ['FOR NO KEY UPDATE'],
+  // A page is held while a mask of it is set, after its document.
+  'packages/schema/migrations/20261231120400_mask_functions.sql': ['FOR NO KEY UPDATE'],
   'packages/schema/schema.sql': ['FOR NO KEY UPDATE', 'FOR SHARE', 'pg_advisory'],
   'packages/key-store/bootstrap.sql': ['pg_advisory'],
   // The scanner names what it looks for.
