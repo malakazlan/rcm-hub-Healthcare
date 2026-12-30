@@ -560,6 +560,19 @@
     "reason": "The four functions by which a practice, or every practice, is given to a user and taken away, on a table that no role that logs in may write (record 003, FR-P2-004). Each takes the firm and who gives from the scope, asks that a person of the staff opened it whose permission reaches the firm and that nobody changes their own, is declared in functions.ts, and its definition is pinned."
   },
   {
+    "file": "20261230090000_pages.sql",
+    "rule": "rows",
+    "reason": "The kind of record that an event about a page names is one new row of the list that ships with a release (audit.record_type): no old row is changed."
+  },
+  {
+    "file": "20261230090000_pages.sql",
+    "rule": "grant",
+    "reason": "The right to make things in the schema of files, for the owner of its functions and for the one file that replaces two of them (20261230090100): the file after it takes the right away, and the check of the catalogue reports it where it is still held."
+  },
+  {
+    "file": "20261230090100_check_seal_pages.sql",
+    "rule": "definer",
+    "reason": "The two functions replaced with the same arguments, owner, settings and rights. The seal of a file asks for the pages of each part, and no program checks a file yet; the download of a document is refused in one more case, with a page that is masked, and allows nothing that it did not allow (FR-P4-143). Both read tables that no role that logs in holds a right on (SR-P4-029), are declared in functions.ts, and their definitions are pinned.",
     "file": "20261231010400_notice_raise.sql",
     "rule": "definer",
     "reason": "The one writer of notices and of who is told of each, on tables that no role that logs in may read or write (FR-P5-005, LD 224). It takes the firm and who did it from the scope, works out itself who is told, from the released rules of the kind and the roles of that firm, and has no argument that names a reader. It is declared in functions.ts and its definition is pinned."

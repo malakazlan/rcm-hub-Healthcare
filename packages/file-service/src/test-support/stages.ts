@@ -78,6 +78,18 @@ export const objectSql = (
   `INSERT INTO files.stored_object (id, firm_id, practice_id, owner_type, owner_id, object_token, size, content_hash, key_reference)
    VALUES ('${id}', '${firm}', ${practice === null ? 'NULL' : `'${practice}'`}, '${type}', '${owner}', gen_random_uuid(), 131, '${plainHash(1)}', gen_random_uuid())`;
 
+/** The version of the drawing that the tests write down. */
+export const drawnBy = 'pd1-pdfium7000-pil13.0.0';
+/** Letter pages, as many as asked for, as the caller of `files.check_seal` states them. */
+export const lettersOf = (count: number): Record<string, unknown> => ({
+  pages: Array.from({ length: count }, (_, at) => ({
+    number: at + 1,
+    width: 1_700,
+    height: 2_200,
+  })),
+  drawing_version: drawnBy,
+});
+
 /** A part as the caller of `files.check_seal` states it, with its object in the database. */
 export function partOf(
   server: Server,
@@ -95,7 +107,9 @@ export function partOf(
     content_hash: plainHash(number),
     received_file_hash: keyedHash(7),
     byte_ranges: { method: 'stored', ranges: [[(number - 1) * 50, number * 50]] },
-    page_count: 3,
+    // Without pages, as a table is.
+    pages: [],
+    drawing_version: null,
     file_name: `invented ${String(number)}.pdf`,
     ...more,
   };
