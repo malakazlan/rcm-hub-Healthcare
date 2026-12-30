@@ -1,5 +1,5 @@
 import { catalogue } from '@rcm/catalogue';
-import { openDatabase, type Database } from '@rcm/data';
+import { openDatabase, openResolver, type Database, type Reach, type Resolver } from '@rcm/data';
 import { dispatcher, unrecordedTo } from '@rcm/dispatcher';
 import { directoryQuarantine, placeNotKnown } from '@rcm/file-service';
 import { createLogger, processOutput } from '@rcm/logger';
@@ -12,6 +12,7 @@ import { keyPorts, type KeyPorts } from './key-ports.ts';
 import type { Operations } from './operation-route.ts';
 import { operationsWith } from './operations.ts';
 import { readiness } from './readiness.ts';
+import { stillLive } from './session-gate.ts';
 import { localAddress, settingsOf, withCode, type Settings } from './settings.ts';
 
 /** How long a stop waits for the requests that run, in milliseconds. */
@@ -40,6 +41,8 @@ export interface ServeOptions {
   actions?: readonly unknown[];
   /** In place of the cookie of a session and all that is asked beside it. */
   tokenOf?: Operations['tokenOf'];
+  /** In place of the one that the settings name, or beside a `tokenOf`, which has none. */
+  resolver?: Resolver | undefined;
   /** In place of the keys of the key service. */
   filePorts?: KeyPorts;
 }
@@ -53,6 +56,7 @@ export async function serve(
     operations,
     actions,
     tokenOf,
+    resolver: given,
     filePorts,
   }: ServeOptions = {},
 ): Promise<void> {
@@ -112,18 +116,33 @@ export async function serve(
           connections: settings.connections,
           onUnrecorded: unrecordedTo(log),
         });
+  // Whoever gives a `tokenOf` says itself who calls.
+  const sessions = tokenOf === undefined ? settings.sessions : null;
+  const resolver =
+    given ??
+    (sessions === null || settings.resolver === null
+      ? null
+      : openResolver(settings.resolver.address, settings.resolver));
+  /** Both ways to the database are asked at once, and the first that is away says why. */
+  const reach = async (one: Database): Promise<Reach> => {
+    const all = await Promise.all([one.reach(readyLimit), resolver?.reach(readyLimit)]);
+    return all.find((answer) => answer?.reached === false) ?? { reached: true };
+  };
   const app = createApp(
     log,
     settings.build,
     database === null
       ? {}
       : {
-          isReady: readiness(log, () => database.reach(readyLimit)),
-          operations: { ...dispatcher({ registry, database, logger: log }), tokenOf },
+          isReady: readiness(log, () => reach(database)),
+          operations: {
+            ...dispatcher({ registry, database, logger: log }),
+            tokenOf,
+            ...(resolver && { stillLive: stillLive(resolver, registry, log) }),
+          },
           uploads: files !== null,
           downloads,
-          // Whoever gives a `tokenOf` says itself who calls.
-          sessions: tokenOf === undefined ? settings.sessions : null,
+          sessions,
           proxyHops: settings.proxyHops,
         },
   );
@@ -138,7 +157,7 @@ export async function serve(
       await close(app, stopLimit);
       // After the last request, which may have waited for a key.
       closeKeys();
-      if (database !== null) await within(databaseLimit, database.end());
+      await within(databaseLimit, Promise.all([database?.end(), resolver?.close()]));
     } catch (error) {
       fail(error);
     }
@@ -205,7 +224,7 @@ async function close(app: FastifyInstance, limit: number): Promise<void> {
 }
 
 /** Waits for the work until the limit, and no longer. */
-async function within(limit: number, work: Promise<void>): Promise<void> {
+async function within(limit: number, work: Promise<unknown>): Promise<void> {
   const over = Promise.withResolvers<undefined>();
   const timer = setTimeout(() => {
     over.resolve(undefined);

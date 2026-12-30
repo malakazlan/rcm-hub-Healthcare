@@ -17,6 +17,7 @@ import {
   type RoleCellRow,
 } from './release-rows.ts';
 import { attempt, connected, inTransaction } from './test-support/client.ts';
+import { shippedActions } from './test-support/samples.ts';
 
 const server = startServer();
 after(() => {
@@ -83,17 +84,10 @@ const withPermission = (name: string, more: Partial<PermissionRow>): AccessRows 
   permissions: lists.permissions.map((row) => (row.name === name ? { ...row, ...more } : row)),
 });
 
-/** The rows of a release with these lists, and the action that a migration ships. */
+/** The rows of a release with these lists, and the actions that the migrations ship. */
 const withAccess = (access?: AccessRows, ...operations: OperationRow[]): ReleaseRows => ({
   operations,
-  actions: [
-    {
-      code: 'setting.change',
-      class: 'change',
-      detailKeys: ['key', 'version', 'replaced_version', 'weakens'],
-      retired: false,
-    },
-  ],
+  actions: shippedActions,
   stepKinds: [],
   ...(access === undefined ? {} : { access }),
 });

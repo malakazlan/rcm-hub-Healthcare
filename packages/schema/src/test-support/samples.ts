@@ -1,5 +1,22 @@
 import { render } from '../generate.ts';
+import type { ActionRow } from '../release-rows.ts';
 import type { Table } from '../tables.ts';
+
+/** The actions that the migrations ship: every list of the product holds them. */
+export const shippedActions: ActionRow[] = [
+  {
+    code: 'session.ended_at_limit',
+    class: 'other',
+    detailKeys: ['cause'],
+    retired: false,
+  },
+  {
+    code: 'setting.change',
+    class: 'change',
+    detailKeys: ['key', 'version', 'replaced_version', 'weakens'],
+    retired: false,
+  },
+];
 
 const base = {
   dataClass: 'C3',

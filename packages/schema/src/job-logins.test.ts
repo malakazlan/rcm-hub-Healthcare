@@ -116,6 +116,7 @@ const mayExecute: Record<string, string[]> = {
     enqueues,
     'queue.job_open(text,boolean,uuid[],text,text,uuid,timestamp with time zone,smallint)',
   ],
+  rcm_resolve: ['platform.session_resolve(text,text,boolean)'],
   rcm_emergency: [...dates, ...readers, ...asked, ...ofSessions],
   rcm_queue: ofTheTaker,
   rcm_job_interactive: ofAJob,
@@ -668,7 +669,7 @@ test('job logins: the bootstrap brings them to a server of the release before, a
   const older = startServer();
   try {
     const name = older.createDatabase();
-    const before = logins.filter((login) => !newLogins.includes(login.name));
+    const before = logins.filter((login) => ![...newLogins, 'rcm_resolve'].includes(login.name));
     older.sql(name, renderBootstrap(owners, before));
     assert.equal(before.length, 3);
     const roles = (): string =>
@@ -685,7 +686,7 @@ test('job logins: the bootstrap brings them to a server of the release before, a
     }
     assert.equal(
       roles(),
-      'rcm_application rcm_emergency rcm_job_bulk rcm_job_interactive rcm_job_normal rcm_migration rcm_queue',
+      'rcm_application rcm_emergency rcm_job_bulk rcm_job_interactive rcm_job_normal rcm_migration rcm_queue rcm_resolve',
     );
     await migrate({ url: older.url(name, 'rcm_migration'), folder: migrationsFolder });
     older.sql(name, renderBootstrap(owners, logins));

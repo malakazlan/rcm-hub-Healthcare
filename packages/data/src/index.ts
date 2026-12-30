@@ -29,6 +29,7 @@ export {
   type TakenStep,
   type Wanted,
 } from './queue.ts';
+export { openResolver, type Resolved, type Resolver, type ResolverOptions } from './resolver.ts';
 export type {
   ActStepTransaction,
   Lease,

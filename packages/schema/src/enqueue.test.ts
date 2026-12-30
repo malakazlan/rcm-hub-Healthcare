@@ -16,6 +16,7 @@ import {
   type ReleaseRows,
   type StepKindRow,
 } from './release-rows.ts';
+import { shippedActions } from './test-support/samples.ts';
 import { logins, owners } from './roles.ts';
 import { attempt, connected, inTransaction } from './test-support/client.ts';
 import {
@@ -80,14 +81,7 @@ const release: ReleaseRows = {
     operation('sample.no_proof', { proof: null }),
     operation('sample.no_second', { secondPerson: null }),
   ],
-  actions: [
-    {
-      code: 'setting.change',
-      class: 'change',
-      detailKeys: ['key', 'version', 'replaced_version', 'weakens'],
-      retired: false,
-    },
-  ],
+  actions: shippedActions,
   stepKinds: [
     kind('sample.kind'),
     kind('sample.agent', { purposeFrom: 'step' }),
@@ -921,6 +915,7 @@ test('queue functions: the application opens and queues, a job queues, and nobod
     {
       rcm_migration: [notPermitted, notPermitted, notPermitted, notPermitted],
       rcm_application: [1, 1, notPermitted, notPermitted],
+      rcm_resolve: [notPermitted, notPermitted, notPermitted, notPermitted],
       rcm_emergency: [notPermitted, notPermitted, notPermitted, notPermitted],
       rcm_queue: [notPermitted, notPermitted, notPermitted, notPermitted],
       rcm_job_interactive: [notPermitted, 1, notPermitted, notPermitted],

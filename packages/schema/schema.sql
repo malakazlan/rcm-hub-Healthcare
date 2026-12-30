@@ -2990,7 +2990,7 @@ BEGIN
   passed := platform.session_limit(held.started_at, held.last_activity_at, held.idle_limit_minutes,
     clock_timestamp());
   UPDATE identity.session AS s
-     SET state = 'ended', ended_at = transaction_timestamp(),
+     SET state = 'ended', ended_at = greatest(transaction_timestamp(), s.last_activity_at),
          end_cause = CASE WHEN passed IS NOT NULL THEN passed
                           WHEN s.id = (SELECT platform.scope_session()) THEN 'signed_out'
                           ELSE 'ended_by_self' END
@@ -3001,6 +3001,37 @@ $$;
 
 
 ALTER FUNCTION platform.session_end(which uuid) OWNER TO rcm_owner_session;
+
+--
+-- Name: session_end_at_limit(uuid); Type: FUNCTION; Schema: platform; Owner: rcm_owner_session
+--
+
+CREATE FUNCTION platform.session_end_at_limit(session uuid) RETURNS text
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  passed text;
+BEGIN
+  SELECT platform.session_limit(s.started_at, s.last_activity_at, f.idle_limit_minutes, clock_timestamp())
+    INTO passed
+    FROM identity.session AS s
+    JOIN identity.firm AS f ON f.id = s.firm_id
+   WHERE s.id = session_end_at_limit.session AND s.firm_id = (SELECT platform.scope_firm())
+     AND s.state = 'active'
+     FOR NO KEY UPDATE OF s;
+  IF passed IS NOT NULL THEN
+    UPDATE identity.session AS s
+       SET state = 'ended', ended_at = greatest(transaction_timestamp(), s.last_activity_at),
+           end_cause = passed
+     WHERE s.id = session_end_at_limit.session;
+  END IF;
+  RETURN passed;
+END
+$$;
+
+
+ALTER FUNCTION platform.session_end_at_limit(session uuid) OWNER TO rcm_owner_session;
 
 --
 -- Name: session_limit(timestamp with time zone, timestamp with time zone, smallint, timestamp with time zone); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
@@ -3021,6 +3052,93 @@ $$;
 
 
 ALTER FUNCTION platform.session_limit(started_at timestamp with time zone, last_activity_at timestamp with time zone, idle_minutes smallint, moment timestamp with time zone) OWNER TO rcm_owner_scope;
+
+--
+-- Name: session_resolve(text, text, boolean); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
+--
+
+CREATE FUNCTION platform.session_resolve(token text, host text, activity boolean) RETURNS TABLE(session_id uuid, firm_id uuid, account_id uuid, class text)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $_$
+-- As in the opener: a name without its owner is the column's.
+#variable_conflict use_column
+<<resolver>>
+DECLARE
+  moment constant timestamp with time zone := clock_timestamp();
+  found_now record;
+  cause text;
+BEGIN
+  -- IS NOT TRUE: a null is none of them. The other hosts come with their modules.
+  IF (session_resolve.token ~ '^[A-Za-z0-9_-]{43}$' AND session_resolve.host = 'staff'
+      AND session_resolve.activity IS NOT NULL) IS NOT TRUE THEN
+    RETURN;
+  END IF;
+
+  -- One read, with no lock, and by the rules of the opener but for the limits: whatever is wrong,
+  -- nothing is written.
+  SELECT s.id, s.firm_id, s.account_id, s.last_activity_at, f.idle_limit_minutes,
+         platform.session_limit(s.started_at, s.last_activity_at, f.idle_limit_minutes, resolver.moment) AS passed
+    INTO resolver.found_now
+    FROM identity.session s
+    JOIN identity.account a ON a.firm_id = s.firm_id AND a.id = s.account_id
+    JOIN identity.firm f ON f.id = s.firm_id
+   WHERE s.identifier_hash = sha256(convert_to(session_resolve.token, 'UTF8'))
+     AND s.state = 'active'
+     AND s.last_activity_at < resolver.moment + interval '1 minute'
+     AND (SELECT count(*) FROM identity.session twin
+           WHERE twin.identifier_hash = s.identifier_hash) = 1
+     AND a.kind = 'firm_user' AND a.state = 'active'
+     AND f.state <> 'closed';
+  IF NOT FOUND THEN
+    RETURN;
+  END IF;
+
+  -- Each write is under a scope of the session's firm, which holds nobody and no permission, and
+  -- it is written first: a lock gives the transaction its identifier, and the writer refuses one
+  -- that has it. That such a scope comes of the platform keeps the functions of a person shut.
+  IF found_now.passed IS NOT NULL THEN
+    PERFORM platform.scope_write(found_now.firm_id, NULL, 'staff', 'platform', false, '{}', '{}', '{}',
+      found_now.id, 'session.limit');
+    cause := platform.session_end_at_limit(found_now.id);
+    IF cause IS NOT NULL THEN
+      PERFORM platform.audit_append('session.ended_at_limit', 'done', record_type => 'session',
+        record => found_now.id, detail => jsonb_build_object('cause', cause), session => found_now.id);
+    END IF;
+    RETURN;
+  END IF;
+
+  IF session_resolve.activity AND found_now.last_activity_at < resolver.moment - interval '10 seconds' THEN
+    PERFORM platform.scope_write(found_now.firm_id, NULL, 'staff', 'platform', false, '{}', '{}', '{}',
+      found_now.id, 'session.activity');
+    -- One that is lost with the server ends a session early, and that is all: it waits for no disk.
+    PERFORM set_config('synchronous_commit', 'off', true);
+    -- Asked again, for the row can have been waited for: a session that has ended or passed its
+    -- limit meanwhile is not used once more.
+    UPDATE identity.session AS s SET last_activity_at = clock_timestamp()
+     WHERE s.id = resolver.found_now.id AND s.state = 'active'
+       AND s.last_activity_at < resolver.moment - interval '10 seconds'
+       AND platform.session_limit(s.started_at, s.last_activity_at, resolver.found_now.idle_limit_minutes,
+             clock_timestamp()) IS NULL;
+    -- Nothing was written: another call used it and it is live, or it is a session no more.
+    IF NOT FOUND AND NOT EXISTS (
+      SELECT FROM identity.session AS s
+       WHERE s.id = resolver.found_now.id AND s.state = 'active'
+         AND platform.session_limit(s.started_at, s.last_activity_at, resolver.found_now.idle_limit_minutes,
+               clock_timestamp()) IS NULL) THEN
+      RETURN;
+    END IF;
+  END IF;
+  session_id := found_now.id;
+  firm_id := found_now.firm_id;
+  account_id := found_now.account_id;
+  class := 'staff';
+  RETURN NEXT;
+END
+$_$;
+
+
+ALTER FUNCTION platform.session_resolve(token text, host text, activity boolean) OWNER TO rcm_owner_scope;
 
 --
 -- Name: session_scope_checked(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_session
@@ -3064,7 +3182,8 @@ BEGIN
        FOR NO KEY UPDATE
   ), done AS (
     UPDATE identity.session AS s
-       SET state = 'ended', ended_at = transaction_timestamp(), end_cause = 'ended_by_administrator'
+       SET state = 'ended', ended_at = greatest(transaction_timestamp(), s.last_activity_at),
+           end_cause = 'ended_by_administrator'
       FROM held WHERE s.id = held.id
     RETURNING s.id
   )
@@ -8100,6 +8219,13 @@ CREATE POLICY rcm_owner_scope_select ON identity.session FOR SELECT TO rcm_owner
 
 
 --
+-- Name: session rcm_owner_scope_update; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_scope_update ON identity.session FOR UPDATE TO rcm_owner_scope USING ((firm_id = ( SELECT platform.scope_firm() AS scope_firm))) WITH CHECK ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
+
+
+--
 -- Name: account rcm_owner_session_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
 --
 
@@ -8365,6 +8491,7 @@ GRANT USAGE ON SCHEMA platform TO rcm_emergency;
 GRANT USAGE ON SCHEMA platform TO rcm_job_interactive;
 GRANT USAGE ON SCHEMA platform TO rcm_job_normal;
 GRANT USAGE ON SCHEMA platform TO rcm_job_bulk;
+GRANT USAGE ON SCHEMA platform TO rcm_resolve;
 
 
 --
@@ -9147,6 +9274,7 @@ GRANT ALL ON FUNCTION platform.audit_append(action text, outcome text, practice 
 GRANT ALL ON FUNCTION platform.audit_append(action text, outcome text, practice uuid, record_type text, record uuid, patient uuid, page_number integer, records jsonb, version_before integer, version_after integer, content_hash bytea, second_person uuid, reason_code text, record_count integer, detail jsonb, session uuid, job uuid, source_address inet, country text) TO rcm_job_interactive;
 GRANT ALL ON FUNCTION platform.audit_append(action text, outcome text, practice uuid, record_type text, record uuid, patient uuid, page_number integer, records jsonb, version_before integer, version_after integer, content_hash bytea, second_person uuid, reason_code text, record_count integer, detail jsonb, session uuid, job uuid, source_address inet, country text) TO rcm_job_normal;
 GRANT ALL ON FUNCTION platform.audit_append(action text, outcome text, practice uuid, record_type text, record uuid, patient uuid, page_number integer, records jsonb, version_before integer, version_after integer, content_hash bytea, second_person uuid, reason_code text, record_count integer, detail jsonb, session uuid, job uuid, source_address inet, country text) TO rcm_job_bulk;
+GRANT ALL ON FUNCTION platform.audit_append(action text, outcome text, practice uuid, record_type text, record uuid, patient uuid, page_number integer, records jsonb, version_before integer, version_after integer, content_hash bytea, second_person uuid, reason_code text, record_count integer, detail jsonb, session uuid, job uuid, source_address inet, country text) TO rcm_owner_scope;
 
 
 --
@@ -9456,11 +9584,27 @@ GRANT ALL ON FUNCTION platform.session_end(which uuid) TO rcm_emergency;
 
 
 --
+-- Name: FUNCTION session_end_at_limit(session uuid); Type: ACL; Schema: platform; Owner: rcm_owner_session
+--
+
+REVOKE ALL ON FUNCTION platform.session_end_at_limit(session uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.session_end_at_limit(session uuid) TO rcm_owner_scope;
+
+
+--
 -- Name: FUNCTION session_limit(started_at timestamp with time zone, last_activity_at timestamp with time zone, idle_minutes smallint, moment timestamp with time zone); Type: ACL; Schema: platform; Owner: rcm_owner_scope
 --
 
 REVOKE ALL ON FUNCTION platform.session_limit(started_at timestamp with time zone, last_activity_at timestamp with time zone, idle_minutes smallint, moment timestamp with time zone) FROM PUBLIC;
 GRANT ALL ON FUNCTION platform.session_limit(started_at timestamp with time zone, last_activity_at timestamp with time zone, idle_minutes smallint, moment timestamp with time zone) TO rcm_owner_session;
+
+
+--
+-- Name: FUNCTION session_resolve(token text, host text, activity boolean); Type: ACL; Schema: platform; Owner: rcm_owner_scope
+--
+
+REVOKE ALL ON FUNCTION platform.session_resolve(token text, host text, activity boolean) FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.session_resolve(token text, host text, activity boolean) TO rcm_resolve;
 
 
 --
@@ -10416,7 +10560,7 @@ GRANT SELECT(started_at) ON TABLE identity.session TO rcm_owner_session;
 -- Name: COLUMN session.last_activity_at; Type: ACL; Schema: identity; Owner: rcm_owner_tables
 --
 
-GRANT SELECT(last_activity_at) ON TABLE identity.session TO rcm_owner_scope;
+GRANT SELECT(last_activity_at),UPDATE(last_activity_at) ON TABLE identity.session TO rcm_owner_scope;
 GRANT SELECT(last_activity_at) ON TABLE identity.session TO rcm_owner_session;
 
 

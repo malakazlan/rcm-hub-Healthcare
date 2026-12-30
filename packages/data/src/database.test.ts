@@ -2211,7 +2211,7 @@ test('inScope: every statement goes by the extended protocol, unnamed [ADR-031]'
   // entry of the package names nothing of it.
   assert.deepEqual(
     sources.filter(([, text]) => text.includes("from 'pg'")).map(([file]) => file),
-    ['database.ts', 'queue.ts'],
+    ['database.ts', 'single-calls.ts'],
   );
   assert.doesNotMatch(readFileSync(join(folder, 'index.ts'), 'utf8'), /'pg'|\bPool/);
 });
