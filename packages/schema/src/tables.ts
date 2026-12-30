@@ -253,12 +253,12 @@ const sessionOwner = 'rcm_owner_session';
 /** The owner of the functions that write who holds which role and may see which practice (record 003). */
 const accessOwner = 'rcm_owner_access';
 
-/** The owner of the function that keeps a notice for its readers (record 014, P5). */
+/** The owner of the functions that keep a notice for its readers and show it to them (record 014, P5). */
 const noticeOwner = 'rcm_owner_notice';
 
 /**
- * A table of notices. No role that logs in holds a right on it: one function writes it, and says
- * itself who is told. It adds rows of the firm of the scope and changes none.
+ * A table of notices. No role that logs in holds a right on it: one function adds its rows, of
+ * the firm of the scope, and says itself who is told.
  */
 const ofNotices = {
   kind: 'editable',
@@ -1046,6 +1046,8 @@ export const tables: Table[] = [
   {
     ...ofNotices,
     name: 'notice.delivery',
+    // That its reader opened it, and nothing else of the row.
+    ownerUpdates: [{ owner: noticeOwner, columns: ['state', 'opened_at', 'version'] }],
     dataClass: 'C3',
     text: { channel: 'code', state: 'code' },
   },
