@@ -21,7 +21,6 @@ import { listen } from './serve.ts';
 import { settingsOf } from './settings.ts';
 import { keyDoorOn, type KeyDoor } from './test-support/key-door.ts';
 import { freePort, runServer, type RunningServer } from './test-support/run-server.ts';
-import { downloadsFixture } from './test-support/downloads.ts';
 import { a1, firmA, tokenOf } from './test-support/samples.ts';
 
 // The computer of a developer may have it, for its own network. The key client refuses it.
@@ -140,6 +139,24 @@ test('api: a stop signal is heard all the time, and by one listener [NFR-AVL]', 
   assert.deepEqual(codes, ['service.start', 'files.off', 'service.stop']);
 });
 
+/** One who may bring, see and take away the files of a practice, by a role of the release. */
+const worker = '0193b000-0000-7000-8000-0000000000d1';
+const manager = `
+  INSERT INTO identity.firm (id, state, restricted_administration, time_zone)
+  VALUES ('${firmA}', 'active', false, 'America/New_York');
+  INSERT INTO identity.practice (id, firm_id, state) VALUES ('${a1}', '${firmA}', 'active');
+  INSERT INTO identity.account (id, firm_id, kind, state)
+  VALUES ('${worker}', '${firmA}', 'firm_user', 'active');
+  INSERT INTO identity.role_grant (firm_id, account_id, account_kind, role_code, role_side, state)
+  VALUES ('${firmA}', '${worker}', 'firm_user', 'manager', 'firm', 'in_force');
+  INSERT INTO identity.practice_assignment (firm_id, account_id, all_practices, practice_id, state)
+  VALUES ('${firmA}', '${worker}', false, '${a1}', 'in_force');
+  INSERT INTO identity.session
+    (firm_id, account_id, identifier_hash, started_at, last_activity_at, last_authenticated_at, state)
+  VALUES ('${firmA}', '${worker}',
+          decode('${createHash('sha256').update(tokenOf('worker')).digest('hex')}', 'hex'),
+          clock_timestamp(), clock_timestamp(), clock_timestamp(), 'active')`;
+
 const server = startServer();
 let databaseUrl: string;
 let name: string;
@@ -148,7 +165,6 @@ let door: KeyDoor;
 const folder = mkdtempSync(join(tmpdir(), 'rcm-serve-'));
 before(async () => {
   name = await productDatabase(server);
-  server.sql(name, downloadsFixture);
   // As a deployment does: what the release brings is what the operations find.
   let said = '';
   const output = { write: (text: string) => (said += text) };
@@ -158,6 +174,7 @@ before(async () => {
   };
   const code = await runRelease(['apply'], environment, { stdout: output, stderr: output });
   assert.equal(code, 0, said);
+  server.sql(name, manager);
   databaseUrl = (await productPooler(server)).url(name, 'rcm_application');
   door = await keyDoorOn(server, join(folder, 'keys'));
 });

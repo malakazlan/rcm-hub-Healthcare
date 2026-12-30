@@ -26,6 +26,7 @@ export {
   type Schema,
   type Target,
 } from './operation.ts';
+export type { Grantable, Permission, PermissionGroup } from './permissions.ts';
 export {
   noAuditReasons,
   noChangeAuditReasons,
@@ -34,5 +35,15 @@ export {
   type NoChangeAuditReason,
   type NoPermissionReason,
 } from './reasons.ts';
+export {
+  access,
+  accessList,
+  AccessRefused,
+  type Access,
+  type Role,
+  type RoleCell,
+  type RoleSide,
+  type ScopeMark,
+} from './roles.ts';
 export { rows, stepKindRows, type Rows, type StepKindRow } from './rows.ts';
 export { stepKindList, stepKinds, StepKindsRefused, type StepKind } from './step-kinds.ts';

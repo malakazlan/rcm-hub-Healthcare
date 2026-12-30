@@ -652,7 +652,10 @@ test('catalogue: a problem is one short line, whatever the entry holds', () => {
 
 test('structure: the package exports the catalogue, the names and the closed lists [ADR-006]', () => {
   assert.deepEqual(Object.keys(exported).sort(), [
+    'AccessRefused',
     'StepKindsRefused',
+    'access',
+    'accessList',
     'callers',
     'catalogue',
     'defineAction',

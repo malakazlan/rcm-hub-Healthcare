@@ -27,6 +27,7 @@ export {
   applyRows,
   rowDifferences,
   RowsRefused,
+  type AccessRows,
   type ActionRow,
   type Applied,
   type Difference,

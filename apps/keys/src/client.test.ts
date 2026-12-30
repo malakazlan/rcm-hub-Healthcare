@@ -606,6 +606,25 @@ test('key client: no key stands in the bytes, the values or the lines of a call 
   }
 });
 
+/** Nothing of this process runs for longer than the client gives a connection to be made. */
+const standStill = (): void => {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1100);
+};
+/** A client that tells of every silence: a minute goes by whenever it looks at its clock. */
+function openedTelling(t: TestContext, port: number): Opened {
+  let now = 0;
+  return opened(t, port, { clock: () => (now += minute) });
+}
+/**
+ * The firms of the calls that the client ended by its limits of time, which is the one silence
+ * there may be. The door need not have read the request of such a call, nor had its connection.
+ */
+function lateIn(lines: Line[], what: string): string[] {
+  const silences = lines.filter(({ code }) => code === 'key_client.silent');
+  for (const { why } of silences) assert.equal(why, 'late', what);
+  return silences.map(({ firm }) => String(firm));
+}
+
 test('key client: a door that says more than it was asked gives nobody the keys of another firm [ADR-021]', async (t) => {
   /** The keys of each firm, by which an answer names it. */
   const keys = new Map<string, Buffer>();
@@ -617,19 +636,17 @@ test('key client: a door that says more than it was asked gives nobody the keys 
     return saying({ ok: true, data: half, hash: half });
   };
   const firmIn = (request: string): string => /"firm":"([^"]+)"/.exec(request)?.[1] ?? '';
+  const twice = (request: string, socket: TLSSocket): undefined => {
+    // Two pieces, which come one after the other in the same turn.
+    socket.cork();
+    socket.write(keysOf(firmIn(request)));
+    socket.write(keysOf(nowhere));
+    socket.uncork();
+  };
+  const still = 'twice at once, and the machine stood still';
   const doors: [what: string, isAnswered: boolean, door: StandIn][] = [
-    [
-      'twice at once',
-      false,
-      await standIn(t, (request, socket) => {
-        // Two pieces, which come one after the other in the same turn.
-        socket.cork();
-        socket.write(keysOf(firmIn(request)));
-        socket.write(keysOf(nowhere));
-        socket.uncork();
-        return undefined;
-      }),
-    ],
+    ['twice at once', false, await standIn(t, twice)],
+    [still, false, await standIn(t, twice)],
     [
       'again 1 ms late',
       true,
@@ -657,11 +674,17 @@ test('key client: a door that says more than it was asked gives nobody the keys 
       ),
     ],
   ];
+  const firms = Array.from({ length: 200 }, (_, at) => uuid(`7${String(at).padStart(3, '0')}`));
+  const more = Array.from({ length: 40 }, (_, at) => uuid(`8${String(at).padStart(3, '0')}`));
   for (const [what, isAnswered, door] of doors) {
-    const { client } = opened(t, door.port);
+    const { client, lines } = openedTelling(t, door.port);
     let answered = 0;
+    /** How long the call for each firm took, in milliseconds. */
+    const took = new Map<string, number>();
     const check = async (firm: string): Promise<void> => {
+      const started = performance.now();
       const found = await client.leafKeys(firm);
+      took.set(firm, performance.now() - started);
       if (!found.ok) {
         assert.deepEqual(found, unavailable, what);
         return;
@@ -671,13 +694,25 @@ test('key client: a door that says more than it was asked gives nobody the keys 
         assert.deepEqual(half.keyOf(1)?.export(), keys.get(firm), what);
       }
     };
-    for (let at = 0; at < 200; at += 1) await check(uuid(`7${String(at).padStart(3, '0')}`));
-    const more = Array.from({ length: 40 }, (_, at) => uuid(`8${String(at).padStart(3, '0')}`));
-    await Promise.all(more.map(check));
+    for (const firm of firms) await check(firm);
+    const calls = more.map(check);
+    // By then the first of them have begun their connections, and none has made one.
+    if (what === still) setImmediate(standStill);
+    await Promise.all(calls);
+    const late = lateIn(lines(), what);
+    if (what === still) assert.ok(late.length > 0, what);
+    for (const firm of late) assert.ok(Number(took.get(firm)) >= 1000 - 5, what);
     // The late one may already be there when a slow turn ends.
-    if (isAnswered) assert.ok(answered > 200, `${what}: ${String(answered)}`);
+    if (isAnswered) assert.ok(answered > 200 - late.length, `${what}: ${String(answered)}`);
     else assert.equal(answered, 0, what);
-    assert.deepEqual([door.requests.length, door.all()], [240, 240], what);
+    // The door read the request of every call, once, but for those that ended before it could.
+    const read = door.requests.map(firmIn);
+    assert.equal(new Set(read).size, read.length, what);
+    assert.deepEqual([...new Set([...read, ...late])].sort(), [...firms, ...more].sort(), what);
+    // One stop of the machine ends no more than the 40 at once.
+    assert.ok(read.length >= 200, `${what}: ${String(read.length)}`);
+    const missing = 240 - door.all();
+    assert.ok(missing >= 0 && missing <= late.length, `${what}: ${String(missing)}`);
   }
 });
 
@@ -703,15 +738,20 @@ test('key client: an answer that was sent before the request was read is of no u
       socket.pause();
     },
   );
-  const { client, lines } = opened(t, door.port);
+  const { client, lines } = openedTelling(t, door.port);
   const check = async (firm: string): Promise<void> => {
     assert.deepEqual(await client.leafKeys(firm), unavailable);
   };
   for (let at = 0; at < 200; at += 1) await check(uuid(`7${String(at).padStart(3, '0')}`));
   const more = Array.from({ length: 40 }, (_, at) => uuid(`8${String(at).padStart(3, '0')}`));
-  await Promise.all(more.map(check));
-  assert.equal(door.all(), 240);
-  // Some were refused because the request was not yet sent, and the others by their name alone.
+  const calls = more.map(check);
+  // Here too some calls end before the door has a connection of theirs to speak on.
+  setImmediate(standStill);
+  await Promise.all(calls);
+  const late = lateIn(lines(), 'of no use').length;
+  const missing = 240 - door.all();
+  assert.ok(late > 0 && missing >= 0 && missing <= late, String([late, missing]));
+  // The rest were refused: some as the request was not yet sent, the others by their name alone.
   const codes = lines().map(({ code }) => code);
   assert.equal(codes.length, 240);
   const byName = codes.filter((code) => code === 'key_client.wrong_id').length;
