@@ -355,7 +355,7 @@ const hidden: Buffer[] = [];
 const practice = '0193a000-0000-7000-8000-0000000000a1';
 const account = '0193a000-0000-7000-8000-0000000000d1';
 const token = randomBytes(32).toString('base64url');
-/** An invented firm, with one person who may upload for its practice. */
+/** An invented firm, with one person who may upload for its practice by a role of the release. */
 const uploader = `
   INSERT INTO identity.firm (id, state, restricted_administration, time_zone)
   VALUES ('${String(firm)}', 'active', false, 'America/New_York');
@@ -363,17 +363,8 @@ const uploader = `
   VALUES ('${practice}', '${String(firm)}', 'active');
   INSERT INTO identity.account (id, firm_id, kind, state)
   VALUES ('${account}', '${String(firm)}', 'firm_user', 'active');
-  INSERT INTO identity.permission_key (name, permission_group) VALUES ('file.upload', 'work');
-  INSERT INTO identity.permission
-    (name, allows, permission_group, data_class, grantable, widest_scope, agent, release, state)
-  VALUES ('file.upload', 'invented', 'work', 'C4', 'yes', 'firm', false, 'r1', 'in_force');
-  INSERT INTO identity.role_key (code, side) VALUES ('uploader', 'firm');
-  INSERT INTO identity.role (code, name, version, release, state)
-  VALUES ('uploader', 'uploader', 1, 'r1', 'in_force');
-  INSERT INTO identity.role_permission (role_id, permission_id, scope_mark, second_person)
-  SELECT r.id, p.id, 'assigned', false FROM identity.role r, identity.permission p;
   INSERT INTO identity.role_grant (firm_id, account_id, account_kind, role_code, role_side, state)
-  VALUES ('${String(firm)}', '${account}', 'firm_user', 'uploader', 'firm', 'in_force');
+  VALUES ('${String(firm)}', '${account}', 'firm_user', 'biller', 'firm', 'in_force');
   INSERT INTO identity.practice_assignment (firm_id, account_id, all_practices, practice_id, state)
   VALUES ('${String(firm)}', '${account}', false, '${practice}', 'in_force');
   INSERT INTO identity.session (firm_id, account_id, identifier_hash, started_at,
@@ -464,8 +455,8 @@ test(
       assert.ok(!names.some((one) => one.startsWith(name)) && !ofImage.includes(name), name);
     }
 
-    run(sql('rcm', uploader));
     works(release('operations'));
+    run(sql('rcm', uploader));
     run(['exec', '--interactive', container, 'sh', '-c', 'cat > /tmp/second.mjs'], secondServer);
     run([
       ...['exec', '--detach', container],
