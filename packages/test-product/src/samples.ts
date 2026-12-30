@@ -97,6 +97,37 @@ export const samples: Samples = {
     decided_by: () => null,
     decided_at: () => null,
   },
+  'files.page': {
+    file_page_number: () => '1',
+    part_page_number: () => '1',
+    // A Letter page at 200 points an inch, on which nothing has been found yet.
+    width: () => '1700',
+    height: () => '2200',
+    page_kind: () => null,
+    turn_corrected: () => '0',
+    tilt_corrected: () => '0',
+    drawing_version: () => 'pd1-pdfium1-pil1',
+    text_source: () => 'none',
+    reading_confidence: () => null,
+    mask_state: () => 'none',
+    restricted_kind: () => null,
+    // Nothing of it is masked, and so no image of it is kept.
+    masked_image: () => null,
+    image_hash: () => null,
+  },
+  'files.page_mask': {
+    // The number on a cheque, as code proposed it.
+    whole_page: () => 'false',
+    area: () => '{"left": 10, "top": 20, "width": 300, "height": 40}',
+    reason: () => 'cheque',
+    proposed_by_code: () => 'true',
+    marked_by: () => null,
+    confirmed_by: () => null,
+    confirmed_under: () => null,
+    confirmed_at: () => null,
+    replaces_id: () => null,
+    state: () => 'proposed',
+  },
   'files.retention_rule': {
     // The first period that two people did not have to agree to is no shorter than the shipped one.
     years: () => '7',
