@@ -62,6 +62,10 @@ const allowed: Record<string, string[]> = {
   'packages/schema/migrations/20261229140300_removal_functions.sql': ['FOR NO KEY UPDATE'],
   // The end of one session again, with the lock it had.
   'packages/schema/migrations/20261230000700_session_functions_by_scope.sql': ['FOR NO KEY UPDATE'],
+  // The user whose practices are given or taken away, before the row of the assignment.
+  'packages/schema/migrations/20261230060500_practice_assignment_functions.sql': [
+    'FOR NO KEY UPDATE',
+  ],
   'packages/schema/schema.sql': ['FOR NO KEY UPDATE', 'FOR SHARE', 'pg_advisory'],
   'packages/key-store/bootstrap.sql': ['pg_advisory'],
   // The scanner names what it looks for.

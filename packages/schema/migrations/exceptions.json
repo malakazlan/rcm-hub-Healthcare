@@ -523,5 +523,10 @@
     "file": "20261230030100_audit_append_actor_roles.sql",
     "rule": "definer",
     "reason": "The one writer of audit events, replaced with the same arguments, owner, settings and rights: it fills one column more, the roles that the person of the scope holds in its firm, which it reads itself and no caller states (records 002 and 005, LD 219). It is declared in functions.ts and its definition is pinned."
+  },
+  {
+    "file": "20261230060500_practice_assignment_functions.sql",
+    "rule": "definer",
+    "reason": "The four functions by which a practice, or every practice, is given to a user and taken away, on a table that no role that logs in may write (record 003, FR-P2-004). Each takes the firm and who gives from the scope, asks that a person of the staff opened it whose permission reaches the firm and that nobody changes their own, is declared in functions.ts, and its definition is pinned."
   }
 ]

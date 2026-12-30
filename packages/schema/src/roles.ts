@@ -92,6 +92,8 @@ export const owners: Owner[] = [
   { name: 'rcm_owner_files' },
   // The functions that list and end sessions, which no login may do itself (record 004).
   { name: 'rcm_owner_session' },
+  // The functions that say who may see which practice, the only writers of it (record 003).
+  { name: 'rcm_owner_access' },
 ];
 
 /**

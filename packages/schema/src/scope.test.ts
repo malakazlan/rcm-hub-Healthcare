@@ -749,11 +749,11 @@ test('scope: no login role can sign, read the key, or call the writer [ADR-002]'
   );
   // What a runtime role may execute of ours: the readers, the staff opener, the opener of
   // this test, the writer of audit events, the two readers of shipped tables, the four
-  // functions of local dates, and the three of sessions.
+  // functions of local dates, the three of sessions and the four of assignments.
   assert.equal(
     server.sql(
       shared,
-      `SELECT string_agg(p.oid::regprocedure::text, ' ' ORDER BY p.oid::regprocedure::text)
+      `SELECT string_agg(p.oid::regprocedure::text, ' ' ORDER BY p.oid::regprocedure::text COLLATE "C")
          FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
         WHERE n.nspname IN ('platform', 'sample')
           AND has_function_privilege('rcm_application', p.oid, 'EXECUTE')`,
@@ -766,6 +766,10 @@ test('scope: no login role can sign, read the key, or call the writer [ADR-002]'
       'platform.holiday_day(text,date[],date)',
       'platform.local_date(text,timestamp with time zone)',
       'platform.local_instant(text,date,time without time zone)',
+      'platform.practice_assign(uuid,uuid)',
+      'platform.practice_unassign(uuid,uuid)',
+      'platform.practices_assign_all(uuid)',
+      'platform.practices_unassign_all(uuid)',
       'platform.scope_account()',
       'platform.scope_all()',
       'platform.scope_begin(text)',
@@ -874,7 +878,7 @@ test('scope_reaches: how far each mark reaches, and scope_has beside it as it wa
   }
 });
 
-test('scope_reaches: whoever may ask scope_has may ask it, and nobody else [ADR-002, SR-P2-057]', () => {
+test('scope_reaches: whoever may ask scope_has may ask it, the owner of access too, and nobody else [ADR-002, SR-P2-057]', () => {
   const may = (name: string): string =>
     server.sql(
       shared,
@@ -886,7 +890,11 @@ test('scope_reaches: whoever may ask scope_has may ask it, and nobody else [ADR-
     ...['rcm_job_normal', 'rcm_owner_files', 'rcm_owner_queue', 'rcm_owner_scope'],
   ];
   assert.equal(may('platform.scope_has(text)'), who.join(' '));
-  assert.equal(may('platform.scope_reaches(text,uuid)'), who.join(' '));
+  // But the owner of access, which asks how far one permission reaches and never whether one is held.
+  assert.equal(
+    may('platform.scope_reaches(text,uuid)'),
+    [...who, 'rcm_owner_access'].sort().join(' '),
+  );
 });
 
 test('scope: with one setting of the carrier changed, or never set, every reader is silent [ADR-002]', async () => {
@@ -1171,7 +1179,8 @@ test('scope_session: a session stands beside a purpose of any length, and is rea
     ...['rcm_job_normal', 'rcm_owner_audit', 'rcm_owner_files', 'rcm_owner_queue'],
     ...['rcm_owner_scope', 'rcm_owner_session'],
   ];
-  assert.equal(may('platform.scope_account()'), who.join(' '));
+  // And the owner of access, which asks who gives and not from which session.
+  assert.equal(may('platform.scope_account()'), [...who, 'rcm_owner_access'].sort().join(' '));
   assert.equal(may('platform.scope_session()'), who.join(' '));
 });
 
@@ -1423,12 +1432,14 @@ test('functions: the scope readers take no firm or account, and one takes a prac
   // from the scope, and a practice it is given has to be one the scope holds (audit.test.ts).
   // And scope_reaches is asked about a practice: it says whether the scope reaches it.
   // And the two that end sessions, which name a session or a user inside the scope's own
-  // person or firm (session-end.test.ts).
+  // person or firm (session-end.test.ts). And the four that say who may see which practice,
+  // which name a user and a practice of that firm (practice-assignment.test.ts).
   assert.equal(
     server.sql(
       database(),
       `SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-        WHERE n.nspname = 'platform' AND p.proname NOT IN ('scope_open_for_test', 'audit_append', 'scope_reaches', 'session_end', 'sessions_end_of')
+        WHERE n.nspname = 'platform' AND p.proname NOT IN ('scope_open_for_test', 'audit_append', 'scope_reaches', 'session_end', 'sessions_end_of',
+                                'practice_assign', 'practice_unassign', 'practices_assign_all', 'practices_unassign_all')
           AND (has_function_privilege('rcm_application', p.oid, 'EXECUTE')
                OR has_function_privilege('rcm_emergency', p.oid, 'EXECUTE'))
           AND p.proargtypes::oid[] && ARRAY['uuid'::regtype::oid, 'uuid[]'::regtype::oid]`,

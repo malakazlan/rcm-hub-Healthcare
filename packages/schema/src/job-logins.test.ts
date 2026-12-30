@@ -83,6 +83,13 @@ const ofSessions = [
   'platform.sessions_end_of(uuid)',
   'platform.sessions_of_self()',
 ];
+/** What an administrator does with who may see which practice. */
+const ofAssignments = [
+  'platform.practice_assign(uuid,uuid)',
+  'platform.practice_unassign(uuid,uuid)',
+  'platform.practices_assign_all(uuid)',
+  'platform.practices_unassign_all(uuid)',
+];
 const mayExecute: Record<string, string[]> = {
   rcm_migration: ['platform.scope_key_renew()'],
   rcm_application: [
@@ -111,6 +118,7 @@ const mayExecute: Record<string, string[]> = {
     ...asked,
     'platform.scope_begin(text)',
     ...ofSessions,
+    ...ofAssignments,
     enqueues,
     'queue.job_open(text,boolean,uuid[],text,text,uuid,timestamp with time zone,smallint)',
   ],
