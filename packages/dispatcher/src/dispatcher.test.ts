@@ -854,7 +854,8 @@ test('dispatch: an error anywhere before the handler runs nothing [SR-P2-050]', 
     'no field': {},
     'firm that is not true': { firm: false },
     'the firm and practices': { firm: true, practices: [a1] },
-    'the firm and records': { firm: true, records: [] },
+    'the firm and no practices': { firm: true, practices: [], records: [] },
+    'the firm and a record without its id': { firm: true, records: [{ type: 'account' }] },
     'practices that are no list': { practices: a1 },
     'a practice that is no text': { practices: [a1, 7] },
     'practices with a hole': { practices: hole },
@@ -1163,6 +1164,79 @@ test('dispatch: what was done, refused or failed is in the audit trail [FR-P3-04
     },
     { ...refusedLine, code: 'operation.refused', reason: 'permission' },
   ]);
+});
+
+test('dispatch: a refused, failed or replayed act on the firm names its record, and a done one what it says [FR-P3-003, FR-P3-040, LD-220]', async () => {
+  const { account } = people.manager;
+  const named = { type: 'account', id: account };
+  /** The outcome, the practice and the record of each event. */
+  const told = (of: Sample): unknown[] =>
+    of.events().map(({ outcome, practice, record }) => [outcome, practice, record]);
+  const target = () => ({ firm: true, records: [named, { type: 'account', id: noNote }] });
+
+  // The permission reaches the practices alone.
+  const refused = read({ target });
+  assert.deepEqual(await refused.dispatch(reading()), { answer: 'not_found' });
+  assert.deepEqual([refused.ran(), told(refused)], [0, [['refused', null, account]]]);
+
+  // One that every session may run, so that the handler is come to.
+  const open: Change = { target, permission: { none: 'own_session' } };
+  const byHandler = sample(noteRead, () => Promise.reject(new RefusedWith('not_found')), open);
+  assert.deepEqual(await byHandler.dispatch(reading()), { answer: 'not_found' });
+  assert.deepEqual([byHandler.ran(), told(byHandler)], [1, [['refused', null, account]]]);
+  const failing = sample(noteRead, () => Promise.reject(new Error('x')), open);
+  assert.deepEqual(await failing.dispatch(reading()), { answer: 'failed' });
+  assert.deepEqual([failing.ran(), told(failing)], [1, [['failed', null, account]]]);
+
+  // What was done says its own handler, and the replay of it what the call was about.
+  const bare = (more: Change): Sample =>
+    sample(
+      noteAdd,
+      async (_, { audit }) => {
+        await audit();
+        return { id: noNote };
+      },
+      { ...open, ...more },
+    );
+  for (const [of, record] of [
+    [bare({}), account],
+    [bare({ target: () => ({ firm: true }) }), null],
+    [bare({ target: () => ({ firm: true, records: [] }) }), null],
+  ] as const) {
+    const call = adding('of the firm itself');
+    assert.equal((await of.dispatch(call)).answer, 'ok');
+    assert.deepEqual(await of.dispatch(call), { answer: 'ok', replayed: true, made: {} });
+    assert.deepEqual(
+      [of.ran(), told(of), of.details()],
+      [
+        1,
+        [
+          ['done', null, null],
+          ['done', null, record],
+        ],
+        [null, again],
+      ],
+    );
+  }
+});
+
+test('dispatch: a record that is only of a practice is not named beside the firm, and the log says so [FR-P3-003, FR-P3-040, LD-220]', async () => {
+  const about = (type: string): Change => ({
+    target: () => ({ firm: true, records: [{ type, id: note1 }] }),
+  });
+  // The event is not written without the record instead: such a target is a mistake of ours,
+  // and it is told.
+  for (const type of ['part', 'removal', 'classification', 'upload']) {
+    const wrong = read(about(type));
+    assert.deepEqual(await wrong.dispatch(reading()), { answer: 'not_found' });
+    assert.deepEqual(wrong.events(), [], type);
+    const [line, ...more] = wrong.said();
+    assert.deepEqual(
+      [line?.level, line?.code, line?.error, more.length],
+      ['error', 'operation.unrecorded', 'DatabaseError', 1],
+      type,
+    );
+  }
 });
 
 test('dispatch: a read answers only when its event is committed [FR-P3-041]', async () => {

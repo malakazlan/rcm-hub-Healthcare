@@ -191,6 +191,33 @@ test('authorize: the mark of the permission decides which practices it reaches [
   assert.deepEqual(under(['own', 'assigned'], { practices: ['practice-1'] }), allowed);
 });
 
+test('authorize: a record beside the firm changes no decision [FR-P2-061, FR-P2-020, LD-220]', () => {
+  const assigned = { permissions: marked('assigned') };
+  const cases: [what: string, change: Partial<Subject>, verdict: Verdict][] = [
+    ['the mark of the firm', { permissions: marked('firm') }, allowed],
+    ['of two marks one is the firm’s', { permissions: marked('assigned', 'firm') }, allowed],
+    ['assigned to some', assigned, refusedFor.scope],
+    ['assigned to all', { ...assigned, everyPractice: true }, refusedFor.scope],
+    ['a mark without a meaning', { permissions: marked('own') }, refusedFor.scope],
+    ['no permission', { permissions: [] }, refusedFor.permission],
+  ];
+  for (const [what, change, verdict] of cases) {
+    for (const records of [
+      undefined,
+      [],
+      [{ type: 'account', id: 'account-1' }],
+      // Not by what the record is either, nor by one that is a practice of the person.
+      [
+        { type: 'practice', id: 'practice-1' },
+        { type: 'part', id: 'part-1' },
+      ],
+    ]) {
+      const target = { firm: true, ...(records && { records }) };
+      assert.deepEqual(as(change, { target }), verdict, `${what}: ${JSON.stringify(records)}`);
+    }
+  }
+});
+
 test('authorize: a mark that no module has given a meaning covers nothing [FR-P2-061, SR-P2-050]', () => {
   const marks = [
     'own',
@@ -400,12 +427,14 @@ test('authorize: a value of the wrong form refuses [SR-P2-050]', () => {
     { practices: hole },
     { practices: ['practice-1', undefined] },
     { firm: true, practices: [1] },
+    { firm: true, records: 'note-1' },
+    { firm: true, records: [{ type: 'note' }] },
     { practices, records: 'note-1' },
     { practices, records: [null] },
     { practices, records: [{ type: 'note' }] },
     { practices, records: [{ type: 1, id: 'note-1' }] },
   ];
-  assert.equal(wrongTargets.length, 18);
+  assert.equal(wrongTargets.length, 20);
   for (const [index, target] of wrongTargets.entries()) {
     assert.deepEqual(on({ target }), refusedFor.defect, `target ${String(index)}`);
     const most = as({ everyPractice: true, permissions: marked('firm') }, { target });

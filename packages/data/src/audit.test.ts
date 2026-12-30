@@ -968,6 +968,20 @@ test('audit: a refusal about something outside the scope is recorded without it 
   );
 });
 
+test('audit: a record that lacks its practice is a mistake to be told, and no event is written without it [FR-P3-040, LD-220]', async () => {
+  for (const type of ['part', 'removal', 'classification', 'upload']) {
+    const no = new Refused('not for this caller');
+    const action = actionOf();
+    const subject = { record: { type, id: uuid('16') } };
+    assert.equal(
+      await refused(db.act(tokenOf('adminA'), { action, subject }, () => Promise.reject(no))),
+      no,
+    );
+    assert.equal(((no as { unrecorded?: unknown }).unrecorded as DatabaseError).kind, 'check');
+    assert.deepEqual(events(action), [], type);
+  }
+});
+
 test('audit: an act that names another session is refused by the database, and nothing of it is written [FR-P3-004, ADR-002, LD-214]', async (t) => {
   // A careless function with the rights of its caller, as a statement of the work can reach it.
   server.sql(

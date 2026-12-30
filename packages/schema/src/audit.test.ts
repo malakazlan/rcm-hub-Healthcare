@@ -962,6 +962,42 @@ test('audit: the firm and the actor are those of the scope, whatever the caller 
   );
 });
 
+test('audit: an account of another firm that is named tells nothing of that firm [FR-P2-001, FR-P3-039, ADR-002, LD-220]', async () => {
+  // Known in the second firm, under an identifier of its own.
+  const inB: Stated = { firm: firmB, account: adminB, all: true, session };
+  const ofAccount = (record: string): Given => ({ ...base, record_type: 'account', record });
+  await appended(inB, ofAccount(adminB));
+  const its = 'SELECT * FROM audit.identity_record WHERE firm_id = $1 ORDER BY id';
+  const before = await read(its, [firmB]);
+
+  // The one that the second firm has and one that nobody has leave the same event.
+  const there = await eventOf(await appended(everywhere, ofAccount(adminB)));
+  const nowhere = await eventOf(await appended(everywhere, ofAccount(uuid('96'))));
+  const rest = ({ id, occurred_at, record_identifier, ...columns }: Row): Row => {
+    assert.ok(id !== undefined && occurred_at !== undefined && record_identifier !== null);
+    return columns;
+  };
+  assert.deepEqual(rest(there), rest(nowhere));
+  assert.deepEqual([there.firm_id, there.practice_id], [firmA, null]);
+  // No column holds what the row of the second firm says, and that row is as it was.
+  const values = Object.values(there).map(String);
+  const theirs = before.filter(({ subject_id: of }) => of === adminB);
+  assert.equal(theirs.length, 1);
+  for (const one of [theirs[0]?.id, theirs[0]?.internal_identifier, adminB, firmB]) {
+    assert.equal(values.includes(String(one)), false);
+  }
+  assert.deepEqual(await read(its, [firmB]), before);
+  // What the first firm keeps of it: that it named this key, of no practice.
+  assert.deepEqual(
+    await read(
+      `SELECT internal_identifier, practice_id, state FROM audit.identity_record
+        WHERE firm_id = $1 AND subject_type = 'account' AND subject_id = $2`,
+      [firmA, adminB],
+    ),
+    [{ internal_identifier: there.record_identifier, practice_id: null, state: 'current' }],
+  );
+});
+
 const notOfTheScope = {
   code: notPermitted,
   message: 'the job or the session is not one of the scope',
