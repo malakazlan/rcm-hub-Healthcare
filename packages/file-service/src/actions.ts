@@ -34,6 +34,24 @@ export const fileActions: readonly Action[] = [
     detailKeys: ['reason'],
     writtenBy: 'function',
   }),
+  defineAction({
+    code: 'file.read',
+    class: 'change',
+    detailKeys: ['pages', 'words', 'proposals', 'turned', 'held', 'masks_moved'],
+  }),
+  // How else a reading ends, and that a document which a card held is read again (FR-P4-145).
+  defineAction({
+    code: 'file.read_failed',
+    class: 'other',
+    detailKeys: ['reason', 'attempt'],
+    writtenBy: 'function',
+  }),
+  defineAction({
+    code: 'file.read_released',
+    class: 'change',
+    detailKeys: [],
+    writtenBy: 'function',
+  }),
   // The documents (SR-P4-043). `part` names a document of the firm, whose event has no record.
   defineAction({
     code: 'document.opened',

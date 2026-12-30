@@ -777,6 +777,8 @@ test('inScope: an error of the database leaves as a kind and a code only [ADR-04
       of({ code: '40P01' }),
       of({ code: '40001' }),
       of({ code: '23503', constraint: 'note_firm_id_fkey' }),
+      // Two rows that an exclusion constraint keeps apart, as a unique index does.
+      of({ code: '23P01', constraint: 'note_apart' }),
       of({ code: '57P01' }),
       of({ code: '08006' }),
       of({ code: '08P01', message: 'query_wait_timeout' }),
@@ -810,6 +812,7 @@ test('inScope: an error of the database leaves as a kind and a code only [ADR-04
       'deadlock 40P01',
       'serialization 40001',
       'reference 23503',
+      'unique 23P01',
       'gone 57P01',
       'gone 08006',
       'busy 08P01',

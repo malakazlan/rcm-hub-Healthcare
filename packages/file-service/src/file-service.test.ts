@@ -227,7 +227,10 @@ test("sealed object: a scan of the store finds no clear byte, and the location i
     'keptPage',
     'keysNotConnected',
     'pageCache',
+    'pageDrawLimits',
+    'pageReadLimits',
     'placeNotKnown',
+    'readPart',
     'removeLeftDrawings',
     'surveyLimits',
   ]);

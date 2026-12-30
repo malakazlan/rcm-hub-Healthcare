@@ -1055,6 +1055,26 @@ test("pages: a Letter page's row says 1,700 by 2,200 and the drawing version of 
   assert.deepEqual(lastDetail(), { kind: 'zip', parts: 3, pages: 3 });
 });
 
+test('pages: a part keeps the kind of its own bytes: `pdf` and `png` of an archive of both, `csv` of a table, and `pdf` of a PDF alone [FR-P4-050, LD-F-67]', async () => {
+  const image = png({ width: 3, height: 1, colourType: 0, rows: [[1, 2, 3]] });
+  const archive = await received(
+    zipOf([
+      { name: 'a.pdf', data: theirPdf(1) },
+      { name: 'b.png', data: image },
+      { name: 'c.csv', data: theirCsv() },
+    ]),
+  );
+  assert.deepEqual(await check(archive), { outcome: 'sealed', parts: 3 });
+  assert.deepEqual(
+    rowsOf('part', 'number').map((part) => part.file_kind),
+    ['pdf', 'png', 'csv'],
+  );
+  const alone = await received(theirPdf(1));
+  assert.deepEqual(await check(alone), { outcome: 'sealed', parts: 1 });
+  const own = rowsOf('part').find((part) => part.received_file_id === alone);
+  assert.equal(own?.file_kind, 'pdf');
+});
+
 test('pages: a file without pages is not surveyed [FR-P4-050]', async () => {
   const file = await received(theirCsv());
   const pythonSandbox: Sandbox = { run: () => assert.fail('it was surveyed') };

@@ -13,6 +13,8 @@ export interface ClearFiles {
   write: (bytes: AsyncIterable<Uint8Array>) => Promise<void>;
   /** Takes one entry out of the output of a child, or throws when no file of this size is there. */
   take: (outputDir: string, number: number, size: number) => Promise<void>;
+  /** The path of a directory of this name, which the first call for it makes. */
+  folder: (name: string) => Promise<string>;
   remove: () => Promise<void>;
 }
 
@@ -38,6 +40,11 @@ export async function clearFiles(root: string, step: string): Promise<ClearFiles
       if (!found.isFile() || found.size !== size) throw new Error('file.check.entry_not_there');
       await rename(from, entry(number));
       await chmod(entry(number), 0o600);
+    },
+    folder: async (name) => {
+      const path = join(folder, name);
+      await mkdir(path, { recursive: true, mode: 0o700 });
+      return path;
     },
     remove: async () => {
       await rm(folder, { recursive: true, force: true });

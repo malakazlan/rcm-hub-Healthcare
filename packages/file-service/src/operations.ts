@@ -110,7 +110,7 @@ const removalTarget = ({ practice, removal }: OfRemoval) =>
 const removalReason = z.enum(['wrong_practice', 'wrong_patient', 'uploaded_by_mistake']);
 
 /**
- * The operations by which files come in and are checked, documents are read, sorted, taken out of
+ * The operations by which files come in, are checked and are read, documents are opened, sorted, taken out of
  * use, brought back and taken away, and it is said how long they are kept.
  */
 export function fileOperations(ports: UploadPorts): readonly unknown[] {
@@ -231,6 +231,25 @@ export function fileOperations(ports: UploadPorts): readonly unknown[] {
       // transaction cannot do: such a runner has taken a step that is not its own.
       handler: () => {
         ports.logger.warn('file.check.wrong_runner', { op: 'file.check' });
+        throw new RefusedWith('conflict');
+      },
+    }),
+    defineOperation({
+      ...shared(),
+      name: 'file.read',
+      kind: 'change',
+      callers: ['job'],
+      // The step says whose the document is: its functions ask for the practices of the job.
+      target: () => ({ firm: true }),
+      idempotency: 'step_key',
+      input: z.strictObject({
+        subject: z.strictObject({ kind: z.literal('part'), id: z.uuid() }),
+      }),
+      output: z.object({ outcome: z.enum(['ready', 'held']) }),
+      audit: { action: 'file.read' },
+      // As the check of a file, it has work outside a transaction.
+      handler: () => {
+        ports.logger.warn('file.read.wrong_runner', { op: 'file.read' });
         throw new RefusedWith('conflict');
       },
     }),

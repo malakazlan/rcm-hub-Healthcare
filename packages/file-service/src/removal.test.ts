@@ -446,6 +446,10 @@ test('remove: reason wrong_practice; the second receipt under the other practice
       'files.kind_move(files.part,text)',
       'files.part_remove(uuid,integer,text)',
       'files.part_restore(uuid)',
+      'files.read_begin(uuid)',
+      'files.read_fail(uuid,text)',
+      'files.read_release(uuid)',
+      'files.read_store(uuid,jsonb)',
     ],
   );
   assert.deepEqual(

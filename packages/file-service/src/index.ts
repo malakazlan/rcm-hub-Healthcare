@@ -1,12 +1,6 @@
 export { fileActions } from './actions.ts';
 export { fileCheckLimits } from './check-child.ts';
-export {
-  checkFile,
-  type CheckOutcome,
-  type CheckPorts,
-  type Halves,
-  type ScannerCounters,
-} from './check.ts';
+export { checkFile, type CheckOutcome, type CheckPorts, type ScannerCounters } from './check.ts';
 export { discardObject, type DiscardPorts, type ObjectToDiscard } from './discard-object.ts';
 export { FileServiceError, type FileServiceReason } from './error.ts';
 export {
@@ -31,4 +25,8 @@ export {
   type UploadPorts,
 } from './ports.ts';
 export { directoryQuarantine } from './quarantine.ts';
+export type { Halves } from './step-halves.ts';
+export { pageDrawLimits } from './draw-child.ts';
+export { pageReadLimits } from './read-child.ts';
+export { readPart, type ReadOutcome, type ReadPorts } from './read.ts';
 export { surveyLimits } from './survey-child.ts';

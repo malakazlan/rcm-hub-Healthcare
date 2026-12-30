@@ -47,6 +47,7 @@ const kinds: Readonly<Record<string, ErrorKind>> = {
   '40P01': 'deadlock',
   '40001': 'serialization',
   '23505': 'unique',
+  '23P01': 'unique',
   '23503': 'reference',
   '23514': 'check',
   '23502': 'check',
