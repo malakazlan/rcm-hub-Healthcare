@@ -89,7 +89,10 @@ test('catalogue: an entry names its permission, or a reviewed reason for none [F
 
   const own = { permission: { none: 'own_session' } };
   const isPublic = { permission: { none: 'public_status' } };
-  for (const entry of [noteRead, noteAdd, noteSweep]) assert.deepEqual(alone(entry, own), []);
+  const ofNotices = { permission: { none: 'own_notices' } };
+  for (const entry of [noteRead, noteAdd, noteSweep]) {
+    for (const its of [own, ofNotices]) assert.deepEqual(alone(entry, its), []);
+  }
   assert.deepEqual(alone(noteRead, isPublic), []);
   for (const entry of [noteAdd, noteSweep]) {
     assert.deepEqual(alone(entry, isPublic), [
@@ -98,7 +101,7 @@ test('catalogue: an entry names its permission, or a reviewed reason for none [F
   }
   for (const none of ['because', 'toString', '', undefined, 1]) {
     assert.deepEqual(wrongWith({ permission: { none } }), [
-      'its reason for no permission is not on the list; write one of own_session, public_status, or name its permission',
+      'its reason for no permission is not on the list; write one of own_session, own_notices, public_status, or name its permission',
     ]);
   }
 });
@@ -108,22 +111,28 @@ test('catalogue: a change names its audit action [FR-P3-001]', () => {
   assert.deepEqual(wrongWith({ audit: { action: `a${'b'.repeat(62)}` } }), []);
   assert.deepEqual(alone(noteRead, { audit: { action: 'sample.note_viewed' } }), []);
   assert.deepEqual(alone(noteRead, { audit: { none: 'own_session_read' } }), []);
+  assert.deepEqual(alone(noteRead, { audit: { none: 'own_notices_read' } }), []);
   assert.deepEqual(alone(noteRead, { audit: { none: 'public_status' } }), []);
   assert.deepEqual(alone(noteRead, { audit: { none: 'firm_settings_read' } }), []);
 
-  // The one reason of a change is for a change alone, and for the one that it names.
-  const chunk = { name: 'file.upload.chunk', audit: { none: 'upload_chunk' } };
-  assert.deepEqual(alone(noteAdd, chunk), []);
-  assert.deepEqual(alone(noteSweep, chunk), [
-    'file.upload.chunk: only a read leaves no audit event; write audit: { action: ... }',
-  ]);
-  for (const name of ['sample.note_add', 'file.upload.complete']) {
-    assert.deepEqual(alone(noteAdd, { ...chunk, name }), [
-      `${name}: its reason for no audit event is that of file.upload.chunk alone; write audit: { action: ... }`,
+  // Each reason of a change is for a change alone, and for the one that it names.
+  for (const [none, its] of [
+    ['upload_chunk', 'file.upload.chunk'],
+    ['own_notice_opened', 'notice.open_own'],
+  ] as const) {
+    const silent = { name: its, audit: { none } };
+    assert.deepEqual(alone(noteAdd, silent), []);
+    assert.deepEqual(alone(noteSweep, silent), [
+      `${its}: only a read leaves no audit event; write audit: { action: ... }`,
     ]);
+    for (const name of ['sample.note_add', 'file.upload.complete']) {
+      assert.deepEqual(alone(noteAdd, { ...silent, name }), [
+        `${name}: its reason for no audit event is that of ${its} alone; write audit: { action: ... }`,
+      ]);
+    }
   }
   for (const entry of [noteAdd, noteSweep]) {
-    for (const none of ['own_session_read', 'public_status', 'firm_settings_read', 'because']) {
+    for (const none of ['own_session_read', 'own_notices_read', 'public_status', 'because']) {
       assert.deepEqual(alone(entry, { audit: { none } }), [
         'only a read leaves no audit event; write audit: { action: ... }',
       ]);
@@ -131,7 +140,7 @@ test('catalogue: a change names its audit action [FR-P3-001]', () => {
   }
   for (const none of ['own_session', 'upload_chunk', 'because', 'toString', undefined]) {
     assert.deepEqual(alone(noteRead, { audit: { none } }), [
-      'its reason for no audit event is not on the list; write one of own_session_read, public_status, firm_settings_read, or name its action',
+      'its reason for no audit event is not on the list; write one of own_session_read, own_notices_read, public_status, firm_settings_read, or name its action',
     ]);
   }
   for (const action of ['', 'Sample.added', '1a', '.a', 'a-b', 'a b', `a${'b'.repeat(63)}`, 1]) {
@@ -226,7 +235,9 @@ test('catalogue: an entry says in which states of the firm it runs [FR-P2-034]',
   assert.deepEqual(wrongWith(leaving), [
     'a change does not run for a firm that is leaving; take leaving out of runsIn',
   ]);
-  assert.deepEqual(wrongWith({ ...leaving, permission: { none: 'own_session' } }), []);
+  for (const none of ['own_session', 'own_notices']) {
+    assert.deepEqual(wrongWith({ ...leaving, permission: { none } }), []);
+  }
   assert.equal(wrongWith({ ...leaving, permission: { none: 'public_status' } }).length, 2);
   assert.deepEqual(alone(noteRead, leaving), []);
   assert.deepEqual(alone(noteSweep, leaving), []);
@@ -677,15 +688,26 @@ test('structure: the package exports the catalogue, the names and the closed lis
     'stepKinds',
     'toolName',
   ]);
-  assert.deepEqual(Object.keys(noPermissionReasons), ['own_session', 'public_status']);
+  assert.deepEqual(Object.keys(noPermissionReasons), [
+    'own_session',
+    'own_notices',
+    'public_status',
+  ]);
   assert.deepEqual(Object.keys(noAuditReasons), [
     'own_session_read',
+    'own_notices_read',
     'public_status',
     'firm_settings_read',
   ]);
-  const { upload_chunk, ...more } = exported.noChangeAuditReasons;
-  assert.deepEqual([upload_chunk.operation, more], ['file.upload.chunk', {}]);
-  const every = { ...noPermissionReasons, ...noAuditReasons, upload_chunk: upload_chunk.sentence };
+  const { upload_chunk, own_notice_opened, ...more } = exported.noChangeAuditReasons;
+  assert.deepEqual(
+    [upload_chunk.operation, own_notice_opened.operation, more],
+    ['file.upload.chunk', 'notice.open_own', {}],
+  );
+  const every = {
+    ...{ ...noPermissionReasons, ...noAuditReasons },
+    ...{ upload_chunk: upload_chunk.sentence, own_notice_opened: own_notice_opened.sentence },
+  };
   for (const sentence of Object.values(every)) {
     assert.match(sentence, /^[A-Z].{20,}\.$/);
   }
@@ -696,6 +718,7 @@ test('structure: the package exports the catalogue, the names and the closed lis
     noAuditReasons,
     exported.noChangeAuditReasons,
     upload_chunk,
+    own_notice_opened,
   ]) {
     assert.ok(Object.isFrozen(list));
   }

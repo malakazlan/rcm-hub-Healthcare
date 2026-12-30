@@ -97,6 +97,9 @@ const codeProblems = (code: unknown): string[] =>
 /** As many as the row of an operation holds: `platform.operation.permissions`. */
 const mostPermissions = 10;
 
+/** The reasons with which a caller also changes something: it is their own. */
+const ofOneself: ReadonlySet<unknown> = new Set(['own_session', 'own_notices']);
+
 const permissionForm =
   'its permission is not of a known form; write a code, { anyOf: [code, code] } or { none: reason }';
 
@@ -125,7 +128,7 @@ function permissionProblems(held: unknown, entry: Entry): string[] {
         `its reason for no permission is not on the list; write one of ${Object.keys(noPermissionReasons).join(', ')}, or name its permission`,
       ];
     }
-    return values.none !== 'own_session' && (entry.kind === 'change' || entry.kind === 'system')
+    return !ofOneself.has(values.none) && (entry.kind === 'change' || entry.kind === 'system')
       ? ['only a read asks for no permission with this reason; name its permission']
       : [];
   }
@@ -240,8 +243,8 @@ function idempotencyProblems(held: unknown, entry: Entry): string[] {
       ];
 }
 
-const isOwnSession = (permission: unknown): boolean =>
-  isObject(permission) && fieldsOf(permission, '').values.none === 'own_session';
+const isOfOneself = (permission: unknown): boolean =>
+  isObject(permission) && ofOneself.has(fieldsOf(permission, '').values.none);
 
 const isFunction: Check = (held, _entry, field) =>
   typeof held === 'function' ? [] : [`its ${field} is not a function; write one`];
@@ -263,7 +266,7 @@ const checks: Readonly<Record<keyof Operation, Check>> = {
   ],
   runsIn: (held, entry) => [
     ...listProblems('runsIn', held, firmStates),
-    ...(entry.kind === 'change' && names(held, 'leaving') && !isOwnSession(entry.permission)
+    ...(entry.kind === 'change' && names(held, 'leaving') && !isOfOneself(entry.permission)
       ? ['a change does not run for a firm that is leaving; take leaving out of runsIn']
       : []),
   ],
