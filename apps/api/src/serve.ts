@@ -1,9 +1,16 @@
 import { catalogue } from '@rcm/catalogue';
 import { openDatabase, openResolver, type Database, type Reach, type Resolver } from '@rcm/data';
 import { dispatcher, unrecordedTo } from '@rcm/dispatcher';
-import { directoryQuarantine, placeNotKnown } from '@rcm/file-service';
+import {
+  directoryQuarantine,
+  pageCache,
+  placeNotKnown,
+  removeLeftDrawings,
+  type PagePorts,
+} from '@rcm/file-service';
 import { createLogger, processOutput } from '@rcm/logger';
 import { directoryStore } from '@rcm/object-store';
+import { sandboxFor, type Sandbox } from '@rcm/sandbox';
 import { tables } from '@rcm/schema';
 import type { FastifyInstance } from 'fastify';
 import { actionsWith } from './actions.ts';
@@ -77,8 +84,10 @@ export async function serve(
   // A build that is refused below is not written: the log drops it by the same rule.
   const log = createLogger({ service: 'api', build: env.BUILD ?? 'dev' }, output.write);
   let settings: Settings;
+  let pages: PagePorts | null;
   try {
     settings = settingsOf(env);
+    pages = pagePorts(settings);
   } catch (error) {
     log.error('error.unhandled', error);
     process.exitCode = 1;
@@ -93,6 +102,7 @@ export async function serve(
     acceptedHashes,
     // What tells where a call comes from is to stand here. Until then no document leaves.
     whereFrom: placeNotKnown,
+    pages,
     logger: log,
   };
   const registry = catalogue(
@@ -142,6 +152,7 @@ export async function serve(
           },
           uploads: files !== null,
           downloads,
+          pages,
           sessions,
           proxyHops: settings.proxyHops,
         },
@@ -192,6 +203,24 @@ export async function serve(
     log.info('files.on', { profile });
     log.warn('files.location_unknown');
   }
+}
+
+/** What the pictures of pages are drawn with. Outside of `dev` a child runs in its jail alone. */
+function pagePorts({ pages, profile }: Settings): PagePorts | null {
+  if (pages === null) return null;
+  const { cache, cacheBytes, sandboxRoot, child } = pages;
+  let sandbox: Sandbox;
+  try {
+    sandbox = sandboxFor(profile, sandboxRoot, 'python');
+  } catch (error) {
+    if (!(error instanceof Error) || error.message !== 'sandbox.nsjail_missing') throw error;
+    throw withCode('setting.rcm_nsjail', 'set RCM_NSJAIL to the program of the jail');
+  }
+  removeLeftDrawings(sandboxRoot);
+  return {
+    cache: pageCache({ directory: cache, bytes: cacheBytes }),
+    ...{ sandboxRoot, child, sandbox },
+  };
 }
 
 /** On this computer only, unless another address is given. */

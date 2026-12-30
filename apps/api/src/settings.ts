@@ -10,9 +10,10 @@ import {
   statSync,
 } from 'node:fs';
 import { isIP } from 'node:net';
-import { isAbsolute, relative, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import type { KeyClientOptions } from '@rcm/key-client';
 import { isBuild } from '@rcm/logger';
+import type { Child } from '@rcm/sandbox';
 import { logins } from '@rcm/schema';
 import { databaseOf } from '@rcm/work-channel';
 import { originOf, type SessionSettings } from './session-gate.ts';
@@ -31,6 +32,8 @@ export interface Settings {
   files: { store: string; quarantine: string } | null;
   /** The directory in which a file is verified before it leaves, or null: nothing leaves. */
   downloads: string | null;
+  /** What the pictures of pages are drawn with and where they stand, or null: no page is shown. */
+  pages: { cache: string; cacheBytes: number; sandboxRoot: string; child: Child } | null;
   /** What the server may hold: under `start`, the files of a list alone. */
   profile: 'dev' | 'start';
   /** The SHA-256 of each file of that list, or null for whatever comes. */
@@ -97,6 +100,7 @@ export function settingsOf(env: NodeJS.ProcessEnv): Settings {
   }
   const files = filesOf(env);
   const downloads = downloadsOf(env, files);
+  const pages = pagesOf(env, files, downloads);
   const keys = keysOf(env);
   const sessions = sessionsOf(env);
   const hops = env.RCM_PROXY_HOPS ?? '0';
@@ -104,7 +108,7 @@ export function settingsOf(env: NodeJS.ProcessEnv): Settings {
     throw wrong('RCM_PROXY_HOPS', 'set RCM_PROXY_HOPS to a number from 0 to 3');
   }
   return {
-    ...{ port, host, build, database, connections, files, downloads },
+    ...{ port, host, build, database, connections, files, downloads, pages },
     ...{ ...profileOf(env), keys, sessions },
     resolver: sessions === null ? null : resolverOf(env),
     proxyHops: Number(hops),
@@ -164,22 +168,119 @@ function downloadsOf(
       'RCM_DOWNLOAD_DIR is read beside RCM_FILE_STORE_DIR and RCM_UPLOAD_DIR: set them too',
     );
   }
-  const real = writableDirectory(downloads);
-  // Windows has no such rights, and says that all may do everything.
-  const isOpen =
-    real !== null && process.platform !== 'win32' && (statSync(real).mode & 0o077) !== 0;
-  if (real === null || isOpen) {
+  if (!isClosedDirectory(downloads)) {
     throw refused(
       'set RCM_DOWNLOAD_DIR to the absolute path of a directory that is there, can be written and is closed to others (0700)',
     );
   }
-  for (const other of [realpathSync(files.store), realpathSync(files.quarantine)]) {
-    if (!isWithin(real, other) && !isWithin(other, real)) continue;
+  if (!isApart(downloads, [files.store, files.quarantine])) {
     throw refused(
       'set RCM_DOWNLOAD_DIR to a directory of its own, neither inside nor around the store or the quarantine',
     );
   }
   return downloads;
+}
+
+/** The variables of the pictures of pages. All are read beside the first of them, and only then. */
+const namesOfPages = [
+  'RCM_PAGE_CACHE_BYTES',
+  'RCM_SANDBOX_DIR',
+  'RCM_PAGE_DRAW_VENV',
+  'RCM_PAGE_DRAW_CODE',
+] as const;
+const [leastCache, mostCache] = [100 * 1024 ** 2, 1024 ** 4];
+
+/**
+ * The cache of the pictures, the directory in which their child runs and the child itself. The
+ * two directories hold pages in clear: each is closed to others and apart from every other one.
+ */
+function pagesOf(
+  env: NodeJS.ProcessEnv,
+  files: Settings['files'],
+  downloads: string | null,
+): Settings['pages'] {
+  const cache = env.RCM_PAGE_CACHE_DIR;
+  if (cache === undefined) return null;
+  if (files === null) {
+    throw wrong(
+      'RCM_PAGE_CACHE_DIR',
+      'RCM_PAGE_CACHE_DIR is read beside RCM_FILE_STORE_DIR and RCM_UPLOAD_DIR: set them too',
+    );
+  }
+  const [bytes, sandboxRoot, venv, code] = namesOfPages.map((name) => {
+    const value = env[name];
+    if (value === undefined) throw wrong(name, `set ${name} too: pages are shown with all of it`);
+    return value;
+  }) as [string, string, string, string];
+  const others = [files.store, files.quarantine, ...(downloads === null ? [] : [downloads])];
+  for (const [name, path] of [
+    ['RCM_PAGE_CACHE_DIR', cache],
+    ['RCM_SANDBOX_DIR', sandboxRoot],
+  ] as const) {
+    if (!isClosedDirectory(path)) {
+      throw wrong(
+        name,
+        `set ${name} to the absolute path of a directory that is there, can be written and is closed to others (0700)`,
+      );
+    }
+    if (!isApart(path, others)) {
+      throw wrong(name, `set ${name} to a directory of its own, neither inside nor around another`);
+    }
+    others.push(path);
+  }
+  const cacheBytes = Number(bytes);
+  if (!/^[1-9]\d{0,12}$/.test(bytes) || cacheBytes < leastCache || cacheBytes > mostCache) {
+    throw wrong(
+      'RCM_PAGE_CACHE_BYTES',
+      `set RCM_PAGE_CACHE_BYTES to a number from ${String(leastCache)} to ${String(mostCache)}`,
+    );
+  }
+  return { cache, cacheBytes, sandboxRoot, child: drawingChild(venv, code) };
+}
+
+/** The child in Python, by the environment that was made for it and the folder of its code. */
+function drawingChild(venv: string, code: string): Child {
+  const interpreter = join(venv, 'bin/python');
+  let home: string;
+  try {
+    if (!isAbsolute(venv)) throw new Error('no whole path');
+    accessSync(interpreter, constants.X_OK);
+    home = dirname(dirname(realpathSync(interpreter)));
+  } catch {
+    throw wrong(
+      'RCM_PAGE_DRAW_VENV',
+      'set RCM_PAGE_DRAW_VENV to the whole path of an environment that `uv sync --locked` made',
+    );
+  }
+  try {
+    if (!isAbsolute(code)) throw new Error('no whole path');
+    accessSync(join(code, '__main__.py'), constants.R_OK);
+  } catch {
+    throw wrong(
+      'RCM_PAGE_DRAW_CODE',
+      'set RCM_PAGE_DRAW_CODE to the whole path of the folder of the program that draws pages',
+    );
+  }
+  return {
+    program: [interpreter, '-I', '-S', '-B', code],
+    // Side by side: a jail cannot mount a directory below one that it has mounted.
+    code: [home, venv, code],
+  };
+}
+
+/** Whether a path is a directory to write in that is closed to others. */
+function isClosedDirectory(path: string): boolean {
+  const real = writableDirectory(path);
+  // Windows has no such rights, and says that all may do everything.
+  return real !== null && (process.platform === 'win32' || (statSync(real).mode & 0o077) === 0);
+}
+
+/** Whether a directory is neither inside nor around one of the others. All are there. */
+function isApart(path: string, others: readonly string[]): boolean {
+  const real = realpathSync(path);
+  return others
+    .map((other) => realpathSync(other))
+    .every((other) => !isWithin(real, other) && !isWithin(other, real));
 }
 
 /** Where a directory really is, or null for a path that is none to write in. */
