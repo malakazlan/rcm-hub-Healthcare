@@ -1472,6 +1472,7 @@ test('locks: the envelope of a step comes first, the rows of a firm keep their o
       '5/4 files.classification_and_link',
       '5/5 files.refused_file_record',
       '5/6 files.page',
+      '5/7 files.text_flag',
       '5/9 files.stored_object',
       '7/5 identity.session',
       '8/0 identity.job',
