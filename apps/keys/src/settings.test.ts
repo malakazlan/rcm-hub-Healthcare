@@ -15,6 +15,9 @@ const shop = workshop();
 after(shop.remove);
 let env: Record<string, string>;
 before(() => {
+  // `node --test` starts this file with all of its options, also those that nobody gave. The
+  // service is started with none.
+  process.execArgv = [];
   const authority = shop.authority();
   const { cert, key } = authority.issue('/CN=localhost');
   const file = (name: string, text: string): string => shop.write(name, text);

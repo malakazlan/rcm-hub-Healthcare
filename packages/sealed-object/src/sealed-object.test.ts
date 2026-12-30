@@ -107,7 +107,9 @@ test('sealed object: each vector opens with a second computation [ADR-021]', asy
       seal(vectorKey(), vector.binding, sourceOf(clearBytes(vector.clearLength))),
     );
     const prefix = hex(sealed.subarray(5, headerLength));
-    const key = await subtle.importKey('raw', vectorKey(), 'AES-GCM', false, ['decrypt']);
+    const key = await subtle.importKey('raw', new Uint8Array(vectorKey()), 'AES-GCM', false, [
+      'decrypt',
+    ]);
     const parts: Uint8Array[] = [];
     for (const [number, { nonce, additionalData }] of vector.segments.entries()) {
       const at = headerLength + number * sealedSegment;
