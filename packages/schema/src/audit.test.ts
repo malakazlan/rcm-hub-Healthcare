@@ -795,7 +795,8 @@ test('audit: no login and not the audit owner changes or removes an event [FR-P3
       await client.query('ROLLBACK');
     });
   }
-  // Only the application and the logins of the jobs call the function, and nobody its helpers.
+  // The application, the logins of the jobs and the owner of the resolver, which writes the end
+  // of a session at its limit, call the function, and nobody its helpers.
   assert.deepEqual(
     await read(
       `SELECT p.proname::text AS function, r.rolname::text AS role
@@ -805,7 +806,10 @@ test('audit: no login and not the audit owner changes or removes an event [FR-P3
           AND pg_catalog.has_function_privilege(r.oid, p.oid, 'EXECUTE')
         ORDER BY 1, 2`,
     ),
-    ['rcm_application', 'rcm_job_bulk', 'rcm_job_interactive', 'rcm_job_normal'].map((role) => ({
+    [
+      ...['rcm_application', 'rcm_job_bulk', 'rcm_job_interactive', 'rcm_job_normal'],
+      'rcm_owner_scope',
+    ].map((role) => ({
       function: 'audit_append',
       role,
     })),
@@ -1374,7 +1378,7 @@ test('audit: a caller cannot say which roles, and the arguments are what they we
         ].join(', '),
         definer: true,
         owner: 'rcm_owner_audit',
-        execute: 'rcm_application,rcm_job_bulk,rcm_job_interactive,rcm_job_normal',
+        execute: 'rcm_application,rcm_job_bulk,rcm_job_interactive,rcm_job_normal,rcm_owner_scope',
       },
     ],
   );

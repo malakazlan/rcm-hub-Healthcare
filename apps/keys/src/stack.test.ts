@@ -165,7 +165,7 @@ test(
     assert.equal(
       works(release('certificates')),
       `made in ${inside.certificates}, for 90 days: authority.crt pooler` +
-        ' rcm_application rcm_emergency rcm_queue rcm_job_interactive rcm_job_normal rcm_job_bulk rcm_key_service keys id_api\n',
+        ' rcm_application rcm_resolve rcm_emergency rcm_queue rcm_job_interactive rcm_job_normal rcm_job_bulk rcm_key_service keys id_api\n',
     );
     const first = release('keyinit');
     assert.deepEqual(

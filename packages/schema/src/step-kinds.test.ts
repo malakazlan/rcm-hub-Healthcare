@@ -19,7 +19,7 @@ import {
 } from './release-rows.ts';
 import { logins, owners } from './roles.ts';
 import { attempt, connected, inTransaction } from './test-support/client.ts';
-import { beforeTimeZones } from './test-support/samples.ts';
+import { beforeTimeZones, shippedActions } from './test-support/samples.ts';
 
 const server = startServer();
 after(() => {
@@ -79,14 +79,7 @@ const ofPlatform = { of: 'platform', role: 'job_platform' };
 /** The rows of a release with these kinds, and the action that a migration ships. */
 const withKinds = (...stepKinds: StepKindRow[]): ReleaseRows => ({
   operations: [],
-  actions: [
-    {
-      code: 'setting.change',
-      class: 'change',
-      detailKeys: ['key', 'version', 'replaced_version', 'weakens'],
-      retired: false,
-    },
-  ],
+  actions: [...shippedActions],
   stepKinds,
 });
 
@@ -342,7 +335,7 @@ test('step kinds: after the step the database holds the list of kinds, and nothi
     kind('sample.agent', { class: 'interactive', role: 'job_interactive', purposeFrom: 'step' }),
   ];
   assert.deepEqual(await applyRows(url, withKinds(...kinds), first), {
-    actions: { added: 0, extended: 0, retired: 0, left: 1 },
+    actions: { added: 0, extended: 0, retired: 0, left: 2 },
     operations: { added: 0, changed: 0, removed: 0, left: 0 },
     stepKinds: { added: 4, changed: 0, removed: 0, left: 0 },
   });
@@ -504,6 +497,7 @@ test('step kinds: a kind whose step waits is not removed, and nothing of the ste
   await assert.rejects(
     applyRows(url, { ...next, actions: [] }, second),
     refusedWith(
+      'action session.ended_at_limit: it is not on the list any more: declare it with retired: true',
       'action setting.change: it is not on the list any more: declare it with retired: true',
       ...both,
     ),

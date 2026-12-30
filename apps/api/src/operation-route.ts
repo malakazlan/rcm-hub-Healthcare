@@ -1,7 +1,7 @@
 import type { Call, Dispatcher } from '@rcm/dispatcher';
 import fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import { sentWith, told } from './answering.ts';
-import { clearedCookie } from './session-gate.ts';
+import { asksForSession, clearedCookie, type StillLive } from './session-gate.ts';
 
 /** What runs an operation, and what says whose call it is. */
 export interface Operations {
@@ -10,6 +10,8 @@ export interface Operations {
   tokenOf?: ((request: FastifyRequest) => string | undefined) | undefined;
   /** Whether it has the proof of its token. Without this none is asked for, as in the tests. */
   isProven?: (request: FastifyRequest) => boolean;
+  /** What says before the body of a call is read whether its session is live. */
+  stillLive?: StillLive;
 }
 
 /** The largest body of a call, in bytes. */
@@ -23,7 +25,7 @@ const jsonType = /^application\/json(?:[ \t]*;[ \t]*charset=(?:utf-8|"utf-8"))?$
  * this route alone.
  */
 export const operationRoute =
-  ({ dispatch, tokenOf, isProven }: Operations) =>
+  ({ dispatch, tokenOf, isProven, stillLive }: Operations) =>
   (app: FastifyInstance, _options: unknown, done: () => void): void => {
     const parse = app.getDefaultJsonParser('error', 'error');
     app.addContentTypeParser<Buffer>(
@@ -57,19 +59,24 @@ export const operationRoute =
       {
         bodyLimit,
         config: { op: 'op.call' },
-        onRequest: (request, reply, next) => {
-          reply.header('cache-control', 'no-store');
-          request.sessionToken = tokenOf?.(request) ?? '';
-          if (request.method !== 'POST') {
-            reply.code(405).header('allow', 'POST').send({ error: 'method_not_allowed' });
-          } else if (request.sessionToken === '') {
-            reply.send(told(reply, { answer: 'signed_out' }));
-          } else if (isProven?.(request) === false) {
-            reply.send(told(reply, { answer: 'proof_stale' }));
-          } else if (!jsonType.test(request.headers['content-type'] ?? '')) {
-            reply.code(415).send({ error: 'bad_request' });
-          } else next();
-        },
+        onRequest: [
+          (request, reply, next) => {
+            reply.header('cache-control', 'no-store');
+            request.sessionToken = tokenOf?.(request) ?? '';
+            if (request.method !== 'POST') {
+              reply.code(405).header('allow', 'POST').send({ error: 'method_not_allowed' });
+            } else if (request.sessionToken === '') {
+              reply.send(told(reply, { answer: 'signed_out' }));
+            } else if (isProven?.(request) === false) {
+              reply.send(told(reply, { answer: 'proof_stale' }));
+            } else next();
+          },
+          asksForSession(stillLive, ({ params }) => (params as { name: string }).name),
+          (request, reply, next) => {
+            if (jsonType.test(request.headers['content-type'] ?? '')) next();
+            else reply.code(415).send({ error: 'bad_request' });
+          },
+        ],
       },
       async (request, reply) => {
         const result = await dispatch(callOf(request));

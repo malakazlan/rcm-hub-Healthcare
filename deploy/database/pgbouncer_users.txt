@@ -1,4 +1,5 @@
 "rcm_application" ""
+"rcm_resolve" ""
 "rcm_emergency" ""
 "rcm_queue" ""
 "rcm_job_interactive" ""

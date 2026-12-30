@@ -215,6 +215,7 @@ test('jobs: no login reads or writes any of the six, by a query or in the catalo
     [
       'rcm_migration',
       'rcm_application',
+      'rcm_resolve',
       'rcm_emergency',
       'rcm_queue',
       'rcm_job_interactive',

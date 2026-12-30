@@ -39,6 +39,7 @@ test('settings: without any, the server is for this computer only and has no dat
     acceptedHashes: null,
     keys: null,
     sessions: null,
+    resolver: null,
     proxyHops: 0,
   });
 });
@@ -56,7 +57,7 @@ test('settings: what is set is taken as it is [NFR-OPS]', () => {
     {
       ...{ port: 65_535, host: '::', build: '0123abc', database: url, connections: 7 },
       ...{ files: null, downloads: null, profile: 'dev', acceptedHashes: null, keys: null },
-      ...{ sessions: null, proxyHops: 0 },
+      ...{ sessions: null, resolver: null, proxyHops: 0 },
     },
   );
   for (const host of ['0.0.0.0', '10.1.2.3', '::1', 'fd00::1']) {
@@ -465,13 +466,57 @@ const secretFile = (text = bytes, mode = 0o400): string => {
   return path;
 };
 
+/** The address of the resolver as a deployment gives it, with files that are there. */
+const resolverAt = (user: string, more = ''): string =>
+  `postgres://${user}@pooler/rcm?sslmode=verify-full&sslrootcert=/dev/null&sslcert=/dev/null&sslkey=/dev/null${more}`;
+const resolver = { RCM_RESOLVE_DATABASE_URL: resolverAt('rcm_resolve') };
+
+test('settings: with sessions on the address of the resolver is asked for, and without them it is not used [SR-P2-020, LD-216]', () => {
+  const on = { RCM_ORIGIN: ours, RCM_PROOF_SECRET_FILE: secretFile() };
+  const code = 'setting.rcm_resolve_database_url';
+  const address = resolver.RCM_RESOLVE_DATABASE_URL;
+  assert.deepEqual(settingsOf({ ...on, ...resolver }).resolver, { address, connections: 5 });
+  for (const wrong of [
+    undefined,
+    '',
+    resolverAt('rcm_application'),
+    resolverAt('rcm_resolve:invented'),
+    resolverAt('rcm_resolve', '&user=rcm_application'),
+    address.replace('verify-full', 'require'),
+    address.replace('sslkey=/dev/null', 'sslkey=/dev/null/none'),
+    'postgres://rcm_resolve@pooler/rcm',
+  ]) {
+    const env = { ...on, ...(wrong !== undefined && { RCM_RESOLVE_DATABASE_URL: wrong }) };
+    assert.equal(toldOf(env)[0], code, String(wrong));
+    // Nothing is asked of it where there are no sessions.
+    const { RCM_RESOLVE_DATABASE_URL: given = '' } = env as Record<string, string>;
+    assert.equal(settingsOf({ RCM_RESOLVE_DATABASE_URL: given }).resolver, null);
+  }
+  for (const [count, connections] of [
+    ['1', 1],
+    ['5', 5],
+  ] as const) {
+    const env = { ...on, ...resolver, RCM_RESOLVE_CONNECTIONS: count };
+    assert.equal(settingsOf(env).resolver?.connections, connections);
+  }
+  for (const wrong of ['', '0', '6', '1.5', 'five']) {
+    const error = refusedWith({ ...on, ...resolver, RCM_RESOLVE_CONNECTIONS: wrong });
+    assert.equal(error.code, 'setting.rcm_resolve_connections', wrong);
+    assert.equal(error.message, 'set RCM_RESOLVE_CONNECTIONS to a number from 1 to 5');
+  }
+});
+
 test('settings: our origin and the file of the secret turn the sessions on, and one alone refuses the start [SR-P1-002, LD-215]', () => {
   for (const [secret, mode] of [
     [bytes, 0o400],
     [bytes, 0o600],
     [`${bytes}more`, 0o400],
   ] as const) {
-    const env = { RCM_ORIGIN: ours, RCM_PROOF_SECRET_FILE: secretFile(secret, mode) };
+    const env = {
+      RCM_ORIGIN: ours,
+      RCM_PROOF_SECRET_FILE: secretFile(secret, mode),
+      ...resolver,
+    };
     const { sessions } = settingsOf(env);
     assert.equal(sessions?.origin, ours);
     assert.equal(sessions.secret.export().toString(), secret);
@@ -501,7 +546,10 @@ test('settings: our origin is https, a host and a port, and plain http on this c
     ['http://localhost:4100', 'http://localhost:4100'],
     ['http://127.0.0.1:4100', 'http://127.0.0.1:4100'],
   ] as const) {
-    assert.equal(settingsOf({ RCM_ORIGIN: given, RCM_PROOF_SECRET_FILE }).sessions?.origin, origin);
+    assert.equal(
+      settingsOf({ RCM_ORIGIN: given, RCM_PROOF_SECRET_FILE, ...resolver }).sessions?.origin,
+      origin,
+    );
   }
   for (const wrong of [
     ...[`${ours}/`, `${ours}/app`, `${ours}?a`, `${ours}#a`, 'https://a@hub.invented.example'],

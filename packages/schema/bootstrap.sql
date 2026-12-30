@@ -6,7 +6,7 @@ DO $$
 DECLARE
   wanted text;
 BEGIN
-  FOREACH wanted IN ARRAY ARRAY['rcm_owner_tables', 'rcm_owner_scope', 'rcm_owner_audit', 'rcm_owner_queue', 'rcm_owner_files', 'rcm_owner_session', 'rcm_owner_access', 'rcm_migration', 'rcm_application', 'rcm_emergency', 'rcm_queue', 'rcm_job_interactive', 'rcm_job_normal', 'rcm_job_bulk'] LOOP
+  FOREACH wanted IN ARRAY ARRAY['rcm_owner_tables', 'rcm_owner_scope', 'rcm_owner_audit', 'rcm_owner_queue', 'rcm_owner_files', 'rcm_owner_session', 'rcm_owner_access', 'rcm_migration', 'rcm_application', 'rcm_resolve', 'rcm_emergency', 'rcm_queue', 'rcm_job_interactive', 'rcm_job_normal', 'rcm_job_bulk'] LOOP
     IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = wanted) THEN
       EXECUTE pg_catalog.format('CREATE ROLE %I', wanted);
     END IF;
@@ -41,6 +41,16 @@ ALTER ROLE rcm_application SET lock_timeout = 300;
 ALTER ROLE rcm_application SET deadlock_timeout = 100;
 ALTER ROLE rcm_application SET client_connection_check_interval = 1000;
 ALTER ROLE rcm_application SET search_path = pg_catalog, pg_temp;
+
+ALTER ROLE rcm_resolve LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD NULL CONNECTION LIMIT 5;
+ALTER ROLE rcm_resolve RESET ALL;
+ALTER ROLE rcm_resolve SET statement_timeout = 10000;
+ALTER ROLE rcm_resolve SET idle_in_transaction_session_timeout = 5000;
+ALTER ROLE rcm_resolve SET transaction_timeout = 15000;
+ALTER ROLE rcm_resolve SET lock_timeout = 300;
+ALTER ROLE rcm_resolve SET deadlock_timeout = 100;
+ALTER ROLE rcm_resolve SET client_connection_check_interval = 1000;
+ALTER ROLE rcm_resolve SET search_path = pg_catalog, pg_temp;
 
 ALTER ROLE rcm_emergency LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD NULL CONNECTION LIMIT 2;
 ALTER ROLE rcm_emergency RESET ALL;
@@ -117,7 +127,7 @@ DECLARE
   ours text;
 BEGIN
   -- A limit can also be set for one role in one database, where it wins over the role's own.
-  FOREACH ours IN ARRAY ARRAY['rcm_owner_tables', 'rcm_owner_scope', 'rcm_owner_audit', 'rcm_owner_queue', 'rcm_owner_files', 'rcm_owner_session', 'rcm_owner_access', 'rcm_migration', 'rcm_application', 'rcm_emergency', 'rcm_queue', 'rcm_job_interactive', 'rcm_job_normal', 'rcm_job_bulk'] LOOP
+  FOREACH ours IN ARRAY ARRAY['rcm_owner_tables', 'rcm_owner_scope', 'rcm_owner_audit', 'rcm_owner_queue', 'rcm_owner_files', 'rcm_owner_session', 'rcm_owner_access', 'rcm_migration', 'rcm_application', 'rcm_resolve', 'rcm_emergency', 'rcm_queue', 'rcm_job_interactive', 'rcm_job_normal', 'rcm_job_bulk'] LOOP
     EXECUTE pg_catalog.format('ALTER ROLE %I IN DATABASE %I RESET ALL', ours, pg_catalog.current_database());
   END LOOP;
   -- The other databases of the server are no way round: there the lists below are whole.
@@ -127,8 +137,8 @@ BEGIN
   LOOP
     EXECUTE pg_catalog.format('REVOKE CONNECT ON DATABASE %I FROM PUBLIC', other);
   END LOOP;
-  EXECUTE pg_catalog.format('REVOKE ALL ON DATABASE %I FROM PUBLIC, rcm_owner_tables, rcm_owner_scope, rcm_owner_audit, rcm_owner_queue, rcm_owner_files, rcm_owner_session, rcm_owner_access, rcm_migration, rcm_application, rcm_emergency, rcm_queue, rcm_job_interactive, rcm_job_normal, rcm_job_bulk', pg_catalog.current_database());
-  EXECUTE pg_catalog.format('GRANT CONNECT ON DATABASE %I TO rcm_migration, rcm_application, rcm_emergency, rcm_queue, rcm_job_interactive, rcm_job_normal, rcm_job_bulk', pg_catalog.current_database());
+  EXECUTE pg_catalog.format('REVOKE ALL ON DATABASE %I FROM PUBLIC, rcm_owner_tables, rcm_owner_scope, rcm_owner_audit, rcm_owner_queue, rcm_owner_files, rcm_owner_session, rcm_owner_access, rcm_migration, rcm_application, rcm_resolve, rcm_emergency, rcm_queue, rcm_job_interactive, rcm_job_normal, rcm_job_bulk', pg_catalog.current_database());
+  EXECUTE pg_catalog.format('GRANT CONNECT ON DATABASE %I TO rcm_migration, rcm_application, rcm_resolve, rcm_emergency, rcm_queue, rcm_job_interactive, rcm_job_normal, rcm_job_bulk', pg_catalog.current_database());
   EXECUTE pg_catalog.format('GRANT CREATE ON DATABASE %I TO rcm_owner_tables, rcm_owner_scope, rcm_owner_audit, rcm_owner_queue, rcm_owner_files, rcm_owner_session, rcm_owner_access', pg_catalog.current_database());
   FOR found IN
     SELECT p.oid FROM pg_catalog.pg_proc p

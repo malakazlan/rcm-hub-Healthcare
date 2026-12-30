@@ -22,6 +22,17 @@ export interface RunningServer extends LaunchedServer {
   stop: () => Promise<{ status: number | null; output: string }>;
 }
 
+/**
+ * What the server is told of its resolver: a setting of the right form, whose files hold no
+ * certificate, and the address that is used in its place.
+ */
+export const resolvedBy = (address: string): Record<string, string> => ({
+  RCM_RESOLVE_DATABASE_URL:
+    'postgres://rcm_resolve@localhost/rcm?sslmode=verify-full' +
+    '&sslrootcert=/dev/null&sslcert=/dev/null&sslkey=/dev/null',
+  TEST_RESOLVER: address,
+});
+
 /** How a server is given its port: the tests of this helper give their own. */
 export interface Launching {
   portOf?: () => Promise<number>;

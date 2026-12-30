@@ -336,6 +336,8 @@ test('session rights: two logins run the three functions, no login reaches the t
   const path = 'search_path=pg_catalog, pg_temp';
   const door = `true v ${path} rcm_application,rcm_emergency`;
   assert.deepEqual(held.split('\n'), [
+    // For the resolver’s owner alone: see `session-resolve.test.ts`.
+    `platform.session_end_at_limit(uuid) rcm_owner_session true v ${path} rcm_owner_scope`,
     `platform.session_end(uuid) rcm_owner_session ${door}`,
     `platform.session_scope_checked() rcm_owner_session false s ${path} -`,
     `platform.sessions_end_of(uuid) rcm_owner_session ${door}`,
@@ -876,7 +878,7 @@ test('session limits: a firm has 15 minutes unless it says from 5 to 30, and no 
   );
 });
 
-test('session limits: one function holds them, and the opener, the list and the end ask it [FR-P1-021, LD-214]', () => {
+test('session limits: one function holds them, and the opener, the resolver, the list and the ends ask it [FR-P1-021, LD-214, LD-216]', () => {
   const bodies = (condition: string): string =>
     server.sql(
       database,
@@ -892,7 +894,10 @@ test('session limits: one function holds them, and the opener, the list and the 
   assert.equal(bodies(String.raw`body ~* '(last_activity_at|started_at)\s*[-+]'`), itself);
   assert.equal(
     bodies(`body LIKE '%platform.session_limit(%' AND name <> '${itself}'`),
-    'platform.scope_begin(text) platform.session_end(uuid) platform.sessions_of_self()',
+    [
+      'platform.scope_begin(text) platform.session_end_at_limit(uuid) platform.session_end(uuid)',
+      'platform.session_resolve(text,text,boolean) platform.sessions_of_self()',
+    ].join(' '),
   );
   // And whoever asks it holds no length of time beside it but the minute for a clock that was set
   // back: a limit kept a second time, in whatever unit, needs another.

@@ -14,6 +14,7 @@ import { isAbsolute, relative, sep } from 'node:path';
 import type { KeyClientOptions } from '@rcm/key-client';
 import { isBuild } from '@rcm/logger';
 import { logins } from '@rcm/schema';
+import { databaseOf } from '@rcm/work-channel';
 import { originOf, type SessionSettings } from './session-gate.ts';
 
 /** What the server is told by its environment. */
@@ -38,6 +39,8 @@ export interface Settings {
   keys: KeySettings | null;
   /** What lets a page of ours in with a session, or null: whoever calls is signed out. */
   sessions: SessionSettings | null;
+  /** What says whose session a token names; there when sessions are on, and only then. */
+  resolver: { address: string; connections: number } | null;
   /** How many proxies of ours stand before the server. */
   proxyHops: number;
 }
@@ -52,7 +55,9 @@ export type KeySettings = Pick<
 export const localAddress = '127.0.0.1';
 
 /** As many as the role has in all; none when it is not declared, which refuses the start. */
-const declaredConnections = logins.find(({ name }) => name === 'rcm_application')?.connections ?? 0;
+const connectionsOf = (login: string): number =>
+  logins.find(({ name }) => name === login)?.connections ?? 0;
+const declaredConnections = connectionsOf('rcm_application');
 
 /**
  * Reads every setting, and throws at the first that is wrong. The error names the
@@ -101,6 +106,7 @@ export function settingsOf(env: NodeJS.ProcessEnv): Settings {
   return {
     ...{ port, host, build, database, connections, files, downloads },
     ...{ ...profileOf(env), keys, sessions },
+    resolver: sessions === null ? null : resolverOf(env),
     proxyHops: Number(hops),
   };
 }
@@ -253,6 +259,17 @@ function sessionsOf({
     );
   }
   return { origin, secret: secretOf(path) };
+}
+
+/** The second way to the database, by a login that can do no more than ask for a session. */
+function resolverOf(env: NodeJS.ProcessEnv): NonNullable<Settings['resolver']> {
+  const [login, name] = ['rcm_resolve', 'RCM_RESOLVE_CONNECTIONS'] as const;
+  const most = connectionsOf(login);
+  const connections = countOf(env[name] ?? String(most), most);
+  if (connections === null) {
+    throw wrong(name, `set ${name} to a number from 1 to ${String(most)}`);
+  }
+  return { address: databaseOf(env, 'RCM_RESOLVE_DATABASE_URL', login), connections };
 }
 
 /** The bytes of a file that its owner alone can read, held where no log can print them. */

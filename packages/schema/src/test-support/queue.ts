@@ -6,6 +6,7 @@ import { renderBootstrap } from '../bootstrap.ts';
 import { migrationsFolder } from '../files.ts';
 import { migrate } from '../migrate.ts';
 import { applyRows, type ReleaseRows, type StepKindRow } from '../release-rows.ts';
+import { shippedActions } from './samples.ts';
 import { logins, owners } from '../roles.ts';
 import { attempt, connected, inTransaction } from './client.ts';
 
@@ -39,14 +40,7 @@ const kind = (code: string, more: Partial<StepKindRow> = {}): StepKindRow => ({
 });
 export const release: ReleaseRows = {
   operations: [],
-  actions: [
-    {
-      code: 'setting.change',
-      class: 'change',
-      detailKeys: ['key', 'version', 'replaced_version', 'weakens'],
-      retired: false,
-    },
-  ],
+  actions: shippedActions,
   stepKinds: [
     kind('sample.kind'),
     kind('sample.other'),

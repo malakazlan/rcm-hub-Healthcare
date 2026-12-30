@@ -1,4 +1,7 @@
 import { createHash, createHmac, timingSafeEqual, type KeyObject } from 'node:crypto';
+import type { Registry } from '@rcm/catalogue';
+import type { Resolver } from '@rcm/data';
+import type { Logger } from '@rcm/logger';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { sentAs, told } from './answering.ts';
 import { downloadPath } from './download-route.ts';
@@ -109,6 +112,40 @@ export function sessionGate({ origin, secret }: SessionSettings) {
   };
 }
 export type SessionGate = ReturnType<typeof sessionGate>;
+
+/** Whether the session of a token is live, asked for a call of this operation. */
+export type StillLive = (
+  token: string,
+  operation: string,
+) => Promise<'live' | 'signed_out' | 'busy'>;
+
+/**
+ * Asks the database, which keeps the time of the last input. Whether a call is one the entry of
+ * its operation says, and never the caller; a name that no operation has is none.
+ */
+export const stillLive =
+  ({ resolve }: Pick<Resolver, 'resolve'>, registry: Registry, log: Logger): StillLive =>
+  async (token, operation) => {
+    try {
+      const found = await resolve(token, registry.find(operation)?.activity ?? false);
+      return found === null ? 'signed_out' : 'live';
+    } catch (error) {
+      // Nobody is let in unasked, and nobody is told to sign in again for a fault of ours.
+      log.error('operation.failed', error, { op: 'session.resolve', answer: 'busy' });
+      return 'busy';
+    }
+  };
+
+/**
+ * The hook of a route that takes a body: after the gate and before that body is read. What runs
+ * asks the opener again, so nothing of this answer is kept. Without a question it lets all pass.
+ */
+export const asksForSession =
+  (look: StillLive | undefined, operationOf: (request: FastifyRequest) => string) =>
+  async (request: FastifyRequest, reply: FastifyReply): Promise<unknown> => {
+    const said = (await look?.(request.sessionToken, operationOf(request))) ?? 'live';
+    return said === 'live' ? undefined : reply.send(told(reply, { answer: said }));
+  };
 
 /** `GET /api/session/proof`: the proof of the session of the cookie, for a page of our own. */
 export const proofRoute =
