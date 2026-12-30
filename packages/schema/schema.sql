@@ -3241,6 +3241,227 @@ $$;
 ALTER FUNCTION platform.holiday_row_kept() OWNER TO rcm_owner_tables;
 
 --
+-- Name: invitation_again(uuid); Type: FUNCTION; Schema: platform; Owner: rcm_owner_access
+--
+
+CREATE FUNCTION platform.invitation_again(invitation uuid) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  invited uuid;
+BEGIN
+  PERFORM platform.invitation_change_checked();
+  IF invitation_again.invitation IS NULL THEN
+    RAISE EXCEPTION 'the invitation is named' USING ERRCODE = 'null_value_not_allowed';
+  END IF;
+  UPDATE identity.invitation AS i
+     SET state = 'sent_again', token_hash = NULL, code_hash = NULL, attempts = 0,
+         expires_at = clock_timestamp() + interval '72 hours', version = i.version + 1
+   WHERE i.firm_id = (SELECT platform.scope_firm()) AND i.id = invitation_again.invitation
+     AND i.state IN ('pending', 'sent_again') AND i.expires_at > clock_timestamp()
+  RETURNING i.id INTO invited;
+  RETURN invited;
+END
+$$;
+
+
+ALTER FUNCTION platform.invitation_again(invitation uuid) OWNER TO rcm_owner_access;
+
+--
+-- Name: invitation_change_checked(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_access
+--
+
+CREATE FUNCTION platform.invitation_change_checked() RETURNS void
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF (platform.scope_kind() = 'staff' AND platform.scope_origin() = 'person'
+      AND platform.scope_reaches('user.invite', NULL)) IS NOT TRUE THEN
+    RAISE EXCEPTION 'people are invited by a person of the staff who may for the whole firm'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+END
+$$;
+
+
+ALTER FUNCTION platform.invitation_change_checked() OWNER TO rcm_owner_access;
+
+--
+-- Name: invitation_make(text, text); Type: FUNCTION; Schema: platform; Owner: rcm_owner_access
+--
+
+CREATE FUNCTION platform.invitation_make(email_address text, role text) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  expired uuid;
+  invited uuid;
+BEGIN
+  PERFORM platform.invitation_change_checked();
+  IF invitation_make.email_address IS NULL THEN
+    RAISE EXCEPTION 'the address is named' USING ERRCODE = 'null_value_not_allowed';
+  END IF;
+  -- Two at once would each count without the other: the one waits here for the other (place 1 of
+  -- record 055).
+  PERFORM FROM identity.firm AS f WHERE f.id = (SELECT platform.scope_firm()) FOR NO KEY UPDATE;
+  IF invitation_make.role IS NOT NULL AND NOT EXISTS (
+    SELECT FROM identity.role AS r
+      JOIN identity.role_key AS k ON k.code = r.code
+     WHERE r.code = invitation_make.role AND r.state = 'in_force' AND k.side = 'firm'
+  ) THEN
+    RETURN NULL;
+  END IF;
+  -- The one of the address whose time has passed is no more in the way.
+  UPDATE identity.invitation AS i
+     SET state = 'expired', version = i.version + 1
+   WHERE i.firm_id = (SELECT platform.scope_firm()) AND i.email_address = invitation_make.email_address
+     AND i.state IN ('pending', 'sent_again') AND i.expires_at <= clock_timestamp()
+  RETURNING i.id INTO expired;
+  IF EXISTS (
+    SELECT FROM identity.invitation AS i
+     WHERE i.firm_id = (SELECT platform.scope_firm()) AND i.email_address = invitation_make.email_address
+       AND i.state IN ('pending', 'sent_again')
+  ) THEN
+    RAISE EXCEPTION 'invitation_open' USING ERRCODE = 'unique_violation', CONSTRAINT = 'invitation_open';
+  END IF;
+  -- A hundred in a day of the firm, whatever became of them (ST-P1-020).
+  IF (
+    SELECT count(*) FROM identity.invitation AS i
+     WHERE i.firm_id = (SELECT platform.scope_firm())
+       AND i.invited_at >= (SELECT platform.firm_midnight(platform.firm_today()))
+       AND i.invited_at < (SELECT platform.firm_midnight(platform.firm_today() + 1))
+  ) >= 100 THEN
+    RAISE EXCEPTION 'limit' USING ERRCODE = 'check_violation', CONSTRAINT = 'limit';
+  END IF;
+  IF expired IS NOT NULL THEN
+    PERFORM platform.audit_append('invitation.expired', 'done', record_type => 'invitation',
+      record => expired, detail => jsonb_build_object('by', 'making'), session => platform.scope_session());
+  END IF;
+  INSERT INTO identity.invitation AS i
+    (firm_id, email_address, account_kind, role_code, role_side, invited_by, expires_at, state)
+  VALUES (platform.scope_firm(), invitation_make.email_address, 'firm_user', invitation_make.role,
+          CASE WHEN invitation_make.role IS NOT NULL THEN 'firm' END, platform.scope_account(),
+          transaction_timestamp() + interval '72 hours', 'pending')
+  RETURNING i.id INTO invited;
+  RETURN invited;
+END
+$$;
+
+
+ALTER FUNCTION platform.invitation_make(email_address text, role text) OWNER TO rcm_owner_access;
+
+--
+-- Name: invitation_revoke(uuid); Type: FUNCTION; Schema: platform; Owner: rcm_owner_access
+--
+
+CREATE FUNCTION platform.invitation_revoke(invitation uuid) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  invited uuid;
+BEGIN
+  PERFORM platform.invitation_change_checked();
+  IF invitation_revoke.invitation IS NULL THEN
+    RAISE EXCEPTION 'the invitation is named' USING ERRCODE = 'null_value_not_allowed';
+  END IF;
+  UPDATE identity.invitation AS i
+     SET state = 'revoked', version = i.version + 1
+   WHERE i.firm_id = (SELECT platform.scope_firm()) AND i.id = invitation_revoke.invitation
+     AND i.state IN ('pending', 'sent_again') AND i.expires_at > clock_timestamp()
+  RETURNING i.id INTO invited;
+  RETURN invited;
+END
+$$;
+
+
+ALTER FUNCTION platform.invitation_revoke(invitation uuid) OWNER TO rcm_owner_access;
+
+--
+-- Name: invitation_sending(uuid, bytea, text); Type: FUNCTION; Schema: platform; Owner: rcm_owner_access
+--
+
+CREATE FUNCTION platform.invitation_sending(invitation uuid, token_hash bytea, code_hash text) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  invited uuid;
+BEGIN
+  IF invitation_sending.invitation IS NULL OR invitation_sending.token_hash IS NULL
+     OR invitation_sending.code_hash IS NULL THEN
+    RAISE EXCEPTION 'the invitation and both hashes are named' USING ERRCODE = 'null_value_not_allowed';
+  END IF;
+  -- A token is made for one attempt: one that was seen before is of no chance.
+  IF platform.invitation_token_known(invitation_sending.token_hash) THEN
+    RAISE EXCEPTION 'invitation_token' USING ERRCODE = 'unique_violation', CONSTRAINT = 'invitation_token';
+  END IF;
+  UPDATE identity.invitation AS i
+     SET token_hash = invitation_sending.token_hash, code_hash = invitation_sending.code_hash,
+         attempts = 0, version = i.version + 1
+   WHERE i.firm_id = (SELECT platform.scope_firm()) AND i.id = invitation_sending.invitation
+     AND i.state IN ('pending', 'sent_again') AND i.expires_at > clock_timestamp()
+  RETURNING i.id INTO invited;
+  RETURN invited;
+END
+$$;
+
+
+ALTER FUNCTION platform.invitation_sending(invitation uuid, token_hash bytea, code_hash text) OWNER TO rcm_owner_access;
+
+--
+-- Name: invitation; Type: TABLE; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE TABLE identity.invitation (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    firm_id uuid NOT NULL,
+    email_address text NOT NULL,
+    account_kind text NOT NULL,
+    role_code text,
+    role_side text,
+    invited_by uuid NOT NULL,
+    invited_at timestamp with time zone DEFAULT now() NOT NULL,
+    token_hash bytea,
+    code_hash text,
+    attempts smallint DEFAULT 0 NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    state text NOT NULL,
+    account_id uuid,
+    version integer DEFAULT 1 NOT NULL,
+    CONSTRAINT invitation_accepted CHECK (((account_id IS NOT NULL) = (state = 'accepted'::text))),
+    CONSTRAINT invitation_account_kind CHECK ((account_kind = ANY (ARRAY['firm_user'::text, 'client_user'::text]))),
+    CONSTRAINT invitation_attempts CHECK (((attempts >= 0) AND (attempts <= 5))),
+    CONSTRAINT invitation_code_hash CHECK ((((code_hash IS NULL) = (token_hash IS NULL)) AND ((length(code_hash) >= 1) AND (length(code_hash) <= 200)))),
+    CONSTRAINT invitation_email_address CHECK (((length(email_address) <= 254) AND ((email_address COLLATE "C") ~ '^(?=.{1,64}@)[a-z0-9_%+-]+(?:\.[a-z0-9_%+-]+)*@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?![0-9]+$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$'::text))),
+    CONSTRAINT invitation_role_side CHECK (((role_side = ANY (ARRAY['firm'::text, 'client'::text])) AND ((role_side = 'firm'::text) = (account_kind = 'firm_user'::text)))),
+    CONSTRAINT invitation_role_whole CHECK (((role_code IS NULL) = (role_side IS NULL))),
+    CONSTRAINT invitation_state CHECK ((state = ANY (ARRAY['pending'::text, 'sent_again'::text, 'accepted'::text, 'revoked'::text, 'expired'::text]))),
+    CONSTRAINT invitation_token_hash CHECK ((octet_length(token_hash) = 32)),
+    CONSTRAINT invitation_version CHECK ((version > 0))
+);
+
+ALTER TABLE ONLY identity.invitation FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE identity.invitation OWNER TO rcm_owner_tables;
+
+--
+-- Name: invitation_token_known(bytea); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
+--
+
+CREATE FUNCTION platform.invitation_token_known(token_hash bytea) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (EXISTS (SELECT FROM identity.invitation i WHERE (i.token_hash = invitation_token_known.token_hash)));
+
+
+ALTER FUNCTION platform.invitation_token_known(token_hash bytea) OWNER TO rcm_owner_scope;
+
+--
 -- Name: job_kept(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_tables
 --
 
@@ -7952,6 +8173,22 @@ ALTER TABLE ONLY identity.firm
 
 
 --
+-- Name: invitation invitation_pkey; Type: CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.invitation
+    ADD CONSTRAINT invitation_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: invitation invitation_token; Type: CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.invitation
+    ADD CONSTRAINT invitation_token UNIQUE (token_hash, firm_id);
+
+
+--
 -- Name: job job_firm_id_id_key; Type: CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
 --
 
@@ -8524,6 +8761,27 @@ CREATE INDEX upload_open ON files.upload USING btree (firm_id) WHERE (state = 'o
 --
 
 CREATE UNIQUE INDEX upload_received_file_once ON files.upload USING btree (firm_id, received_file_id) WHERE (received_file_id IS NOT NULL);
+
+
+--
+-- Name: invitation_inviter_open; Type: INDEX; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE INDEX invitation_inviter_open ON identity.invitation USING btree (firm_id, invited_by) WHERE (state = ANY (ARRAY['pending'::text, 'sent_again'::text]));
+
+
+--
+-- Name: invitation_made; Type: INDEX; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE INDEX invitation_made ON identity.invitation USING btree (firm_id, invited_at);
+
+
+--
+-- Name: invitation_open; Type: INDEX; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE UNIQUE INDEX invitation_open ON identity.invitation USING btree (firm_id, email_address) WHERE (state = ANY (ARRAY['pending'::text, 'sent_again'::text]));
 
 
 --
@@ -9557,6 +9815,38 @@ ALTER TABLE ONLY identity.account
 
 
 --
+-- Name: invitation invitation_account; Type: FK CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.invitation
+    ADD CONSTRAINT invitation_account FOREIGN KEY (firm_id, account_id) REFERENCES identity.account(firm_id, id);
+
+
+--
+-- Name: invitation invitation_firm_id_fkey; Type: FK CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.invitation
+    ADD CONSTRAINT invitation_firm_id_fkey FOREIGN KEY (firm_id) REFERENCES identity.firm(id);
+
+
+--
+-- Name: invitation invitation_inviter; Type: FK CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.invitation
+    ADD CONSTRAINT invitation_inviter FOREIGN KEY (firm_id, invited_by) REFERENCES identity.account(firm_id, id);
+
+
+--
+-- Name: invitation invitation_role; Type: FK CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.invitation
+    ADD CONSTRAINT invitation_role FOREIGN KEY (role_code, role_side) REFERENCES identity.role_key(code, side);
+
+
+--
 -- Name: job job_firm_id_fkey; Type: FK CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
 --
 
@@ -10523,6 +10813,12 @@ ALTER TABLE identity.account ENABLE ROW LEVEL SECURITY;
 ALTER TABLE identity.firm ENABLE ROW LEVEL SECURITY;
 
 --
+-- Name: invitation; Type: ROW SECURITY; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE identity.invitation ENABLE ROW LEVEL SECURITY;
+
+--
 -- Name: job; Type: ROW SECURITY; Schema: identity; Owner: rcm_owner_tables
 --
 
@@ -10573,6 +10869,13 @@ CREATE POLICY rcm_application_select ON identity.firm FOR SELECT TO rcm_applicat
 
 
 --
+-- Name: invitation rcm_application_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_application_select ON identity.invitation FOR SELECT TO rcm_application USING (((firm_id = ( SELECT platform.scope_firm() AS scope_firm)) AND ( SELECT platform.scope_reaches('user.invite'::text, NULL::uuid) AS scope_reaches) AND ( SELECT platform.scope_is_of_staff() AS scope_is_of_staff)));
+
+
+--
 -- Name: location_setting rcm_application_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
 --
 
@@ -10601,6 +10904,13 @@ CREATE POLICY rcm_application_select ON identity.role_grant FOR SELECT TO rcm_ap
 
 
 --
+-- Name: invitation rcm_owner_access_insert; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_access_insert ON identity.invitation FOR INSERT TO rcm_owner_access WITH CHECK ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
+
+
+--
 -- Name: practice_assignment rcm_owner_access_insert; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
 --
 
@@ -10626,6 +10936,13 @@ CREATE POLICY rcm_owner_access_select ON identity.account FOR SELECT TO rcm_owne
 --
 
 CREATE POLICY rcm_owner_access_select ON identity.firm FOR SELECT TO rcm_owner_access USING ((id = ( SELECT platform.scope_firm() AS scope_firm)));
+
+
+--
+-- Name: invitation rcm_owner_access_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_access_select ON identity.invitation FOR SELECT TO rcm_owner_access USING ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
 
 
 --
@@ -10661,6 +10978,13 @@ CREATE POLICY rcm_owner_access_update ON identity.account FOR UPDATE TO rcm_owne
 --
 
 CREATE POLICY rcm_owner_access_update ON identity.firm FOR UPDATE TO rcm_owner_access USING ((id = ( SELECT platform.scope_firm() AS scope_firm))) WITH CHECK ((id = ( SELECT platform.scope_firm() AS scope_firm)));
+
+
+--
+-- Name: invitation rcm_owner_access_update; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_access_update ON identity.invitation FOR UPDATE TO rcm_owner_access USING ((firm_id = ( SELECT platform.scope_firm() AS scope_firm))) WITH CHECK ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
 
 
 --
@@ -10815,6 +11139,13 @@ CREATE POLICY rcm_owner_scope_select ON identity.account FOR SELECT TO rcm_owner
 --
 
 CREATE POLICY rcm_owner_scope_select ON identity.firm FOR SELECT TO rcm_owner_scope USING (true);
+
+
+--
+-- Name: invitation rcm_owner_scope_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_scope_select ON identity.invitation FOR SELECT TO rcm_owner_scope USING (true);
 
 
 --
@@ -12356,6 +12687,7 @@ GRANT ALL ON FUNCTION platform.audit_append(action text, outcome text, practice 
 GRANT ALL ON FUNCTION platform.audit_append(action text, outcome text, practice uuid, record_type text, record uuid, patient uuid, page_number integer, records jsonb, version_before integer, version_after integer, content_hash bytea, second_person uuid, reason_code text, record_count integer, detail jsonb, session uuid, job uuid, source_address inet, country text) TO rcm_job_normal;
 GRANT ALL ON FUNCTION platform.audit_append(action text, outcome text, practice uuid, record_type text, record uuid, patient uuid, page_number integer, records jsonb, version_before integer, version_after integer, content_hash bytea, second_person uuid, reason_code text, record_count integer, detail jsonb, session uuid, job uuid, source_address inet, country text) TO rcm_job_bulk;
 GRANT ALL ON FUNCTION platform.audit_append(action text, outcome text, practice uuid, record_type text, record uuid, patient uuid, page_number integer, records jsonb, version_before integer, version_after integer, content_hash bytea, second_person uuid, reason_code text, record_count integer, detail jsonb, session uuid, job uuid, source_address inet, country text) TO rcm_owner_scope;
+GRANT ALL ON FUNCTION platform.audit_append(action text, outcome text, practice uuid, record_type text, record uuid, patient uuid, page_number integer, records jsonb, version_before integer, version_after integer, content_hash bytea, second_person uuid, reason_code text, record_count integer, detail jsonb, session uuid, job uuid, source_address inet, country text) TO rcm_owner_access;
 
 
 --
@@ -12394,6 +12726,7 @@ GRANT ALL ON FUNCTION platform.firm_midnight(day date) TO rcm_emergency;
 GRANT ALL ON FUNCTION platform.firm_midnight(day date) TO rcm_job_interactive;
 GRANT ALL ON FUNCTION platform.firm_midnight(day date) TO rcm_job_normal;
 GRANT ALL ON FUNCTION platform.firm_midnight(day date) TO rcm_job_bulk;
+GRANT ALL ON FUNCTION platform.firm_midnight(day date) TO rcm_owner_access;
 
 
 --
@@ -12418,6 +12751,7 @@ GRANT ALL ON FUNCTION platform.firm_today() TO rcm_emergency;
 GRANT ALL ON FUNCTION platform.firm_today() TO rcm_job_interactive;
 GRANT ALL ON FUNCTION platform.firm_today() TO rcm_job_normal;
 GRANT ALL ON FUNCTION platform.firm_today() TO rcm_job_bulk;
+GRANT ALL ON FUNCTION platform.firm_today() TO rcm_owner_access;
 
 
 --
@@ -12434,6 +12768,173 @@ GRANT ALL ON FUNCTION platform.holiday_day(list_key text, days date[], as_of_day
 --
 
 REVOKE ALL ON FUNCTION platform.holiday_row_kept() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION invitation_again(invitation uuid); Type: ACL; Schema: platform; Owner: rcm_owner_access
+--
+
+REVOKE ALL ON FUNCTION platform.invitation_again(invitation uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.invitation_again(invitation uuid) TO rcm_application;
+
+
+--
+-- Name: FUNCTION invitation_change_checked(); Type: ACL; Schema: platform; Owner: rcm_owner_access
+--
+
+REVOKE ALL ON FUNCTION platform.invitation_change_checked() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION invitation_make(email_address text, role text); Type: ACL; Schema: platform; Owner: rcm_owner_access
+--
+
+REVOKE ALL ON FUNCTION platform.invitation_make(email_address text, role text) FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.invitation_make(email_address text, role text) TO rcm_application;
+
+
+--
+-- Name: FUNCTION invitation_revoke(invitation uuid); Type: ACL; Schema: platform; Owner: rcm_owner_access
+--
+
+REVOKE ALL ON FUNCTION platform.invitation_revoke(invitation uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.invitation_revoke(invitation uuid) TO rcm_application;
+
+
+--
+-- Name: FUNCTION invitation_sending(invitation uuid, token_hash bytea, code_hash text); Type: ACL; Schema: platform; Owner: rcm_owner_access
+--
+
+REVOKE ALL ON FUNCTION platform.invitation_sending(invitation uuid, token_hash bytea, code_hash text) FROM PUBLIC;
+
+
+--
+-- Name: TABLE invitation; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT INSERT ON TABLE identity.invitation TO rcm_owner_access;
+
+
+--
+-- Name: COLUMN invitation.id; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(id) ON TABLE identity.invitation TO rcm_application;
+GRANT SELECT(id) ON TABLE identity.invitation TO rcm_owner_access;
+
+
+--
+-- Name: COLUMN invitation.firm_id; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(firm_id) ON TABLE identity.invitation TO rcm_application;
+GRANT SELECT(firm_id) ON TABLE identity.invitation TO rcm_owner_access;
+
+
+--
+-- Name: COLUMN invitation.email_address; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(email_address) ON TABLE identity.invitation TO rcm_application;
+GRANT SELECT(email_address) ON TABLE identity.invitation TO rcm_owner_access;
+
+
+--
+-- Name: COLUMN invitation.account_kind; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(account_kind) ON TABLE identity.invitation TO rcm_application;
+
+
+--
+-- Name: COLUMN invitation.role_code; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(role_code) ON TABLE identity.invitation TO rcm_application;
+
+
+--
+-- Name: COLUMN invitation.role_side; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(role_side) ON TABLE identity.invitation TO rcm_application;
+
+
+--
+-- Name: COLUMN invitation.invited_by; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(invited_by) ON TABLE identity.invitation TO rcm_application;
+
+
+--
+-- Name: COLUMN invitation.invited_at; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(invited_at) ON TABLE identity.invitation TO rcm_application;
+GRANT SELECT(invited_at) ON TABLE identity.invitation TO rcm_owner_access;
+
+
+--
+-- Name: COLUMN invitation.token_hash; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(token_hash) ON TABLE identity.invitation TO rcm_owner_scope;
+GRANT UPDATE(token_hash) ON TABLE identity.invitation TO rcm_owner_access;
+
+
+--
+-- Name: COLUMN invitation.code_hash; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT UPDATE(code_hash) ON TABLE identity.invitation TO rcm_owner_access;
+
+
+--
+-- Name: COLUMN invitation.attempts; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(attempts) ON TABLE identity.invitation TO rcm_application;
+GRANT UPDATE(attempts) ON TABLE identity.invitation TO rcm_owner_access;
+
+
+--
+-- Name: COLUMN invitation.expires_at; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(expires_at) ON TABLE identity.invitation TO rcm_application;
+GRANT SELECT(expires_at),UPDATE(expires_at) ON TABLE identity.invitation TO rcm_owner_access;
+
+
+--
+-- Name: COLUMN invitation.state; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(state) ON TABLE identity.invitation TO rcm_application;
+GRANT SELECT(state),UPDATE(state) ON TABLE identity.invitation TO rcm_owner_access;
+
+
+--
+-- Name: COLUMN invitation.account_id; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(account_id) ON TABLE identity.invitation TO rcm_application;
+
+
+--
+-- Name: COLUMN invitation.version; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(version) ON TABLE identity.invitation TO rcm_application;
+GRANT SELECT(version),UPDATE(version) ON TABLE identity.invitation TO rcm_owner_access;
+
+
+--
+-- Name: FUNCTION invitation_token_known(token_hash bytea); Type: ACL; Schema: platform; Owner: rcm_owner_scope
+--
+
+REVOKE ALL ON FUNCTION platform.invitation_token_known(token_hash bytea) FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.invitation_token_known(token_hash bytea) TO rcm_owner_access;
 
 
 --
@@ -12756,6 +13257,7 @@ GRANT ALL ON FUNCTION platform.scope_session() TO rcm_owner_audit;
 GRANT ALL ON FUNCTION platform.scope_session() TO rcm_owner_queue;
 GRANT ALL ON FUNCTION platform.scope_session() TO rcm_owner_files;
 GRANT ALL ON FUNCTION platform.scope_session() TO rcm_owner_session;
+GRANT ALL ON FUNCTION platform.scope_session() TO rcm_owner_access;
 
 
 --

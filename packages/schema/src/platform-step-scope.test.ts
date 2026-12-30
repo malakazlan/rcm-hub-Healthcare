@@ -522,7 +522,7 @@ test('platform step scope: for each login, the policies that would let it throug
     firm: firm(1),
     account: firm(1),
     all: true,
-    permissions: ['firm.location.manage', 'practice.assign', 'user.role.assign'],
+    permissions: ['firm.location.manage', 'practice.assign', 'user.invite', 'user.role.assign'],
   };
   const through: Record<string, string[]> = {};
   for (const { name } of logins) {
@@ -567,9 +567,10 @@ test('platform step scope: for each login, the policies that would let it throug
       assert.deepEqual(await seen(on, 'id', 'identity.practice'), []);
       assert.deepEqual(await seen(on, 'practice_id', 'settings.setting'), []);
       for (const table of [
-        ...['account', 'location_setting', 'practice_assignment', 'role_grant', 'session'].map(
-          (name) => `identity.${name}`,
-        ),
+        ...[
+          ...['account', 'invitation', 'location_setting', 'practice_assignment'],
+          ...['role_grant', 'session'],
+        ].map((name) => `identity.${name}`),
         'platform.request_key',
         'platform.request_key_outcome',
       ]) {
@@ -1089,6 +1090,25 @@ const judged: Record<
   'platform.role_end(uuid,text)': {
     verdict: 'refuses',
     call: `(SELECT role_grant FROM platform.role_end('${uuid(1)}', 'biller'))`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  // And those that say whom a firm invites.
+  'platform.invitation_make(text,text)': {
+    verdict: 'refuses',
+    call: `platform.invitation_make('a@sample.example', NULL)`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'platform.invitation_again(uuid)': {
+    verdict: 'refuses',
+    call: `platform.invitation_again('${uuid(1)}')`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'platform.invitation_revoke(uuid)': {
+    verdict: 'refuses',
+    call: `platform.invitation_revoke('${uuid(1)}')`,
     none: notPermitted,
     run: notPermitted,
   },
