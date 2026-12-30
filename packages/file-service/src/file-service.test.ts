@@ -224,7 +224,10 @@ test("sealed object: a scan of the store finds no clear byte, and the location i
     'fileOperations',
     'fileService',
     'keysNotConnected',
+    'pageDrawLimits',
+    'pageReadLimits',
     'placeNotKnown',
+    'readPart',
     'surveyLimits',
   ]);
 });

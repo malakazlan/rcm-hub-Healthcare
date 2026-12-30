@@ -75,6 +75,9 @@ const allowed: Record<string, string[]> = {
   // The user whose role is given or taken away, before the row of the grant; and before the user
   // the firm, where an administrator is taken away.
   'packages/schema/migrations/20261231000500_role_grant_functions.sql': ['FOR NO KEY UPDATE'],
+  // A reading holds its file, then the document, then its pages; a person who lets a held one go
+  // holds the document and then its pages.
+  'packages/schema/migrations/20261231100400_reading_functions.sql': ['FOR NO KEY UPDATE'],
   'packages/schema/schema.sql': ['FOR NO KEY UPDATE', 'FOR SHARE', 'pg_advisory'],
   'packages/key-store/bootstrap.sql': ['pg_advisory'],
   // The scanner names what it looks for.
