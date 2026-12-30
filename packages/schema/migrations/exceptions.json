@@ -523,5 +523,15 @@
     "file": "20261230030100_audit_append_actor_roles.sql",
     "rule": "definer",
     "reason": "The one writer of audit events, replaced with the same arguments, owner, settings and rights: it fills one column more, the roles that the person of the scope holds in its firm, which it reads itself and no caller states (records 002 and 005, LD 219). It is declared in functions.ts and its definition is pinned."
+  },
+  {
+    "file": "20261230050000_record_type_of_firm_too.sql",
+    "rule": "rows",
+    "reason": "Three rows of a list that ships with a release (audit.record_type, one row a type) are given the value of a new column: the function that reads it comes with the next file."
+  },
+  {
+    "file": "20261230050100_audit_append_record_of_firm.sql",
+    "rule": "definer",
+    "reason": "The one writer of audit events, replaced with the same arguments, owner, settings and rights: it takes a record of three types without a practice, which it refused before, since a document can be of the firm itself (record 005, LD 220). It is declared in functions.ts and its definition is pinned."
   }
 ]
