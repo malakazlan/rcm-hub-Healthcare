@@ -1,26 +1,23 @@
-import { createHash, createPublicKey } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { verifyAuthenticationResponse, verifyRegistrationResponse } from '@simplewebauthn/server';
 import {
-  cose,
+  COSEALG,
   decodeAttestationObject,
   decodeClientDataJSON,
   decodeCredentialPublicKey,
-  isoBase64URL,
-  parseAuthenticatorData,
+  isoCBOR,
 } from '@simplewebauthn/server/helpers';
 import { enrolmentAnswer, signInAnswer } from './answer.ts';
 import { isChallenge, sameCredential } from './identifiers.ts';
+import { algorithmLabel, algorithms, isSoundKey, longestKey } from './keys.ts';
+import { isStrictDer } from './signature.ts';
 import type { Credential, Expected, Refused, Why } from './types.ts';
 
 export type Enrolment = { ok: true; credential: Credential } | Refused;
 export type SignIn = { ok: true; counter: number; synced: boolean } | Refused;
 
-const { COSEALG, COSECRV, COSEKEYS, COSEKTY } = cose;
-
-/** The three that WebAuthn asks of a site for everyone; Windows Hello may offer RS256 alone. */
-export const algorithms: readonly number[] = [COSEALG.EdDSA, COSEALG.ES256, COSEALG.RS256];
-
 type Place = Omit<Expected, 'answer'>;
+type StoredCredential = Pick<Credential, 'id' | 'publicKey' | 'counter' | 'syncable'>;
 
 const refused = (why: Why): Refused => ({ ok: false, why });
 
@@ -29,15 +26,16 @@ export async function verifiedEnrolment({ answer, ...place }: Expected): Promise
   const wrongPlace = whyWrong(place);
   if (wrongPlace !== null) return refused(wrongPlace);
   let sent;
-  let object;
+  let data;
   try {
     sent = enrolmentAnswer(answer);
-    object = decodeAttestationObject(isoBase64URL.toBuffer(sent.response.attestationObject));
-    if (!isUnattested(object)) return refused('form');
+    data = unattestedData(bytesOf(sent.response.attestationObject));
   } catch {
     return refused('form');
   }
+  if (data === null) return refused('form');
   const { clientDataJSON, transports } = sent.response;
+  const wrongKey = whyWrongKey(data);
   try {
     const { verified, registrationInfo } = await verifyRegistrationResponse({
       response: sent,
@@ -51,7 +49,7 @@ export async function verifiedEnrolment({ answer, ...place }: Expected): Promise
     const { credential, credentialDeviceType, credentialBackedUp, aaguid } = registrationInfo;
     if (isEmbedded(clientDataJSON)) return refused('origin');
     if (credential.id !== sent.id) return refused('form');
-    if (!isKeyOfItsAlgorithm(credential.publicKey)) return refused('algorithm');
+    if (wrongKey !== null) return refused(wrongKey);
     return {
       ok: true,
       credential: {
@@ -65,18 +63,20 @@ export async function verifiedEnrolment({ answer, ...place }: Expected): Promise
       },
     };
   } catch {
-    return refused(whyThrown(place, 'webauthn.create', clientDataJSON, object.get('authData')));
+    return refused(whyThrown(place, 'webauthn.create', clientDataJSON, data) ?? wrongKey ?? 'form');
   }
 }
 
-/** Verifies the answer to `signInOptions` against the credential that the answer names. */
+/**
+ * Verifies the answer to `signInOptions` against the credential that the answer names. Throws
+ * when the stored credential is none: that is the fault of the caller, and no answer.
+ */
 export async function verifiedSignIn({
   answer,
   credential,
   ...place
-}: Expected & {
-  credential: Pick<Credential, 'id' | 'publicKey' | 'counter'>;
-}): Promise<SignIn> {
+}: Expected & { credential: StoredCredential }): Promise<SignIn> {
+  const stored = checkedCredential(credential);
   const wrongPlace = whyWrong(place);
   if (wrongPlace !== null) return refused(wrongPlace);
   let sent;
@@ -86,6 +86,11 @@ export async function verifiedSignIn({
     return refused('form');
   }
   const { clientDataJSON, authenticatorData, signature } = sent.response;
+  const whyNot = (): Why | null =>
+    whyThrown(place, 'webauthn.get', clientDataJSON, bytesOf(authenticatorData));
+  if (stored.algorithm === COSEALG.ES256 && !isStrictDer(bytesOf(signature))) {
+    return refused(whyNot() ?? 'signature');
+  }
   try {
     const { verified, authenticationInfo } = await verifyAuthenticationResponse({
       response: sent,
@@ -95,23 +100,50 @@ export async function verifiedSignIn({
       requireUserVerification: true,
       credential: {
         id: credential.id,
-        publicKey: new Uint8Array(credential.publicKey),
+        publicKey: stored.publicKey,
         // The library compares the counter before the signature, so anyone could make it
         // report a copied passkey. With 0 it compares nothing, and it is done below.
         counter: 0,
       },
     });
     if (!verified || !sameCredential(sent.id, credential.id)) return refused('signature');
-    if (!isWrittenStrictly(signature, credential.publicKey)) return refused('signature');
     if (isEmbedded(clientDataJSON)) return refused('origin');
-    const { newCounter: counter, credentialBackedUp: synced } = authenticationInfo;
-    const rises = counter > credential.counter && credential.counter >= 0;
-    if (!rises && (counter !== 0 || credential.counter !== 0)) return refused('counter');
-    return { ok: true, counter, synced };
+    const { newCounter: counter, credentialDeviceType, credentialBackedUp } = authenticationInfo;
+    if ((credentialDeviceType === 'multiDevice') !== credential.syncable) return refused('backup');
+    const neverCounts = counter === 0 && credential.counter === 0;
+    if (counter <= credential.counter && !neverCounts) return refused('counter');
+    return { ok: true, counter, synced: credentialBackedUp };
   } catch {
-    return refused(
-      whyThrown(place, 'webauthn.get', clientDataJSON, isoBase64URL.toBuffer(authenticatorData)),
-    );
+    return refused(whyNot() ?? 'form');
+  }
+}
+
+const bytesOf = (text: string): Uint8Array<ArrayBuffer> =>
+  new Uint8Array(Buffer.from(text, 'base64url'));
+
+interface StoredKey {
+  publicKey: Uint8Array<ArrayBuffer>;
+  algorithm: unknown;
+}
+
+/** The key of a stored credential and its algorithm, once all of the credential is right. */
+function checkedCredential({ publicKey, counter, syncable }: StoredCredential): StoredKey {
+  const key = isBoolean(syncable) && isCounter(counter) ? soundKey(publicKey) : null;
+  if (key === null) throw new TypeError('not a stored credential');
+  return key;
+}
+
+const isBoolean = (value: unknown): boolean => typeof value === 'boolean';
+const isCounter = (value: number): boolean => Number.isSafeInteger(value) && value >= 0;
+
+function soundKey(stored: unknown): StoredKey | null {
+  if (!(stored instanceof Uint8Array) || stored.length > longestKey) return null;
+  const publicKey = new Uint8Array(stored);
+  try {
+    const key: unknown = decodeCredentialPublicKey(publicKey);
+    return isSoundKey(key) ? { publicKey, algorithm: key.get(algorithmLabel) } : null;
+  } catch {
+    return null;
   }
 }
 
@@ -128,13 +160,45 @@ function whyWrong({ challenge, origin, relyingParty }: Place): Why | null {
 const isText = (value: unknown): value is string => typeof value === 'string' && value !== '';
 
 /**
- * Whether the answer comes without attestation, or attested by the credential's own key, which
- * a browser passes on. Any other statement holds certificates, which nobody asked for and
- * which the library would check by the clock and over the network.
+ * The authenticator data of an attestation object that comes without attestation, or attested
+ * by the credential's own key, which a browser passes on. Null for any other: its statement
+ * holds certificates, which nobody asked for and which the library would check by the clock
+ * and over the network. Throws for what is no CBOR.
  */
-const isUnattested = (object: ReturnType<typeof decodeAttestationObject>): boolean =>
-  object.get('fmt') === 'none' ||
-  (object.get('fmt') === 'packed' && object.get('attStmt').get('x5c') === undefined);
+function unattestedData(object: Uint8Array<ArrayBuffer>): Uint8Array | null {
+  const decoded = decodeAttestationObject(object);
+  const format = decoded.get('fmt');
+  const statement: unknown = decoded.get('attStmt');
+  const data: unknown = decoded.get('authData');
+  if (!(statement instanceof Map) || !(data instanceof Uint8Array)) return null;
+  const isUnattested =
+    format === 'none' ? statement.size === 0 : format === 'packed' && !statement.has('x5c');
+  return isUnattested && endsWithItsValue(object) ? data : null;
+}
+
+/** Whether nothing follows the value: then it cannot be read once its last byte is gone. */
+function endsWithItsValue(object: Uint8Array<ArrayBuffer>): boolean {
+  try {
+    isoCBOR.decodeFirst(object.slice(0, -1));
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+/** Where authenticator data holds what (WebAuthn, sections 6.1 and 6.5.1). */
+const layout = { host: 0, flags: 32, idLength: 53, id: 55 };
+
+/** What is wrong with the key in the authenticator data of an enrolment. */
+function whyWrongKey(data: Uint8Array): Why | null {
+  try {
+    const length = Buffer.from(data).readUInt16BE(layout.idLength);
+    const key: unknown = decodeCredentialPublicKey(data.slice(layout.id + length));
+    return isSoundKey(key) ? null : 'algorithm';
+  } catch {
+    return 'form';
+  }
+}
 
 /** Whether the page stood inside a page of another site. The library accepts that. */
 function isEmbedded(clientDataJSON: string): boolean {
@@ -145,83 +209,30 @@ function isEmbedded(clientDataJSON: string): boolean {
 }
 
 /**
- * Whether a signature of ES256 is written in the one way of DER: a sequence (30) of two
- * numbers (02), none negative and none longer than it must be. The library reads others too.
- */
-function isWrittenStrictly(signature: string, publicKey: Uint8Array): boolean {
-  const algorithm = decodeCredentialPublicKey(new Uint8Array(publicKey)).get(COSEKEYS.alg);
-  if (algorithm !== COSEALG.ES256) return true;
-  const bytes = Buffer.from(signature, 'base64url');
-  /** Where the number that begins at `at` ends. */
-  const end = (at: number): number => {
-    const [kind, length = 0, first = 0x80, second = 0] = bytes.subarray(at, at + 4);
-    const isShortest = first !== 0 || length === 1 || second >= 0x80;
-    return kind === 0x02 && length > 0 && first < 0x80 && isShortest ? at + 2 + length : NaN;
-  };
-  return bytes[0] === 0x30 && bytes[1] === bytes.length - 2 && end(end(2)) === bytes.length;
-}
-
-/** Whether a key is one its algorithm can use. The library finds out at the first sign-in. */
-function isKeyOfItsAlgorithm(publicKey: Uint8Array): boolean {
-  const key = new Map<number, unknown>(
-    decodeCredentialPublicKey(new Uint8Array(publicKey)) as unknown as Map<number, unknown>,
-  );
-  const states = (kind: number, curve?: number): boolean =>
-    key.get(COSEKEYS.kty) === kind && (curve === undefined || key.get(COSEKEYS.crv) === curve);
-  const part = (label: number): string =>
-    Buffer.from(key.get(label) as Uint8Array).toString('base64url');
-  try {
-    switch (key.get(COSEKEYS.alg)) {
-      case COSEALG.ES256: {
-        const jwk = { kty: 'EC', crv: 'P-256', x: part(COSEKEYS.x), y: part(COSEKEYS.y) };
-        createPublicKey({ format: 'jwk', key: jwk });
-        return states(COSEKTY.EC2, COSECRV.P256);
-      }
-      case COSEALG.EdDSA:
-        createPublicKey({
-          format: 'jwk',
-          key: { kty: 'OKP', crv: 'Ed25519', x: part(COSEKEYS.x) },
-        });
-        return states(COSEKTY.OKP, COSECRV.ED25519);
-      default: {
-        const jwk = { kty: 'RSA', n: part(COSEKEYS.n), e: part(COSEKEYS.e) };
-        const { asymmetricKeyDetails } = createPublicKey({ format: 'jwk', key: jwk });
-        return states(COSEKTY.RSA) && (asymmetricKeyDetails?.modulusLength ?? 0) >= 2048;
-      }
-    }
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Names the reason after the library has refused, in the order in which it compares. It only
- * names: an answer that reaches it is refused whatever it finds.
+ * Names the reason after an answer was refused, in the order in which the library compares.
+ * It only names, and it reads the authenticator data at its fixed places alone.
  */
 function whyThrown(
   { challenge, origin, relyingParty }: Place,
   type: string,
   clientDataJSON: string,
-  authenticatorData: Uint8Array,
-): Why {
+  data: Uint8Array,
+): Why | null {
   try {
     const stated = decodeClientDataJSON(clientDataJSON);
     if (![stated.type, stated.challenge, stated.origin].every(isAnyText)) return 'form';
     // The challenge of an enrolment is none of a sign-in, and the other way round.
     if (stated.type !== type || stated.challenge !== challenge) return 'challenge';
     if (stated.origin !== origin || isEmbedded(clientDataJSON)) return 'origin';
-    const { rpIdHash, flags, credentialPublicKey } = parseAuthenticatorData(
-      new Uint8Array(authenticatorData),
-    );
-    const host = createHash('sha256').update(relyingParty.id).digest();
-    if (!host.equals(rpIdHash)) return 'relying_party';
-    if (!flags.up || !flags.uv) return 'user_verification';
-    if (credentialPublicKey === undefined) return 'form';
-    const algorithm: unknown = decodeCredentialPublicKey(credentialPublicKey).get(COSEKEYS.alg);
-    return typeof algorithm === 'number' && !algorithms.includes(algorithm) ? 'algorithm' : 'form';
   } catch {
     return 'form';
   }
+  const flags = data[layout.flags];
+  if (flags === undefined) return 'form';
+  const host = createHash('sha256').update(relyingParty.id).digest();
+  if (!host.equals(data.subarray(layout.host, layout.flags))) return 'relying_party';
+  // The person was there (01), and was verified (04).
+  return (flags & 0x05) === 0x05 ? null : 'user_verification';
 }
 
 const isAnyText = (value: unknown): boolean => typeof value === 'string';

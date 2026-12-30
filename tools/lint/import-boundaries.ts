@@ -1,6 +1,6 @@
 import { dirname, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import type { Rule } from 'eslint';
+import type { Rule, SourceCode } from 'eslint';
 import { layers, ownContract, supportIsForTests, type Kind } from './layers.ts';
 import type { WorkspacePackage } from './packages.ts';
 
@@ -15,6 +15,26 @@ const importedWithoutKind =
 /** Every place where a module is named: imports, types included, and exports from elsewhere. */
 const moduleNames =
   ':matches(ImportDeclaration, ExportNamedDeclaration, ExportAllDeclaration, ImportExpression, TSImportType) > Literal.source';
+
+/** What a dynamic import loads, and what any call is given. */
+const loaderNames = 'ImportExpression > .source, CallExpression > .arguments';
+
+const passkeyPackage = 'packages/passkey';
+const passkeyLibrary = /^@simplewebauthn\/./;
+
+type SyntaxNode = NonNullable<Parameters<SourceCode['getText']>[0]>;
+
+/** The text an expression gives, with a space for each part that only a run would tell. */
+function textOf(node: SyntaxNode): string {
+  if (node.type === 'Literal') return typeof node.value === 'string' ? node.value : ' ';
+  if (node.type === 'TemplateLiteral') {
+    const parts = node.expressions.map(textOf);
+    return node.quasis.map(({ value }, at) => `${value.cooked ?? ''}${parts[at] ?? ''}`).join('');
+  }
+  return node.type === 'BinaryExpression' && node.operator === '+'
+    ? textOf(node.left) + textOf(node.right)
+    : ' ';
+}
 
 /** Refuses an import that crosses a boundary of `layers.ts`. */
 export function importBoundaries(root: string, packages: WorkspacePackage[]): Rule.RuleModule {
@@ -38,6 +58,13 @@ export function importBoundaries(root: string, packages: WorkspacePackage[]): Ru
           );
           if (message !== null) context.report({ node, message });
         },
+        // A name that is put together, or given to `require` in one of its forms.
+        [loaderNames](node: Rule.Node) {
+          if (node.parent?.type === 'ImportExpression' && node.type === 'Literal') return;
+          if (importer !== passkeyPackage && passkeyLibrary.test(textOf(node))) {
+            context.report({ node, message: passkeys });
+          }
+        },
       };
     },
   };
@@ -47,8 +74,7 @@ export function importBoundaries(root: string, packages: WorkspacePackage[]): Ru
       const target = fileURLToPath(new URL(name, `${pathToFileURL(from).href}/`));
       return folderOf(root, target) === importer ? null : byPath;
     }
-    if (name.startsWith('@simplewebauthn/'))
-      return importer === 'packages/passkey' ? null : passkeys;
+    if (passkeyLibrary.test(name)) return importer === passkeyPackage ? null : passkeys;
     const [, imported, inside] = /^@rcm\/([^/]+)(\/.*)?$/.exec(name) ?? [];
     if (imported === undefined) return null;
 

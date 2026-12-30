@@ -15,7 +15,7 @@ export interface KnownCredential {
 export interface Credential {
   /** Base64url without padding. */
   id: string;
-  /** The key as the authenticator stated it, a COSE key. */
+  /** The key as the authenticator stated it, a COSE key of 533 bytes at most. */
   publicKey: Uint8Array;
   counter: number;
   /** How the browser may reach the authenticator, as the browser says it. */
@@ -36,6 +36,7 @@ export type Why =
   | 'user_verification'
   | 'signature'
   | 'counter'
+  | 'backup'
   | 'form'
   | 'algorithm';
 

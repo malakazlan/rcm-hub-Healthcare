@@ -1,4 +1,5 @@
-import { canonicalId, isChallenge } from './identifiers.ts';
+import { canonicalId, isChallenge, isHandle } from './identifiers.ts';
+import { algorithms } from './keys.ts';
 import type {
   CredentialDescriptor,
   EnrolmentOptions,
@@ -7,7 +8,6 @@ import type {
   SignInOptions,
   WithoutAt,
 } from './types.ts';
-import { algorithms } from './verify.ts';
 
 /** How long the browser waits for the person. */
 const fiveMinutes = 300_000;
@@ -37,7 +37,7 @@ export function enrolmentOptions<const Handle extends string>({
   exclude,
   challenge,
 }: EnrolmentAsk<Handle>): EnrolmentOptions {
-  if (!/^[A-Za-z0-9_-]{1,64}$/.test(user.handle)) throw new TypeError('not an opaque handle');
+  if (!isHandle(user.handle)) throw new TypeError('not an opaque handle');
   return {
     challenge: checkedChallenge(challenge),
     rp: { id: relyingParty.id, name: relyingParty.name },

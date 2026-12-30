@@ -148,6 +148,44 @@ const forms = [
   (from: string): string => `type A = import('${from}').A;`,
 ];
 
+/** Ways to load the library that name no module for the reader of the code. */
+const hidden = [
+  'await import(`@simplewebauthn/server`);',
+  "await import('@simple' + 'webauthn/server');",
+  "await import('@' + `simplewebauthn/${'server'}` + '/helpers');",
+  'await import(`@simplewebauthn/${name}`);',
+  "await import('@simplewebauthn/' + name);",
+  "require('@simplewebauthn/server');",
+  "createRequire(import.meta.url)('@simplewebauthn/server');",
+  "createRequire(import.meta.url)('@simplewebauthn' + '/server');",
+  "import.meta.resolve('@simplewebauthn/server');",
+];
+
+test('boundaries: the WebAuthn library is named by no other package in any way [ADR-043]', () => {
+  const tester = new RuleTester({ languageOptions: { parser: tseslint.parser } });
+  const at = (folder: string) => (code: string) => ({
+    filename: join(root, folder, 'src/a.test.ts'),
+    code,
+  });
+  tester.run('import-boundaries', importBoundaries(root, packages), {
+    valid: [
+      ...hidden.map(at('packages/passkey')),
+      ...[
+        "await import('zod' + name);",
+        'await import(name);',
+        "require('simplewebauthn');",
+        "say('imports @simplewebauthn/server');",
+        "name.startsWith('@simplewebauthn/');",
+        'say(1 + 2, -name);',
+        'say();',
+      ].map(at('packages/logger')),
+    ],
+    invalid: ['packages/logger', 'packages/test-db', 'apps/server', 'tools'].flatMap((folder) =>
+      hidden.map(at(folder)).map((each) => ({ ...each, errors: [{ message: passkeys }] })),
+    ),
+  });
+});
+
 test('boundaries: each forbidden import fails with its message; its allowed twin passes [ADR-001, ADR-043]', () => {
   const tester = new RuleTester({ languageOptions: { parser: tseslint.parser } });
   tester.run('import-boundaries', importBoundaries(root, packages), {

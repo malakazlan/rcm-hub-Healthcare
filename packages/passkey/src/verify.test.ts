@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import {
+  cbor,
   softwareAuthenticator,
   type Algorithm,
   type Authenticator,
+  type Cbor,
   type EnrolmentStatement,
+  type SignInAnswer,
   type Statement,
 } from '@rcm/passkey-test';
 import { newChallenge, verifiedEnrolment, verifiedSignIn, type Credential } from './index.ts';
@@ -242,8 +245,6 @@ test('passkey: a counter must rise, unless both are 0 [SR-P1-019]', async () => 
     [5, 4],
     [5, 0],
     [1, 0],
-    [Number.NaN, 1],
-    [-1, 0],
   ] as const) {
     const shown = `${String(kept)}, then ${String(stated)}`;
     assert.deepEqual(await at(kept, stated), { ok: false, why: 'counter' }, shown);
@@ -254,6 +255,50 @@ test('passkey: a counter must rise, unless both are 0 [SR-P1-019]', async () => 
     ok: false,
     why: 'signature',
   });
+});
+
+test('passkey: a credential that the caller kept wrongly is the fault of the caller [SR-P1-019]', async () => {
+  const device = softwareAuthenticator();
+  const credential = await enrolled(device);
+  const wrongly: [name: string, value: unknown][] = [
+    ...[null, undefined, '1', 1n, -1, 1.5, Number.NaN, 2 ** 53].map((value): [string, unknown] => [
+      'counter',
+      value,
+    ]),
+    ...[null, undefined, 1, 'false'].map((value): [string, unknown] => ['syncable', value]),
+    ...[
+      null,
+      1e10,
+      [1, 2],
+      'AQIDBA',
+      Buffer.of(0xff),
+      cbor([1, 2]),
+      softwareAuthenticator({ algorithm: 'ES384' }).keys.publicKey,
+    ].map((value): [string, unknown] => ['publicKey', value]),
+  ];
+  for (const [name, value] of wrongly) {
+    await assert.rejects(
+      signIn(device, { ...credential, [name]: value }),
+      { name: 'TypeError', message: 'not a stored credential' },
+      `${name}: ${String(value)}`,
+    );
+  }
+});
+
+test('passkey: a passkey that can be synced only since its enrolment, or no longer, is refused [FR-P1-124]', async () => {
+  const refused = { ok: false, why: 'backup' };
+  const bound = softwareAuthenticator();
+  const boundCredential = await enrolled(bound);
+  for (const backupState of [false, true]) {
+    const changes = { backupEligible: true, backupState };
+    assert.deepEqual(await signIn(bound, boundCredential, changes), refused);
+  }
+  const synced = softwareAuthenticator({ synced: true });
+  const changes = { backupEligible: false, backupState: false };
+  assert.deepEqual(await signIn(synced, await enrolled(synced), changes), refused);
+  // Only the holder of the key can say so, as with the counter.
+  const forged = { backupEligible: true, signer: softwareAuthenticator().keys };
+  assert.deepEqual(await signIn(bound, boundCredential, forged), { ok: false, why: 'signature' });
 });
 
 test('passkey: a key of an algorithm that was not offered is refused [SR-P1-019]', async () => {
@@ -287,6 +332,199 @@ test('passkey: a key of an algorithm that was not offered is refused [SR-P1-019]
   assert.deepEqual(await enrol(ofRsa, { publicKey: old }), refused);
 });
 
+/** The two coordinates of a key of ES256, which stand after their labels at fixed places. */
+const coordinates = (key: Buffer): [x: Buffer, y: Buffer] => [
+  key.subarray(10, 42),
+  key.subarray(45, 77),
+];
+
+test('passkey: a key holds what its kind asks for and nothing more [SR-P1-019]', async () => {
+  const device = softwareAuthenticator();
+  const [x, y] = coordinates(device.keys.publicKey);
+  const good: [number, Cbor][] = [
+    [1, 2],
+    [3, -7],
+    [-1, 1],
+    [-2, x],
+    [-3, y],
+  ];
+  const withChange = (...changes: [number, Cbor][]) => cbor(new Map([...good, ...changes]));
+  const keyOnly = (publicKey: Uint8Array) => enrol(device, { publicKey });
+  assert.equal((await keyOnly(cbor(new Map(good)))).ok, true);
+
+  const zero = Buffer.of(0);
+  const wrong: [string, Uint8Array][] = [
+    ['the kind of RSA', withChange([1, 3])],
+    ['the kind of Ed25519', withChange([1, 1])],
+    ['the curve of ES384', withChange([-1, 2])],
+    ['a private part', withChange([-4, Buffer.alloc(32, 1)])],
+    ['a label of 1 KB', withChange([100, Buffer.alloc(1024)])],
+    ['a key id', withChange([2, Buffer.of(1)])],
+    ['x of 33 bytes', withChange([-2, Buffer.concat([zero, x])])],
+    ['x of 31 bytes', withChange([-2, x.subarray(1)])],
+    ['y of 33 bytes', withChange([-3, Buffer.concat([zero, y])])],
+    ['x as an array', withChange([-2, [...x]])],
+    ['x as text', withChange([-2, 'x'.repeat(32)])],
+    ['no y', cbor(new Map(good.slice(0, 4)))],
+    ['no algorithm', cbor(new Map(good.filter(([label]) => label !== 3)))],
+    ['an array', cbor([1, 2, 3])],
+  ];
+  for (const [name, publicKey] of wrong) {
+    assert.deepEqual(await keyOnly(publicKey), { ok: false, why: 'algorithm' }, name);
+  }
+});
+
+const rsaKey = (modulus: Uint8Array, exponent: Uint8Array): Buffer =>
+  cbor(
+    new Map<Cbor, Cbor>([
+      [1, 3],
+      [3, -257],
+      [-1, modulus],
+      [-2, exponent],
+    ]),
+  );
+
+test('passkey: an RSA key that anyone could sign for is refused [SR-P1-019]', async () => {
+  const device = softwareAuthenticator();
+  const keyOnly = (publicKey: Uint8Array) => enrol(device, { publicKey });
+  const usual = Buffer.of(1, 0, 1);
+  const modulus = (bytes: number) => Buffer.alloc(bytes, 0xff);
+  for (const bytes of [256, 384, 512]) {
+    assert.equal((await keyOnly(rsaKey(modulus(bytes), usual))).ok, true, String(bytes));
+  }
+  // The largest key there is: 4,096 bits, with an exponent of 64.
+  const largest = await keyOnly(rsaKey(modulus(512), Buffer.alloc(8, 0xff)));
+  assert.ok(largest.ok);
+  assert.equal(largest.credential.publicKey.length, 533);
+
+  const wrong: [string, Uint8Array][] = [
+    ...[0, 1, 2, 3, 17].map((exponent): [string, Uint8Array] => [
+      `exponent ${String(exponent)}`,
+      rsaKey(modulus(256), Buffer.of(exponent)),
+    ]),
+    ['exponent 65535', rsaKey(modulus(256), Buffer.of(0xff, 0xff))],
+    ['exponent 65538', rsaKey(modulus(256), Buffer.of(1, 0, 2))],
+    ['no exponent', rsaKey(modulus(256), new Uint8Array())],
+    ['exponent with a zero before it', rsaKey(modulus(256), Buffer.of(0, 1, 0, 1))],
+    ['exponent of 72 bits', rsaKey(modulus(256), Buffer.alloc(9, 0xff))],
+    ['modulus of 1,024 bits', rsaKey(modulus(128), usual)],
+    ['modulus of 2,040 bits', rsaKey(modulus(255), usual)],
+    [
+      'modulus of 1,024 bits after zeros',
+      rsaKey(Buffer.concat([new Uint8Array(128), modulus(128)]), usual),
+    ],
+    ['modulus of 4,104 bits', rsaKey(modulus(513), usual)],
+  ];
+  for (const [name, publicKey] of wrong) {
+    assert.deepEqual(await keyOnly(publicKey), { ok: false, why: 'algorithm' }, name);
+  }
+  // 300,000 bits are longer than any answer may be.
+  assert.deepEqual(await keyOnly(rsaKey(modulus(37_500), usual)), { ok: false, why: 'form' });
+});
+
+/**
+ * The points of Ed25519 whose order is 1, 2, 4 or 8, in every writing: for such a key one
+ * signature fits every message, or one in eight. The last bit of each is the sign of x.
+ */
+const smallOrder = [
+  '0100000000000000000000000000000000000000000000000000000000000000',
+  'ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f',
+  '0000000000000000000000000000000000000000000000000000000000000000',
+  '26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05',
+  'c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a',
+  // 0 and 1 once more, with the prime of the field added.
+  'edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f',
+  'eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f',
+];
+
+test('passkey: a key of Ed25519 that anyone could sign for is refused [SR-P1-019]', async () => {
+  const device = softwareAuthenticator({ algorithm: 'EdDSA' });
+  const refused = { ok: false, why: 'algorithm' };
+  const keyOf = (x: Uint8Array): Buffer =>
+    cbor(
+      new Map<Cbor, Cbor>([
+        [1, 1],
+        [3, -8],
+        [-1, 6],
+        [-2, x],
+      ]),
+    );
+  const own = device.keys.publicKey.subarray(10);
+  assert.equal((await enrol(device, { publicKey: keyOf(own) })).ok, true);
+  for (const point of smallOrder) {
+    const x = Buffer.from(point, 'hex');
+    assert.deepEqual(await enrol(device, { publicKey: keyOf(x) }), refused, point);
+    x.writeUInt8(x.readUInt8(31) | 0x80, 31);
+    assert.deepEqual(await enrol(device, { publicKey: keyOf(x) }), refused, `${point}, signed`);
+  }
+  // The signature that fits every message under the first of them: that point, and 0.
+  const identity = Buffer.from(smallOrder[0] ?? '', 'hex');
+  const constant = Buffer.concat([identity, new Uint8Array(32)]);
+  const attestation = new Map<Cbor, Cbor>([
+    ['alg', -8],
+    ['sig', constant],
+  ]);
+  const forged = { publicKey: keyOf(identity), format: 'packed', attestation };
+  assert.deepEqual(await enrol(device, forged), refused);
+  // The curve for agreeing on keys (4) in place of the one for signing (6).
+  const otherCurve = Buffer.from(device.keys.publicKey);
+  assert.equal(otherCurve.readUInt8(6), 6);
+  otherCurve.writeUInt8(4, 6);
+  assert.deepEqual(await enrol(device, { publicKey: otherCurve }), refused);
+});
+
+/** Two numbers as a signature of ES256 holds them. */
+const der = (...numbers: Buffer[]): Buffer => {
+  const held = Buffer.concat(
+    numbers.map((number) => Buffer.concat([Buffer.of(0x02, number.length), number])),
+  );
+  return Buffer.concat([Buffer.of(0x30, held.length), held]);
+};
+
+test('passkey: a signature of ES256 in another writing is refused [SR-P1-019]', async () => {
+  const device = softwareAuthenticator();
+  const credential = await enrolled(device);
+  const challenge = newChallenge();
+  const place = { challenge, origin, relyingParty };
+  /** A right signature whose first number asks for the zero before it, or does without. */
+  const signedWith = (hasZero: boolean) => {
+    for (;;) {
+      const answer = device.signIn(ceremony(challenge));
+      const signature = Buffer.from(answer.response.signature, 'base64url');
+      const length = signature.readUInt8(3);
+      if (length === (hasZero ? 33 : 32)) {
+        const first = signature.subarray(4, 4 + length);
+        return { answer, first, second: signature.subarray(6 + length) };
+      }
+    }
+  };
+  const verify = (answer: SignInAnswer, signature: Buffer) => {
+    const response = { ...answer.response, signature: signature.toString('base64url') };
+    return verifiedSignIn({ ...place, answer: { ...answer, response }, credential });
+  };
+  const refused = { ok: false, why: 'signature' };
+  const high = signedWith(true);
+  assert.equal((await verify(high.answer, der(high.first, high.second))).ok, true);
+  // Without its zero the number is negative.
+  assert.deepEqual(await verify(high.answer, der(high.first.subarray(1), high.second)), refused);
+  // 33 bytes that begin with 1 in place of that zero: more than any such number can be.
+  const tooHigh = Buffer.concat([Buffer.of(1), high.first.subarray(1)]);
+  assert.deepEqual(await verify(high.answer, der(tooHigh, high.second)), refused);
+  const low = signedWith(false);
+  assert.equal((await verify(low.answer, der(low.first, low.second))).ok, true);
+  // With a zero that it does not need, and with its length in two bytes (81 20) for one (20).
+  const longer = Buffer.concat([Buffer.of(0), low.first]);
+  assert.deepEqual(await verify(low.answer, der(longer, low.second)), refused);
+  const written = der(low.first, low.second);
+  const longLength = Buffer.concat([
+    Buffer.of(0x30, written.readUInt8(1) + 1, 0x02, 0x81),
+    written.subarray(3),
+  ]);
+  assert.deepEqual(await verify(low.answer, longLength), refused);
+  const longWhole = Buffer.concat([Buffer.of(0x30, 0x81), written.subarray(1)]);
+  assert.deepEqual(await verify(low.answer, longWhole), refused);
+});
+
 test('passkey: an attestation that was not asked for is refused [FR-P1-124]', async () => {
   const device = softwareAuthenticator();
   assert.equal((await enrol(device)).ok, true);
@@ -298,6 +536,42 @@ test('passkey: an attestation that was not asked for is refused [FR-P1-124]', as
   // A maker's certificate in good order: the library alone would accept it.
   const certified = { format: 'packed', certified: true };
   assert.deepEqual(await enrol(device, certified), { ok: false, why: 'form' });
+  const statement = { attestation: new Map([['note', 1]]) };
+  assert.deepEqual(await enrol(device, statement), { ok: false, why: 'form' });
+});
+
+test('passkey: an attestation object is whole, ends where it ends, and holds bytes [SR-P1-019]', async () => {
+  const device = softwareAuthenticator();
+  const challenge = newChallenge();
+  const answer = device.enrol(ceremony(challenge));
+  const object = Buffer.from(answer.response.attestationObject, 'base64url');
+  const verify = (changed: Uint8Array) => {
+    const attestationObject = Buffer.from(changed).toString('base64url');
+    const response = { ...answer.response, attestationObject };
+    const place = { challenge, origin, relyingParty };
+    return verifiedEnrolment({ ...place, answer: { ...answer, response } });
+  };
+  assert.equal((await verify(object)).ok, true);
+  const refused = { ok: false, why: 'form' };
+  for (const after of [Buffer.of(0), Buffer.of(0xff), Buffer.of(0xa0), object]) {
+    assert.deepEqual(await verify(Buffer.concat([object, after])), refused);
+  }
+  assert.deepEqual(await verify(object.subarray(0, -1)), refused);
+
+  // The empty statement (a0) as an empty array (80), as nothing (f6) and as 0.
+  const at = object.indexOf('attStmt') + 'attStmt'.length;
+  assert.equal(object[at], 0xa0);
+  for (const statement of [0x80, 0xf6, 0x00]) {
+    const changed = Buffer.from(object);
+    changed.writeUInt8(statement, at);
+    assert.deepEqual(await verify(changed), refused, String(statement));
+  }
+  // A number of 8,000,000,000 in place of the authenticator data, never taken for a size.
+  const number = Buffer.from('1b00000001dcd65000', 'hex');
+  const start = object.indexOf('authData') + 'authData'.length;
+  assert.deepEqual(await verify(Buffer.concat([object.subarray(0, start), number])), refused);
+  const list = cbor([1, 2, 3]);
+  assert.deepEqual(await verify(Buffer.concat([object.subarray(0, start), list])), refused);
 });
 
 /** Every text with one bit of its bytes changed. */
@@ -329,8 +603,7 @@ test('passkey: one changed bit anywhere in a sign-in refuses it [SR-P1-019]', as
     for (const [name, expected] of [
       ['authenticatorData', ['form', 'relying_party', 'signature', 'user_verification']],
       ['clientDataJSON', ['challenge', 'form', 'origin', 'signature']],
-      // Two numbers in DER, which the library may fail to read; the others are plain bytes.
-      ['signature', algorithm === 'ES256' ? ['form', 'signature'] : ['signature']],
+      ['signature', ['signature']],
     ] as const) {
       const whys = new Set<string>();
       for (const changed of changedBits(answer.response[name])) {
@@ -464,14 +737,15 @@ const textIn = (response: object, name: string): string =>
 
 const ids = (id: unknown): object => ({ id, rawId: id });
 
-async function refusedAsForm(
+async function refusedAtOnce(
   name: string,
   verify: () => Promise<{ ok: boolean; why?: string }>,
+  why = 'form',
 ): Promise<void> {
   const start = performance.now();
   const result = await verify();
   const took = performance.now() - start;
-  assert.deepEqual(result, { ok: false, why: 'form' }, name);
+  assert.deepEqual(result, { ok: false, why }, name);
   assert.ok(took < 50, `${name}: ${took.toFixed(1)} ms`);
 }
 
@@ -484,49 +758,135 @@ test('passkey: a hostile answer is refused as a form, at once and without a thro
 
   const enrolment = device.enrol(ceremony(challenge));
   for (const [name, answer] of hostile(enrolment, ['clientDataJSON', 'attestationObject'])) {
-    await refusedAsForm(`enrolment, ${name}`, () => verifiedEnrolment({ ...ask, answer }));
+    await refusedAtOnce(`enrolment, ${name}`, () => verifiedEnrolment({ ...ask, answer }));
   }
   const transports = [7, 'usb', {}, [7], ['USB '], ['a'.repeat(33)], Array(17).fill('usb')];
   for (const value of transports) {
     const response = { ...enrolment.response, transports: value };
     const answer = { ...enrolment, response };
-    await refusedAsForm('transports', () => verifiedEnrolment({ ...ask, answer }));
+    await refusedAtOnce('transports', () => verifiedEnrolment({ ...ask, answer }));
   }
   const signed = device.signIn(ceremony(challenge));
   const fields = ['clientDataJSON', 'authenticatorData', 'signature'];
   for (const [name, answer] of hostile(signed, fields)) {
-    await refusedAsForm(`sign-in, ${name}`, () => verifiedSignIn({ ...ask, answer, credential }));
+    // Nine bytes that no signature begins with, and the only ones of these within the bounds.
+    const why = name === 'signature without end' ? 'signature' : 'form';
+    await refusedAtOnce(
+      `sign-in, ${name}`,
+      () => verifiedSignIn({ ...ask, answer, credential }),
+      why,
+    );
   }
 });
 
-test('passkey: an answer over 64 KiB is refused, whatever it says [SR-P1-019]', async () => {
+/** The middle of twenty times, so that a pause of the machine decides nothing. */
+async function median(verify: () => Promise<unknown>): Promise<number> {
+  const times: number[] = [];
+  for (let time = 0; time < 20; time += 1) {
+    const start = performance.now();
+    await verify();
+    times.push(performance.now() - start);
+  }
+  return times.sort((a, b) => a - b)[10] ?? Infinity;
+}
+
+/** An array of so many empty texts or bytes, each a value that a reader has to make. */
+const manyOf = (empty: number, count: number): Buffer =>
+  Buffer.concat([Buffer.of(0x99, count >> 8, count & 0xff), Buffer.alloc(count, empty)]);
+
+test('passkey: each field is bounded, so that nobody can make us read for long [SR-P1-019]', async () => {
   const device = softwareAuthenticator();
   const credential = await enrolled(device);
-  /** The bytes of the client data that make the JSON text of the fields as long as asked. */
-  const padded = async (length: number) => {
-    const challenge = newChallenge();
-    const sizeOf = (padding: number) => {
-      const answer = device.signIn(ceremony(challenge), {
-        clientData: { padding: 'x'.repeat(padding) },
-      });
-      const { id, rawId, type, response } = answer;
-      return { answer, size: JSON.stringify({ id, rawId, type, response }).length };
-    };
-    let padding = Math.floor((length - sizeOf(0).size) * 0.75) - 8;
-    let last = sizeOf(padding);
-    while (last.size < length) last = sizeOf((padding += 1));
-    const { answer, size } = last;
-    return {
-      size,
-      result: await verifiedSignIn({ answer, challenge, origin, relyingParty, credential }),
-    };
+  const challenge = newChallenge();
+  const place = { challenge, origin, relyingParty };
+  const refused = { ok: false, why: 'form' };
+
+  /** The client data of `size` bytes: `fit` is the length of the rest. */
+  const padded = (type: string, size: number) => {
+    const without = JSON.stringify({ type, challenge, origin, padding: '' }).length;
+    return { clientData: { padding: 'x'.repeat(size - without) } };
   };
-  // The signature of ES256 is 70 to 72 bytes long, so the size is reached or passed by a few.
-  const within = await padded(65_500);
-  assert.ok(within.size <= 65_536, String(within.size));
-  assert.equal(within.result.ok, true);
-  const over = await padded(65_537);
-  assert.deepEqual(over.result, { ok: false, why: 'form' });
+  const extended = (size: number) => ({
+    // A byte string that fills the rest: 37 bytes stand before it, and 3 are its length.
+    extensions: cbor(new Map([[1, Buffer.alloc(size - 37 - 5)]])),
+  });
+  const signedIn = (changes: Partial<Statement>) =>
+    verifiedSignIn({ ...place, answer: device.signIn(ceremony(challenge), changes), credential });
+  assert.equal((await signedIn(padded('webauthn.get', 4096))).ok, true);
+  assert.deepEqual(await signedIn(padded('webauthn.get', 4097)), refused);
+  assert.equal((await signedIn(extended(2048))).ok, true);
+  assert.deepEqual(await signedIn(extended(2049)), refused);
+
+  const enrolling = (changes: Partial<EnrolmentStatement>) => {
+    const answer = device.enrol(ceremony(challenge), changes);
+    const size = Buffer.from(answer.response.attestationObject, 'base64url').length;
+    return { size, verify: () => verifiedEnrolment({ ...place, answer }) };
+  };
+  assert.equal((await enrolling(padded('webauthn.create', 4096)).verify()).ok, true);
+  assert.deepEqual(await enrolling(padded('webauthn.create', 4097)).verify(), refused);
+  const full = (more: number) =>
+    enrolling({ extensions: cbor(new Map([[1, Buffer.alloc(3896 + more)]])) });
+  assert.equal(full(0).size, 4096);
+  assert.equal((await full(0).verify()).ok, true);
+  assert.equal(full(1).size, 4097);
+  assert.deepEqual(await full(1).verify(), refused);
+
+  // A signature of RSA with 4,096 bits is the longest there is.
+  const answer = device.signIn(ceremony(challenge));
+  const withSignature = (signature: Uint8Array) => () =>
+    verifiedSignIn({
+      ...place,
+      answer: {
+        ...answer,
+        response: { ...answer.response, signature: Buffer.from(signature).toString('base64url') },
+      },
+      credential,
+    });
+  const why = async (length: number) => {
+    const result = await withSignature(Buffer.alloc(length))();
+    return result.ok ? 'accepted' : result.why;
+  };
+  assert.equal(await why(512), 'signature');
+  assert.equal(await why(513), 'form');
+
+  const junk = {
+    sign: () => Buffer.alloc(8),
+    algorithm: -7,
+    publicKey: Buffer.of(),
+    spki: Buffer.of(),
+  };
+  const slow: [string, () => Promise<{ ok: boolean }>][] = [];
+  for (const empty of [0x40, 0x60, 0x80]) {
+    for (const count of [47_000, 2_000]) {
+      const extensions = manyOf(empty, count);
+      const changes = { extensions, signer: junk };
+      slow.push([`sign-in, ${String(count)} of ${String(empty)}`, () => signedIn(changes)]);
+    }
+    for (const count of [47_000, 3_800]) {
+      const { verify } = enrolling({ extensions: manyOf(empty, count), userVerified: false });
+      slow.push([`enrolment, ${String(count)} of ${String(empty)}`, verify]);
+    }
+  }
+  // Sequences of very many numbers, and of sequences in sequences.
+  for (const [name, bytes] of [
+    [
+      'numbers',
+      Buffer.concat([Buffer.from('3082b6d0', 'hex'), Buffer.from('020101'.repeat(15_600), 'hex')]),
+    ],
+    [
+      'numbers that fit',
+      Buffer.concat([Buffer.from('308201fb', 'hex'), Buffer.from('020101'.repeat(169), 'hex')]),
+    ],
+    ['nested', Buffer.from('3080'.repeat(23_000), 'hex')],
+    ['nested that fit', Buffer.from('3080'.repeat(256), 'hex')],
+  ] as const) {
+    slow.push([`signature, ${name}`, withSignature(bytes)]);
+  }
+  for (const [name, verify] of slow) {
+    assert.equal((await verify()).ok, false, name);
+    const time = await median(verify);
+    assert.ok(time < 50, `${name}: ${time.toFixed(1)} ms`);
+  }
 });
 
 test('passkey: a refusal is one of our words and nothing else [SR-P1-019]', async () => {

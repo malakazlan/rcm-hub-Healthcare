@@ -3,7 +3,7 @@ import { cbor, type Cbor } from './cbor.ts';
 import { certificate } from './certificate.ts';
 import { keyPair, type Algorithm, type KeyPair } from './keys.ts';
 
-export type { Cbor } from './cbor.ts';
+export { cbor, type Cbor } from './cbor.ts';
 export type { Algorithm, KeyPair } from './keys.ts';
 
 /** What the page asked for: the challenge, and where the page stands. */
@@ -24,6 +24,8 @@ export interface Statement extends Ceremony {
   backupEligible: boolean;
   backupState: boolean;
   counter: number;
+  /** The bytes of the extensions of the authenticator data. */
+  extensions: Uint8Array | null;
   /** The keys that sign; those of another authenticator make a forged answer. */
   signer: KeyPair;
 }
@@ -95,6 +97,7 @@ export function softwareAuthenticator(make: Make = {}): Authenticator {
     backupEligible: synced,
     backupState: synced,
     counter,
+    extensions: null,
     signer: keys,
   });
 
@@ -121,6 +124,7 @@ export function softwareAuthenticator(make: Make = {}): Authenticator {
         length,
         rawId,
         stated.publicKey,
+        tail(stated),
       ]);
       const attester = stated.certified ? keyPair('ES256') : stated.signer;
       const attestation =
@@ -157,7 +161,7 @@ export function softwareAuthenticator(make: Make = {}): Authenticator {
       if (!synced) counter += 1;
       const stated = { ...honest(ceremony, 'webauthn.get'), ...changes };
       const clientData = clientDataOf(stated);
-      const data = dataOf(stated, 0);
+      const data = Buffer.concat([dataOf(stated, 0), tail(stated)]);
       return {
         id,
         rawId: id,
@@ -176,6 +180,8 @@ export function softwareAuthenticator(make: Make = {}): Authenticator {
 /** The flag of authenticator data that holds a new credential. */
 const attested = 0x40;
 
+const tail = ({ extensions }: Statement): Uint8Array => extensions ?? new Uint8Array();
+
 const clientDataOf = ({ type, challenge, origin, clientData }: Statement): Buffer =>
   Buffer.from(JSON.stringify({ type, challenge, origin, ...clientData }));
 
@@ -186,6 +192,7 @@ function dataOf(stated: Statement, moreFlags: number): Buffer {
     (stated.userVerified ? 0x04 : 0) |
     (stated.backupEligible ? 0x08 : 0) |
     (stated.backupState ? 0x10 : 0) |
+    (stated.extensions ? 0x80 : 0) |
     moreFlags;
   const rest = Buffer.alloc(5);
   rest.writeUInt8(flags);
