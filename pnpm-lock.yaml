@@ -293,6 +293,9 @@ importers:
       '@rcm/object-store':
         specifier: workspace:*
         version: link:../object-store
+      '@rcm/page-child-contract':
+        specifier: workspace:*
+        version: link:../page-child-contract
       '@rcm/sandbox':
         specifier: workspace:*
         version: link:../sandbox
@@ -306,6 +309,9 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
     devDependencies:
+      '@rcm/page-child-test':
+        specifier: workspace:*
+        version: link:../page-child-test
       '@rcm/test-db':
         specifier: workspace:*
         version: link:../test-db

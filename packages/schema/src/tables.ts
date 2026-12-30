@@ -264,6 +264,19 @@ const ofReceivedFiles = {
   erase: { with: 'firm' },
 } satisfies Partial<Table>;
 
+/**
+ * A table of pages: the same door. The policies of its owner hold every row, read or
+ * written, to the firm of the scope, and nothing removes one yet.
+ */
+const ofPages = {
+  shape: { by: 'none' },
+  rights: {},
+  ownerReads: [{ owner: filesOwner, columns: 'all', within: 'firm' }],
+  ownerWrites: [filesOwner],
+  erase: { with: 'firm' },
+  export: true,
+} satisfies Partial<Table>;
+
 export const tables: Table[] = [
   {
     name: 'platform.schema_migration',
@@ -856,6 +869,53 @@ export const tables: Table[] = [
     export: true,
     text: { subject: 'code', document_kind: 'code', state: 'code' },
     lockPlace: { place: 5, within: 4 },
+  },
+  // A page of a document, with the size and the version that every drawing of it repeats. Its
+  // number, its size and its file never change: what is found on it later does.
+  // Whoever holds pages holds their part (5/3) first, then the pages (5/6) in the order of
+  // their ids.
+  {
+    ...ofPages,
+    name: 'files.page',
+    kind: 'editable',
+    ownerUpdates: [
+      {
+        owner: filesOwner,
+        columns: [
+          ...['part_id', 'part_page_number', 'page_kind', 'turn_corrected', 'tilt_corrected'],
+          ...['drawing_version', 'text_source', 'is_read_once', 'reading_confidence', 'mask_state'],
+          ...['restricted_kind', 'is_protected', 'masked_image', 'image_hash'],
+          ...['unmasked_destroyed_at', 'version'],
+        ],
+      },
+    ],
+    dataClass: 'C4',
+    text: {
+      page_kind: 'code',
+      drawing_version: 'code',
+      text_source: 'code',
+      mask_state: 'code',
+      restricted_kind: 'code',
+      image_hash: 'code',
+    },
+    lockPlace: { place: 5, within: 6 },
+  },
+  // What is covered of a page, and who said so. Another area is another row. The page is held
+  // before a mask of it, so a mask has no place of its own in the lock order.
+  {
+    ...ofPages,
+    name: 'files.page_mask',
+    kind: 'versioned',
+    ownerUpdates: [
+      {
+        owner: filesOwner,
+        columns: [
+          ...['state', 'confirmed_by', 'confirmed_under', 'confirmed_at', 'change_request_id'],
+        ],
+      },
+    ],
+    dataClass: 'C3',
+    text: { area: 'code', reason: 'code', confirmed_under: 'code', state: 'code' },
   },
   // How long the firm keeps each kind of document, by version. A version changes in what became
   // of it alone, as its trigger holds: the kind "versioned" lets no owner change a row.
