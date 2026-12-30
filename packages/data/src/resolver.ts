@@ -44,7 +44,7 @@ export function openResolver(
   { connections, callLimit = 5000 }: ResolverOptions,
 ): Resolver {
   const { call, close } = singleCalls(connectionString, {
-    name: 'resolver',
+    what: 'resolver',
     connections,
     callLimit,
   });

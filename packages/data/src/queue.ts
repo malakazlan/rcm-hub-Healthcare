@@ -49,7 +49,7 @@ export function openQueue(
   connectionString: string,
   { connections, callLimit = 35_000 }: QueueOptions,
 ): QueueDatabase {
-  const { call, close } = singleCalls(connectionString, { name: 'queue', connections, callLimit });
+  const { call, close } = singleCalls(connectionString, { what: 'queue', connections, callLimit });
 
   const counted =
     (text: string) =>

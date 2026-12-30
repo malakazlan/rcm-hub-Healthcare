@@ -16,10 +16,10 @@ export interface SingleCalls {
 /** As long as a call waits for a connection before it is told "busy". */
 const waitForConnection = 2000;
 
-/** A pool of the login that the address names. `name` is for the error of a call after its end. */
+/** A pool of the login that the address names. `what` it is, for the error of a call after its end. */
 export function singleCalls(
   connectionString: string,
-  { name, connections, callLimit }: { name: string; connections: number; callLimit: number },
+  { what, connections, callLimit }: { what: string; connections: number; callLimit: number },
 ): SingleCalls {
   const pool = new Pool({
     connectionString,
@@ -31,7 +31,7 @@ export function singleCalls(
   let closed: Promise<void> | undefined;
 
   async function connected(): Promise<PoolClient> {
-    if (closed !== undefined) throw new Error(`this ${name} was closed`);
+    if (closed !== undefined) throw new Error(`this ${what} was closed`);
     try {
       return await pool.connect();
     } catch (error) {
