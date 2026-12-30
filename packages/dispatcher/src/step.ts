@@ -206,8 +206,10 @@ export function stepsOf({
       async (tx) => {
         try {
           await tx.attempt((inner) => inner.audit(known.subject));
-        } catch {
-          // What the work was about can be outside its scope: then without it.
+        } catch (error) {
+          // What the work was about can be outside its scope: then without it. A subject that is
+          // wrong in another way is a mistake to be told.
+          if (kindOf(error) !== 'denied') throw error;
           await tx.audit();
         }
       },
