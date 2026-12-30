@@ -571,6 +571,8 @@ test('scope: every reader answers null for a head whose signature is wrong [ADR-
       'platform.firm_midnight(date) false',
       'platform.firm_today() false',
       'platform.holiday_day(text,date[],date) false',
+      // It says of a hash whether it is that of an invitation, to the owner of those alone.
+      'platform.invitation_token_known(bytea) false',
       'platform.scope_account() true',
       'platform.scope_all() true',
       'platform.scope_firm() true',
@@ -751,8 +753,8 @@ test('scope: no login role can sign, read the key, or call the writer [ADR-002]'
   );
   // What a runtime role may execute of ours: the readers, the staff opener, the opener of
   // this test, the writer of audit events, the two readers of shipped tables, the four
-  // functions of local dates, the three of sessions, the four of assignments, the two of roles and
-  // the four of notices.
+  // functions of local dates, the three of sessions, the four of assignments, the two of roles,
+  // the three of invitations, and the four of notices.
   assert.equal(
     server.sql(
       shared,
@@ -767,6 +769,9 @@ test('scope: no login role can sign, read the key, or call the writer [ADR-002]'
       'platform.firm_midnight(date)',
       'platform.firm_today()',
       'platform.holiday_day(text,date[],date)',
+      'platform.invitation_again(uuid)',
+      'platform.invitation_make(text,text)',
+      'platform.invitation_revoke(uuid)',
       'platform.local_date(text,timestamp with time zone)',
       'platform.local_instant(text,date,time without time zone)',
       'platform.notice_open_of_self(uuid)',
@@ -1188,12 +1193,13 @@ test('scope_session: a session stands beside a purpose of any length, and is rea
     ...['rcm_job_normal', 'rcm_owner_audit', 'rcm_owner_files', 'rcm_owner_queue'],
     ...['rcm_owner_scope', 'rcm_owner_session'],
   ];
-  // And the owners of access and of notices, which ask who gives or did it and not from which session.
+  // And the owner of notices, which asks who did it and not from which session; that of access asks
+  // both, for the event of an invitation that expired.
   assert.equal(
     may('platform.scope_account()'),
     [...who, 'rcm_owner_access', 'rcm_owner_notice'].sort().join(' '),
   );
-  assert.equal(may('platform.scope_session()'), who.join(' '));
+  assert.equal(may('platform.scope_session()'), [...who, 'rcm_owner_access'].sort().join(' '));
 });
 
 test('scope: a head reads nothing under another transaction identifier [ADR-002]', async () => {
@@ -1446,7 +1452,8 @@ test('functions: the scope readers take no firm or account, and one takes a prac
   // And the two that end sessions, which name a session or a user inside the scope's own
   // person or firm (session-end.test.ts). And the four that say who may see which practice,
   // which name a user and a practice of that firm (practice-assignment.test.ts). And the two that
-  // say who holds which role, which name a user of it (role-grant.test.ts). And the one that
+  // say who holds which role, which name a user of it (role-grant.test.ts). And two of the three
+  // that say whom it invites, which name an invitation of it (invitation.test.ts). And the one that
   // raises a notice, which names what it tells of and never who is told (notice-raise.test.ts).
   // And the two that list and open notices, which name one of the scope's own person (notice-read.test.ts).
   assert.equal(
@@ -1455,7 +1462,8 @@ test('functions: the scope readers take no firm or account, and one takes a prac
       `SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
         WHERE n.nspname = 'platform' AND p.proname NOT IN ('scope_open_for_test', 'audit_append', 'scope_reaches', 'session_end', 'sessions_end_of',
                                 'practice_assign', 'practice_unassign', 'practices_assign_all', 'practices_unassign_all',
-                                'role_give', 'role_end', 'notice_raise', 'notices_of_self', 'notice_open_of_self')
+                                'role_give', 'role_end', 'invitation_again', 'invitation_revoke',
+                                'notice_raise', 'notices_of_self', 'notice_open_of_self')
           AND (has_function_privilege('rcm_application', p.oid, 'EXECUTE')
                OR has_function_privilege('rcm_emergency', p.oid, 'EXECUTE'))
           AND p.proargtypes::oid[] && ARRAY['uuid'::regtype::oid, 'uuid[]'::regtype::oid]`,
