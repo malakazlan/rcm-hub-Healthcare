@@ -808,6 +808,7 @@ test('audit: no login and not the audit owner changes or removes an event [FR-P3
     ),
     [
       ...['rcm_application', 'rcm_job_bulk', 'rcm_job_interactive', 'rcm_job_normal'],
+      'rcm_owner_access',
       'rcm_owner_scope',
     ].map((role) => ({
       function: 'audit_append',
@@ -1380,7 +1381,7 @@ test('audit: a caller cannot say which roles, and the arguments are what they we
         ].join(', '),
         definer: true,
         owner: 'rcm_owner_audit',
-        execute: 'rcm_application,rcm_job_bulk,rcm_job_interactive,rcm_job_normal,rcm_owner_scope',
+        execute: 'rcm_application,rcm_job_bulk,rcm_job_interactive,rcm_job_normal,rcm_owner_access,rcm_owner_scope',
       },
     ],
   );

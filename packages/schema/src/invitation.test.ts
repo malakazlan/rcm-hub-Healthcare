@@ -4,16 +4,11 @@ import { after, before, beforeEach, test } from 'node:test';
 import { startServer } from '@rcm/test-db';
 import type { Client, DatabaseError } from 'pg';
 import { renderBootstrap } from './bootstrap.ts';
+import { migrationsFolder } from './files.ts';
+import { migrate } from './migrate.ts';
 import { logins, owners } from './roles.ts';
 import { attempt, connected, inTransaction } from './test-support/client.ts';
-import {
-  kinds,
-  migrationsSql,
-  openerSql,
-  opens,
-  origins,
-  type Stated,
-} from './test-support/scope.ts';
+import { kinds, openerSql, opens, origins, type Stated } from './test-support/scope.ts';
 
 const server = startServer();
 after(() => {
@@ -50,10 +45,11 @@ const stateOf = (role: string): string =>
   role === 'gone' ? 'withdrawn' : role === 'replaced' ? 'replaced' : 'in_force';
 
 let database: string;
-before(() => {
+before(async () => {
   database = server.createDatabase();
   server.sql(database, renderBootstrap(owners, logins));
-  server.sql(database, migrationsSql);
+  // By the real run, which makes the months of the events too.
+  await migrate({ url: server.url(database, 'rcm_migration'), folder: migrationsFolder });
   server.sql(database, openerSql);
   server.sql(
     database,
@@ -66,6 +62,7 @@ before(() => {
      INSERT INTO identity.permission
        (name, allows, permission_group, data_class, grantable, widest_scope, agent, release, state, second_person)
      VALUES ('claim.sign', 'invented', 'approval', 'C3', 'yes', 'firm', false, 'r1', 'in_force', true);
+     INSERT INTO audit.action (code, class, detail_keys) VALUES ('invitation.expired', 'change', '{by}');
      INSERT INTO identity.role_key (code, side) VALUES
        ${Object.entries(sides)
          .map(([role, side]) => `('${role}', '${side}')`)
@@ -490,7 +487,7 @@ test('invitation: a second open one of the address is refused in the firm, and a
   });
 });
 
-test('invitation: a making writes that a row expired where the time of this address in this firm has passed, and of no other [FR-P1-003, LD-228]', async () => {
+test('invitation: a making writes that a row expired where the time of this address in this firm has passed, and of no other, with an event [FR-P1-003, LD-228]', async () => {
   const address = 'a.poster@sample.example';
   const past = closed['past its time'] ?? {};
   const rows = {
@@ -514,28 +511,132 @@ test('invitation: a making writes that a row expired where the time of this addr
     );
   const before = states();
   await asPeople(async (login) => {
+    const events = (): string =>
+      sql(
+        `SELECT string_agg(concat_ws(' ', e.outcome, e.record_type, r.subject_id, e.detail::text, a.subject_id), ',' ORDER BY e.id)
+           FROM audit.event e
+           JOIN audit.identity_record r ON r.firm_id = e.firm_id AND r.internal_identifier = e.record_identifier
+           JOIN audit.identity_record a ON a.firm_id = e.firm_id AND a.internal_identifier = e.actor_identifier
+          WHERE e.action = 'invitation.expired' AND r.subject_id IN ('${Object.values(rows).join("', '")}')`,
+      );
     assert.equal(await make(login, 'open@sample.example'), open);
     assert.deepEqual(states(), before);
-    named(await make(login, address));
+    // One that is refused after it looked leaves the row as it was, and no event.
+    sql(
+      `INSERT INTO identity.invitation (firm_id, email_address, account_kind, invited_by, state, expires_at)
+       SELECT '${firmA}', 'n' || n || '@sample.example', 'firm_user', '${admin}', 'revoked', now() FROM generate_series(1, 100) n`,
+    );
+    assert.equal(await make(login, address), limit);
+    assert.deepEqual([states(), events()], [before, '']);
+    sql(`DELETE FROM identity.invitation WHERE email_address LIKE 'n%'`);
+    // Its end is written with its event, by whoever made the next.
+    named(await make(login, address, null, by(second)));
     assert.deepEqual(states(), { ...before, stale: 'expired 2' });
+    assert.equal(events(), `done invitation ${rows.stale} {"by": "making"} ${second}`);
   });
+  // The owner may call the writer of events, and writes with it this one and nothing else.
+  assert.equal(
+    sql(
+      `SELECT string_agg(p.proname || ' ' || m[1], ',') FROM pg_proc p,
+              regexp_matches(p.prosrc, 'audit_append\\(([^,]*, [^,]*)', 'g') m
+        WHERE pg_get_userbyid(p.proowner) = '${owner}'`,
+    ),
+    "invitation_make 'invitation.expired', 'done'",
+  );
+  assert.equal(
+    sql(
+      `SELECT sum(regexp_count(prosrc, 'audit_append')) FROM pg_proc WHERE pg_get_userbyid(proowner) = '${owner}'`,
+    ),
+    '1',
+  );
 });
 
-test('invitation: an address is of 1 to 254 characters and in lower case, whoever writes it [FR-P1-003, SR-P2-010]', async () => {
-  const longest = `${'a'.repeat(239)}@sample.example`;
-  assert.equal(longest.length, 254);
-  await asPeople(async (login) => {
-    for (const address of [
-      `a${longest}`,
+test('invitation: an address is that of one mailbox, written in one way, whoever writes it [FR-P1-003, SR-P2-010, LD-228]', async () => {
+  const at = '@sample.example';
+  /** Of 64, 63 and 63 characters, and as many more as it takes to come to the count. */
+  const long = (count: number): string =>
+    `${'a'.repeat(64)}@${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(count - 193)}`;
+  const taken = [
+    ...['a@b.c', `first.last+a.tag${at}`, `50%_off-1${at}`, `-a-${at}`, `7${at}`, `+${at}`],
+    ...[
+      'b@xn--sample-9ua.xn--example-9ua',
+      'b@a-b.sample.example',
+      'b@1.2.sample.3x',
+      'b@a--b.example',
+    ],
+    ...[`${'a'.repeat(64)}${at}`, `b@${'b'.repeat(63)}.example`, long(254)],
+  ];
+  assert.equal(long(254).length, 254);
+  const refused = [
+    // Another way to write the same mailbox.
+    ...[
+      'b@x.example.',
+      'b@x.example..',
+      'B@x.example',
+      'b@X.example',
+      ' b@x.example',
+      'b@x.example ',
+    ],
+    // What the head of a mail could read as another, or as more than one.
+    ...['<b@x.example>', 'b@x.example>', 'a,b@x.example', 'b@x.example,c', 'b@x.example;c'],
+    ...[
+      'b@x.example?bcc=z',
+      'b@x.example\nbcc:z',
+      'b@x.example\n',
+      'b\r@x.example',
+      '"b"@x.example',
+    ],
+    ...["o'b@x.example", '(b)@x.example', 'b@x.example(c)', '[b]@x.example', 'b\\c@x.example'],
+    ...['b:c@x.example', 'b@x.example:25', 'b/c@x.example', 'b!c@x.example', 'b c@x.example'],
+    // An address of a machine.
+    ...['b@[127.0.0.1]', 'b@127.0.0.1', 'b@x.123', 'b@[ipv6:::1]', 'b@::1'],
+    // No address.
+    ...[
       '',
-      'A.poster@sample.example',
-      'a.poster@Sample.example',
-    ]) {
-      assert.equal(await make(login, address), '23514 invitation_email_address', address);
+      'b',
+      '@',
+      at,
+      'b@',
+      'b@x',
+      'b@.example',
+      'b@x..example',
+      'b@@x.example',
+      'b@c@x.example',
+    ],
+    ...[
+      '.b@x.example',
+      'b.@x.example',
+      'a..b@x.example',
+      'b@-x.example',
+      'b@x-.example',
+      'b@x_y.example',
+    ],
+    ...[
+      'b@x.-example',
+      'b@x.example-',
+      'b\u00e9@x.example',
+      'b@\u00e9.example',
+      '\u212a@x.example',
+    ],
+    ...[
+      `${'a'.repeat(65)}${at}`,
+      `b@${'b'.repeat(64)}.example`,
+      `b@x.${'e'.repeat(64)}`,
+      long(255),
+    ],
+  ];
+  await asPeople(async (login) => {
+    for (const address of refused) {
+      assert.equal(
+        await make(login, address),
+        '23514 invitation_email_address',
+        JSON.stringify(address),
+      );
     }
     assert.equal(await make(login, null), '22004');
     assert.deepEqual(standing(), []);
-    named(await make(login, longest));
+    for (const address of taken) named(await make(login, address));
+    assert.equal(standing().length, taken.length);
   });
   await asSuperuser((rival) =>
     inTransaction(rival, async () => {

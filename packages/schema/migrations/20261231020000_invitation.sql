@@ -19,9 +19,11 @@ CREATE TABLE identity.invitation (
   state text NOT NULL,
   account_id uuid,
   version integer NOT NULL DEFAULT 1,
+  -- One mailbox, in the one way that it is written here: small letters, no dot at the end, and
+  -- nothing that the head of a mail could read as another address. The server asks the same.
   CONSTRAINT invitation_email_address CHECK (
-    pg_catalog.length(email_address) BETWEEN 1 AND 254
-    AND email_address = pg_catalog.lower(email_address)),
+    pg_catalog.length(email_address) <= 254
+    AND email_address COLLATE "C" ~ '^(?=.{1,64}@)[a-z0-9_%+-]+(?:\.[a-z0-9_%+-]+)*@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?![0-9]+$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$'),
   CONSTRAINT invitation_account_kind CHECK (account_kind IN ('firm_user', 'client_user')),
   CONSTRAINT invitation_role_whole CHECK ((role_code IS NULL) = (role_side IS NULL)),
   CONSTRAINT invitation_role_side CHECK (

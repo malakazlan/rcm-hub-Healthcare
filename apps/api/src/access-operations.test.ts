@@ -1099,7 +1099,7 @@ test('user.invite: a person is invited by an address in lower case, with a role 
   assert.equal(sql(`SELECT count(*) FROM identity.account WHERE firm_id = '${by.firm}'`), '1');
 });
 
-test('user.invite.again and user.invite.revoke: each works while the invitation is open, and the event names it [FR-P1-004]', async (t) => {
+test('user.invite.again and user.invite.revoke: each works while the invitation is open, and the events tell its end [FR-P1-003, FR-P1-004]', async (t) => {
   const { ask } = await running(t);
   const by = administratorOf();
   const address = { email_address: 'a@sample.example' };
@@ -1135,6 +1135,7 @@ test('user.invite.again and user.invite.revoke: each works while the invitation 
     `invitation.revoked refused invitation ${first}`,
     `invitation.made done invitation ${next} {}`,
     `invitation.sent_again refused invitation ${next}`,
+    `invitation.expired done invitation ${next} {"by": "making"}`,
     `invitation.made done invitation ${last} {}`,
   ]);
 });
@@ -1244,15 +1245,22 @@ test('invitation operations: an address is of the form of one, and nothing else 
   const { ask } = await running(t);
   const by = administratorOf();
   const at = '@sample.example';
-  const longest = `${'a'.repeat(254 - at.length)}${at}`;
+  const longest = `${'a'.repeat(64)}@${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(61)}`;
   const invalid = async (operation: string, input: unknown): Promise<void> => {
     const { status, said } = await ask(operation, by, input);
     assert.deepEqual([status, said.answer], [400, 'invalid_input'], JSON.stringify(input));
   };
   for (const address of [
     ...['', 'a', at, 'a@', 'a@sample', 'a@sample.', `a@b${at}`, `a@${at}`, 'sample.example'],
-    ...[`a${longest}`, ` a${at}`, `a${at} `, `a b${at}`, `a\t${at}`, `a\u0000${at}`, `a${at}\n`],
+    ...[`${longest}d`, ` a${at}`, `a${at} `, `a b${at}`, `a\t${at}`, `a\u0000${at}`, `a${at}\n`],
     ...[`a\u007f${at}`, `a\u00a0b${at}`, `\u00e9${at}`, 'a@s\u00e4mple.example', null, [`a${at}`]],
+    // Another way to write one mailbox, or what the head of a mail could read as another.
+    ...['b@x.example.', 'b@x.example..', '<b@x.example>', 'b@x.example>', 'a,b@x.example'],
+    ...['b@x.example,c', 'b@x.example;c', 'b@x.example?bcc=z', '"b"@x.example', "b'c@x.example"],
+    ...['(b)@x.example', '[b]@x.example', 'b\\c@x.example', 'b:c@x.example', 'b@[127.0.0.1]'],
+    ...['b@127.0.0.1', 'b@x.123', '.b@x.example', 'b.@x.example', 'a..b@x.example', 'b@x..example'],
+    ...['b@-x.example', 'b@x-.example', 'b@x_y.example', 'b\n@x.example', '\u212a@x.example'],
+    ...[`${'a'.repeat(65)}${at}`, `b@${'b'.repeat(64)}.example`],
   ]) {
     await invalid(invite, { email_address: address });
   }
@@ -1275,7 +1283,10 @@ test('invitation operations: an address is of the form of one, and nothing else 
     }
   }
   assert.deepEqual([invitationsOf(by.firm), eventsBy(by)], [[], []]);
-  invited(await ask(invite, by, { email_address: longest }));
+  // As many as the database takes, and what stands in both.
+  for (const address of [longest, `First.Last+a%_-1${at}`, 'b@XN--sample-9ua.a-b.3x', `7${at}`]) {
+    invited(await ask(invite, by, { email_address: address }));
+  }
 });
 
 test('invitation operations: a change that is sent again is answered as it was, and its event says so [FR-P1-003, ADR-040]', async (t) => {

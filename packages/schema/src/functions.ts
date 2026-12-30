@@ -141,7 +141,7 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
   reader('scope_firm', [], [audit, queue, files, sessions, access, notice]),
   reader('scope_account', [], [audit, queue, files, sessions, access, notice]),
   // Which session the scope was opened with, if a person is there.
-  reader('scope_session', [], [audit, queue, files, sessions]),
+  reader('scope_session', [], [audit, queue, files, sessions, access]),
   reader('scope_kind', [], [audit, queue, files, sessions, access, notice]),
   reader('scope_origin', [], [audit, queue, sessions, access, notice]),
   reader('scope_all', [], [audit, queue, files]),
@@ -368,7 +368,7 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     ],
     owner: audit,
     definer: true,
-    execute: ['rcm_application', ...jobs, scope],
+    execute: ['rcm_application', ...jobs, scope, access],
   },
   // The only ways by which a job or a step comes to be, and what they share. The platform's
   // is for the process that finds what is due, which is not there yet.

@@ -5,7 +5,7 @@
 -- invitation, or nothing where the firm has none of that name that is open. One is open while its
 -- state says so and its time has not come: it is asked of the clock, also after a wait. None says
 -- whether an address is in use in another firm or by an account (FR-P1-100). The event of the act
--- is written after them.
+-- is written after them; that of an invitation whose time had passed is written here.
 
 -- What the three ask before they lock or read anything.
 CREATE FUNCTION platform.invitation_change_checked() RETURNS void
@@ -26,6 +26,7 @@ CREATE FUNCTION platform.invitation_make(email_address text, role text) RETURNS 
   LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
+  expired uuid;
   invited uuid;
 BEGIN
   PERFORM platform.invitation_change_checked();
@@ -46,7 +47,8 @@ BEGIN
   UPDATE identity.invitation AS i
      SET state = 'expired', version = i.version + 1
    WHERE i.firm_id = (SELECT platform.scope_firm()) AND i.email_address = invitation_make.email_address
-     AND i.state IN ('pending', 'sent_again') AND i.expires_at <= clock_timestamp();
+     AND i.state IN ('pending', 'sent_again') AND i.expires_at <= clock_timestamp()
+  RETURNING i.id INTO expired;
   IF EXISTS (
     SELECT FROM identity.invitation AS i
      WHERE i.firm_id = (SELECT platform.scope_firm()) AND i.email_address = invitation_make.email_address
@@ -62,6 +64,10 @@ BEGIN
        AND i.invited_at < (SELECT platform.firm_midnight(platform.firm_today() + 1))
   ) >= 100 THEN
     RAISE EXCEPTION 'limit' USING ERRCODE = 'check_violation', CONSTRAINT = 'limit';
+  END IF;
+  IF expired IS NOT NULL THEN
+    PERFORM platform.audit_append('invitation.expired', 'done', record_type => 'invitation',
+      record => expired, detail => jsonb_build_object('by', 'making'), session => platform.scope_session());
   END IF;
   INSERT INTO identity.invitation AS i
     (firm_id, email_address, account_kind, role_code, role_side, invited_by, expires_at, state)

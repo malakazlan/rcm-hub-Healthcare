@@ -26,6 +26,13 @@ export const accessActions: readonly Action[] = [
   defineAction({ code: 'invitation.made', class: 'change', detailKeys: [...ofInvitations] }),
   defineAction({ code: 'invitation.sent_again', class: 'change', detailKeys: [...ofInvitations] }),
   defineAction({ code: 'invitation.revoked', class: 'change', detailKeys: [...ofInvitations] }),
+  defineAction({
+    code: 'invitation.expired',
+    class: 'change',
+    detailKeys: ['by'],
+    // The function that makes the next one of the address writes it.
+    writtenBy: 'function',
+  }),
 ];
 
 /** A user, and one practice or every one: the choice of every practice is said, never left out. */
@@ -165,17 +172,17 @@ const target = ({ user_account: id }: { user_account: string }): Target => ({
 });
 
 /**
- * Whom to invite: an address with one @ and a dot after it, of the characters of ASCII that are
- * seen, for whose capitals the database knows the same small letters. An international domain is
- * written in its ASCII form. Nobody asks here whether there is such an address.
+ * One mailbox, in the one way that the database keeps it once its letters are small: what the
+ * head of a mail could read as another address is none. An international domain is written in its
+ * ASCII form. Capitals are named, because only those of ASCII have the same small letters there.
  */
+const mailbox =
+  /^(?=.{1,64}@)[A-Za-z0-9_%+-]+(?:\.[A-Za-z0-9_%+-]+)*@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+(?![0-9]+$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
+
+/** Whom to invite. Nobody asks here whether there is such an address. */
 const invitedInput = () =>
   z.strictObject({
-    email_address: z
-      .string()
-      .max(254)
-      .regex(/^[!-?A-~]+@[!-?A-~]+\.[!-?A-~]+$/)
-      .toLowerCase(),
+    email_address: z.string().max(254).regex(mailbox).toLowerCase(),
     user_role: roleCode().optional(),
   });
 const invitationInput = () => z.strictObject({ invitation: z.uuid().toLowerCase() });

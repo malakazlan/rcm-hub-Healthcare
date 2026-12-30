@@ -54,7 +54,7 @@
   "platform.holiday_row_kept()": "7b7a0c5cc0ac33055b90ffabbf237ea7652e4d49f03ba9765d3d8a9963038965",
   "platform.invitation_again(uuid)": "abc83050494dc4ba44c86f1238d649b04512888f345bdba9154e2d415a0960d5",
   "platform.invitation_change_checked()": "eaff69b0916ae83c4b9d624d3c6691bf0a7c8d952ea82f5cc7000498e719117f",
-  "platform.invitation_make(text,text)": "53dead81cd603e320d101110d3edc4b2dc0fb3fc1b082c643bee1e6a1e590e9e",
+  "platform.invitation_make(text,text)": "9d1b5ff4fbc92b55bc86322508ceb5eb6d5ac545f7ce7df9dbcb8107056fccbc",
   "platform.invitation_revoke(uuid)": "611c5e02b6cdf464ce36145bab371d3177ca1e15068c9a3fc61dfd9cfe02e80c",
   "platform.invitation_sending(uuid,bytea,text)": "b3babcfaf07277aa205ac2defdb23f51617dbe541f4d70a3878a546ead66f184",
   "platform.invitation_token_known(bytea)": "526432e84236d99e13bc73fd52cd70c5fd9b1416f2c685bbb3472f8c81859437",
