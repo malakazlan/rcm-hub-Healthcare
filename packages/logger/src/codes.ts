@@ -56,6 +56,8 @@ export const codes = [
   'file.read.object_not_removed',
   'file.read.directory_not_removed',
   'page.size_differs',
+  'layer.failed',
+  'layer.over_limit',
   'scanner.captured',
   'scanner.clock',
   'scanner.unavailable',

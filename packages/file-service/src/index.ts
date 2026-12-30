@@ -23,7 +23,7 @@ export {
 } from './ports.ts';
 export { directoryQuarantine } from './quarantine.ts';
 export type { Halves } from './step-halves.ts';
-export { pageDrawLimits } from './draw-child.ts';
+export { pageDrawLimits, pageLayerLimits } from './draw-child.ts';
 export { pageReadLimits } from './read-child.ts';
 export { readPart, type ReadOutcome, type ReadPorts } from './read.ts';
 export { surveyLimits } from './survey-child.ts';

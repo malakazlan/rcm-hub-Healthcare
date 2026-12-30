@@ -303,6 +303,8 @@ test('logger: the codes are these, and no others [ADR-044]', () => {
     'file.read.object_not_removed',
     'file.read.directory_not_removed',
     'page.size_differs',
+    'layer.failed',
+    'layer.over_limit',
     'scanner.captured',
     'scanner.clock',
     'scanner.unavailable',

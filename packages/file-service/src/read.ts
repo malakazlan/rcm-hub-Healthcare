@@ -254,7 +254,7 @@ async function pagesOf(work: Work, sealed: Sealed[]): Promise<PageRead[]> {
     const { firm, actor } = step;
     return await readPages(
       {
-        ...{ ports, halves, files, kind, owner: { firm, practice, actor } },
+        ...{ ports, halves, files, kind, log: step.log, owner: { firm, practice, actor } },
         onSealed: (made) => void sealed.push(made),
       },
       open,
@@ -360,6 +360,8 @@ function endsOf(ports: ReadPorts, halves: Halves, step: Step) {
             words: read.reduce((sum, { text }) => sum + (text?.words ?? 0), 0),
             proposals: read.reduce((sum, { proposals }) => sum + proposals.length, 0),
             ...turnsOf(read),
+            flags: read.filter(({ text }) => text?.toLookAt).length,
+            layered: read.filter(({ text }) => text?.source === 'text_layer').length,
             ...(kept.outcome === 'held' && { held: true }),
           };
           await tx.audit({ ...about, detail });
@@ -388,7 +390,9 @@ async function rowOf(
     ...{ id: page.id, version: page.version, turn, drawing_version: drawingVersion },
     ...{ outcome, proposals },
   };
-  if (text === null) return { row: { ...row, text_page: null }, hash: null };
+  if (text === null) {
+    return { row: { ...row, text_page: null, text_source: null, flags: [] }, hash: null };
+  }
   const { objectToken, size, contentHash, keyReference } = text.object;
   const [recorded] = await tx.query<{ object: string }>(
     'SELECT files.text_object_record($1, $2, $3, $4, $5, $6) AS object',
@@ -401,7 +405,9 @@ async function rowOf(
     not_read_areas: text.notRead.length === 0 ? null : text.notRead,
     confidence: text.confidence,
   };
-  return { row: { ...row, text_page }, hash };
+  const { source: text_source, toLookAt: region } = text;
+  const flags = region === null ? [] : [{ kind: 'hidden_or_differing_text', region }];
+  return { row: { ...row, text_page, text_source, flags }, hash };
 }
 
 const bytea = (bytes: Uint8Array): string => `\\x${Buffer.from(bytes).toString('hex')}`;
