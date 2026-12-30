@@ -343,7 +343,7 @@ test('sandbox: under nsjail the first child answers [SR-P4-007]', { skip }, () =
       kind: 'csv',
     });
     // It writes the entries of an archive, and takes them back when it refuses the archive.
-    const entry = { name: 'n', size: 4, kind: 'csv' };
+    const entry = { name: 'n', size: 4, kind: 'csv', method: 'stored', packedSize: 4 };
     const taken = archive(['a,b\n', 'c,d\n']);
     assert.deepEqual(await answerTo(taken), {
       version: 1,
@@ -351,8 +351,8 @@ test('sandbox: under nsjail the first child answers [SR-P4-007]', { skip }, () =
       size: taken.length,
       kind: 'zip',
       entries: [
-        { number: 1, ...entry },
-        { number: 2, ...entry },
+        { number: 1, ...entry, start: 31 },
+        { number: 2, ...entry, start: 66 },
       ],
     });
     assert.deepEqual(await answerTo(archive(['a,b\n', '#!/bin/sh\n'])), {

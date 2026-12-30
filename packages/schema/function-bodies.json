@@ -1,7 +1,8 @@
 {
-  "files.check_begin(uuid)": "5e5f6f10103f990a5aef8afa50d277e1265058310fc6b4015ec2f119819a7cec",
+  "files.check_begin(uuid)": "33c8dd266afa2475d7ebc565d271c7e703fc9295494eeee7840c8a76f59a12a2",
   "files.check_fail(uuid,text)": "705d60998887487db90c0f82f71529887b68ece9dc230f72313ce83cb6b28bcf",
-  "files.check_held(uuid,boolean)": "0fd929c8a6421c805b9b8a8c4b3ea7ab5759edb3eb12735987fff64464c40ff0",
+  "files.check_held(uuid,boolean)": "1ffc85ffdbe51d434985d7d23b4fc4ec2c9d85eadc2819bb1ae4cd805b04d171",
+  "files.check_object(uuid)": "106b67bf37d610d88f456fd249d72fe8dc5be4af5be3ba717ae1d1a3a56946b9",
   "files.check_practice(files.received_file)": "0d560d2f661e690f37aaddf3c024dde2ddf75cca0776194e53d1ddffba333b1d",
   "files.check_refuse(uuid,text)": "d48e985f1cceb2cebbc90e6d944ace260f3e2cd31d89d191ba5602a17efbd137",
   "files.check_seal(uuid,text,jsonb)": "d473f724dfb085fc9c5706a7499416b4db72792a27b31c0fe01cb4c70e8421a6",
@@ -19,6 +20,7 @@
   "files.kind_held(uuid)": "d2e6d98d91778dd4c694d42b761ce151adba9a75d10b646df31f6d8537786e2b",
   "files.kind_move(files.part,text)": "10eaa0847b416d5e73da9641fd089c9c060ee1d29d2eab5a5f11ffc962a0b50a",
   "files.kind_propose(uuid,text,numeric)": "d8a5fa88c5508533a898a699757a80e4cb5506e81c2065d8ea73be29694c752b",
+  "files.object_record(uuid,uuid,uuid,bigint,bytea,uuid)": "37a479225d17d5ff5797c6af4379d7a3e001292264169d62253a8377b1bcec64",
   "files.part_download(uuid)": "ac0bb099bc937534fad0ccbf91ef349a8393ef330dc3a884fc56eac81fb71a6c",
   "files.part_in_scope(text,boolean,text,uuid)": "efe7c85f823d6b068c2dc17d99be4b0595ae9d5e250ac16afb76dcf95ab6b3ad",
   "files.part_open(uuid)": "68684b11ab6ef95e30042d843d80d85c9f8e0ce46ee75295d6e0856ea01719ea",

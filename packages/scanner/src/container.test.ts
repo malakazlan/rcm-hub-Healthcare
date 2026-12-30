@@ -5,7 +5,7 @@ import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test, type TestContext } from 'node:test';
-import { signatureProblems } from './check-signatures.ts';
+import { signatureProblems } from './test-support/check-signatures.ts';
 import { canaryBytes, scanner, testSignature } from './index.ts';
 import { limitProblems } from './test-support/configuration.ts';
 import { deployed, pins, run, startScanner, type TestScanner } from './test-support/container.ts';

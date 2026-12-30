@@ -15,7 +15,7 @@ import { checkJpeg, checkPng, checkTiff } from './images.ts';
 import { checkPdf } from './pdf.ts';
 import { intact, Refusal } from './refusal.ts';
 import { checkXlsx, mainParts } from './xlsx.ts';
-import { findData, readDirectory, testTotals, unpack, type Found } from './zip.ts';
+import { findData, methodOf, readDirectory, testTotals, unpack, type Found } from './zip.ts';
 
 /** The runner's request is not there or is none: there is nothing to answer. */
 export class RequestError extends Error {
@@ -109,7 +109,8 @@ async function unpackEntries(found: Found[], outputDir: string): Promise<Entry[]
     }
     const bytes = await readFile(path);
     const { kind } = factsOfFile(bytes);
-    entries.push({ number, name: entry.name, size: entry.size, kind });
+    const { name, size, start, packedSize } = entry;
+    entries.push({ number, name, size, kind, method: methodOf(entry), start, packedSize });
   }
   return entries;
 }

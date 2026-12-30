@@ -1,4 +1,12 @@
 export { fileActions } from './actions.ts';
+export { fileCheckLimits } from './check-child.ts';
+export {
+  checkFile,
+  type CheckOutcome,
+  type CheckPorts,
+  type Halves,
+  type ScannerCounters,
+} from './check.ts';
 export { discardObject, type DiscardPorts, type ObjectToDiscard } from './discard-object.ts';
 export { FileServiceError, type FileServiceReason } from './error.ts';
 export {
