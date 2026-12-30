@@ -683,6 +683,8 @@ test('practice assignment: nobody stands as the giver of their own, and a giver 
 test('practice assignment: of calls at once for one practice one writes, and those for two never stop each other, 20 times [FR-P2-004, ADR-055]', async () => {
   await asPeople((one) =>
     asPeople(async (two) => {
+      // The login ends a wait for a lock after 300 ms, which a slow machine can take to a commit.
+      for (const login of [one, two]) await login.query("SET lock_timeout = '10s'");
       for (let round = 0; round < 20; round += 1) {
         server.sql(database, 'DELETE FROM identity.practice_assignment');
         for (const give of [

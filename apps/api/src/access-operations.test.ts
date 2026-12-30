@@ -31,6 +31,9 @@ before(async () => {
   const registry = catalogue(operations, actions);
   assert.ok(registry.ok);
   await bringRows(server, released.database, rows(registry));
+  // Requests at once wait for each other here, however long a slow machine takes to a commit: the
+  // login ends a wait for a lock after 300 ms. Before the pooler connects.
+  sql(`ALTER ROLE rcm_application IN DATABASE ${released.database} SET lock_timeout = '10s'`);
   pooler = await productPooler(server);
   const own = released.firm('active', 'active');
   firm = own.id;

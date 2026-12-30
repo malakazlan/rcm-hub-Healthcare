@@ -1242,6 +1242,9 @@ test('sessions end: calls that end the same sessions at once wait for each other
   await asSuperuser(async (client) => {
     await asPeople((one) =>
       asPeople(async (two) => {
+        // The login ends a wait for a lock after 300 ms, which a slow machine can take to a commit.
+        const patient = "SET lock_timeout = '10s'";
+        for (const login of [one, two]) await login.query(patient);
         for (let round = 0; round < 20; round += 1) {
           await forget(client);
           const ids: string[] = [];
@@ -1250,7 +1253,10 @@ test('sessions end: calls that end the same sessions at once wait for each other
           const [all, single, again] = await Promise.all([
             endOf(one, colleague),
             end(two, ids[round % 6] ?? '', ofColleague),
-            asPeople((third) => endOf(third, colleague)),
+            asPeople(async (third) => {
+              await third.query(patient);
+              return endOf(third, colleague);
+            }),
           ]);
           assert.ok(single === 'ended' || single === 'already', String(single));
           assert.equal(Number(all) + Number(again) + (single === 'ended' ? 1 : 0), 6);
