@@ -476,7 +476,7 @@ test('notice tables: under the scope of a firm the owner reads and writes no row
         for (const statement of [
           "UPDATE notice.notification SET state = 'closed'",
           'DELETE FROM notice.notification',
-          "UPDATE notice.delivery SET state = 'opened', opened_at = now()",
+          'UPDATE notice.delivery SET queued_at = now()',
           'DELETE FROM notice.delivery',
           'DELETE FROM notice.kind_recipient',
           `INSERT INTO notice.kind_recipient (kind_code, rule_no, recipient, release, state) VALUES ('NT-01', 1, 'user', 'a1b2c3d', 'in_force')`,
@@ -529,7 +529,7 @@ test('notice_raise: without the wall of the tables the function itself keeps to 
       `SELECT format('ALTER POLICY %I ON %I.%I USING ', policyname, schemaname, tablename) AS wall, qual AS stood
          FROM pg_policies WHERE roles = '{${owner}}' AND qual IS NOT NULL`,
     );
-    assert.equal(walls.length, 4);
+    assert.equal(walls.length, 5);
     for (const { wall } of walls) await db.query(`${wall}(true)`);
     try {
       await asPeople(async (login) => {

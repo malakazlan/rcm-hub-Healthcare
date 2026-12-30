@@ -2,7 +2,13 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import { inspect } from 'node:util';
-import { DatabaseError, openDatabase, type ActTransaction, type Database } from '@rcm/data';
+import {
+  DatabaseError,
+  openDatabase,
+  type ActTransaction,
+  type Database,
+  type Transaction,
+} from '@rcm/data';
 import { startServer } from '@rcm/test-db';
 import {
   productPooler,
@@ -11,7 +17,7 @@ import {
   type Person,
   type Released,
 } from '@rcm/test-product';
-import { raiseNotice, type Raised } from './index.ts';
+import { listNotices, openNotice, raiseNotice, unopenedNotices, type Raised } from './index.ts';
 
 const server = startServer();
 let released: Released;
@@ -151,4 +157,54 @@ test('notice store: the statement asks the database for the date of the firm, an
       ['NT-04', null, 'account', 'whom', 1, 'which'],
     ],
   ]);
+});
+
+test('notice store: a reader lists, counts and opens what was told to them, and nobody else does [FR-P5-002, SR-P5-08, LD-230]', async () => {
+  const inScope = async <T>(who: Person | undefined, work: (tx: Transaction) => Promise<T>) => {
+    const answer = await db.inScope(who?.token ?? '', work);
+    assert.ok(answer.opened);
+    return answer.value;
+  };
+  const reader = released.person(firm, [], []);
+  const list = (page: { before?: string; page: number }) =>
+    inScope(reader, (tx) => listNotices(tx, page));
+  const subject = { type: 'account', id: reader.account };
+  sql(`UPDATE identity.firm SET time_zone = 'Pacific/Honolulu' WHERE id = '${firm}'`);
+  const today = (): string => sql(`SELECT (now() AT TIME ZONE 'Pacific/Honolulu')::date`);
+  const day = today();
+  for (const count of [1, 2]) {
+    await acted((tx, event) => raiseNotice(tx, about(event, { kind: 'NT-02', subject, count })));
+  }
+  const page = await list({ page: 50 });
+  const [young, old] = page;
+  assert.ok(young !== undefined && old !== undefined);
+  const { raisedAt, ...rest } = young;
+  assert.ok(Math.abs(Date.now() - raisedAt.getTime()) < 60_000);
+  assert.ok([day, today()].includes(rest.date ?? ''));
+  assert.deepEqual(rest, {
+    id: young.id,
+    kind: 'NT-02',
+    count: 2,
+    date: rest.date,
+    openedAt: null,
+  });
+  assert.equal(page.length, 2);
+  assert.deepEqual(await list({ page: 1 }), [young]);
+  assert.deepEqual(await list({ before: young.id, page: 1 }), [old]);
+
+  assert.equal(await inScope(reader, unopenedNotices), 2);
+  assert.equal(await inScope(user, (tx) => openNotice(tx, young.id)), false);
+  assert.equal(await inScope(reader, (tx) => openNotice(tx, young.id)), true);
+  assert.equal(await inScope(reader, unopenedNotices), 1);
+  const [opened] = await list({ page: 1 });
+  assert.ok(opened?.openedAt instanceof Date);
+
+  // What a caller can cause is known by its name, and is one answer whosever the notice is.
+  const theirs = sql(
+    `SELECT id FROM notice.delivery WHERE account_id <> '${reader.account}' LIMIT 1`,
+  );
+  for (const before of [randomUUID(), theirs]) {
+    await assert.rejects(list({ before, page: 1 }), { code: '22023', constraint: 'notice_before' });
+  }
+  await assert.rejects(list({ page: 51 }), { code: '22023', constraint: null });
 });

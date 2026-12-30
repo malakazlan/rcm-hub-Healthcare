@@ -88,6 +88,12 @@ const ofSessions = [
   'platform.sessions_end_of(uuid)',
   'platform.sessions_of_self()',
 ];
+/** What a person does with the notices told to them. */
+const ofNotices = [
+  'platform.notice_open_of_self(uuid)',
+  'platform.notices_of_self(uuid,integer)',
+  'platform.notices_unopened_of_self()',
+];
 /** What an administrator does with who holds which role. */
 const ofRoles = ['platform.role_end(uuid,text)', 'platform.role_give(uuid,text)'];
 /** What an administrator does with who may see which practice. */
@@ -131,6 +137,7 @@ const mayExecute: Record<string, string[]> = {
     'platform.scope_begin(text)',
     ...ofSessions,
     raises,
+    ...ofNotices,
     ...ofAssignments,
     ...ofRoles,
     enqueues,
