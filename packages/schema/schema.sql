@@ -86,6 +86,15 @@ CREATE SCHEMA settings;
 
 ALTER SCHEMA settings OWNER TO rcm_owner_tables;
 
+--
+-- Name: short; Type: SCHEMA; Schema: -; Owner: rcm_owner_tables
+--
+
+CREATE SCHEMA short;
+
+
+ALTER SCHEMA short OWNER TO rcm_owner_tables;
+
 SET default_tablespace = '';
 
 SET default_table_access_method = heap;
@@ -3217,6 +3226,100 @@ $$;
 ALTER FUNCTION platform.audit_identifier(firm uuid, practice uuid, kind text, subject uuid) OWNER TO rcm_owner_audit;
 
 --
+-- Name: challenge_end(uuid); Type: FUNCTION; Schema: platform; Owner: rcm_owner_short
+--
+
+CREATE FUNCTION platform.challenge_end(by uuid) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  DELETE FROM short.challenge AS c WHERE c.spent_by = challenge_end.by;
+  RETURN FOUND;
+END
+$$;
+
+
+ALTER FUNCTION platform.challenge_end(by uuid) OWNER TO rcm_owner_short;
+
+--
+-- Name: challenge_keep(text, text, text); Type: FUNCTION; Schema: platform; Owner: rcm_owner_short
+--
+
+CREATE FUNCTION platform.challenge_keep(kind text, challenge text, pre_session text) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $_$
+BEGIN
+  -- IS NOT TRUE: a null is neither.
+  IF (challenge_keep.challenge ~ '^[A-Za-z0-9_-]{43}$'
+      AND challenge_keep.pre_session ~ '^[A-Za-z0-9_-]{43}$') IS NOT TRUE THEN
+    RAISE EXCEPTION 'a challenge and the value of its browser are 32 bytes each, in base64url'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  -- What is past its time goes here, and not by a job alone: whoever fills the table empties it.
+  -- One that another call has at this moment is left to it.
+  WITH old AS MATERIALIZED (
+    SELECT c.id FROM short.challenge AS c WHERE c.expires_at <= now()
+     ORDER BY c.expires_at LIMIT 100 FOR NO KEY UPDATE SKIP LOCKED
+  )
+  DELETE FROM short.challenge AS c USING old WHERE c.id = old.id;
+  IF (SELECT count(*) FROM short.challenge AS c WHERE c.expires_at > now()) >= 10000 THEN
+    RAISE EXCEPTION 'too many challenges are live' USING ERRCODE = 'configuration_limit_exceeded';
+  END IF;
+  INSERT INTO short.challenge (kind, value_hash, pre_session_hash, expires_at)
+  VALUES (challenge_keep.kind, sha256(convert_to(challenge_keep.challenge, 'UTF8')),
+          sha256(convert_to(challenge_keep.pre_session, 'UTF8')),
+          clock_timestamp() + interval '5 minutes');
+END
+$_$;
+
+
+ALTER FUNCTION platform.challenge_keep(kind text, challenge text, pre_session text) OWNER TO rcm_owner_short;
+
+--
+-- Name: challenge_mark(text, text, text, uuid); Type: FUNCTION; Schema: platform; Owner: rcm_owner_short
+--
+
+CREATE FUNCTION platform.challenge_mark(kind text, challenge text, pre_session text, by uuid) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  UPDATE short.challenge AS c SET spent_by = challenge_mark.by
+   WHERE c.kind = challenge_mark.kind
+     AND c.value_hash = sha256(convert_to(challenge_mark.challenge, 'UTF8'))
+     AND c.pre_session_hash = sha256(convert_to(challenge_mark.pre_session, 'UTF8'))
+     AND c.expires_at > now() AND c.spent_by IS NULL;
+  RETURN FOUND;
+END
+$$;
+
+
+ALTER FUNCTION platform.challenge_mark(kind text, challenge text, pre_session text, by uuid) OWNER TO rcm_owner_short;
+
+--
+-- Name: challenge_spend(text, text, text); Type: FUNCTION; Schema: platform; Owner: rcm_owner_short
+--
+
+CREATE FUNCTION platform.challenge_spend(kind text, challenge text, pre_session text) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  DELETE FROM short.challenge AS c
+   WHERE c.kind = challenge_spend.kind
+     AND c.value_hash = sha256(convert_to(challenge_spend.challenge, 'UTF8'))
+     AND c.pre_session_hash = sha256(convert_to(challenge_spend.pre_session, 'UTF8'))
+     AND c.expires_at > now() AND c.spent_by IS NULL;
+  RETURN FOUND;
+END
+$$;
+
+
+ALTER FUNCTION platform.challenge_spend(kind text, challenge text, pre_session text) OWNER TO rcm_owner_short;
+
+--
 -- Name: local_instant(text, date, time without time zone); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
 --
 
@@ -4063,6 +4166,26 @@ $$;
 
 
 ALTER FUNCTION platform.operator_table_version_kept() OWNER TO rcm_owner_tables;
+
+--
+-- Name: passkey_hold(uuid); Type: FUNCTION; Schema: platform; Owner: rcm_owner_session
+--
+
+CREATE FUNCTION platform.passkey_hold(passkey uuid) RETURNS TABLE(account_id uuid, public_key bytea, signature_count bigint, backup_eligible boolean)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+#variable_conflict use_column
+BEGIN
+  RETURN QUERY SELECT p.account_id, p.public_key, p.signature_count, p.backup_eligible
+    FROM identity.passkey AS p
+   WHERE p.id = passkey_hold.passkey AND p.firm_id = (SELECT platform.scope_firm())
+     FOR NO KEY UPDATE;
+END
+$$;
+
+
+ALTER FUNCTION platform.passkey_hold(passkey uuid) OWNER TO rcm_owner_session;
 
 --
 -- Name: platform_job_kept(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_tables
@@ -4942,6 +5065,48 @@ $_$;
 ALTER FUNCTION platform.scope_write(firm uuid, account uuid, kind text, origin text, every_practice boolean, practices uuid[], permissions text[], marks text[], session uuid, purpose text) OWNER TO rcm_owner_scope;
 
 --
+-- Name: session_add(uuid, bigint, boolean, bytea, uuid, inet, text); Type: FUNCTION; Schema: platform; Owner: rcm_owner_session
+--
+
+CREATE FUNCTION platform.session_add(passkey uuid, counter bigint, backup_state boolean, token_hash bytea, over uuid, source_address inet, device_type text) RETURNS TABLE(added boolean, ended uuid)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+#variable_conflict use_column
+DECLARE
+  moment constant timestamp with time zone := clock_timestamp();
+BEGIN
+  UPDATE identity.passkey AS p
+     SET signature_count = session_add.counter, backup_state = session_add.backup_state,
+         last_used_at = moment, version = p.version + 1
+   WHERE p.id = session_add.passkey AND p.firm_id = (SELECT platform.scope_firm())
+     AND p.account_id = (SELECT platform.scope_account())
+     AND (session_add.counter > p.signature_count
+          OR (session_add.counter = 0 AND p.signature_count = 0));
+  added := FOUND;
+  IF NOT added THEN
+    RETURN NEXT;
+    RETURN;
+  END IF;
+  INSERT INTO identity.session
+         (id, firm_id, account_id, identifier_hash, started_at, last_activity_at,
+          last_authenticated_at, state, sign_in_method, source_address, device_type)
+  VALUES (platform.scope_session(), platform.scope_firm(), platform.scope_account(),
+          session_add.token_hash, moment, moment, moment, 'active', 'passkey',
+          session_add.source_address, session_add.device_type);
+  UPDATE identity.session AS s
+     SET state = 'ended', ended_at = greatest(moment, s.last_activity_at), end_cause = 'signed_in_again'
+   WHERE s.id = session_add.over AND s.firm_id = (SELECT platform.scope_firm())
+     AND s.account_id = (SELECT platform.scope_account()) AND s.state = 'active'
+  RETURNING s.id INTO ended;
+  RETURN NEXT;
+END
+$$;
+
+
+ALTER FUNCTION platform.session_add(passkey uuid, counter bigint, backup_state boolean, token_hash bytea, over uuid, source_address inet, device_type text) OWNER TO rcm_owner_session;
+
+--
 -- Name: session_end(uuid); Type: FUNCTION; Schema: platform; Owner: rcm_owner_session
 --
 
@@ -5035,6 +5200,65 @@ $$;
 
 
 ALTER FUNCTION platform.session_limit(started_at timestamp with time zone, last_activity_at timestamp with time zone, idle_minutes smallint, moment timestamp with time zone) OWNER TO rcm_owner_scope;
+
+--
+-- Name: session_open(text, bigint, boolean, text, text, inet, text); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
+--
+
+CREATE FUNCTION platform.session_open(credential text, counter bigint, backup_state boolean, token text, old_token text, source_address inet, device_type text) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $_$
+DECLARE
+  begun constant uuid := platform.sign_in_ended(session_open.credential);
+  hash constant bytea := sha256(convert_to(session_open.token, 'UTF8'));
+  opened constant uuid := platform.scope_session();
+  written record;
+  why text;
+BEGIN
+  IF (session_open.token ~ '^[A-Za-z0-9_-]{43}$') IS NOT TRUE THEN
+    RAISE EXCEPTION 'a session is opened with a token of 32 bytes in base64url'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  IF session_open.counter IS NULL OR session_open.backup_state IS NULL
+     OR session_open.source_address IS NULL THEN
+    RAISE EXCEPTION 'a session is opened with what its passkey said and where it was'
+      USING ERRCODE = 'null_value_not_allowed';
+  END IF;
+  -- In any firm: a token that two sessions have opens neither.
+  IF EXISTS (SELECT FROM identity.session AS s WHERE s.identifier_hash = hash) THEN
+    RAISE EXCEPTION 'a session has this token' USING ERRCODE = 'unique_violation';
+  END IF;
+
+  -- By the rules of the opener. The account is held since the begin.
+  IF NOT EXISTS (SELECT FROM identity.account AS a JOIN identity.firm AS f ON f.id = a.firm_id
+                  WHERE a.id = platform.scope_account() AND a.firm_id = platform.scope_firm()
+                    AND a.kind = 'firm_user' AND a.state = 'active' AND f.state <> 'closed') THEN
+    why := 'account_state';
+  ELSE
+    SELECT w.added, w.ended INTO written
+      FROM platform.session_add(begun, session_open.counter, session_open.backup_state, hash,
+             (SELECT s.id FROM identity.session AS s
+               WHERE s.identifier_hash = sha256(convert_to(session_open.old_token, 'UTF8'))
+                 AND s.firm_id = platform.scope_firm()),
+             session_open.source_address, session_open.device_type) AS w;
+    IF NOT written.added THEN
+      why := 'counter';
+    END IF;
+  END IF;
+  IF why IS NOT NULL THEN
+    PERFORM platform.sign_in_refused(why, session_open.source_address);
+    RETURN NULL;
+  END IF;
+  PERFORM platform.audit_append('session.signed_in', 'done', record_type => 'session', record => opened,
+    session => opened, source_address => session_open.source_address,
+    detail => CASE WHEN written.ended IS NOT NULL THEN jsonb_build_object('ended_session', written.ended) END);
+  RETURN opened;
+END
+$_$;
+
+
+ALTER FUNCTION platform.session_open(credential text, counter bigint, backup_state boolean, token text, old_token text, source_address inet, device_type text) OWNER TO rcm_owner_scope;
 
 --
 -- Name: session_resolve(text, text, boolean); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
@@ -5212,6 +5436,146 @@ $$;
 
 
 ALTER FUNCTION platform.sessions_of_self() OWNER TO rcm_owner_session;
+
+--
+-- Name: sign_in_begin(text, text, text); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
+--
+
+CREATE FUNCTION platform.sign_in_begin(credential text, challenge text, pre_session text) RETURNS TABLE(account_id uuid, public_key bytea, signature_count bigint, backup_eligible boolean)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+#variable_conflict use_column
+<<beginning>>
+DECLARE
+  kind constant text := 'passkey_sign_in';
+  coming constant uuid := uuidv7();
+  found_now record;
+BEGIN
+  IF pg_current_xact_id_if_assigned() IS NOT NULL THEN
+    RAISE EXCEPTION 'a sign-in begins first in its transaction, and once'
+      USING ERRCODE = 'active_sql_transaction';
+  END IF;
+  -- What another sign-in wrote while this one waited has to be seen.
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'a sign-in begins in a transaction that reads what is committed'
+      USING ERRCODE = 'active_sql_transaction';
+  END IF;
+  -- One that two firms hold is of nobody, as a token of two sessions.
+  SELECT p.id, p.firm_id, p.account_id INTO beginning.found_now
+    FROM identity.passkey AS p
+   WHERE p.credential_identifier = sign_in_begin.credential
+     AND (SELECT count(*) FROM identity.passkey AS twin
+           WHERE twin.credential_identifier = p.credential_identifier) = 1;
+  IF NOT FOUND THEN
+    PERFORM platform.challenge_spend(beginning.kind, sign_in_begin.challenge, sign_in_begin.pre_session);
+    RETURN;
+  END IF;
+  -- The scope first: the writer refuses a transaction in which something was written. An error
+  -- that is caught here takes the scope away again.
+  BEGIN
+    PERFORM platform.scope_write(found_now.firm_id, found_now.account_id, 'staff', 'platform', false,
+      '{}', '{}', '{}', coming, 'session.open.' || replace(found_now.id::text, '-', ''));
+    IF platform.challenge_mark(beginning.kind, sign_in_begin.challenge, sign_in_begin.pre_session, coming)
+       IS NOT TRUE THEN
+      RAISE EXCEPTION 'the challenge is not there' USING ERRCODE = 'no_data_found';
+    END IF;
+  EXCEPTION WHEN no_data_found THEN
+    RETURN;
+  END;
+  PERFORM platform.signer_hold(found_now.account_id);
+  RETURN QUERY SELECT * FROM platform.passkey_hold(found_now.id);
+END
+$$;
+
+
+ALTER FUNCTION platform.sign_in_begin(credential text, challenge text, pre_session text) OWNER TO rcm_owner_scope;
+
+--
+-- Name: sign_in_ended(text); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
+--
+
+CREATE FUNCTION platform.sign_in_ended(credential text) RETURNS uuid
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $_$
+DECLARE
+  begun constant uuid :=
+    substring(platform.scope_purpose() FROM '^session\.open\.([0-9a-f]{32})$')::uuid;
+BEGIN
+  IF NOT EXISTS (SELECT FROM identity.passkey AS p
+                  WHERE p.id = begun AND p.credential_identifier = sign_in_ended.credential)
+     OR platform.challenge_end(platform.scope_session()) IS NOT TRUE THEN
+    RAISE EXCEPTION 'no sign-in with this passkey is begun in this transaction'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN begun;
+END
+$_$;
+
+
+ALTER FUNCTION platform.sign_in_ended(credential text) OWNER TO rcm_owner_scope;
+
+--
+-- Name: sign_in_failed(text, text, inet); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
+--
+
+CREATE FUNCTION platform.sign_in_failed(credential text, why text, source_address inet) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  PERFORM platform.sign_in_ended(sign_in_failed.credential);
+  IF (sign_in_failed.why IN ('origin', 'relying_party', 'challenge', 'user_verification', 'signature',
+        'counter', 'backup', 'form', 'algorithm', 'account_state')) IS NOT TRUE THEN
+    RAISE EXCEPTION 'a sign-in fails for a reason of the list' USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  IF sign_in_failed.source_address IS NULL THEN
+    RAISE EXCEPTION 'a sign-in fails from somewhere' USING ERRCODE = 'null_value_not_allowed';
+  END IF;
+  PERFORM platform.sign_in_refused(sign_in_failed.why, sign_in_failed.source_address);
+END
+$$;
+
+
+ALTER FUNCTION platform.sign_in_failed(credential text, why text, source_address inet) OWNER TO rcm_owner_scope;
+
+--
+-- Name: sign_in_refused(text, inet); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
+--
+
+CREATE FUNCTION platform.sign_in_refused(why text, source_address inet) RETURNS void
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  -- The session of the scope never came to be; the writer of events asks for the scope's own.
+  PERFORM platform.audit_append('session.sign_in_failed', 'failed', record_type => 'account',
+    record => platform.scope_account(), reason_code => sign_in_refused.why,
+    session => platform.scope_session(), source_address => sign_in_refused.source_address);
+END
+$$;
+
+
+ALTER FUNCTION platform.sign_in_refused(why text, source_address inet) OWNER TO rcm_owner_scope;
+
+--
+-- Name: signer_hold(uuid); Type: FUNCTION; Schema: platform; Owner: rcm_owner_access
+--
+
+CREATE FUNCTION platform.signer_hold(account uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  PERFORM FROM identity.account AS a
+    WHERE a.id = signer_hold.account AND a.firm_id = (SELECT platform.scope_firm())
+      FOR SHARE;
+END
+$$;
+
+
+ALTER FUNCTION platform.signer_hold(account uuid) OWNER TO rcm_owner_access;
 
 --
 -- Name: step_cause(uuid, bytea); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
@@ -7322,6 +7686,40 @@ ALTER TABLE ONLY identity.location_setting FORCE ROW LEVEL SECURITY;
 ALTER TABLE identity.location_setting OWNER TO rcm_owner_tables;
 
 --
+-- Name: passkey; Type: TABLE; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE TABLE identity.passkey (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    firm_id uuid NOT NULL,
+    account_id uuid NOT NULL,
+    credential_identifier text NOT NULL,
+    public_key bytea NOT NULL,
+    authenticator_model text,
+    signature_count bigint NOT NULL,
+    transports text[] NOT NULL,
+    backup_eligible boolean NOT NULL,
+    backup_state boolean NOT NULL,
+    enrolled_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
+    device_name text,
+    last_used_at timestamp with time zone,
+    version integer DEFAULT 1 NOT NULL,
+    CONSTRAINT passkey_authenticator_model CHECK ((authenticator_model ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'::text)),
+    CONSTRAINT passkey_backup CHECK ((backup_eligible OR (NOT backup_state))),
+    CONSTRAINT passkey_credential_identifier CHECK (((credential_identifier ~ '^[A-Za-z0-9_-]+$'::text) AND (length(credential_identifier) <= 1400))),
+    CONSTRAINT passkey_device_name CHECK (((length(device_name) >= 1) AND (length(device_name) <= 100))),
+    CONSTRAINT passkey_public_key CHECK (((octet_length(public_key) >= 1) AND (octet_length(public_key) <= 1024))),
+    CONSTRAINT passkey_signature_count CHECK ((signature_count >= 0)),
+    CONSTRAINT passkey_transports CHECK ((transports <@ ARRAY['ble'::text, 'cable'::text, 'hybrid'::text, 'internal'::text, 'nfc'::text, 'smart-card'::text, 'usb'::text])),
+    CONSTRAINT passkey_version CHECK ((version > 0))
+);
+
+ALTER TABLE ONLY identity.passkey FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE identity.passkey OWNER TO rcm_owner_tables;
+
+--
 -- Name: permission; Type: TABLE; Schema: identity; Owner: rcm_owner_tables
 --
 
@@ -7549,7 +7947,7 @@ CREATE TABLE identity.session (
     CONSTRAINT session_check1 CHECK ((isfinite(started_at) AND isfinite(last_activity_at) AND (last_activity_at >= started_at))),
     CONSTRAINT session_device_hash CHECK ((length(device_hash) = 32)),
     CONSTRAINT session_device_type CHECK ((device_type = ANY (ARRAY['desktop'::text, 'phone'::text, 'tablet'::text, 'unknown'::text]))),
-    CONSTRAINT session_end_cause CHECK ((end_cause = ANY (ARRAY['signed_out'::text, 'ended_by_self'::text, 'ended_by_administrator'::text, 'idle_limit'::text, 'absolute_limit'::text, 'credential_change'::text, 'account_suspended'::text, 'account_deactivated'::text, 'operator_end'::text, 'before_causes'::text]))),
+    CONSTRAINT session_end_cause CHECK ((end_cause = ANY (ARRAY['signed_out'::text, 'ended_by_self'::text, 'ended_by_administrator'::text, 'idle_limit'::text, 'absolute_limit'::text, 'credential_change'::text, 'account_suspended'::text, 'account_deactivated'::text, 'operator_end'::text, 'before_causes'::text, 'signed_in_again'::text]))),
     CONSTRAINT session_identifier_hash_check CHECK ((length(identifier_hash) = 32)),
     CONSTRAINT session_sign_in_method CHECK ((sign_in_method = ANY (ARRAY['passkey'::text, 'password_and_factor'::text, 'recovery'::text]))),
     CONSTRAINT session_state_check CHECK ((state = ANY (ARRAY['active'::text, 'ended'::text])))
@@ -7954,6 +8352,27 @@ ALTER TABLE ONLY settings.setting FORCE ROW LEVEL SECURITY;
 
 
 ALTER TABLE settings.setting OWNER TO rcm_owner_tables;
+
+--
+-- Name: challenge; Type: TABLE; Schema: short; Owner: rcm_owner_tables
+--
+
+CREATE TABLE short.challenge (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    kind text NOT NULL,
+    value_hash bytea NOT NULL,
+    pre_session_hash bytea NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    spent_by uuid,
+    CONSTRAINT challenge_kind CHECK ((kind = ANY (ARRAY['passkey_sign_in'::text, 'approval'::text, 'sign_on_request'::text, 'sign_on_response'::text]))),
+    CONSTRAINT challenge_pre_session_hash CHECK ((octet_length(pre_session_hash) = 32)),
+    CONSTRAINT challenge_value_hash CHECK ((octet_length(value_hash) = 32))
+);
+
+ALTER TABLE ONLY short.challenge FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE short.challenge OWNER TO rcm_owner_tables;
 
 --
 -- Name: action action_pkey; Type: CONSTRAINT; Schema: audit; Owner: rcm_owner_tables
@@ -8452,6 +8871,22 @@ ALTER TABLE ONLY identity.location_setting
 
 
 --
+-- Name: passkey passkey_once; Type: CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.passkey
+    ADD CONSTRAINT passkey_once UNIQUE (credential_identifier, firm_id);
+
+
+--
+-- Name: passkey passkey_pkey; Type: CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.passkey
+    ADD CONSTRAINT passkey_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: permission_key permission_key_pkey; Type: CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
 --
 
@@ -8817,6 +9252,30 @@ ALTER TABLE ONLY settings.setting
 
 ALTER TABLE ONLY settings.setting
     ADD CONSTRAINT setting_version UNIQUE (firm_id, key, target, version);
+
+
+--
+-- Name: challenge challenge_once; Type: CONSTRAINT; Schema: short; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY short.challenge
+    ADD CONSTRAINT challenge_once UNIQUE (value_hash);
+
+
+--
+-- Name: challenge challenge_pkey; Type: CONSTRAINT; Schema: short; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY short.challenge
+    ADD CONSTRAINT challenge_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: challenge challenge_spent_by; Type: CONSTRAINT; Schema: short; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY short.challenge
+    ADD CONSTRAINT challenge_spent_by UNIQUE (spent_by);
 
 
 --
@@ -9223,6 +9682,13 @@ CREATE INDEX step_used_up ON queue.step USING btree (lease_until) WHERE ((state 
 --
 
 CREATE INDEX step_waiting ON queue.step USING btree (waits_kind, waits_of, waits_from) WHERE (waits_kind IS NOT NULL);
+
+
+--
+-- Name: challenge_by_expiry; Type: INDEX; Schema: short; Owner: rcm_owner_tables
+--
+
+CREATE INDEX challenge_by_expiry ON short.challenge USING btree (expires_at);
 
 
 --
@@ -10196,6 +10662,22 @@ ALTER TABLE ONLY identity.location_setting
 
 
 --
+-- Name: passkey passkey_account; Type: FK CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.passkey
+    ADD CONSTRAINT passkey_account FOREIGN KEY (firm_id, account_id) REFERENCES identity.account(firm_id, id);
+
+
+--
+-- Name: passkey passkey_firm_id_fkey; Type: FK CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.passkey
+    ADD CONSTRAINT passkey_firm_id_fkey FOREIGN KEY (firm_id) REFERENCES identity.firm(id);
+
+
+--
 -- Name: permission permission_name_fkey; Type: FK CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
 --
 
@@ -11157,6 +11639,12 @@ ALTER TABLE identity.job_practice ENABLE ROW LEVEL SECURITY;
 ALTER TABLE identity.location_setting ENABLE ROW LEVEL SECURITY;
 
 --
+-- Name: passkey; Type: ROW SECURITY; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE identity.passkey ENABLE ROW LEVEL SECURITY;
+
+--
 -- Name: platform_job; Type: ROW SECURITY; Schema: identity; Owner: rcm_owner_tables
 --
 
@@ -11490,6 +11978,13 @@ CREATE POLICY rcm_owner_scope_select ON identity.location_setting FOR SELECT TO 
 
 
 --
+-- Name: passkey rcm_owner_scope_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_scope_select ON identity.passkey FOR SELECT TO rcm_owner_scope USING (true);
+
+
+--
 -- Name: platform_job rcm_owner_scope_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
 --
 
@@ -11532,6 +12027,13 @@ CREATE POLICY rcm_owner_scope_update ON identity.session FOR UPDATE TO rcm_owner
 
 
 --
+-- Name: session rcm_owner_session_insert; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_session_insert ON identity.session FOR INSERT TO rcm_owner_session WITH CHECK ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
+
+
+--
 -- Name: account rcm_owner_session_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
 --
 
@@ -11546,10 +12048,24 @@ CREATE POLICY rcm_owner_session_select ON identity.firm FOR SELECT TO rcm_owner_
 
 
 --
+-- Name: passkey rcm_owner_session_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_session_select ON identity.passkey FOR SELECT TO rcm_owner_session USING ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
+
+
+--
 -- Name: session rcm_owner_session_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
 --
 
 CREATE POLICY rcm_owner_session_select ON identity.session FOR SELECT TO rcm_owner_session USING (true);
+
+
+--
+-- Name: passkey rcm_owner_session_update; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_session_update ON identity.passkey FOR UPDATE TO rcm_owner_session USING ((firm_id = ( SELECT platform.scope_firm() AS scope_firm))) WITH CHECK ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
 
 
 --
@@ -11802,6 +12318,40 @@ CREATE POLICY rcm_emergency_select ON settings.setting FOR SELECT TO rcm_emergen
 ALTER TABLE settings.setting ENABLE ROW LEVEL SECURITY;
 
 --
+-- Name: challenge; Type: ROW SECURITY; Schema: short; Owner: rcm_owner_tables
+--
+
+ALTER TABLE short.challenge ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: challenge rcm_owner_short_delete; Type: POLICY; Schema: short; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_short_delete ON short.challenge FOR DELETE TO rcm_owner_short USING (true);
+
+
+--
+-- Name: challenge rcm_owner_short_insert; Type: POLICY; Schema: short; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_short_insert ON short.challenge FOR INSERT TO rcm_owner_short WITH CHECK (true);
+
+
+--
+-- Name: challenge rcm_owner_short_select; Type: POLICY; Schema: short; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_short_select ON short.challenge FOR SELECT TO rcm_owner_short USING (true);
+
+
+--
+-- Name: challenge rcm_owner_short_update; Type: POLICY; Schema: short; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_short_update ON short.challenge FOR UPDATE TO rcm_owner_short USING (true) WITH CHECK (true);
+
+
+--
 -- Name: SCHEMA audit; Type: ACL; Schema: -; Owner: rcm_owner_tables
 --
 
@@ -11849,6 +12399,7 @@ GRANT ALL ON SCHEMA platform TO rcm_owner_files;
 GRANT ALL ON SCHEMA platform TO rcm_owner_session;
 GRANT ALL ON SCHEMA platform TO rcm_owner_access;
 GRANT ALL ON SCHEMA platform TO rcm_owner_notice;
+GRANT ALL ON SCHEMA platform TO rcm_owner_short;
 GRANT USAGE ON SCHEMA platform TO rcm_migration;
 GRANT USAGE ON SCHEMA platform TO rcm_application;
 GRANT USAGE ON SCHEMA platform TO rcm_emergency;
@@ -11856,6 +12407,7 @@ GRANT USAGE ON SCHEMA platform TO rcm_job_interactive;
 GRANT USAGE ON SCHEMA platform TO rcm_job_normal;
 GRANT USAGE ON SCHEMA platform TO rcm_job_bulk;
 GRANT USAGE ON SCHEMA platform TO rcm_resolve;
+GRANT USAGE ON SCHEMA platform TO rcm_sign_in;
 
 
 --
@@ -11887,6 +12439,13 @@ GRANT USAGE ON SCHEMA settings TO rcm_emergency;
 
 
 --
+-- Name: SCHEMA short; Type: ACL; Schema: -; Owner: rcm_owner_tables
+--
+
+GRANT USAGE ON SCHEMA short TO rcm_owner_short;
+
+
+--
 -- Name: LANGUAGE plpgsql; Type: ACL; Schema: -; Owner: postgres
 --
 
@@ -11899,6 +12458,7 @@ GRANT ALL ON LANGUAGE plpgsql TO rcm_owner_files;
 GRANT ALL ON LANGUAGE plpgsql TO rcm_owner_session;
 GRANT ALL ON LANGUAGE plpgsql TO rcm_owner_access;
 GRANT ALL ON LANGUAGE plpgsql TO rcm_owner_notice;
+GRANT ALL ON LANGUAGE plpgsql TO rcm_owner_short;
 
 
 --
@@ -13050,6 +13610,38 @@ REVOKE ALL ON FUNCTION platform.audit_identifier(firm uuid, practice uuid, kind 
 
 
 --
+-- Name: FUNCTION challenge_end(by uuid); Type: ACL; Schema: platform; Owner: rcm_owner_short
+--
+
+REVOKE ALL ON FUNCTION platform.challenge_end(by uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.challenge_end(by uuid) TO rcm_owner_scope;
+
+
+--
+-- Name: FUNCTION challenge_keep(kind text, challenge text, pre_session text); Type: ACL; Schema: platform; Owner: rcm_owner_short
+--
+
+REVOKE ALL ON FUNCTION platform.challenge_keep(kind text, challenge text, pre_session text) FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.challenge_keep(kind text, challenge text, pre_session text) TO rcm_sign_in;
+
+
+--
+-- Name: FUNCTION challenge_mark(kind text, challenge text, pre_session text, by uuid); Type: ACL; Schema: platform; Owner: rcm_owner_short
+--
+
+REVOKE ALL ON FUNCTION platform.challenge_mark(kind text, challenge text, pre_session text, by uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.challenge_mark(kind text, challenge text, pre_session text, by uuid) TO rcm_owner_scope;
+
+
+--
+-- Name: FUNCTION challenge_spend(kind text, challenge text, pre_session text); Type: ACL; Schema: platform; Owner: rcm_owner_short
+--
+
+REVOKE ALL ON FUNCTION platform.challenge_spend(kind text, challenge text, pre_session text) FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.challenge_spend(kind text, challenge text, pre_session text) TO rcm_owner_scope;
+
+
+--
 -- Name: FUNCTION local_instant(zone text, day date, at time without time zone); Type: ACL; Schema: platform; Owner: rcm_owner_scope
 --
 
@@ -13395,6 +13987,14 @@ REVOKE ALL ON FUNCTION platform.operator_table_version_kept() FROM PUBLIC;
 
 
 --
+-- Name: FUNCTION passkey_hold(passkey uuid); Type: ACL; Schema: platform; Owner: rcm_owner_session
+--
+
+REVOKE ALL ON FUNCTION platform.passkey_hold(passkey uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.passkey_hold(passkey uuid) TO rcm_owner_scope;
+
+
+--
 -- Name: FUNCTION platform_job_kept(); Type: ACL; Schema: platform; Owner: rcm_owner_tables
 --
 
@@ -13620,6 +14220,14 @@ REVOKE ALL ON FUNCTION platform.scope_write(firm uuid, account uuid, kind text, 
 
 
 --
+-- Name: FUNCTION session_add(passkey uuid, counter bigint, backup_state boolean, token_hash bytea, over uuid, source_address inet, device_type text); Type: ACL; Schema: platform; Owner: rcm_owner_session
+--
+
+REVOKE ALL ON FUNCTION platform.session_add(passkey uuid, counter bigint, backup_state boolean, token_hash bytea, over uuid, source_address inet, device_type text) FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.session_add(passkey uuid, counter bigint, backup_state boolean, token_hash bytea, over uuid, source_address inet, device_type text) TO rcm_owner_scope;
+
+
+--
 -- Name: FUNCTION session_end(which uuid); Type: ACL; Schema: platform; Owner: rcm_owner_session
 --
 
@@ -13642,6 +14250,14 @@ GRANT ALL ON FUNCTION platform.session_end_at_limit(session uuid) TO rcm_owner_s
 
 REVOKE ALL ON FUNCTION platform.session_limit(started_at timestamp with time zone, last_activity_at timestamp with time zone, idle_minutes smallint, moment timestamp with time zone) FROM PUBLIC;
 GRANT ALL ON FUNCTION platform.session_limit(started_at timestamp with time zone, last_activity_at timestamp with time zone, idle_minutes smallint, moment timestamp with time zone) TO rcm_owner_session;
+
+
+--
+-- Name: FUNCTION session_open(credential text, counter bigint, backup_state boolean, token text, old_token text, source_address inet, device_type text); Type: ACL; Schema: platform; Owner: rcm_owner_scope
+--
+
+REVOKE ALL ON FUNCTION platform.session_open(credential text, counter bigint, backup_state boolean, token text, old_token text, source_address inet, device_type text) FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.session_open(credential text, counter bigint, backup_state boolean, token text, old_token text, source_address inet, device_type text) TO rcm_sign_in;
 
 
 --
@@ -13675,6 +14291,44 @@ GRANT ALL ON FUNCTION platform.sessions_end_of(account uuid) TO rcm_emergency;
 REVOKE ALL ON FUNCTION platform.sessions_of_self() FROM PUBLIC;
 GRANT ALL ON FUNCTION platform.sessions_of_self() TO rcm_application;
 GRANT ALL ON FUNCTION platform.sessions_of_self() TO rcm_emergency;
+
+
+--
+-- Name: FUNCTION sign_in_begin(credential text, challenge text, pre_session text); Type: ACL; Schema: platform; Owner: rcm_owner_scope
+--
+
+REVOKE ALL ON FUNCTION platform.sign_in_begin(credential text, challenge text, pre_session text) FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.sign_in_begin(credential text, challenge text, pre_session text) TO rcm_sign_in;
+
+
+--
+-- Name: FUNCTION sign_in_ended(credential text); Type: ACL; Schema: platform; Owner: rcm_owner_scope
+--
+
+REVOKE ALL ON FUNCTION platform.sign_in_ended(credential text) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION sign_in_failed(credential text, why text, source_address inet); Type: ACL; Schema: platform; Owner: rcm_owner_scope
+--
+
+REVOKE ALL ON FUNCTION platform.sign_in_failed(credential text, why text, source_address inet) FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.sign_in_failed(credential text, why text, source_address inet) TO rcm_sign_in;
+
+
+--
+-- Name: FUNCTION sign_in_refused(why text, source_address inet); Type: ACL; Schema: platform; Owner: rcm_owner_scope
+--
+
+REVOKE ALL ON FUNCTION platform.sign_in_refused(why text, source_address inet) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION signer_hold(account uuid); Type: ACL; Schema: platform; Owner: rcm_owner_access
+--
+
+REVOKE ALL ON FUNCTION platform.signer_hold(account uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.signer_hold(account uuid) TO rcm_owner_scope;
 
 
 --
@@ -14503,6 +15157,79 @@ GRANT SELECT(state) ON TABLE identity.location_setting TO rcm_owner_scope;
 
 
 --
+-- Name: COLUMN passkey.id; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(id) ON TABLE identity.passkey TO rcm_owner_scope;
+GRANT SELECT(id) ON TABLE identity.passkey TO rcm_owner_session;
+
+
+--
+-- Name: COLUMN passkey.firm_id; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(firm_id) ON TABLE identity.passkey TO rcm_owner_scope;
+GRANT SELECT(firm_id) ON TABLE identity.passkey TO rcm_owner_session;
+
+
+--
+-- Name: COLUMN passkey.account_id; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(account_id) ON TABLE identity.passkey TO rcm_owner_scope;
+GRANT SELECT(account_id) ON TABLE identity.passkey TO rcm_owner_session;
+
+
+--
+-- Name: COLUMN passkey.credential_identifier; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(credential_identifier) ON TABLE identity.passkey TO rcm_owner_scope;
+
+
+--
+-- Name: COLUMN passkey.public_key; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(public_key) ON TABLE identity.passkey TO rcm_owner_session;
+
+
+--
+-- Name: COLUMN passkey.signature_count; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(signature_count),UPDATE(signature_count) ON TABLE identity.passkey TO rcm_owner_session;
+
+
+--
+-- Name: COLUMN passkey.backup_eligible; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(backup_eligible) ON TABLE identity.passkey TO rcm_owner_session;
+
+
+--
+-- Name: COLUMN passkey.backup_state; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT UPDATE(backup_state) ON TABLE identity.passkey TO rcm_owner_session;
+
+
+--
+-- Name: COLUMN passkey.last_used_at; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT UPDATE(last_used_at) ON TABLE identity.passkey TO rcm_owner_session;
+
+
+--
+-- Name: COLUMN passkey.version; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(version),UPDATE(version) ON TABLE identity.passkey TO rcm_owner_session;
+
+
+--
 -- Name: TABLE permission; Type: ACL; Schema: identity; Owner: rcm_owner_tables
 --
 
@@ -14818,6 +15545,13 @@ GRANT SELECT(permission_id) ON TABLE identity.role_permission TO rcm_owner_acces
 --
 
 GRANT SELECT(second_person) ON TABLE identity.role_permission TO rcm_owner_access;
+
+
+--
+-- Name: TABLE session; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT INSERT ON TABLE identity.session TO rcm_owner_session;
 
 
 --
@@ -15299,6 +16033,13 @@ GRANT INSERT(reason) ON TABLE settings.setting TO rcm_application;
 
 
 --
+-- Name: TABLE challenge; Type: ACL; Schema: short; Owner: rcm_owner_tables
+--
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE short.challenge TO rcm_owner_short;
+
+
+--
 -- Name: DEFAULT PRIVILEGES FOR FUNCTIONS; Type: DEFAULT ACL; Schema: -; Owner: rcm_owner_access
 --
 
@@ -15345,6 +16086,13 @@ ALTER DEFAULT PRIVILEGES FOR ROLE rcm_owner_scope REVOKE ALL ON FUNCTIONS FROM P
 --
 
 ALTER DEFAULT PRIVILEGES FOR ROLE rcm_owner_session REVOKE ALL ON FUNCTIONS FROM PUBLIC;
+
+
+--
+-- Name: DEFAULT PRIVILEGES FOR FUNCTIONS; Type: DEFAULT ACL; Schema: -; Owner: rcm_owner_short
+--
+
+ALTER DEFAULT PRIVILEGES FOR ROLE rcm_owner_short REVOKE ALL ON FUNCTIONS FROM PUBLIC;
 
 
 --

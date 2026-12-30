@@ -39,6 +39,11 @@ export interface Login {
    * PostgreSQL directly and is refused by the pooler.
    */
   pool: { wait: number; clients: number } | null;
+  /**
+   * No process of the deployment is this login yet, so the deployed files give it no door and
+   * count none of its connections. It then has neither a pool nor the acts of an owner.
+   */
+  undeployed?: true;
 }
 
 const seconds = (count: number): number => count * 1000;
@@ -96,6 +101,8 @@ export const owners: Owner[] = [
   { name: 'rcm_owner_access' },
   // The function that keeps a notice for its readers, the only writer of them (record 014).
   { name: 'rcm_owner_notice' },
+  // The functions of the short-lived store, the only door to its tables (record 056).
+  { name: 'rcm_owner_short' },
 ];
 
 /**
@@ -140,6 +147,17 @@ export const logins: Login[] = [
     readOnly: false,
     actsAsOwners: false,
     pool: { wait: seconds(2), clients: 10 },
+  },
+  // Opens a session for whoever has a passkey, by its four functions, and reaches nothing else
+  // (record 004). It logs in directly: only the sign-in program will hold it.
+  {
+    name: 'rcm_sign_in',
+    connections: 4,
+    limits: screen,
+    readOnly: false,
+    actsAsOwners: false,
+    pool: null,
+    undeployed: true,
   },
   {
     name: 'rcm_emergency',

@@ -453,8 +453,9 @@ test('practice assignment: one login runs the four functions, and the owner has 
                         FILTER (WHERE a.grantee <> p.proowner), '-') FROM aclexplode(p.proacl) a),
                   E'\\n' ORDER BY p.oid::regprocedure::text COLLATE "C")
            FROM pg_proc p WHERE pg_get_userbyid(p.proowner) = '${owner}'
-            -- Those of the roles stand in their own test.
-            AND p.proname NOT LIKE 'role\\_%' AND p.proname NOT LIKE 'invitation\\_%'`,
+            -- Those of the roles stand in their own test, and that of a sign-in in session-open.test.ts.
+            AND p.proname NOT LIKE 'role\\_%' AND p.proname NOT LIKE 'invitation\\_%'
+            AND p.proname <> 'signer_hold'`,
       )
       .split('\n'),
     [

@@ -311,6 +311,7 @@ test('settings table: it only grows, whoever is signed in to the database [GR-06
     'rcm_migration',
     'rcm_queue',
     'rcm_resolve',
+    'rcm_sign_in',
   ];
   assert.equal(
     server.sql(

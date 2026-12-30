@@ -10,6 +10,13 @@ export const shippedActions: ActionRow[] = [
     detailKeys: ['cause'],
     retired: false,
   },
+  { code: 'session.sign_in_failed', class: 'other', detailKeys: [], retired: false },
+  {
+    code: 'session.signed_in',
+    class: 'other',
+    detailKeys: ['ended_session'],
+    retired: false,
+  },
   {
     code: 'setting.change',
     class: 'change',

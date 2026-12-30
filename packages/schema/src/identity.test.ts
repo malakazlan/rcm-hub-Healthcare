@@ -757,6 +757,8 @@ test('tables: the scope owner reads the opener’s columns and no other [ADR-002
       'identity.account rcm_owner_notice id,firm_id,kind,state',
       'identity.session rcm_owner_scope id,firm_id,account_id,identifier_hash,started_at,last_activity_at,last_authenticated_at,state',
       'identity.session rcm_owner_session id,firm_id,account_id,started_at,last_activity_at,last_authenticated_at,state,sign_in_method,device_type,approximate_location',
+      'identity.passkey rcm_owner_scope id,firm_id,account_id,credential_identifier',
+      'identity.passkey rcm_owner_session id,firm_id,account_id,public_key,signature_count,backup_eligible,version',
       'identity.permission_key rcm_owner_scope all',
       'identity.permission rcm_owner_scope all',
       'identity.permission rcm_owner_access id,state,second_person',
@@ -1036,7 +1038,7 @@ test('isolation: no runtime role writes a core table [ADR-003]', async () => {
   // The jobs are here for what they declare; that nobody reads them either is in jobs.test.ts.
   // And who reads an invitation is in invitation.test.ts.
   const all = [
-    ...[...customerTables, 'invitation', 'session', ...lists],
+    ...[...customerTables, 'invitation', 'session', 'passkey', ...lists],
     ...['job', 'job_practice', 'platform_job'],
   ];
   /** A column every row has, where the table has no state. */
@@ -1045,6 +1047,7 @@ test('isolation: no runtime role writes a core table [ADR-003]', async () => {
     role_key: 'code',
     role_permission: 'scope_mark',
     job_practice: 'job_id',
+    passkey: 'version',
   };
   assert.deepEqual(
     all.map((table) => `identity.${table}`).sort(),
@@ -1078,6 +1081,7 @@ test('isolation: no runtime role writes a core table [ADR-003]', async () => {
       'practice C3 exported erased with the firm 1/2 ',
       'account C3 exported erased with the firm 1/3 ',
       'session C3 kept here erased with the firm 7/5 identifier_hash,device_hash',
+      'passkey C3 kept here erased with the firm 7/4 ',
       'permission_key C2 kept here stays - ',
       'permission C2 kept here stays - ',
       'role_key C2 kept here stays - ',

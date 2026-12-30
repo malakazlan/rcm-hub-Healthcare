@@ -57,8 +57,11 @@ function refuseUnsound(databases: DeployedDatabase[]): void {
       throw new Error(`"${name}" cannot stand in a login file`);
     }
   }
-  for (const { name, pool, actsAsOwners } of logins) {
-    if ((pool !== null) === actsAsOwners) {
+  for (const { name, pool, actsAsOwners, undeployed = false } of logins) {
+    if (undeployed && (pool !== null || actsAsOwners)) {
+      throw new Error(`${name}: it is undeployed and has a door`);
+    }
+    if (!undeployed && (pool !== null) === actsAsOwners) {
       throw new Error(`${name}: no operating-system user of the image is decided for it`);
     }
   }
@@ -177,8 +180,12 @@ const renderPoolerLogins = (databases: DeployedDatabase[]): string =>
   ].join('\n');
 
 /** The files of the database image that follow from the roles of its databases, by name. */
-export function renderDeployment(databases: DeployedDatabase[]): Record<string, string> {
-  refuseUnsound(databases);
+export function renderDeployment(declared: DeployedDatabase[]): Record<string, string> {
+  refuseUnsound(declared);
+  const databases = declared.map((database) => ({
+    ...database,
+    logins: database.logins.filter(({ undeployed = false }) => !undeployed),
+  }));
   const logins = databases.flatMap((database) => database.logins);
   const served = Object.fromEntries(databases.map((database) => [database.name, database.logins]));
   return {

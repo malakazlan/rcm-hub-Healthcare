@@ -175,6 +175,30 @@ test('deployment: a login that is added appears by itself, and one nobody decide
   }
 });
 
+test('deployment: a login that no process is yet changes no file, and one with a door as well is refused [ADR-003, LD-231]', () => {
+  const [, application, , signIn] = logins;
+  assert.deepEqual(
+    logins.filter(({ undeployed = false }) => undeployed).map(({ name }) => name),
+    ['rcm_sign_in'],
+  );
+  assert.ok(application !== undefined && signIn !== undefined);
+  const rest = logins.filter(({ name }) => name !== 'rcm_sign_in');
+  assert.deepEqual(renderDeployment([{ ...product, logins: rest }]), rendered);
+  const withSignIn = (more: Partial<Login>): Record<string, string> =>
+    renderDeployment([{ ...product, logins: [...rest, { ...signIn, ...more }] }]);
+  assert.deepEqual(withSignIn({}), rendered);
+  for (const [name, text] of Object.entries(rendered)) assert.ok(!text.includes('sign_in'), name);
+  // It has no way in, so it has neither a pool nor the way of a release.
+  for (const door of [{ pool: application.pool }, { actsAsOwners: true }]) {
+    assert.throws(() => withSignIn(door), /rcm_sign_in: it is undeployed and has a door/);
+  }
+  // Its name is taken all the same.
+  assert.throws(
+    () => renderDeployment([{ ...product, logins: [...logins, signIn] }]),
+    /rcm_sign_in is declared twice/,
+  );
+});
+
 const refusesBeside = (more: Partial<DeployedDatabase>, message: RegExp): void => {
   assert.throws(() => renderDeployment([product, { ...beside, ...more }]), message);
 };

@@ -42,6 +42,7 @@ const files = 'rcm_owner_files';
 const sessions = 'rcm_owner_session';
 const access = 'rcm_owner_access';
 const notice = 'rcm_owner_notice';
+const short = 'rcm_owner_short';
 const opening = [
   ...['uuid', 'uuid', 'text', 'text', 'boolean', 'uuid[]', 'text[]', 'text[]'],
   ...['uuid', 'text'],
@@ -317,6 +318,36 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     definer: true,
     execute: [scope],
   },
+  // How a session comes to be (record 004): the four functions of the one login that signs people
+  // in, and the single writes of the other owners, for three of the four alone.
+  ...(
+    [
+      ['challenge_keep', short, true, ['rcm_sign_in'], 'text', 'text', 'text'],
+      ['sign_in_begin', scope, true, ['rcm_sign_in'], 'text', 'text', 'text'],
+      [
+        ...(['session_open', scope, true, ['rcm_sign_in'], 'text', 'bigint', 'boolean'] as const),
+        ...(['text', 'text', 'inet', 'text'] as const),
+      ],
+      ['sign_in_failed', scope, true, ['rcm_sign_in'], 'text', 'text', 'inet'],
+      ['sign_in_ended', scope, false, [], 'text'],
+      ['sign_in_refused', scope, false, [], 'text', 'inet'],
+      ['challenge_spend', short, true, [scope], 'text', 'text', 'text'],
+      ['challenge_mark', short, true, [scope], 'text', 'text', 'text', 'uuid'],
+      ['challenge_end', short, true, [scope], 'uuid'],
+      ['signer_hold', access, true, [scope], 'uuid'],
+      ['passkey_hold', sessions, true, [scope], 'uuid'],
+      [
+        ...(['session_add', sessions, true, [scope], 'uuid', 'bigint', 'boolean'] as const),
+        ...(['bytea', 'uuid', 'inet', 'text'] as const),
+      ],
+    ] as const
+  ).map(([name, owner, definer, execute, ...types]) => ({
+    name: `platform.${name}`,
+    arguments: [...types],
+    owner,
+    definer,
+    execute: [...execute],
+  })),
   // The limits of a session, for its opener and for those that list and end it.
   {
     name: 'platform.session_limit',

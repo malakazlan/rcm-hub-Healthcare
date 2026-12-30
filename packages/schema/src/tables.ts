@@ -264,6 +264,9 @@ const accessOwner = 'rcm_owner_access';
 /** The owner of the functions that keep a notice for its readers and show it to them (record 014, P5). */
 const noticeOwner = 'rcm_owner_notice';
 
+/** The owner of the functions of the short-lived store (record 056). */
+const shortOwner = 'rcm_owner_short';
+
 /**
  * A table of notices. No role that logs in holds a right on it: one function adds its rows, of
  * the firm of the scope, and says itself who is told.
@@ -529,6 +532,8 @@ export const tables: Table[] = [
         ],
       },
     ],
+    // A session is opened by the owner's one function that adds one.
+    ownerWrites: [sessionOwner],
     ownerUpdates: [
       // The time of the last input, by the one function that finds a session by its token.
       { owner: scopeOwner, columns: ['last_activity_at'] },
@@ -546,6 +551,56 @@ export const tables: Table[] = [
       end_cause: 'code',
     },
     lockPlace: { place: 7, within: 5 },
+  },
+  {
+    ...ofAFirm,
+    name: 'identity.passkey',
+    kind: 'editable',
+    // No role that logs in: whoever signs in proves a passkey to the sign-in program, which
+    // reads one through a function (record 004).
+    shape: { by: 'none' },
+    rights: {},
+    ownerReads: [
+      // Of every firm: a passkey is found before its firm is known.
+      { owner: scopeOwner, columns: ['id', 'firm_id', 'account_id', 'credential_identifier'] },
+      {
+        owner: sessionOwner,
+        columns: [
+          ...['id', 'firm_id', 'account_id', 'public_key', 'signature_count', 'backup_eligible'],
+          'version',
+        ],
+        within: 'firm',
+      },
+    ],
+    ownerUpdates: [
+      {
+        owner: sessionOwner,
+        columns: ['signature_count', 'backup_state', 'last_used_at', 'version'],
+      },
+    ],
+    export: { not: 'it is of the working of the server, and proves a person to it alone' },
+    text: {
+      credential_identifier: 'code',
+      public_key: 'code',
+      authenticator_model: 'code',
+      transports: 'code',
+      device_name: 'person',
+    },
+    // Before the sessions: a sign-in holds the passkey, and then ends a session.
+    lockPlace: { place: 7, within: 4 },
+  },
+  // The short-lived store (record 056). A challenge is there before anybody knows whose it is.
+  {
+    name: 'short.challenge',
+    kind: 'technical',
+    shape: { by: 'none' },
+    rights: {},
+    ownerReads: [{ owner: shortOwner, columns: 'all' }],
+    ownerChanges: [shortOwner],
+    dataClass: 'C2',
+    erase: { kept: 'it names nobody, and is good for 5 minutes' },
+    export: { not: 'nothing of a firm is in it' },
+    text: { kind: 'code', value_hash: 'secret', pre_session_hash: 'secret' },
   },
   {
     ...shipped,

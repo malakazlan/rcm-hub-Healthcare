@@ -15,6 +15,15 @@ import {
 import { poolerPlace, type Pooler, type Server } from '@rcm/test-db';
 
 export { tables } from '@rcm/schema';
+export {
+  enrolledPasskey,
+  keptChallenge,
+  signedIn,
+  type Ask,
+  type Ceremony,
+  type EnrolledPasskey,
+  type SignedIn,
+} from './sign-in.ts';
 export { isReached, reachOf, releasedDatabase, type Person, type Released } from './released.ts';
 
 /**

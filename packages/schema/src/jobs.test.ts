@@ -193,7 +193,7 @@ test('jobs: the migration goes on an empty database and on one of the release be
     );
     const database = server.createDatabase();
     const withoutTheQueue = owners.filter(({ name }) => name !== queueOwner);
-    assert.equal(withoutTheQueue.length, 7);
+    assert.equal(withoutTheQueue.length, 8);
     server.sql(database, renderBootstrap(withoutTheQueue, logins));
     const url = server.url(database, 'rcm_migration');
     const earlier = tables.filter(({ name }) => !(six as readonly string[]).includes(name));
@@ -216,6 +216,7 @@ test('jobs: no login reads or writes any of the six, by a query or in the catalo
       'rcm_migration',
       'rcm_application',
       'rcm_resolve',
+      'rcm_sign_in',
       'rcm_emergency',
       'rcm_queue',
       'rcm_job_interactive',
@@ -1474,6 +1475,7 @@ test('locks: the envelope of a step comes first, the rows of a firm keep their o
       '5/6 files.page',
       '5/7 files.text_flag',
       '5/9 files.stored_object',
+      '7/4 identity.passkey',
       '7/5 identity.session',
       '8/0 identity.job',
       '8/1 identity.platform_job',

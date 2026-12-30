@@ -107,6 +107,7 @@ test('roles: every login looks for a deadlock after its declared time, also thro
     rcm_migration: '500ms',
     rcm_application: '100ms',
     rcm_resolve: '100ms',
+    rcm_sign_in: '100ms',
     rcm_emergency: '100ms',
     rcm_queue: '1s',
     rcm_job_interactive: '1s',
@@ -293,7 +294,10 @@ test('pooler: each database that is named has the limit of its own roles, and no
 test('pooler: a database without a pooled login is refused, whose limit would be none at all [LD-181]', () => {
   // Written as 0, which the pooler reads as "no limit".
   const direct = logins.filter(({ pool }) => pool === null);
-  assert.equal(direct.length, 1);
+  assert.deepEqual(
+    direct.map(({ name }) => name),
+    ['rcm_migration', 'rcm_sign_in'],
+  );
   for (const nobody of [direct, []]) {
     assert.throws(() => renderPooler({ rcm: logins, other: nobody }, place), /other: no login/);
     assert.throws(() => renderPooler(nobody, place), /no login of it goes through the pooler/);

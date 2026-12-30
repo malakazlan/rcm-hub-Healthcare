@@ -84,6 +84,12 @@ const allowed: Record<string, string[]> = {
   'packages/schema/migrations/20261231120400_mask_functions.sql': ['FOR NO KEY UPDATE'],
   // The same of a reading, and a decision on a flag: its page and then the flag.
   'packages/schema/migrations/20270101000100_text_flag_functions.sql': ['FOR NO KEY UPDATE'],
+  // What is past its time in the short-lived store, on the way to its removal: it waits for nobody.
+  'packages/schema/migrations/20270101010500_challenge_functions.sql': ['FOR NO KEY UPDATE'],
+  // The account of a sign-in, whose state is not changed until it is over, before its passkey.
+  'packages/schema/migrations/20270101010650_signer_hold.sql': ['FOR SHARE'],
+  // The passkey of a sign-in, before the session that the sign-in ends.
+  'packages/schema/migrations/20270101010600_session_add.sql': ['FOR NO KEY UPDATE'],
   'packages/schema/schema.sql': ['FOR NO KEY UPDATE', 'FOR SHARE', 'pg_advisory'],
   'packages/key-store/bootstrap.sql': ['pg_advisory'],
   // The scanner names what it looks for.

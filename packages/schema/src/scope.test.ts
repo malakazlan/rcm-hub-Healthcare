@@ -587,8 +587,13 @@ test('scope: every reader answers null for a head whose signature is wrong [ADR-
       'platform.scope_session() true',
       // It reads no row and asks no scope: it compares the times that it is given.
       'platform.session_limit(timestamp with time zone,timestamp with time zone,smallint,timestamp with time zone) false',
+      // It ends a sign-in, by the scope of its begin: see below.
+      'platform.session_open(text,bigint,boolean,text,text,inet,text) false',
       // This one gives a row to a login that has no scope: it goes by the token, as the opener.
       'platform.session_resolve(text,text,boolean) false',
+      // Those of a sign-in: a begin goes by the passkey, and what ends one asks scope_purpose().
+      'platform.sign_in_begin(text,text,text) false',
+      'platform.sign_in_failed(text,text,inet) false',
       // And this one answers the owner of the queue alone, by the lease of a step.
       'platform.step_cause(uuid,bytea) false',
     ].join(','),
