@@ -513,5 +513,10 @@
     "file": "20261230000700_session_functions_by_scope.sql",
     "rule": "removal",
     "reason": "The two functions as they were with a cause from the caller and a list without the mark, and the limits without the firm's minutes. The server of the same release is their only caller, and traffic is paused while the scope's new format lands."
+  },
+  {
+    "file": "20261230010000_permission_versions.sql",
+    "rule": "removal",
+    "reason": "Both tables are empty on every server: no release has written a permission yet, so no row is read and nobody waits for the two locks. Its check of 400 characters is exchanged for one of 600, its key of name and release for one of name and version, and the reference by name and group for one by name; the key of the other table, which only that reference used, goes after it. No program writes either table, and the openers that read the first read none of these."
   }
 ]

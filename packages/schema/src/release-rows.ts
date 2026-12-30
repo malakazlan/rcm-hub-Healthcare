@@ -34,11 +34,48 @@ export interface StepKindRow {
   ownerKey: string;
 }
 
-/** The whole of the three lists. */
+/** A permission, as the catalogue gives it for `identity.permission`. */
+export interface PermissionRow {
+  name: string;
+  group: string;
+  dataClass: string;
+  grantable: string;
+  agent: boolean;
+  allows: string;
+}
+
+/** A role that no firm changes, as the catalogue gives it for `identity.role`. */
+export interface RoleRow {
+  code: string;
+  side: string;
+  name: string;
+}
+
+/** That a role holds a permission, and how far it reaches then. */
+export interface RoleCellRow {
+  role: string;
+  permission: string;
+  mark: string;
+  secondPerson: boolean;
+}
+
+/** The permissions of the product, its roles and what each role holds. */
+export interface AccessRows {
+  permissions: readonly Readonly<PermissionRow>[];
+  roles: readonly Readonly<RoleRow>[];
+  cells: readonly Readonly<RoleCellRow>[];
+}
+
+/** The whole of the lists. */
 export interface ReleaseRows {
   operations: OperationRow[];
   actions: ActionRow[];
   stepKinds: StepKindRow[];
+  /**
+   * Left out by a test that seeds permissions of its own: their tables are then left alone,
+   * and nobody asks whether an operation names one. A release always brings them.
+   */
+  access?: AccessRows;
 }
 
 /** How many rows were written of each kind, and how many were left as they stood. */
@@ -47,6 +84,11 @@ export interface Applied {
   actions: { added: number; extended: number; retired: number; left: number };
   operations: { added: number; changed: number; removed: number; left: number };
   stepKinds: { added: number; changed: number; removed: number; left: number };
+  /** Only where the lists were given. What was replaced or withdrawn is still there. */
+  access?: {
+    permissions: { added: number; replaced: number; withdrawn: number; left: number };
+    roles: { added: number; replaced: number; left: number };
+  };
 }
 
 export interface Difference {
@@ -60,7 +102,21 @@ export interface Difference {
     | 'action not retired'
     | 'step kind missing'
     | 'step kind differs'
-    | 'step kind not in the list';
+    | 'step kind not in the list'
+    | 'permission missing'
+    | 'permission differs'
+    | 'permission not in the list'
+    | 'permission key differs'
+    | 'permission key not in the list'
+    | 'role missing'
+    | 'role differs'
+    | 'role not in the list'
+    | 'role cell missing'
+    | 'role cell differs'
+    | 'role cell not in the list'
+    | 'role cell not in force'
+    | 'operation names no permission';
+  /** A cell is named by its role and its permission, and what an operation names by both. */
   name: string;
 }
 
@@ -80,7 +136,7 @@ export class RowsRefused extends Error {
 /** Nothing was sent: the rows are not of the form that the tables take. It quotes none. */
 export class WrongList extends TypeError {}
 
-/** The owner of the three tables. Only a role that may act as it writes them. */
+/** The owner of the tables. Only a role that may act as it writes them. */
 const owner = 'rcm_owner_tables';
 /** The one owner that sees the steps of every firm and of none (record 014). */
 const queueOwner = 'rcm_owner_queue';
@@ -89,7 +145,7 @@ const mostPermissions = 10;
 /** How many crashes, or failures, a kind of step may allow. */
 const mostTries = 20;
 
-/** The forms that the checks of the three tables hold a row to. */
+/** The forms that the checks of the tables hold a row to. */
 const forms = {
   name: /^(?=.{1,63}$)(?!.*__)[a-z][a-z0-9_]{0,31}(?:\.[a-z][a-z0-9_]{0,31}){1,3}$/,
   permission: /^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$/,
@@ -106,7 +162,22 @@ const forms = {
   table: /^[a-z][a-z0-9_]{0,62}\.[a-z][a-z0-9_]{0,62}$/,
   column: /^[a-z][a-z0-9_]{0,62}$/,
   release: /^[0-9a-f]{7,40}$/,
+  permissionName: /^(?=.{1,80}$)[a-z][a-z_]*(?:\.[a-z][a-z_]*)+$/,
+  group:
+    /^(?:own|read|work|quality|approval|take_out|settings|administration|compliance|client|operator)$/,
+  dataClass: /^.{1,10}$/,
+  grantable: /^(?:yes|role_only|no)$/,
+  allows: /^.{1,600}$/,
+  roleCode: /^[a-z_]{1,40}$/,
+  side: /^(?:firm|client|operator)$/,
+  roleName: /^.{1,80}$/,
 };
+/** The marks that a role of each side may hold a permission with. */
+const marksOf = new Map([
+  ['firm', /^(?:own|team|assigned|assigned_listed_kinds|firm|emergency_grant)$/],
+  ['client', /^(?:own|assigned|manager_preset)$/],
+  ['operator', /^(?:own|platform|support_grant)$/],
+]);
 
 const has = (form: RegExp, value: unknown): value is string =>
   typeof value === 'string' && form.test(value);
@@ -135,7 +206,8 @@ function rowsOf<Row>(
     return row;
   });
   if (new Set(rows.map(nameOf)).size < rows.length) {
-    throw new WrongList(`the list names ${what === 'step kind' ? 'a' : 'an'} ${what} twice`);
+    const article = /^[aeiou]/.test(what) ? 'an' : 'a';
+    throw new WrongList(`the list names ${article} ${what} twice`);
   }
   return rows;
 }
@@ -228,11 +300,73 @@ function stepKindOf({
   };
 }
 
+function permissionOf({
+  name,
+  group,
+  dataClass,
+  grantable,
+  agent,
+  allows,
+}: Record<string, unknown>): PermissionRow | string {
+  if (!has(forms.permissionName, name)) {
+    return 'its name is not of small letters and underscores in parts, at most 80';
+  }
+  if (!has(forms.group, group)) return 'its group is not on the list';
+  if (!has(forms.dataClass, dataClass)) return 'its dataClass is not of 1 to 10 characters';
+  if (!has(forms.grantable, grantable)) return 'its grantable is not yes, role_only or no';
+  if (typeof agent !== 'boolean') return 'its agent is not a yes or no';
+  if (!has(forms.allows, allows)) return 'its allows is not of 1 to 600 characters';
+  return { name, group, dataClass, grantable, agent, allows };
+}
+
+function roleOf({ code, side, name }: Record<string, unknown>): RoleRow | string {
+  if (!has(forms.roleCode, code)) {
+    return 'its code is not of small letters and underscores, at most 40';
+  }
+  if (!has(forms.side, side)) return 'its side is not firm, client or operator';
+  if (!has(forms.roleName, name)) return 'its name is not of 1 to 80 characters';
+  return { code, side, name };
+}
+
+/** How a cell is named: its role and its permission. */
+const cellName = ({ role, permission }: RoleCellRow): string => `${role} ${permission}`;
+
+/** The three lists that belong together, each cell of a role and a permission of the others. */
+function accessOf(given: unknown): AccessRows {
+  if (typeof given !== 'object' || given === null) {
+    throw new WrongList('there are no lists of permissions and roles');
+  }
+  const lists = given as Record<string, unknown>;
+  const permissions = rowsOf('permission', lists.permissions, permissionOf, ({ name }) => name);
+  const roles = rowsOf('role', lists.roles, roleOf, ({ code }) => code);
+  const names = new Set(permissions.map(({ name }) => name));
+  const sideOf = new Map(roles.map(({ code, side }) => [code, side]));
+  const cellOf = ({
+    role,
+    permission,
+    mark,
+    secondPerson,
+  }: Record<string, unknown>): RoleCellRow | string => {
+    const side = typeof role === 'string' ? sideOf.get(role) : undefined;
+    if (typeof role !== 'string' || side === undefined) return 'its role is not on the list';
+    if (typeof permission !== 'string' || !names.has(permission)) {
+      return 'its permission is not on the list';
+    }
+    const marks = marksOf.get(side);
+    if (marks === undefined || !has(marks, mark)) {
+      return 'its mark is none that a role of its side holds';
+    }
+    if (typeof secondPerson !== 'boolean') return 'its secondPerson is not a yes or no';
+    return { role, permission, mark, secondPerson };
+  };
+  return { permissions, roles, cells: rowsOf('cell', lists.cells, cellOf, cellName) };
+}
+
 /**
  * The rows as they were given, once each is of the form that the tables take. The catalogue
  * checks its entries itself; this package cannot see where rows came from.
  */
-function checked({ operations, actions, stepKinds }: ReleaseRows): ReleaseRows {
+function checked({ operations, actions, stepKinds, access }: ReleaseRows): ReleaseRows {
   if (Array.isArray(operations) && operations.length > mostOperations) {
     throw new WrongList(`there are more than ${String(mostOperations)} operations`);
   }
@@ -240,6 +374,7 @@ function checked({ operations, actions, stepKinds }: ReleaseRows): ReleaseRows {
     operations: rowsOf('operation', operations, operationOf, ({ name }) => name),
     actions: rowsOf('action', actions, actionOf, ({ code }) => code),
     stepKinds: rowsOf('step kind', stepKinds, stepKindOf, ({ code }) => code),
+    ...(access === undefined ? {} : { access: accessOf(access) }),
   };
 }
 
@@ -262,6 +397,74 @@ async function heldRows(client: Client): Promise<ReleaseRows> {
   return { operations, actions, stepKinds };
 }
 
+/** A permission with the widest mark that any role of a firm has for it (FR-P2-022). */
+interface MeasuredPermission extends PermissionRow {
+  widest: string | null;
+}
+/** The permissions and roles in force as the database holds them. */
+interface HeldAccess {
+  /** With whether any version ever had the name. */
+  keys: { name: string; group: string; isUsed: boolean }[];
+  permissions: MeasuredPermission[];
+  /** Every role there ever was, and its name where a version is in force. */
+  roles: { code: string; side: string; name: string | null }[];
+  cells: (RoleCellRow & { isInForce: boolean })[];
+}
+
+async function heldAccess(client: Client): Promise<HeldAccess> {
+  const { rows: keys } = await client.query<HeldAccess['keys'][number]>(
+    `SELECT name, permission_group AS "group",
+            EXISTS (SELECT FROM identity.permission AS p WHERE p.name = k.name) AS "isUsed"
+       FROM identity.permission_key AS k`,
+  );
+  const { rows: permissions } = await client.query<MeasuredPermission>(
+    `SELECT name, permission_group AS "group", data_class AS "dataClass", grantable, agent, allows,
+            widest_scope AS widest
+       FROM identity.permission WHERE state = 'in_force'`,
+  );
+  const { rows: roles } = await client.query<HeldAccess['roles'][number]>(
+    `SELECT k.code, k.side, r.name
+       FROM identity.role_key AS k
+       LEFT JOIN identity.role AS r ON r.code = k.code AND r.state = 'in_force'`,
+  );
+  const { rows: cells } = await client.query<HeldAccess['cells'][number]>(
+    `SELECT r.code AS role, p.name AS permission, c.scope_mark AS mark,
+            c.second_person AS "secondPerson", p.state = 'in_force' AS "isInForce"
+       FROM identity.role AS r
+       JOIN identity.role_permission AS c ON c.role_id = r.id
+       JOIN identity.permission AS p ON p.id = c.permission_id
+      WHERE r.state = 'in_force'
+      -- Of two cells for two versions of one permission, the one in force is read last.
+      ORDER BY p.state = 'in_force'`,
+  );
+  return { keys, permissions, roles, cells };
+}
+
+/** The marks that a role made by a firm may have, from the narrowest to the widest. */
+const widths = ['own', 'team', 'assigned', 'firm'];
+/** The permissions with their widths. Of listed kinds alone is still of assigned practices. */
+function measured({ permissions, roles, cells }: AccessRows): MeasuredPermission[] {
+  const ofFirms = new Set(roles.filter(({ side }) => side === 'firm').map(({ code }) => code));
+  const widthOf = new Map<string, number>();
+  for (const { role, permission, mark } of cells) {
+    if (!ofFirms.has(role)) continue;
+    const width = widths.indexOf(mark === 'assigned_listed_kinds' ? 'assigned' : mark);
+    widthOf.set(permission, Math.max(width, widthOf.get(permission) ?? -1));
+  }
+  return permissions.map((row) => ({
+    ...row,
+    widest: widths[widthOf.get(row.name) ?? -1] ?? null,
+  }));
+}
+
+const isSamePermission = (one: MeasuredPermission, other: MeasuredPermission): boolean =>
+  one.group === other.group &&
+  one.dataClass === other.dataClass &&
+  one.grantable === other.grantable &&
+  one.agent === other.agent &&
+  one.allows === other.allows &&
+  one.widest === other.widest;
+
 /** The rows of one list beside those of the other, by their names. */
 function sideBySide<Row>(
   wanted: Row[],
@@ -279,6 +482,80 @@ function sideBySide<Row>(
     }),
   };
 }
+
+/** How the version of a role that is in force differs from the lists, if one is. */
+function roleApart(role: RoleRow, wanted: AccessRows, held: HeldAccess): Difference[] {
+  const old = held.roles.find(({ code }) => code === role.code);
+  if (old === undefined || old.name === null) return [{ kind: 'role missing', name: role.code }];
+  const ofRole = <Cell extends RoleCellRow>(cells: readonly Cell[]): Cell[] =>
+    cells.filter((cell) => cell.role === role.code);
+  const heldCells = ofRole(held.cells);
+  const cells = sideBySide<RoleCellRow>(ofRole(wanted.cells), heldCells, cellName);
+  const others = cells.both.filter(
+    ({ row, old: cell }) => row.mark !== cell.mark || row.secondPerson !== cell.secondPerson,
+  );
+  const named = (kind: Difference['kind'], found: RoleCellRow[]): Difference[] =>
+    found.map((cell) => ({ kind, name: cellName(cell) }));
+  return [
+    ...(role.name === old.name && role.side === old.side
+      ? []
+      : [{ kind: 'role differs', name: role.code } as const]),
+    ...named('role cell missing', cells.added),
+    ...named(
+      'role cell differs',
+      others.map(({ row }) => row),
+    ),
+    ...named('role cell not in the list', cells.gone),
+    ...named(
+      'role cell not in force',
+      heldCells.filter(({ isInForce }) => !isInForce),
+    ),
+  ];
+}
+
+/** Where the permissions and roles in force differ from the lists. */
+function accessApart(wanted: AccessRows, held: HeldAccess) {
+  const { added, gone, both } = sideBySide(measured(wanted), held.permissions, ({ name }) => name);
+  const groupOf = new Map(wanted.permissions.map(({ name, group }) => [name, group]));
+  return {
+    added,
+    gone,
+    changed: both.filter(({ row, old }) => !isSamePermission(row, old)).map(({ row }) => row),
+    regrouped: held.keys.filter(({ name, group }) => (groupOf.get(name) ?? group) !== group),
+    unusedKeys: held.keys.filter(({ name, isUsed }) => !isUsed && !groupOf.has(name)),
+    roles: wanted.roles.map((role) => ({ role, apart: roleApart(role, wanted, held) })),
+    otherRoles: held.roles.filter(({ code }) => !wanted.roles.some((role) => role.code === code)),
+  };
+}
+
+/** The codes that an operation asks for and that are no permission of the list. */
+const unknownCodes = ({ operations, access }: ReleaseRows): { name: string; code: string }[] => {
+  if (access === undefined) return [];
+  const known = new Set(access.permissions.map(({ name }) => name));
+  return operations.flatMap(({ name, permissions }) =>
+    permissions.filter((code) => !known.has(code)).map((code) => ({ name, code })),
+  );
+};
+
+/** Every difference between the lists and the tables of permissions and roles. */
+function accessDifferences(wanted: AccessRows, held: HeldAccess): Difference[] {
+  const { added, changed, gone, regrouped, unusedKeys, roles, otherRoles } = accessApart(
+    wanted,
+    held,
+  );
+  const named = (kind: Difference['kind'], rows: { name: string }[]): Difference[] =>
+    rows.map(({ name }) => ({ kind, name }));
+  return [
+    ...named('permission missing', added),
+    ...named('permission differs', changed),
+    ...named('permission not in the list', gone),
+    ...named('permission key differs', regrouped),
+    ...named('permission key not in the list', unusedKeys),
+    ...roles.flatMap(({ apart }) => apart),
+    ...otherRoles.map(({ code }) => ({ kind: 'role not in the list', name: code }) as const),
+  ];
+}
+
 const ofOperations = (wanted: ReleaseRows, held: ReleaseRows) =>
   sideBySide(wanted.operations, held.operations, ({ name }) => name);
 const ofActions = (wanted: ReleaseRows, held: ReleaseRows) =>
@@ -331,6 +608,125 @@ function problemsOf(wanted: ReleaseRows, held: ReleaseRows): string[] {
         : []),
     ]),
   ];
+}
+
+/** What the lists of permissions and roles may not become: grants name a role and its side. */
+function accessProblems(wanted: AccessRows, held: HeldAccess): string[] {
+  const roles = sideBySide<RoleRow>(
+    [...wanted.roles],
+    held.roles.map(({ code, side }) => ({ code, side, name: code })),
+    ({ code }) => code,
+  );
+  return [
+    ...roles.gone.map(
+      ({ code }) =>
+        `role ${code}: it is not on the list any more: grants name it, so leave it there`,
+    ),
+    ...roles.both
+      .filter(({ row, old }) => row.side !== old.side)
+      .map(
+        ({ row }) =>
+          `role ${row.code}: it is of another side than before: give what is new a code of its own`,
+      ),
+  ];
+}
+
+/**
+ * Brings the permissions and roles in, as the owner of their tables. A row in force is never
+ * changed: what is new or changed is a version more, and the one before it is replaced, or
+ * withdrawn when the list has no such permission. A role points at versions of permissions,
+ * so it has a new version of its own also when a permission that it holds has one.
+ */
+async function applyAccess(
+  client: Client,
+  wanted: AccessRows,
+  held: HeldAccess,
+  release: string,
+): Promise<NonNullable<Applied['access']>> {
+  const { added, changed, gone, regrouped, roles } = accessApart(wanted, held);
+  const written = [...added, ...changed];
+  const hasNew = new Set(written.map(({ name }) => name));
+  const newRoles = roles.filter(
+    ({ role, apart }) =>
+      apart.length > 0 ||
+      wanted.cells.some((cell) => cell.role === role.code && hasNew.has(cell.permission)),
+  );
+  const isFirst = ({ apart }: (typeof roles)[number]): boolean =>
+    apart.some(({ kind }) => kind === 'role missing');
+  const codes = new Set(newRoles.map(({ role }) => role.code));
+
+  await client.query(
+    `INSERT INTO identity.permission_key (name, permission_group)
+     SELECT name, "group" FROM ${given('name text, "group" text')}
+     ON CONFLICT (name) DO NOTHING`,
+    [JSON.stringify(added)],
+  );
+  const keys = new Set(regrouped.map(({ name }) => name));
+  await client.query(
+    `UPDATE identity.permission_key AS held SET permission_group = given."group"
+       FROM ${given('name text, "group" text')} WHERE held.name = given.name`,
+    [JSON.stringify(wanted.permissions.filter(({ name }) => keys.has(name)))],
+  );
+  for (const [state, rows] of [
+    ['replaced', changed],
+    ['withdrawn', gone],
+  ] as const) {
+    await client.query(
+      `UPDATE identity.permission SET state = $2
+        WHERE state = 'in_force' AND name = ANY ($1::text[])`,
+      [rows.map(({ name }) => name), state],
+    );
+  }
+  await client.query(
+    `INSERT INTO identity.permission
+            (name, version, allows, permission_group, data_class, grantable, widest_scope, agent, release, state)
+     SELECT name, (SELECT coalesce(max(old.version), 0) + 1 FROM identity.permission AS old
+                    WHERE old.name = given.name),
+            allows, "group", "dataClass", grantable, widest, agent, $2, 'in_force'
+       FROM ${given('name text, allows text, "group" text, "dataClass" text, grantable text, widest text, agent boolean')}`,
+    [JSON.stringify(written), release],
+  );
+
+  const roleColumns = 'code text, side text, name text';
+  const rolesGiven = JSON.stringify(newRoles.map(({ role }) => role));
+  await client.query(
+    `INSERT INTO identity.role_key (code, side) SELECT code, side FROM ${given(roleColumns)}
+     ON CONFLICT (code) DO NOTHING`,
+    [rolesGiven],
+  );
+  await client.query(
+    `UPDATE identity.role SET state = 'replaced' WHERE state = 'in_force' AND code = ANY ($1::text[])`,
+    [[...codes]],
+  );
+  await client.query(
+    `INSERT INTO identity.role (code, name, version, release, state)
+     SELECT code, name, (SELECT coalesce(max(old.version), 0) + 1 FROM identity.role AS old
+                          WHERE old.code = given.code), $2, 'in_force'
+       FROM ${given(roleColumns)}`,
+    [rolesGiven, release],
+  );
+  await client.query(
+    `INSERT INTO identity.role_permission (role_id, permission_id, scope_mark, second_person)
+     SELECT r.id, p.id, given.mark, given."secondPerson"
+       FROM ${given('role text, permission text, mark text, "secondPerson" boolean')}
+       JOIN identity.role AS r ON r.code = given.role AND r.state = 'in_force'
+       JOIN identity.permission AS p ON p.name = given.permission AND p.state = 'in_force'`,
+    [JSON.stringify(wanted.cells.filter(({ role }) => codes.has(role)))],
+  );
+  const first = newRoles.filter(isFirst).length;
+  return {
+    permissions: {
+      added: added.length,
+      replaced: changed.length,
+      withdrawn: gone.length,
+      left: wanted.permissions.length - written.length,
+    },
+    roles: {
+      added: first,
+      replaced: newRoles.length - first,
+      left: roles.length - newRoles.length,
+    },
+  };
 }
 
 /**
@@ -390,8 +786,9 @@ const holdsItsKind = (error: unknown): boolean =>
   holding.includes(error.constraint ?? '');
 
 /**
- * Makes the operations, the audit actions and the step kinds of the database equal to these
- * rows, all of it or none, and says what it did. An operation or a kind keeps the release
+ * Makes the operations, the audit actions, the step kinds and, where they are given, the
+ * permissions and roles of the database equal to these rows, all of it or none, and says what
+ * it did. An operation or a kind keeps the release
  * that last changed it. An action is added, gets more detail keys or is retired; anything
  * else is `RowsRefused`, and so is a kind that goes, or changes its
  * side or where its purpose is from, while a step waits.
@@ -413,11 +810,24 @@ export async function applyRows(
     await client.query('BEGIN');
     await client.query(`SET LOCAL ROLE ${owner}`);
     const held = await heldRows(client);
+    const access =
+      wanted.access === undefined
+        ? undefined
+        : { wanted: wanted.access, held: await heldAccess(client) };
     const problems = [
+      ...unknownCodes(wanted).map(
+        ({ name, code }) =>
+          `operation ${name}: it asks for ${code}, which is no permission of the list`,
+      ),
+      ...(access === undefined ? [] : accessProblems(access.wanted, access.held)),
       ...problemsOf(wanted, held),
       ...(await waitingProblems(client, wanted, held)),
     ];
     if (problems.length > 0) throw new RowsRefused(problems.sort());
+    const broughtIn =
+      access === undefined
+        ? {}
+        : { access: await applyAccess(client, access.wanted, access.held, release) };
 
     const actions = ofActions(wanted, held);
     const extended = actions.both.filter(({ row, old }) => keysMissing(row, old).length > 0);
@@ -483,6 +893,7 @@ export async function applyRows(
     );
     await client.query('COMMIT');
     return {
+      ...broughtIn,
       actions: {
         added: actions.added.length,
         extended: extended.length,
@@ -532,6 +943,7 @@ export async function rowDifferences(
   const wanted = checked(rows);
   const client = await openClient(url, connection);
   let held: ReleaseRows;
+  let apart: Difference[] = [];
   try {
     const { rows: roles } = await client.query(
       "SELECT FROM pg_catalog.pg_roles WHERE rolname = session_user AND (rolsuper OR rolname = 'rcm_migration')",
@@ -541,6 +953,9 @@ export async function rowDifferences(
     await client.query('BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
     await client.query(`SET LOCAL ROLE ${owner}`);
     held = await heldRows(client);
+    if (wanted.access !== undefined) {
+      apart = accessDifferences(wanted.access, await heldAccess(client));
+    }
   } finally {
     await client.end();
   }
@@ -586,6 +1001,10 @@ export async function rowDifferences(
       operations.gone.map(({ name }) => name),
     ),
     ...named(
+      'operation names no permission',
+      unknownCodes(wanted).map(({ name, code }) => `${name} ${code}`),
+    ),
+    ...named(
       'step kind differs',
       stepKinds.both.filter(({ row, old }) => !isSameKind(row, old)).map(({ row }) => row.code),
     ),
@@ -596,6 +1015,9 @@ export async function rowDifferences(
     ...named(
       'step kind not in the list',
       stepKinds.gone.map(({ code }) => code),
+    ),
+    ...apart.sort((one, other) =>
+      `${one.kind} ${one.name}` < `${other.kind} ${other.name}` ? -1 : 1,
     ),
   ];
 }
