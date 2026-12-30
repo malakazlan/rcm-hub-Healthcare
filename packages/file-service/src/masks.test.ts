@@ -690,6 +690,14 @@ test('masks: a proposal that a mask in force covers already is answered with tha
     assert.deepEqual(made(await call(does, input)), { mask, mask_state: 'in_force' });
     assert.deepEqual(statesOf(one), ['removed', 'in_force']);
   }
+  // A mark of the whole page settles whatever is proposed on it.
+  const hidden = placed();
+  const [part, full] = [masked(hidden), masked(hidden, { at: null })];
+  const { mask: over } = made(await mark(hidden, null));
+  for (const mask of [part, full]) {
+    assert.equal(made(await call('confirm', { page: hidden, mask })).mask, over);
+  }
+  assert.deepEqual(statesOf(hidden), ['removed', 'removed', 'in_force']);
   // Whoever corrects it to what is not covered yet has that covered.
   const more = placed();
   const proposal = masked(more, { reason: 'card' });
