@@ -524,7 +524,8 @@ function monthDifferences(
 /**
  * A unique index of a table of a firm holds the firm among its key columns, or one firm
  * could learn from a refused row what another firm has. The key of `id` alone is the
- * exception. An exclusion constraint would need the same care and is not used.
+ * exception. An exclusion constraint needs the same care: only when the firm is compared with
+ * `=` does a refused row tell a firm of its own rows alone.
  */
 const indexes = `
   SELECT n.nspname || '.' || c.relname || ': ' || w.what AS difference
@@ -533,8 +534,14 @@ const indexes = `
     JOIN pg_catalog.pg_class x ON x.oid = i.indexrelid
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
    CROSS JOIN LATERAL (
-         SELECT 'the index ' || x.relname || ' is an exclusion constraint, which is not used' AS what
+         SELECT 'the exclusion constraint ' || x.relname || ' does not hold firm_id with =' AS what
           WHERE i.indisexclusion AND NOT c.relispartition
+            AND NOT EXISTS (SELECT FROM pg_catalog.pg_constraint k
+                             CROSS JOIN LATERAL unnest(k.conkey, k.conexclop) AS e (attnum, operator)
+                              JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum = e.attnum
+                              JOIN pg_catalog.pg_operator o ON o.oid = e.operator
+                             WHERE k.conindid = i.indexrelid AND k.contype = 'x'
+                               AND a.attname = 'firm_id' AND o.oprname = '=')
          UNION ALL
          SELECT 'the unique index ' || x.relname || ' does not hold firm_id'
           WHERE i.indisunique AND NOT c.relispartition

@@ -226,6 +226,9 @@ test('release rows: a release brings the operations of the files and their actio
         'check: action missing: file.checked',
         'check: action missing: file.downloaded',
         'check: action missing: file.given_up',
+        'check: action missing: file.read',
+        'check: action missing: file.read_failed',
+        'check: action missing: file.read_released',
         'check: action missing: file.received',
         'check: action missing: file.refused',
         'check: action missing: file.upload.begun',
@@ -237,12 +240,14 @@ test('release rows: a release brings the operations of the files and their actio
         'check: operation missing: file.download.ticket',
         'check: operation missing: file.download.withhold',
         'check: operation missing: file.give_up',
+        'check: operation missing: file.read',
         'check: operation missing: file.upload.begin',
         'check: operation missing: file.upload.cancel',
         'check: operation missing: file.upload.chunk',
         'check: operation missing: file.upload.complete',
         'check: operation missing: file.upload.view',
         'check: step kind missing: file.check',
+        'check: step kind missing: file.read',
       ],
     ],
   );
@@ -254,7 +259,7 @@ test('release rows: a release brings the operations of the files and their actio
       `SELECT string_agg(code || ' ' || class, ',' ORDER BY code) FROM audit.action
         WHERE code LIKE 'file.%'`,
     ),
-    'file.checked change,file.check_failed other,file.check_waiting other,file.downloaded export,file.given_up change,file.received change,file.refused change,file.upload.begun change,file.upload.cancelled change,file.upload.viewed view',
+    'file.checked change,file.check_failed other,file.check_waiting other,file.downloaded export,file.given_up change,file.read change,file.read_failed other,file.read_released change,file.received change,file.refused change,file.upload.begun change,file.upload.cancelled change,file.upload.viewed view',
   );
   assert.equal(
     server.sql(
@@ -262,7 +267,7 @@ test('release rows: a release brings the operations of the files and their actio
       `SELECT string_agg(name, ',' ORDER BY name) FROM platform.operation
         WHERE permissions = '{file.upload}'`,
     ),
-    'file.check,file.upload.begin,file.upload.cancel,file.upload.chunk,file.upload.complete,file.upload.view',
+    'file.check,file.read,file.upload.begin,file.upload.cancel,file.upload.chunk,file.upload.complete,file.upload.view',
   );
 });
 
@@ -347,6 +352,7 @@ test('release rows: the command says what it did, what differs and what it refus
       'check: operation missing: sample.note_wait',
       'check: step kind missing: sample.note_reading',
       'check: step kind not in the list: file.check',
+      'check: step kind not in the list: file.read',
       'check: permission missing: sample.note.add',
       'check: permission missing: sample.note.read',
     ),
@@ -356,9 +362,9 @@ test('release rows: the command says what it did, what differs and what it refus
     done(
       'apply: permissions: 2 added, 0 replaced, 0 withdrawn, 253 left',
       'apply: roles: 0 added, 0 replaced, 14 left',
-      'apply: actions: 2 added, 0 extended, 0 retired, 33 left',
-      'apply: operations: 6 added, 0 changed, 0 removed, 33 left',
-      'apply: step kinds: 1 added, 0 changed, 1 removed, 0 left',
+      'apply: actions: 2 added, 0 extended, 0 retired, 36 left',
+      'apply: operations: 6 added, 0 changed, 0 removed, 34 left',
+      'apply: step kinds: 1 added, 0 changed, 2 removed, 0 left',
       'apply: notice recipients: 0 added, 0 withdrawn, 4 left',
     ),
   );
@@ -398,8 +404,8 @@ test('release rows: the command says what it did, what differs and what it refus
     done(
       'apply: permissions: 0 added, 0 replaced, 2 withdrawn, 253 left',
       'apply: roles: 0 added, 0 replaced, 14 left',
-      'apply: actions: 0 added, 1 extended, 2 retired, 33 left',
-      'apply: operations: 0 added, 0 changed, 6 removed, 33 left',
+      'apply: actions: 0 added, 1 extended, 2 retired, 36 left',
+      'apply: operations: 0 added, 0 changed, 6 removed, 34 left',
       'apply: step kinds: 0 added, 0 changed, 1 removed, 0 left',
       'apply: notice recipients: 0 added, 0 withdrawn, 4 left',
     ),

@@ -22,6 +22,38 @@
           "live": true
         }
       ]
+    },
+    {
+      "name": "text_page",
+      "key": "firm",
+      "versions": [
+        {
+          "keyVersion": 1,
+          "fields": [
+            {
+              "name": "sha256",
+              "form": "bytes"
+            }
+          ],
+          "live": true
+        }
+      ]
+    },
+    {
+      "name": "text_version",
+      "key": "firm",
+      "versions": [
+        {
+          "keyVersion": 1,
+          "fields": [
+            {
+              "name": "sha256",
+              "form": "bytes"
+            }
+          ],
+          "live": true
+        }
+      ]
     }
   ],
   "samples": [
@@ -404,6 +436,30 @@
       "message": "01000000208a759fb29adc37d043709a6397140987cf5c7308cdd9d3ddf10df62e8b75e4bc",
       "stored": "01e570205dd9a64e28d4bdd5b0578c37483d6ac8d9837cd6ebdb6512e06603333a",
       "short": "01e570205dd9a64e"
+    },
+    {
+      "name": "the SHA-256 of the words of a page",
+      "purpose": "text_page",
+      "version": 1,
+      "values": {
+        "sha256": "955e483850257af12b628d6a6c0d3bdf27cbe89cd01f9ffa71c4eb66716a0635"
+      },
+      "info": "72636d2e6b657965642d686173682e3100746578745f706167650001",
+      "message": "0100000020955e483850257af12b628d6a6c0d3bdf27cbe89cd01f9ffa71c4eb66716a0635",
+      "stored": "0136602b79a64db34b9eebd20cb751c7c550ddfd353462500a23d0d69df14da2f7",
+      "short": "0136602b79a64db3"
+    },
+    {
+      "name": "the SHA-256 of the hashes of the pages of a text",
+      "purpose": "text_version",
+      "version": 1,
+      "values": {
+        "sha256": "49c4dc69407e3c7c934d1ea283b0a64b9dffbdd4571b7a73f221cbec0915aff6"
+      },
+      "info": "72636d2e6b657965642d686173682e3100746578745f76657273696f6e0001",
+      "message": "010000002049c4dc69407e3c7c934d1ea283b0a64b9dffbdd4571b7a73f221cbec0915aff6",
+      "stored": "01234b911dadc8c06729e32d90714a8be7fe6406ed5b10b7cc29e0c425b4e64725",
+      "short": "01234b911dadc8c0"
     }
   ]
 }

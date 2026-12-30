@@ -7,6 +7,7 @@ import {
   blanked,
   expanded,
   imageHash,
+  movedByTurn,
   pictureOf,
   png,
   rawPictureHash,
@@ -221,4 +222,35 @@ test('picture: the hash of a picture changes with one point and with its form [A
     hex(imageHash(new Uint8Array(0))),
     'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
   );
+});
+
+test('picture: a rectangle moves with the picture by each clockwise quarter turn, and lies over the same points after it [LD-F-37]', () => {
+  // Of a picture of 10 by 6 points: 3 wide and 2 high, 1 from the left and 1 from the top.
+  const area = { left: 1, top: 1, width: 3, height: 2 };
+  assert.deepEqual(movedByTurn(area, 0, 10, 6), area);
+  assert.deepEqual(movedByTurn(area, 90, 10, 6), { left: 3, top: 1, width: 2, height: 3 });
+  assert.deepEqual(movedByTurn(area, 180, 10, 6), { left: 6, top: 3, width: 3, height: 2 });
+  assert.deepEqual(movedByTurn(area, 270, 10, 6), { left: 1, top: 6, width: 2, height: 3 });
+  // The whole of a picture is the whole of it after a turn, and so is a point in a corner.
+  const all = { left: 0, top: 0, width: 10, height: 6 };
+  assert.deepEqual(movedByTurn(all, 90, 10, 6), { left: 0, top: 0, width: 6, height: 10 });
+  assert.deepEqual(movedByTurn(all, 180, 10, 6), all);
+  const corner = { left: 0, top: 0, width: 1, height: 1 };
+  assert.deepEqual(
+    ([90, 180, 270] as const).map((turn) => movedByTurn(corner, turn, 10, 6)),
+    [
+      { left: 5, top: 0, width: 1, height: 1 },
+      { left: 9, top: 5, width: 1, height: 1 },
+      { left: 0, top: 9, width: 1, height: 1 },
+    ],
+  );
+  for (const wrong of [
+    { ...area, left: 8 },
+    { ...area, top: 5 },
+    { ...area, left: -1 },
+    { ...area, width: 0 },
+    { ...area, height: 1.5 },
+  ]) {
+    assert.throws(() => movedByTurn(wrong, 90, 10, 6), fault('rectangle'), JSON.stringify(wrong));
+  }
 });

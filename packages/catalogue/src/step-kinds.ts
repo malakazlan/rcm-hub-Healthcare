@@ -208,4 +208,15 @@ export const stepKinds: readonly StepKind[] = Object.freeze([
     purposeFrom: 'job',
     owner: { table: 'files.received_file', key: 'id' },
   },
+  {
+    code: 'file.read',
+    of: 'firm',
+    class: 'reading',
+    runtime: 'python',
+    role: 'job_normal',
+    maxCrashes: 3,
+    maxFailures: 3,
+    purposeFrom: 'job',
+    owner: { table: 'files.part', key: 'id' },
+  },
 ]);
