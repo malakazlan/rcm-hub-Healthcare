@@ -969,32 +969,17 @@ test('audit: a refusal about something outside the scope is recorded without it 
 });
 
 test('audit: a record that lacks its practice is a mistake to be told, and no event is written without it [FR-P3-040, LD-220]', async () => {
-  const no = new Refused('not for this caller');
-  const about = (action: string, type: string): Promise<unknown> =>
-    refused(
-      db.act(tokenOf('adminA'), { action, subject: { record: { type, id: uuid('16') } } }, () =>
-        Promise.reject(no),
-      ),
+  for (const type of ['part', 'removal', 'classification', 'upload']) {
+    const no = new Refused('not for this caller');
+    const action = actionOf();
+    const subject = { record: { type, id: uuid('16') } };
+    assert.equal(
+      await refused(db.act(tokenOf('adminA'), { action, subject }, () => Promise.reject(no))),
+      no,
     );
-  // A document of the firm itself has no practice.
-  const ofFirm = actionOf();
-  assert.equal(await about(ofFirm, 'part'), no);
-  assert.equal('unrecorded' in no, false);
-  assert.deepEqual(
-    server.sql(
-      name,
-      `SELECT concat_ws(' ', e.outcome, coalesce(e.practice_id::text, 'none'), e.record_type, r.subject_id)
-         FROM audit.event e JOIN audit.identity_record r
-           ON r.firm_id = e.firm_id AND r.internal_identifier = e.record_identifier
-        WHERE e.action = '${ofFirm}'`,
-    ),
-    `refused none part ${uuid('16')}`,
-  );
-  // An upload always has one.
-  const mistaken = actionOf();
-  assert.equal(await about(mistaken, 'upload'), no);
-  assert.equal(((no as { unrecorded?: unknown }).unrecorded as DatabaseError).kind, 'check');
-  assert.deepEqual(events(mistaken), []);
+    assert.equal(((no as { unrecorded?: unknown }).unrecorded as DatabaseError).kind, 'check');
+    assert.deepEqual(events(action), [], type);
+  }
 });
 
 test('audit: an act that names another session is refused by the database, and nothing of it is written [FR-P3-004, ADR-002, LD-214]', async (t) => {

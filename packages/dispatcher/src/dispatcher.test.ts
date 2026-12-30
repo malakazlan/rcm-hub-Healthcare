@@ -1224,16 +1224,9 @@ test('dispatch: a record that is only of a practice is not named beside the firm
   const about = (type: string): Change => ({
     target: () => ({ firm: true, records: [{ type, id: note1 }] }),
   });
-  // A document of the firm itself: its part has no practice.
-  const ofFirm = read(about('part'));
-  assert.deepEqual(await ofFirm.dispatch(reading()), { answer: 'not_found' });
-  assert.deepEqual(
-    ofFirm.events().map(({ outcome, practice, record }) => [outcome, practice, record]),
-    [['refused', null, note1]],
-  );
-  // An upload always has its practice. The event is not written without it instead: such a
-  // target is a mistake of ours, and it is told.
-  for (const type of ['upload', 'note']) {
+  // The event is not written without the record instead: such a target is a mistake of ours,
+  // and it is told.
+  for (const type of ['part', 'removal', 'classification', 'upload']) {
     const wrong = read(about(type));
     assert.deepEqual(await wrong.dispatch(reading()), { answer: 'not_found' });
     assert.deepEqual(wrong.events(), [], type);

@@ -26,8 +26,9 @@ export type FirmState = (typeof firmStates)[number];
 
 /**
  * What a call touches: the firm as a whole, or practices, and records of the one or the others.
- * The records decide nothing: the event of the call names the first of them. Whether a record is
- * of the firm or of a practice is read from its row, never taken from the input alone.
+ * The records decide nothing: the event of the call names the first of them. A record beside the
+ * firm is of a type that is not of a practice, such as an account or a session. One of a practice,
+ * such as a part or an upload, is refused by the audit trail where no practice stands with it.
  */
 export type Target =
   | { firm: true; records?: { type: string; id: string }[] }

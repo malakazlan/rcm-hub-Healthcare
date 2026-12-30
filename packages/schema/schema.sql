@@ -1705,15 +1705,12 @@ BEGIN
        AND (platform.scope_all() OR audit_append.practice = ANY (platform.scope_practices()))) THEN
     RAISE EXCEPTION 'the practice is not one of the scope' USING ERRCODE = 'insufficient_privilege';
   END IF;
-  -- A record of a practice names its practice, unless its type can be of the firm itself too.
-  -- Of which of the two a given record is cannot be known here: the caller has read it from the
-  -- row of the record, and never takes it from an input alone.
   IF (audit_append.record IS NULL) <> (audit_append.record_type IS NULL)
      OR (audit_append.patient IS NOT NULL
          AND (audit_append.record IS NULL OR audit_append.practice IS NULL))
      OR (audit_append.practice IS NULL
          AND EXISTS (SELECT FROM audit.record_type AS t
-                      WHERE t.code = audit_append.record_type AND t.of_practice AND NOT t.of_firm_too)) THEN
+                      WHERE t.code = audit_append.record_type AND t.of_practice)) THEN
     RAISE EXCEPTION 'a record has its type, a patient its record, and both their practice'
       USING ERRCODE = 'check_violation';
   END IF;
@@ -4596,7 +4593,6 @@ ALTER TABLE audit.reason_code OWNER TO rcm_owner_tables;
 CREATE TABLE audit.record_type (
     code text NOT NULL,
     of_practice boolean NOT NULL,
-    of_firm_too boolean DEFAULT false NOT NULL,
     CONSTRAINT record_type_code_check CHECK ((code ~ '^[a-z][a-z0-9_.]{0,62}$'::text))
 );
 

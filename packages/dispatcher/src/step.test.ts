@@ -624,8 +624,8 @@ test('dispatchStep: a target whose event the trail refuses is told, and the step
   // the step before its lease runs out. No operation of the product names such a target.
   const firm = newFirm(server, name);
   const of = leased(server, name, firm);
-  // An upload always has its practice.
-  const target = () => ({ firm: true, records: [{ type: 'upload', id: firm.person }] });
+  // A part always names its practice.
+  const target = () => ({ firm: true, records: [{ type: 'part', id: firm.person }] });
   const runs = sample(never, { target });
   assert.deepEqual(await runs.run(of), { outcome: 'unknown' });
   assert.deepEqual([runs.ran(), runs.calls], [0, ['actStep', 'actStep']]);
@@ -899,16 +899,43 @@ test('dispatchStep: a conflict, a work that took too long and a lost connection 
   assert.deepEqual(await sample(conflict).run(last), { outcome: 'failed', because: 'used_up' });
   assert.deepEqual(eventsOf(last), [{ outcome: 'failed', practice: firm.practice }]);
   assert.equal(stands(last), hasFailed);
-  // What it was about cannot be named, and that is no reason to say nothing.
-  const nameless = leased(server, name, firm, { failures: 2 });
-  const wrong = sample(conflict, {
-    target: ({ subject }: StepInput) => ({
-      practices: [subject.id],
-      records: [{ type: 'not_a_type', id: subject.id }],
-    }),
-  });
-  assert.deepEqual(await wrong.run(nameless), { outcome: 'failed', because: 'used_up' });
-  assert.deepEqual(eventsOf(nameless), [{ outcome: 'failed', practice: null }]);
+});
+
+test('dispatchStep: the last failure is recorded without what is outside the scope, and a wrong target is told [FR-P3-040, ADR-014, LD-201, LD-220]', async () => {
+  const firm = newFirm(server, name);
+  const conflict = ({ query }: HandlerContext) => query('SELECT sample.conflict()');
+  const handler = (_: StepInput, context: HandlerContext): unknown => conflict(context);
+  sql(`UPDATE identity.role_permission SET scope_mark = 'firm'`);
+  try {
+    // A practice that the job does not hold cannot be named, and that is no reason to say nothing.
+    const outside = leased(server, name, firm, { failures: 2 });
+    const elsewhere = sample(handler, { target: () => ({ practices: [firm.other] }) });
+    assert.deepEqual(await elsewhere.run(outside), { outcome: 'failed', because: 'used_up' });
+    assert.deepEqual(eventsOf(outside), [{ outcome: 'failed', practice: null }]);
+    assert.deepEqual([elsewhere.ran(), stands(outside)], [1, hasFailed]);
+
+    // Only for that reason: a record that is wrong in another way is a mistake of ours, which no
+    // event without it hides.
+    for (const type of ['part', 'upload', 'not_a_type']) {
+      const of = leased(server, name, firm, { failures: 2 });
+      const target = () => ({ firm: true, records: [{ type, id: firm.person }] });
+      const wrong = sample(handler, { target });
+      assert.deepEqual(await wrong.run(of), { outcome: 'unknown' }, type);
+      assert.deepEqual([wrong.ran(), eventsOf(of)], [1, []], type);
+      assert.equal(stands(of), 'ready 2 leased of queued', type);
+      assert.deepEqual(
+        wrong.said().map(({ level, code }) => [level, code]),
+        [
+          // What the handler came to, and then the event that the trail refused.
+          ['error', 'operation.failed'],
+          ['error', 'operation.failed'],
+        ],
+        type,
+      );
+    }
+  } finally {
+    sql(`UPDATE identity.role_permission SET scope_mark = 'assigned'`);
+  }
 });
 
 test('dispatchStep: a failure before the step was opened is not counted, and leaves no event [ADR-014, NFR-RES-06, LD-201]', async () => {

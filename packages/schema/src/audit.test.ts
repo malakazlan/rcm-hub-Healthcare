@@ -958,140 +958,40 @@ test('audit: the firm and the actor are those of the scope, whatever the caller 
   );
 });
 
-test('audit: a part, a removal and a classification may be of the firm itself, and no other type of a practice [FR-P3-003, FR-P3-004, LD-220]', async () => {
-  const ofFirmToo = ['part', 'removal', 'classification'];
-  const ofType = (type: string, more: Given = {}): Given => ({
-    ...base,
-    record_type: type,
-    record: uuid('94'),
-    ...more,
-  });
-  for (const type of ofFirmToo) {
-    // Under any scope of the firm: which document it is, the function cannot know.
-    for (const stated of [everywhere, inOne]) {
-      const event = await eventOf(await appended(stated, ofType(type)));
-      assert.deepEqual(
-        [event.firm_id, event.practice_id, event.practice_identifier, event.record_type],
-        [firmA, null, null, type],
-      );
-      assert.equal(event.record_identifier, await identifierOf(firmA, type, uuid('94')));
-    }
-    // With a practice as before: one that the scope holds, and of its firm.
-    const held = await eventOf(await appended(inOne, ofType(type, { practice: a1 })));
-    assert.equal(held.practice_id, a1, type);
-    assert.equal(await refusal(inOne, ofType(type, { practice: a2 })), notPermitted, type);
-    assert.equal(await refusal(everywhere, ofType(type, { practice: b1 })), notPermitted, type);
-    // A patient is always one of a practice, and a further record names its own as before.
-    assert.equal(await refusal(everywhere, ofType(type, { patient })), notAllowed, type);
-    assert.equal(await refusal(everywhere, { ...base, record_type: type }), notAllowed, type);
-    const further = JSON.stringify([{ type, id: uuid('94') }]);
-    assert.equal(await refusal(everywhere, { ...base, records: further }), notAllowed, type);
-  }
+test('audit: an account of another firm that is named tells nothing of that firm [FR-P2-001, FR-P3-039, ADR-002, LD-220]', async () => {
+  // Known in the second firm, under an identifier of its own.
+  const inB: Stated = { firm: firmB, account: adminB, all: true, session };
+  const ofAccount = (record: string): Given => ({ ...base, record_type: 'account', record });
+  await appended(inB, ofAccount(adminB));
+  const its = 'SELECT * FROM audit.identity_record WHERE firm_id = $1 ORDER BY id';
+  const before = await read(its, [firmB]);
 
-  // The list says it of these three alone, and every other type is held as it was.
-  const types = await read(
-    `SELECT code, of_practice, of_firm_too FROM audit.record_type ORDER BY code COLLATE "C"`,
-  );
-  assert.deepEqual(
-    types.filter(({ of_firm_too: also }) => also === true).map(({ code }) => code),
-    ofFirmToo.toSorted(),
-  );
-  for (const { code, of_practice: ofPractice, of_firm_too: also } of types) {
-    assert.equal(typeof also, 'boolean');
-    assert.equal(
-      await refusal(everywhere, ofType(String(code))),
-      ofPractice === true && also === false ? notAllowed : 'written',
-      String(code),
-    );
+  // The one that the second firm has and one that nobody has leave the same event.
+  const there = await eventOf(await appended(everywhere, ofAccount(adminB)));
+  const nowhere = await eventOf(await appended(everywhere, ofAccount(uuid('96'))));
+  const rest = ({ id, occurred_at, record_identifier, ...columns }: Row): Row => {
+    assert.ok(id !== undefined && occurred_at !== undefined && record_identifier !== null);
+    return columns;
+  };
+  assert.deepEqual(rest(there), rest(nowhere));
+  assert.deepEqual([there.firm_id, there.practice_id], [firmA, null]);
+  // No column holds what the row of the second firm says, and that row is as it was.
+  const values = Object.values(there).map(String);
+  const theirs = before.filter(({ subject_id: of }) => of === adminB);
+  assert.equal(theirs.length, 1);
+  for (const one of [theirs[0]?.id, theirs[0]?.internal_identifier, adminB, firmB]) {
+    assert.equal(values.includes(String(one)), false);
   }
-  const refusedStill = types.filter((row) => row.of_practice === true && row.of_firm_too === false);
-  assert.deepEqual(
-    refusedStill.map(({ code }) => code),
-    ['claim', 'patient', 'practice', 'upload'],
-  );
-  // What a release adds is not of the firm until it says so.
+  assert.deepEqual(await read(its, [firmB]), before);
+  // What the first firm keeps of it: that it named this key, of no practice.
   assert.deepEqual(
     await read(
-      `SELECT a.attname::text AS name, pg_catalog.format_type(a.atttypid, NULL) AS type,
-              a.attnotnull AS required, pg_catalog.pg_get_expr(d.adbin, d.adrelid) AS otherwise
-         FROM pg_catalog.pg_attribute a
-         LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
-        WHERE a.attrelid = 'audit.record_type'::regclass AND a.attnum > 0 AND NOT a.attisdropped
-        ORDER BY a.attnum`,
+      `SELECT internal_identifier, practice_id, state FROM audit.identity_record
+        WHERE firm_id = $1 AND subject_type = 'account' AND subject_id = $2`,
+      [firmA, adminB],
     ),
-    [
-      { name: 'code', type: 'text', required: true, otherwise: null },
-      { name: 'of_practice', type: 'boolean', required: true, otherwise: null },
-      { name: 'of_firm_too', type: 'boolean', required: true, otherwise: 'false' },
-    ],
+    [{ internal_identifier: there.record_identifier, practice_id: null, state: 'current' }],
   );
-});
-
-test('audit: a record of another firm that is named without a practice tells nothing of that firm [FR-P2-001, FR-P3-039, ADR-002, LD-220]', async () => {
-  // Known in the second firm, under an identifier of its own.
-  const ofB = uuid('95');
-  const inB: Stated = { firm: firmB, account: adminB, all: true, session };
-  for (const [type, known, unknown] of [
-    ['account', adminB, uuid('96')],
-    ['part', ofB, uuid('97')],
-  ] as const) {
-    await appended(inB, {
-      ...base,
-      record_type: type,
-      record: known,
-      ...(type === 'part' && { practice: b1 }),
-    });
-    const its = `SELECT * FROM audit.identity_record WHERE firm_id = $1 ORDER BY id`;
-    const before = await read(its, [firmB]);
-
-    // The one that the second firm has and one that nobody has leave the same event.
-    const [there, nowhere] = [
-      await eventOf(await appended(everywhere, { ...base, record_type: type, record: known })),
-      await eventOf(await appended(everywhere, { ...base, record_type: type, record: unknown })),
-    ];
-    const rest = ({ id, occurred_at, record_identifier, ...columns }: Row): Row => {
-      assert.ok(id !== undefined && occurred_at !== undefined && record_identifier !== null);
-      return columns;
-    };
-    assert.deepEqual(rest(there), rest(nowhere));
-    assert.deepEqual([there.firm_id, there.practice_id], [firmA, null]);
-    // No column holds what the row of the second firm says, and that row is as it was.
-    const values = Object.values(there).map(String);
-    const theirs = before.filter(({ subject_type: of }) => of === type);
-    assert.ok(theirs.some(({ subject_id: of }) => of === known));
-    for (const { id, internal_identifier: identifier } of theirs) {
-      for (const one of [id, identifier, known, firmB, b1]) {
-        assert.equal(values.includes(String(one)), false, type);
-      }
-    }
-    assert.deepEqual(await read(its, [firmB]), before);
-    // What the first firm keeps of it: that it named this key, of no practice.
-    assert.deepEqual(
-      await read(
-        `SELECT internal_identifier, practice_id, state FROM audit.identity_record
-          WHERE firm_id = $1 AND subject_type = $2 AND subject_id = $3`,
-        [firmA, type, known],
-      ),
-      [{ internal_identifier: there.record_identifier, practice_id: null, state: 'current' }],
-    );
-  }
-});
-
-test('audit: the function differs from the one before it in one condition alone [FR-P3-005, ADR-041, LD-220]', () => {
-  const files = readMigrations(join(packageFolder, 'migrations'));
-  /** The statements of a file, line by line and without what only tells of them. */
-  const linesOf = (ending: string): string[] => {
-    const file = files.find(({ name: one }) => one.endsWith(ending));
-    assert.ok(file?.up, ending);
-    return file.up.split('\n').filter((line) => line.trim() !== '' && !/^\s*--/.test(line));
-  };
-  const was = linesOf('_audit_append_actor_roles.sql');
-  const is = linesOf('_audit_append_record_of_firm.sql');
-  const condition = 'WHERE t.code = audit_append.record_type AND t.of_practice';
-  const at = was.findIndex((line) => line.includes(condition));
-  assert.equal(was[at]?.trim(), `${condition})) THEN`);
-  assert.equal(is[at]?.trim(), `${condition} AND NOT t.of_firm_too)) THEN`);
-  assert.deepEqual(is.toSpliced(at, 1), was.toSpliced(at, 1));
 });
 
 const notOfTheScope = {
