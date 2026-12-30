@@ -531,6 +531,48 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     definer: false,
     execute: [],
   })),
+  // The masks of a page (FR-P4-142, FR-P4-148): what one person sets and sees of them, and what
+  // these share.
+  ...(
+    [
+      ['mask_mark', 'uuid', 'uuid', 'text', 'boolean', 'jsonb'],
+      ['mask_confirm', 'uuid', 'uuid', 'uuid'],
+      ['mask_correct', 'uuid', 'uuid', 'uuid', 'boolean', 'jsonb'],
+      ['mask_enlarge', 'uuid', 'uuid', 'uuid', 'boolean', 'jsonb'],
+      ['masks_of', 'uuid', 'uuid'],
+    ] as const
+  ).map(([name, ...types]) => ({
+    name: `files.${name}`,
+    arguments: [...types],
+    owner: files,
+    definer: true,
+    execute: ['rcm_application'],
+  })),
+  ...(
+    [
+      ['area_in_page', 'files.page', 'jsonb'],
+      ['mask_part_visible', 'files.part'],
+      ['mask_allowed', 'uuid', 'files.part'],
+      ['mask_page', 'uuid', 'uuid'],
+      ['mask_of', 'files.page', 'uuid', 'text'],
+      ['mask_put', 'files.page', 'text', 'boolean', 'jsonb', 'uuid'],
+      ['mask_settle', 'files.page', 'uuid'],
+    ] as const
+  ).map(([name, ...types]) => ({
+    name: `files.${name}`,
+    arguments: [...types],
+    owner: files,
+    definer: false,
+    execute: [],
+  })),
+  // The trigger that keeps one person from covering less of a page (FR-P4-145, FR-P4-148).
+  {
+    name: 'files.page_mask_guard',
+    arguments: [],
+    owner: 'rcm_owner_tables',
+    definer: false,
+    execute: [],
+  },
   // The trigger that closes the way out of a restricted kind (FR-P4-133).
   {
     name: 'files.kind_guard',

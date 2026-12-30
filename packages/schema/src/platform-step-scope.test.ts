@@ -693,6 +693,37 @@ const judged: Record<
     none: notPermitted,
     run: notPermitted,
   },
+  // The masks of a page are set by a person, and here is none.
+  'files.mask_mark(uuid,uuid,text,boolean,jsonb)': {
+    verdict: 'refuses',
+    call: `(SELECT mask FROM files.mask_mark('${uuid(1)}', '${uuid(2)}', 'card', true, NULL))`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'files.mask_confirm(uuid,uuid,uuid)': {
+    verdict: 'refuses',
+    call: `(SELECT mask FROM files.mask_confirm('${uuid(1)}', '${uuid(2)}', '${uuid(3)}'))`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'files.mask_correct(uuid,uuid,uuid,boolean,jsonb)': {
+    verdict: 'refuses',
+    call: `(SELECT mask FROM files.mask_correct('${uuid(1)}', '${uuid(2)}', '${uuid(3)}', true, NULL))`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'files.mask_enlarge(uuid,uuid,uuid,boolean,jsonb)': {
+    verdict: 'refuses',
+    call: `(SELECT mask FROM files.mask_enlarge('${uuid(1)}', '${uuid(2)}', '${uuid(3)}', true, NULL))`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'files.masks_of(uuid,uuid)': {
+    verdict: 'refuses',
+    call: `(SELECT count(*) FROM files.masks_of('${uuid(1)}', '${uuid(2)}'))`,
+    none: notPermitted,
+    run: notPermitted,
+  },
   // Documents are shown to the staff of a firm, and here is none.
   'files.part_download(uuid)': {
     verdict: 'passes',

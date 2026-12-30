@@ -786,6 +786,8 @@ export const tables: Table[] = [
       },
     ],
     ownerWrites: [filesOwner],
+    // The image of a page whose masks cover more now is discarded with that.
+    ownerUpdates: [{ owner: filesOwner, columns: ['state'] }],
     dataClass: 'C4',
     export: { not: 'the bytes leave with the record that owns them' },
     text: {
@@ -916,6 +918,10 @@ export const tables: Table[] = [
     ],
     dataClass: 'C3',
     text: { area: 'code', reason: 'code', confirmed_under: 'code', state: 'code' },
+    triggers: {
+      page_mask_guard:
+        'CREATE TRIGGER page_mask_guard BEFORE INSERT OR UPDATE ON files.page_mask FOR EACH ROW EXECUTE FUNCTION files.page_mask_guard()',
+    },
   },
   // How long the firm keeps each kind of document, by version. A version changes in what became
   // of it alone, as its trigger holds: the kind "versioned" lets no owner change a row.

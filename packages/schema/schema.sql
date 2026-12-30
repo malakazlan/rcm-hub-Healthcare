@@ -77,6 +77,78 @@ CREATE SCHEMA settings;
 
 ALTER SCHEMA settings OWNER TO rcm_owner_tables;
 
+SET default_tablespace = '';
+
+SET default_table_access_method = heap;
+
+--
+-- Name: page; Type: TABLE; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE TABLE files.page (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    firm_id uuid NOT NULL,
+    practice_id uuid,
+    part_id uuid NOT NULL,
+    received_file_id uuid,
+    file_page_number integer NOT NULL,
+    part_page_number integer NOT NULL,
+    page_kind text,
+    width integer NOT NULL,
+    height integer NOT NULL,
+    turn_corrected integer DEFAULT 0 NOT NULL,
+    tilt_corrected numeric(4,1) DEFAULT 0 NOT NULL,
+    drawing_version text NOT NULL,
+    text_source text DEFAULT 'none'::text NOT NULL,
+    is_read_once boolean DEFAULT false NOT NULL,
+    reading_confidence numeric(4,3),
+    mask_state text DEFAULT 'none'::text NOT NULL,
+    restricted_kind text,
+    is_protected boolean DEFAULT false NOT NULL,
+    masked_image uuid,
+    image_hash bytea,
+    unmasked_destroyed_at timestamp with time zone,
+    version integer DEFAULT 1 NOT NULL,
+    CONSTRAINT page_drawing_version CHECK (((drawing_version ~ '^pd[0-9]+-pdfium[0-9.]+-pil[0-9.]+$'::text) AND (length(drawing_version) <= 40))),
+    CONSTRAINT page_file_page_number CHECK (((file_page_number >= 1) AND (file_page_number <= 2000))),
+    CONSTRAINT page_height CHECK ((height >= 1)),
+    CONSTRAINT page_image CHECK (((masked_image IS NULL) = (image_hash IS NULL))),
+    CONSTRAINT page_image_hash CHECK ((octet_length(image_hash) = 32)),
+    CONSTRAINT page_mask_state CHECK ((mask_state = ANY (ARRAY['none'::text, 'proposed'::text, 'in_force'::text]))),
+    CONSTRAINT page_page_kind CHECK ((page_kind = ANY (ARRAY['cheque'::text, 'card'::text, 'blank_or_separator'::text]))),
+    CONSTRAINT page_part_page_number CHECK (((part_page_number >= 1) AND (part_page_number <= 2000))),
+    CONSTRAINT page_reading_confidence CHECK (((reading_confidence >= (0)::numeric) AND (reading_confidence <= (1)::numeric))),
+    CONSTRAINT page_restricted_kind CHECK ((restricted_kind = ANY (ARRAY['coverage_answer'::text, 'insurer_contract'::text, 'fee_schedule'::text, 'schedule_confirmation'::text]))),
+    CONSTRAINT page_size CHECK ((((width)::bigint * height) <= 100000000)),
+    CONSTRAINT page_text_source CHECK ((text_source = ANY (ARRAY['text_layer'::text, 'scan'::text, 'none'::text]))),
+    CONSTRAINT page_tilt_corrected CHECK (((tilt_corrected >= ('-45'::integer)::numeric) AND (tilt_corrected <= (45)::numeric))),
+    CONSTRAINT page_turn_corrected CHECK ((turn_corrected = ANY (ARRAY[0, 90, 180, 270]))),
+    CONSTRAINT page_version CHECK ((version > 0)),
+    CONSTRAINT page_width CHECK ((width >= 1))
+);
+
+ALTER TABLE ONLY files.page FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE files.page OWNER TO rcm_owner_tables;
+
+--
+-- Name: area_in_page(files.page, jsonb); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.area_in_page(held files.page, area jsonb) RETURNS boolean
+    LANGUAGE sql IMMUTABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT ((area ->> 'left')::numeric + (area ->> 'width')::numeric
+            <= CASE WHEN held.turn_corrected IN (90, 270) THEN held.height ELSE held.width END
+          AND (area ->> 'top')::numeric + (area ->> 'height')::numeric
+            <= CASE WHEN held.turn_corrected IN (90, 270) THEN held.width ELSE held.height END) IS TRUE
+$$;
+
+
+ALTER FUNCTION files.area_in_page(held files.page, area jsonb) OWNER TO rcm_owner_files;
+
 --
 -- Name: check_begin(uuid); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
 --
@@ -135,10 +207,6 @@ $$;
 
 
 ALTER FUNCTION files.check_fail(received_file uuid, reason text) OWNER TO rcm_owner_files;
-
-SET default_tablespace = '';
-
-SET default_table_access_method = heap;
 
 --
 -- Name: received_file; Type: TABLE; Schema: files; Owner: rcm_owner_tables
@@ -879,6 +947,313 @@ $$;
 ALTER FUNCTION files.kind_propose(part uuid, kind text, confidence numeric) OWNER TO rcm_owner_files;
 
 --
+-- Name: mask_allowed(uuid, files.part); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.mask_allowed(practice uuid, held files.part) RETURNS void
+    LANGUAGE plpgsql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF platform.scope_is_of_staff() IS NOT TRUE THEN
+    RAISE EXCEPTION 'a mask is set by a person who may' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF held.practice_id IS DISTINCT FROM practice OR files.mask_part_visible(held) IS NOT TRUE THEN
+    RAISE EXCEPTION 'not_found' USING ERRCODE = 'check_violation', CONSTRAINT = 'not_found';
+  END IF;
+  IF platform.scope_reaches('file.classify.confirm', held.practice_id) IS NOT TRUE THEN
+    RAISE EXCEPTION 'a mask is set by a person who may' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+END
+$$;
+
+
+ALTER FUNCTION files.mask_allowed(practice uuid, held files.part) OWNER TO rcm_owner_files;
+
+--
+-- Name: mask_confirm(uuid, uuid, uuid); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.mask_confirm(practice uuid, page uuid, proposal uuid) RETURNS TABLE(mask uuid, reason text, whole_page boolean, mask_state text, object_practice uuid, object_token uuid, key_reference uuid)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  held constant files.page := files.mask_page(practice, page);
+  proposed constant files.page_mask := files.mask_of(held, proposal, 'proposed');
+BEGIN
+  UPDATE files.page_mask AS m
+     SET state = 'in_force', confirmed_by = platform.scope_account(),
+         confirmed_under = 'file.classify.confirm', confirmed_at = clock_timestamp()
+   WHERE m.firm_id = held.firm_id AND m.id = proposed.id;
+  RETURN QUERY SELECT * FROM files.mask_settle(held, proposed.id);
+END
+$$;
+
+
+ALTER FUNCTION files.mask_confirm(practice uuid, page uuid, proposal uuid) OWNER TO rcm_owner_files;
+
+--
+-- Name: mask_correct(uuid, uuid, uuid, boolean, jsonb); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.mask_correct(practice uuid, page uuid, proposal uuid, whole boolean, area jsonb) RETURNS TABLE(mask uuid, reason text, whole_page boolean, mask_state text, object_practice uuid, object_token uuid, key_reference uuid)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  held constant files.page := files.mask_page(practice, page);
+  proposed constant files.page_mask := files.mask_of(held, proposal, 'proposed');
+BEGIN
+  RETURN QUERY SELECT * FROM files.mask_settle(held, files.mask_put(held, proposed.reason, whole, area, proposed.id));
+END
+$$;
+
+
+ALTER FUNCTION files.mask_correct(practice uuid, page uuid, proposal uuid, whole boolean, area jsonb) OWNER TO rcm_owner_files;
+
+--
+-- Name: mask_enlarge(uuid, uuid, uuid, boolean, jsonb); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.mask_enlarge(practice uuid, page uuid, smaller uuid, whole boolean, area jsonb) RETURNS TABLE(mask uuid, reason text, whole_page boolean, mask_state text, object_practice uuid, object_token uuid, key_reference uuid)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  held constant files.page := files.mask_page(practice, page);
+  in_force constant files.page_mask := files.mask_of(held, smaller, 'in_force');
+BEGIN
+  RETURN QUERY SELECT * FROM files.mask_settle(held, files.mask_put(held, in_force.reason, whole, area, in_force.id));
+END
+$$;
+
+
+ALTER FUNCTION files.mask_enlarge(practice uuid, page uuid, smaller uuid, whole boolean, area jsonb) OWNER TO rcm_owner_files;
+
+--
+-- Name: mask_mark(uuid, uuid, text, boolean, jsonb); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.mask_mark(practice uuid, page uuid, why text, whole boolean, area jsonb) RETURNS TABLE(mask uuid, reason text, whole_page boolean, mask_state text, object_practice uuid, object_token uuid, key_reference uuid)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  held constant files.page := files.mask_page(practice, page);
+BEGIN
+  RETURN QUERY SELECT * FROM files.mask_settle(held, files.mask_put(held, why, whole, area, NULL));
+END
+$$;
+
+
+ALTER FUNCTION files.mask_mark(practice uuid, page uuid, why text, whole boolean, area jsonb) OWNER TO rcm_owner_files;
+
+--
+-- Name: page_mask; Type: TABLE; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE TABLE files.page_mask (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    firm_id uuid NOT NULL,
+    practice_id uuid,
+    page_id uuid NOT NULL,
+    whole_page boolean NOT NULL,
+    area jsonb,
+    reason text NOT NULL,
+    proposed_by_code boolean NOT NULL,
+    marked_by uuid,
+    confirmed_by uuid,
+    confirmed_under text,
+    confirmed_at timestamp with time zone,
+    replaces_id uuid,
+    change_request_id uuid,
+    state text CONSTRAINT page_mask_state_not_null1 NOT NULL,
+    CONSTRAINT page_mask_area CHECK (((area IS NULL) OR (
+CASE
+    WHEN (jsonb_typeof(area) = 'object'::text) THEN
+    CASE
+        WHEN (((area - '{left,top,width,height}'::text[]) = '{}'::jsonb) AND (jsonb_typeof((area -> 'left'::text)) = 'number'::text) AND (jsonb_typeof((area -> 'top'::text)) = 'number'::text) AND (jsonb_typeof((area -> 'width'::text)) = 'number'::text) AND (jsonb_typeof((area -> 'height'::text)) = 'number'::text)) THEN ((((area ->> 'left'::text))::numeric >= (0)::numeric) AND ((((area ->> 'left'::text))::numeric % (1)::numeric) = (0)::numeric) AND (((area ->> 'top'::text))::numeric >= (0)::numeric) AND ((((area ->> 'top'::text))::numeric % (1)::numeric) = (0)::numeric) AND (((area ->> 'width'::text))::numeric >= (1)::numeric) AND ((((area ->> 'width'::text))::numeric % (1)::numeric) = (0)::numeric) AND (((area ->> 'height'::text))::numeric >= (1)::numeric) AND ((((area ->> 'height'::text))::numeric % (1)::numeric) = (0)::numeric))
+        ELSE NULL::boolean
+    END
+    ELSE NULL::boolean
+END IS TRUE))),
+    CONSTRAINT page_mask_confirmed CHECK ((((confirmed_by IS NULL) = (confirmed_at IS NULL)) AND ((confirmed_under IS NULL) OR (confirmed_by IS NOT NULL)))),
+    CONSTRAINT page_mask_confirmed_under CHECK ((confirmed_under = ANY (ARRAY['file.classify.confirm'::text, 'statement.sort'::text]))),
+    CONSTRAINT page_mask_in_force CHECK (((state <> 'in_force'::text) OR (confirmed_by IS NOT NULL) OR (NOT proposed_by_code) OR whole_page)),
+    CONSTRAINT page_mask_proposed CHECK ((proposed_by_code OR (marked_by IS NOT NULL))),
+    CONSTRAINT page_mask_reason CHECK ((reason = ANY (ARRAY['cheque'::text, 'card'::text]))),
+    CONSTRAINT page_mask_state CHECK ((state = ANY (ARRAY['proposed'::text, 'in_force'::text, 'replaced'::text, 'removed'::text]))),
+    CONSTRAINT page_mask_whole_or_area CHECK ((whole_page = (area IS NULL)))
+);
+
+ALTER TABLE ONLY files.page_mask FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE files.page_mask OWNER TO rcm_owner_tables;
+
+--
+-- Name: mask_of(files.page, uuid, text); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.mask_of(held files.page, mask uuid, state text) RETURNS files.page_mask
+    LANGUAGE plpgsql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  found files.page_mask;
+BEGIN
+  SELECT m.* INTO found FROM files.page_mask AS m
+    WHERE m.firm_id = held.firm_id AND m.page_id = held.id AND m.id = mask_of.mask;
+  IF found.id IS NULL THEN
+    RAISE EXCEPTION 'not_found' USING ERRCODE = 'check_violation', CONSTRAINT = 'not_found';
+  END IF;
+  IF found.state <> mask_of.state THEN
+    RAISE EXCEPTION 'conflict' USING ERRCODE = 'check_violation', CONSTRAINT = 'conflict';
+  END IF;
+  RETURN found;
+END
+$$;
+
+
+ALTER FUNCTION files.mask_of(held files.page, mask uuid, state text) OWNER TO rcm_owner_files;
+
+--
+-- Name: mask_page(uuid, uuid); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.mask_page(practice uuid, page uuid) RETURNS files.page
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  part constant files.part := files.kind_held((
+    SELECT g.part_id FROM files.page AS g WHERE g.firm_id = platform.scope_firm() AND g.id = mask_page.page));
+  held files.page;
+BEGIN
+  PERFORM files.mask_allowed(practice, part);
+  SELECT g.* INTO held FROM files.page AS g
+    WHERE g.firm_id = part.firm_id AND g.part_id = part.id AND g.id = mask_page.page
+      FOR NO KEY UPDATE;
+  -- It was moved to another document in between.
+  IF held.id IS NULL THEN
+    RAISE EXCEPTION 'not_found' USING ERRCODE = 'check_violation', CONSTRAINT = 'not_found';
+  END IF;
+  RETURN held;
+END
+$$;
+
+
+ALTER FUNCTION files.mask_page(practice uuid, page uuid) OWNER TO rcm_owner_files;
+
+--
+-- Name: mask_part_visible(files.part); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.mask_part_visible(held files.part) RETURNS boolean
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT files.part_visible(
+           CASE WHEN held.state = 'held' AND held.reason = 'card_data'
+                     AND platform.scope_reaches('file.classify.confirm', held.practice_id)
+                THEN 'waiting' ELSE held.state END,
+           held.file_state_ok, held.restricted_kind, held.document_kind, held.practice_id)
+$$;
+
+
+ALTER FUNCTION files.mask_part_visible(held files.part) OWNER TO rcm_owner_files;
+
+--
+-- Name: mask_put(files.page, text, boolean, jsonb, uuid); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.mask_put(held files.page, reason text, whole_page boolean, area jsonb, replaces uuid) RETURNS uuid
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  made uuid;
+BEGIN
+  IF area IS NOT NULL AND NOT files.area_in_page(held, area) THEN
+    RAISE EXCEPTION 'page_mask_area_outside'
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'page_mask_area_outside';
+  END IF;
+  INSERT INTO files.page_mask AS m
+         (firm_id, practice_id, page_id, whole_page, area, reason, proposed_by_code, marked_by,
+          confirmed_by, confirmed_under, confirmed_at, replaces_id, state)
+  VALUES (held.firm_id, held.practice_id, held.id, mask_put.whole_page, mask_put.area, mask_put.reason, false,
+          platform.scope_account(), platform.scope_account(), 'file.classify.confirm', clock_timestamp(),
+          mask_put.replaces, 'in_force')
+  RETURNING m.id INTO made;
+  UPDATE files.page_mask AS m SET state = 'replaced'
+   WHERE m.firm_id = held.firm_id AND m.id = mask_put.replaces;
+  RETURN made;
+END
+$$;
+
+
+ALTER FUNCTION files.mask_put(held files.page, reason text, whole_page boolean, area jsonb, replaces uuid) OWNER TO rcm_owner_files;
+
+--
+-- Name: mask_settle(files.page, uuid); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.mask_settle(held files.page, done uuid) RETURNS TABLE(mask uuid, reason text, whole_page boolean, mask_state text, object_practice uuid, object_token uuid, key_reference uuid)
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+#variable_conflict use_column
+BEGIN
+  SELECT m.id, m.reason, m.whole_page,
+         CASE WHEN EXISTS (SELECT FROM files.page_mask AS o
+                            WHERE o.firm_id = held.firm_id AND o.page_id = held.id AND o.state = 'proposed')
+              THEN 'proposed' ELSE 'in_force' END
+    INTO mask, reason, whole_page, mask_state
+    FROM files.page_mask AS m WHERE m.firm_id = held.firm_id AND m.id = done;
+  UPDATE files.page AS g
+     SET mask_state = mask_settle.mask_state, masked_image = NULL, image_hash = NULL, version = g.version + 1
+   WHERE g.firm_id = held.firm_id AND g.id = held.id;
+  IF held.unmasked_destroyed_at IS NULL THEN
+    UPDATE files.stored_object AS s SET state = 'discarded'
+     WHERE s.firm_id = held.firm_id AND s.id = held.masked_image AND s.state = 'stored'
+    RETURNING s.practice_id, s.object_token, s.key_reference INTO object_practice, object_token, key_reference;
+  END IF;
+  RETURN NEXT;
+END
+$$;
+
+
+ALTER FUNCTION files.mask_settle(held files.page, done uuid) OWNER TO rcm_owner_files;
+
+--
+-- Name: masks_of(uuid, uuid); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
+--
+
+CREATE FUNCTION files.masks_of(practice uuid, page uuid) RETURNS TABLE(id uuid, state text, reason text, whole_page boolean, area jsonb, proposed_by_code boolean, confirmed_at timestamp with time zone)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+#variable_conflict use_column
+DECLARE
+  part files.part;
+BEGIN
+  SELECT p.* INTO part FROM files.page AS g
+    JOIN files.part AS p ON p.firm_id = g.firm_id AND p.id = g.part_id
+   WHERE g.firm_id = platform.scope_firm() AND g.id = masks_of.page;
+  PERFORM files.mask_allowed(masks_of.practice, part);
+  RETURN QUERY
+  SELECT m.id, m.state, m.reason, m.whole_page, m.area, m.proposed_by_code, m.confirmed_at
+    FROM files.page_mask AS m
+   WHERE m.firm_id = part.firm_id AND m.page_id = masks_of.page AND m.state IN ('proposed', 'in_force')
+   ORDER BY m.id;
+END
+$$;
+
+
+ALTER FUNCTION files.masks_of(practice uuid, page uuid) OWNER TO rcm_owner_files;
+
+--
 -- Name: object_record(uuid, uuid, uuid, bigint, bytea, uuid); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
 --
 
@@ -900,6 +1275,110 @@ $$;
 
 
 ALTER FUNCTION files.object_record(received_file uuid, part uuid, object_token uuid, size bigint, content_hash bytea, key_reference uuid) OWNER TO rcm_owner_files;
+
+--
+-- Name: page_mask_guard(); Type: FUNCTION; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE FUNCTION files.page_mask_guard() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  -- The mask that is replaced, and the one in its place.
+  was files.page_mask;
+  next files.page_mask;
+  is_destroyed boolean;
+  covers boolean;
+  is_turned boolean;
+BEGIN
+  IF TG_OP = 'UPDATE' THEN
+    IF (NEW.firm_id, NEW.practice_id, NEW.page_id, NEW.whole_page, NEW.area, NEW.reason,
+        NEW.proposed_by_code, NEW.marked_by, NEW.replaces_id)
+         IS DISTINCT FROM (OLD.firm_id, OLD.practice_id, OLD.page_id, OLD.whole_page, OLD.area, OLD.reason,
+                           OLD.proposed_by_code, OLD.marked_by, OLD.replaces_id) THEN
+      RAISE EXCEPTION 'page_mask_kept' USING ERRCODE = 'check_violation', CONSTRAINT = 'page_mask_kept';
+    END IF;
+    IF NEW.state = OLD.state THEN
+      RETURN NEW;
+    END IF;
+    IF (OLD.state, NEW.state) NOT IN (('proposed', 'in_force'), ('proposed', 'replaced'), ('proposed', 'removed'),
+                                      ('in_force', 'replaced'), ('in_force', 'removed')) THEN
+      RAISE EXCEPTION 'page_mask_state' USING ERRCODE = 'check_violation', CONSTRAINT = 'page_mask_state';
+    END IF;
+    IF NEW.state = 'in_force' THEN
+      RETURN NEW;
+    END IF;
+  ELSIF NEW.replaces_id IS NULL THEN
+    RETURN NEW;
+  END IF;
+
+  is_destroyed := EXISTS (SELECT FROM files.page AS g
+                           WHERE g.firm_id = NEW.firm_id AND g.id = NEW.page_id
+                             AND g.unmasked_destroyed_at IS NOT NULL);
+  IF TG_OP = 'UPDATE' AND NEW.state = 'removed' THEN
+    IF is_destroyed THEN
+      RAISE EXCEPTION 'page_mask_destroyed_page'
+        USING ERRCODE = 'check_violation', CONSTRAINT = 'page_mask_destroyed_page';
+    END IF;
+    IF NEW.change_request_id IS NULL THEN
+      RAISE EXCEPTION 'page_mask_removal_needs_change_request'
+        USING ERRCODE = 'check_violation', CONSTRAINT = 'page_mask_removal_needs_change_request';
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  IF TG_OP = 'INSERT' THEN
+    next := NEW;
+    SELECT m.* INTO was FROM files.page_mask AS m
+     WHERE m.firm_id = NEW.firm_id AND m.id = NEW.replaces_id AND m.page_id = NEW.page_id
+       AND m.state IN ('proposed', 'in_force');
+    IF was.id IS NULL THEN
+      RAISE EXCEPTION 'page_mask_replaces' USING ERRCODE = 'check_violation', CONSTRAINT = 'page_mask_replaces';
+    END IF;
+  ELSE
+    was := OLD;
+    SELECT m.* INTO next FROM files.page_mask AS m
+     WHERE m.firm_id = OLD.firm_id AND m.replaces_id = OLD.id AND m.state IN ('proposed', 'in_force')
+     ORDER BY m.state = 'in_force' DESC, m.id LIMIT 1;
+  END IF;
+  covers := next.whole_page
+            OR ((next.area ->> 'left')::numeric <= (was.area ->> 'left')::numeric
+                AND (next.area ->> 'top')::numeric <= (was.area ->> 'top')::numeric
+                AND (next.area ->> 'left')::numeric + (next.area ->> 'width')::numeric
+                      >= (was.area ->> 'left')::numeric + (was.area ->> 'width')::numeric
+                AND (next.area ->> 'top')::numeric + (next.area ->> 'height')::numeric
+                      >= (was.area ->> 'top')::numeric + (was.area ->> 'height')::numeric);
+  -- A step that turns a page turns its masks with it: each keeps its size, with its sides as they
+  -- were or exchanged.
+  is_turned := platform.scope_kind() = 'job'
+               AND ((next.area -> 'width', next.area -> 'height') = (was.area -> 'width', was.area -> 'height')
+                    OR (next.area -> 'width', next.area -> 'height') = (was.area -> 'height', was.area -> 'width'));
+
+  -- In its place stands a mask in force. A proposal that is turned stays a proposal.
+  IF TG_OP = 'UPDATE'
+     AND (next.state = 'in_force' OR (next.state = 'proposed' AND was.state = 'proposed' AND is_turned)) IS NOT TRUE THEN
+    RAISE EXCEPTION 'page_mask_removal_needs_change_request'
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'page_mask_removal_needs_change_request';
+  END IF;
+  IF covers IS TRUE THEN
+    RETURN NEW;
+  END IF;
+  IF is_destroyed THEN
+    RAISE EXCEPTION 'page_mask_destroyed_page'
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'page_mask_destroyed_page';
+  END IF;
+  -- What code proposed and nobody has confirmed is corrected by one person, to less as well.
+  IF (was.state = 'proposed' OR next.change_request_id IS NOT NULL OR is_turned) IS NOT TRUE THEN
+    RAISE EXCEPTION 'page_mask_smaller_needs_change_request'
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'page_mask_smaller_needs_change_request';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+
+ALTER FUNCTION files.page_mask_guard() OWNER TO rcm_owner_tables;
 
 --
 -- Name: part_download(uuid); Type: FUNCTION; Schema: files; Owner: rcm_owner_files
@@ -5036,100 +5515,6 @@ ALTER TABLE ONLY files.legal_hold FORCE ROW LEVEL SECURITY;
 ALTER TABLE files.legal_hold OWNER TO rcm_owner_tables;
 
 --
--- Name: page; Type: TABLE; Schema: files; Owner: rcm_owner_tables
---
-
-CREATE TABLE files.page (
-    id uuid DEFAULT uuidv7() NOT NULL,
-    firm_id uuid NOT NULL,
-    practice_id uuid,
-    part_id uuid NOT NULL,
-    received_file_id uuid,
-    file_page_number integer NOT NULL,
-    part_page_number integer NOT NULL,
-    page_kind text,
-    width integer NOT NULL,
-    height integer NOT NULL,
-    turn_corrected integer DEFAULT 0 NOT NULL,
-    tilt_corrected numeric(4,1) DEFAULT 0 NOT NULL,
-    drawing_version text NOT NULL,
-    text_source text DEFAULT 'none'::text NOT NULL,
-    is_read_once boolean DEFAULT false NOT NULL,
-    reading_confidence numeric(4,3),
-    mask_state text DEFAULT 'none'::text NOT NULL,
-    restricted_kind text,
-    is_protected boolean DEFAULT false NOT NULL,
-    masked_image uuid,
-    image_hash bytea,
-    unmasked_destroyed_at timestamp with time zone,
-    version integer DEFAULT 1 NOT NULL,
-    CONSTRAINT page_drawing_version CHECK (((drawing_version ~ '^pd[0-9]+-pdfium[0-9.]+-pil[0-9.]+$'::text) AND (length(drawing_version) <= 40))),
-    CONSTRAINT page_file_page_number CHECK (((file_page_number >= 1) AND (file_page_number <= 2000))),
-    CONSTRAINT page_height CHECK ((height >= 1)),
-    CONSTRAINT page_image CHECK (((masked_image IS NULL) = (image_hash IS NULL))),
-    CONSTRAINT page_image_hash CHECK ((octet_length(image_hash) = 32)),
-    CONSTRAINT page_mask_state CHECK ((mask_state = ANY (ARRAY['none'::text, 'proposed'::text, 'in_force'::text]))),
-    CONSTRAINT page_page_kind CHECK ((page_kind = ANY (ARRAY['cheque'::text, 'card'::text, 'blank_or_separator'::text]))),
-    CONSTRAINT page_part_page_number CHECK (((part_page_number >= 1) AND (part_page_number <= 2000))),
-    CONSTRAINT page_reading_confidence CHECK (((reading_confidence >= (0)::numeric) AND (reading_confidence <= (1)::numeric))),
-    CONSTRAINT page_restricted_kind CHECK ((restricted_kind = ANY (ARRAY['coverage_answer'::text, 'insurer_contract'::text, 'fee_schedule'::text, 'schedule_confirmation'::text]))),
-    CONSTRAINT page_size CHECK ((((width)::bigint * height) <= 100000000)),
-    CONSTRAINT page_text_source CHECK ((text_source = ANY (ARRAY['text_layer'::text, 'scan'::text, 'none'::text]))),
-    CONSTRAINT page_tilt_corrected CHECK (((tilt_corrected >= ('-45'::integer)::numeric) AND (tilt_corrected <= (45)::numeric))),
-    CONSTRAINT page_turn_corrected CHECK ((turn_corrected = ANY (ARRAY[0, 90, 180, 270]))),
-    CONSTRAINT page_version CHECK ((version > 0)),
-    CONSTRAINT page_width CHECK ((width >= 1))
-);
-
-ALTER TABLE ONLY files.page FORCE ROW LEVEL SECURITY;
-
-
-ALTER TABLE files.page OWNER TO rcm_owner_tables;
-
---
--- Name: page_mask; Type: TABLE; Schema: files; Owner: rcm_owner_tables
---
-
-CREATE TABLE files.page_mask (
-    id uuid DEFAULT uuidv7() NOT NULL,
-    firm_id uuid NOT NULL,
-    practice_id uuid,
-    page_id uuid NOT NULL,
-    whole_page boolean NOT NULL,
-    area jsonb,
-    reason text NOT NULL,
-    proposed_by_code boolean NOT NULL,
-    marked_by uuid,
-    confirmed_by uuid,
-    confirmed_under text,
-    confirmed_at timestamp with time zone,
-    replaces_id uuid,
-    change_request_id uuid,
-    state text CONSTRAINT page_mask_state_not_null1 NOT NULL,
-    CONSTRAINT page_mask_area CHECK (((area IS NULL) OR (
-CASE
-    WHEN (jsonb_typeof(area) = 'object'::text) THEN
-    CASE
-        WHEN (((area - '{left,top,width,height}'::text[]) = '{}'::jsonb) AND (jsonb_typeof((area -> 'left'::text)) = 'number'::text) AND (jsonb_typeof((area -> 'top'::text)) = 'number'::text) AND (jsonb_typeof((area -> 'width'::text)) = 'number'::text) AND (jsonb_typeof((area -> 'height'::text)) = 'number'::text)) THEN ((((area ->> 'left'::text))::numeric >= (0)::numeric) AND ((((area ->> 'left'::text))::numeric % (1)::numeric) = (0)::numeric) AND (((area ->> 'top'::text))::numeric >= (0)::numeric) AND ((((area ->> 'top'::text))::numeric % (1)::numeric) = (0)::numeric) AND (((area ->> 'width'::text))::numeric >= (1)::numeric) AND ((((area ->> 'width'::text))::numeric % (1)::numeric) = (0)::numeric) AND (((area ->> 'height'::text))::numeric >= (1)::numeric) AND ((((area ->> 'height'::text))::numeric % (1)::numeric) = (0)::numeric))
-        ELSE NULL::boolean
-    END
-    ELSE NULL::boolean
-END IS TRUE))),
-    CONSTRAINT page_mask_confirmed CHECK ((((confirmed_by IS NULL) = (confirmed_at IS NULL)) AND ((confirmed_under IS NULL) OR (confirmed_by IS NOT NULL)))),
-    CONSTRAINT page_mask_confirmed_under CHECK ((confirmed_under = ANY (ARRAY['file.classify.confirm'::text, 'statement.sort'::text]))),
-    CONSTRAINT page_mask_in_force CHECK (((state <> 'in_force'::text) OR (confirmed_by IS NOT NULL) OR (NOT proposed_by_code) OR whole_page)),
-    CONSTRAINT page_mask_proposed CHECK ((proposed_by_code OR (marked_by IS NOT NULL))),
-    CONSTRAINT page_mask_reason CHECK ((reason = ANY (ARRAY['cheque'::text, 'card'::text]))),
-    CONSTRAINT page_mask_state CHECK ((state = ANY (ARRAY['proposed'::text, 'in_force'::text, 'replaced'::text, 'removed'::text]))),
-    CONSTRAINT page_mask_whole_or_area CHECK ((whole_page = (area IS NULL)))
-);
-
-ALTER TABLE ONLY files.page_mask FORCE ROW LEVEL SECURITY;
-
-
-ALTER TABLE files.page_mask OWNER TO rcm_owner_tables;
-
---
 -- Name: received_file_live_key; Type: TABLE; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -5266,7 +5651,7 @@ END) STORED NOT NULL,
     CONSTRAINT stored_object_location CHECK ((location ~ '^[0-9a-f]{2}/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'::text)),
     CONSTRAINT stored_object_owner_type CHECK (((owner_type ~ '^[a-z][a-z0-9_]*$'::text) AND ((length(owner_type) >= 3) AND (length(owner_type) <= 40)))),
     CONSTRAINT stored_object_size CHECK (((size >= 0) AND (size <= '1099511627776'::bigint))),
-    CONSTRAINT stored_object_state CHECK ((state = ANY (ARRAY['stored'::text, 'withheld'::text])))
+    CONSTRAINT stored_object_state CHECK ((state = ANY (ARRAY['stored'::text, 'withheld'::text, 'discarded'::text])))
 );
 
 ALTER TABLE ONLY files.stored_object FORCE ROW LEVEL SECURITY;
@@ -7070,6 +7455,13 @@ CREATE TRIGGER kind_guard BEFORE UPDATE OF document_kind, restricted_kind ON fil
 
 
 --
+-- Name: page_mask page_mask_guard; Type: TRIGGER; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE TRIGGER page_mask_guard BEFORE INSERT OR UPDATE ON files.page_mask FOR EACH ROW EXECUTE FUNCTION files.page_mask_guard();
+
+
+--
 -- Name: retention_rule retention_guard; Type: TRIGGER; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -8408,6 +8800,13 @@ CREATE POLICY rcm_owner_files_update ON files.retention_rule FOR UPDATE TO rcm_o
 
 
 --
+-- Name: stored_object rcm_owner_files_update; Type: POLICY; Schema: files; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_files_update ON files.stored_object FOR UPDATE TO rcm_owner_files USING ((firm_id = ( SELECT platform.scope_firm() AS scope_firm))) WITH CHECK ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
+
+
+--
 -- Name: ticket rcm_owner_files_update; Type: POLICY; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -9097,6 +9496,132 @@ GRANT ALL ON LANGUAGE plpgsql TO rcm_owner_access;
 
 
 --
+-- Name: TABLE page; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT SELECT,INSERT ON TABLE files.page TO rcm_owner_files;
+
+
+--
+-- Name: COLUMN page.part_id; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT UPDATE(part_id) ON TABLE files.page TO rcm_owner_files;
+
+
+--
+-- Name: COLUMN page.part_page_number; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT UPDATE(part_page_number) ON TABLE files.page TO rcm_owner_files;
+
+
+--
+-- Name: COLUMN page.page_kind; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT UPDATE(page_kind) ON TABLE files.page TO rcm_owner_files;
+
+
+--
+-- Name: COLUMN page.turn_corrected; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT UPDATE(turn_corrected) ON TABLE files.page TO rcm_owner_files;
+
+
+--
+-- Name: COLUMN page.tilt_corrected; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT UPDATE(tilt_corrected) ON TABLE files.page TO rcm_owner_files;
+
+
+--
+-- Name: COLUMN page.drawing_version; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT UPDATE(drawing_version) ON TABLE files.page TO rcm_owner_files;
+
+
+--
+-- Name: COLUMN page.text_source; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT UPDATE(text_source) ON TABLE files.page TO rcm_owner_files;
+
+
+--
+-- Name: COLUMN page.is_read_once; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT UPDATE(is_read_once) ON TABLE files.page TO rcm_owner_files;
+
+
+--
+-- Name: COLUMN page.reading_confidence; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT UPDATE(reading_confidence) ON TABLE files.page TO rcm_owner_files;
+
+
+--
+-- Name: COLUMN page.mask_state; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT UPDATE(mask_state) ON TABLE files.page TO rcm_owner_files;
+
+
+--
+-- Name: COLUMN page.restricted_kind; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT UPDATE(restricted_kind) ON TABLE files.page TO rcm_owner_files;
+
+
+--
+-- Name: COLUMN page.is_protected; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT UPDATE(is_protected) ON TABLE files.page TO rcm_owner_files;
+
+
+--
+-- Name: COLUMN page.masked_image; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT UPDATE(masked_image) ON TABLE files.page TO rcm_owner_files;
+
+
+--
+-- Name: COLUMN page.image_hash; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT UPDATE(image_hash) ON TABLE files.page TO rcm_owner_files;
+
+
+--
+-- Name: COLUMN page.unmasked_destroyed_at; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT UPDATE(unmasked_destroyed_at) ON TABLE files.page TO rcm_owner_files;
+
+
+--
+-- Name: COLUMN page.version; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT UPDATE(version) ON TABLE files.page TO rcm_owner_files;
+
+
+--
+-- Name: FUNCTION area_in_page(held files.page, area jsonb); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.area_in_page(held files.page, area jsonb) FROM PUBLIC;
+
+
+--
 -- Name: FUNCTION check_begin(received_file uuid); Type: ACL; Schema: files; Owner: rcm_owner_files
 --
 
@@ -9270,11 +9795,142 @@ GRANT ALL ON FUNCTION files.kind_propose(part uuid, kind text, confidence numeri
 
 
 --
+-- Name: FUNCTION mask_allowed(practice uuid, held files.part); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.mask_allowed(practice uuid, held files.part) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION mask_confirm(practice uuid, page uuid, proposal uuid); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.mask_confirm(practice uuid, page uuid, proposal uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION files.mask_confirm(practice uuid, page uuid, proposal uuid) TO rcm_application;
+
+
+--
+-- Name: FUNCTION mask_correct(practice uuid, page uuid, proposal uuid, whole boolean, area jsonb); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.mask_correct(practice uuid, page uuid, proposal uuid, whole boolean, area jsonb) FROM PUBLIC;
+GRANT ALL ON FUNCTION files.mask_correct(practice uuid, page uuid, proposal uuid, whole boolean, area jsonb) TO rcm_application;
+
+
+--
+-- Name: FUNCTION mask_enlarge(practice uuid, page uuid, smaller uuid, whole boolean, area jsonb); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.mask_enlarge(practice uuid, page uuid, smaller uuid, whole boolean, area jsonb) FROM PUBLIC;
+GRANT ALL ON FUNCTION files.mask_enlarge(practice uuid, page uuid, smaller uuid, whole boolean, area jsonb) TO rcm_application;
+
+
+--
+-- Name: FUNCTION mask_mark(practice uuid, page uuid, why text, whole boolean, area jsonb); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.mask_mark(practice uuid, page uuid, why text, whole boolean, area jsonb) FROM PUBLIC;
+GRANT ALL ON FUNCTION files.mask_mark(practice uuid, page uuid, why text, whole boolean, area jsonb) TO rcm_application;
+
+
+--
+-- Name: TABLE page_mask; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT SELECT,INSERT ON TABLE files.page_mask TO rcm_owner_files;
+
+
+--
+-- Name: COLUMN page_mask.confirmed_by; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT UPDATE(confirmed_by) ON TABLE files.page_mask TO rcm_owner_files;
+
+
+--
+-- Name: COLUMN page_mask.confirmed_under; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT UPDATE(confirmed_under) ON TABLE files.page_mask TO rcm_owner_files;
+
+
+--
+-- Name: COLUMN page_mask.confirmed_at; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT UPDATE(confirmed_at) ON TABLE files.page_mask TO rcm_owner_files;
+
+
+--
+-- Name: COLUMN page_mask.change_request_id; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT UPDATE(change_request_id) ON TABLE files.page_mask TO rcm_owner_files;
+
+
+--
+-- Name: COLUMN page_mask.state; Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+GRANT UPDATE(state) ON TABLE files.page_mask TO rcm_owner_files;
+
+
+--
+-- Name: FUNCTION mask_of(held files.page, mask uuid, state text); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.mask_of(held files.page, mask uuid, state text) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION mask_page(practice uuid, page uuid); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.mask_page(practice uuid, page uuid) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION mask_part_visible(held files.part); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.mask_part_visible(held files.part) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION mask_put(held files.page, reason text, whole_page boolean, area jsonb, replaces uuid); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.mask_put(held files.page, reason text, whole_page boolean, area jsonb, replaces uuid) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION mask_settle(held files.page, done uuid); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.mask_settle(held files.page, done uuid) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION masks_of(practice uuid, page uuid); Type: ACL; Schema: files; Owner: rcm_owner_files
+--
+
+REVOKE ALL ON FUNCTION files.masks_of(practice uuid, page uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION files.masks_of(practice uuid, page uuid) TO rcm_application;
+
+
+--
 -- Name: FUNCTION object_record(received_file uuid, part uuid, object_token uuid, size bigint, content_hash bytea, key_reference uuid); Type: ACL; Schema: files; Owner: rcm_owner_files
 --
 
 REVOKE ALL ON FUNCTION files.object_record(received_file uuid, part uuid, object_token uuid, size bigint, content_hash bytea, key_reference uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION files.object_record(received_file uuid, part uuid, object_token uuid, size bigint, content_hash bytea, key_reference uuid) TO rcm_job_normal;
+
+
+--
+-- Name: FUNCTION page_mask_guard(); Type: ACL; Schema: files; Owner: rcm_owner_tables
+--
+
+REVOKE ALL ON FUNCTION files.page_mask_guard() FROM PUBLIC;
 
 
 --
@@ -10569,167 +11225,6 @@ GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE files.legal_hold TO rcm_owner_files;
 
 
 --
--- Name: TABLE page; Type: ACL; Schema: files; Owner: rcm_owner_tables
---
-
-GRANT SELECT,INSERT ON TABLE files.page TO rcm_owner_files;
-
-
---
--- Name: COLUMN page.part_id; Type: ACL; Schema: files; Owner: rcm_owner_tables
---
-
-GRANT UPDATE(part_id) ON TABLE files.page TO rcm_owner_files;
-
-
---
--- Name: COLUMN page.part_page_number; Type: ACL; Schema: files; Owner: rcm_owner_tables
---
-
-GRANT UPDATE(part_page_number) ON TABLE files.page TO rcm_owner_files;
-
-
---
--- Name: COLUMN page.page_kind; Type: ACL; Schema: files; Owner: rcm_owner_tables
---
-
-GRANT UPDATE(page_kind) ON TABLE files.page TO rcm_owner_files;
-
-
---
--- Name: COLUMN page.turn_corrected; Type: ACL; Schema: files; Owner: rcm_owner_tables
---
-
-GRANT UPDATE(turn_corrected) ON TABLE files.page TO rcm_owner_files;
-
-
---
--- Name: COLUMN page.tilt_corrected; Type: ACL; Schema: files; Owner: rcm_owner_tables
---
-
-GRANT UPDATE(tilt_corrected) ON TABLE files.page TO rcm_owner_files;
-
-
---
--- Name: COLUMN page.drawing_version; Type: ACL; Schema: files; Owner: rcm_owner_tables
---
-
-GRANT UPDATE(drawing_version) ON TABLE files.page TO rcm_owner_files;
-
-
---
--- Name: COLUMN page.text_source; Type: ACL; Schema: files; Owner: rcm_owner_tables
---
-
-GRANT UPDATE(text_source) ON TABLE files.page TO rcm_owner_files;
-
-
---
--- Name: COLUMN page.is_read_once; Type: ACL; Schema: files; Owner: rcm_owner_tables
---
-
-GRANT UPDATE(is_read_once) ON TABLE files.page TO rcm_owner_files;
-
-
---
--- Name: COLUMN page.reading_confidence; Type: ACL; Schema: files; Owner: rcm_owner_tables
---
-
-GRANT UPDATE(reading_confidence) ON TABLE files.page TO rcm_owner_files;
-
-
---
--- Name: COLUMN page.mask_state; Type: ACL; Schema: files; Owner: rcm_owner_tables
---
-
-GRANT UPDATE(mask_state) ON TABLE files.page TO rcm_owner_files;
-
-
---
--- Name: COLUMN page.restricted_kind; Type: ACL; Schema: files; Owner: rcm_owner_tables
---
-
-GRANT UPDATE(restricted_kind) ON TABLE files.page TO rcm_owner_files;
-
-
---
--- Name: COLUMN page.is_protected; Type: ACL; Schema: files; Owner: rcm_owner_tables
---
-
-GRANT UPDATE(is_protected) ON TABLE files.page TO rcm_owner_files;
-
-
---
--- Name: COLUMN page.masked_image; Type: ACL; Schema: files; Owner: rcm_owner_tables
---
-
-GRANT UPDATE(masked_image) ON TABLE files.page TO rcm_owner_files;
-
-
---
--- Name: COLUMN page.image_hash; Type: ACL; Schema: files; Owner: rcm_owner_tables
---
-
-GRANT UPDATE(image_hash) ON TABLE files.page TO rcm_owner_files;
-
-
---
--- Name: COLUMN page.unmasked_destroyed_at; Type: ACL; Schema: files; Owner: rcm_owner_tables
---
-
-GRANT UPDATE(unmasked_destroyed_at) ON TABLE files.page TO rcm_owner_files;
-
-
---
--- Name: COLUMN page.version; Type: ACL; Schema: files; Owner: rcm_owner_tables
---
-
-GRANT UPDATE(version) ON TABLE files.page TO rcm_owner_files;
-
-
---
--- Name: TABLE page_mask; Type: ACL; Schema: files; Owner: rcm_owner_tables
---
-
-GRANT SELECT,INSERT ON TABLE files.page_mask TO rcm_owner_files;
-
-
---
--- Name: COLUMN page_mask.confirmed_by; Type: ACL; Schema: files; Owner: rcm_owner_tables
---
-
-GRANT UPDATE(confirmed_by) ON TABLE files.page_mask TO rcm_owner_files;
-
-
---
--- Name: COLUMN page_mask.confirmed_under; Type: ACL; Schema: files; Owner: rcm_owner_tables
---
-
-GRANT UPDATE(confirmed_under) ON TABLE files.page_mask TO rcm_owner_files;
-
-
---
--- Name: COLUMN page_mask.confirmed_at; Type: ACL; Schema: files; Owner: rcm_owner_tables
---
-
-GRANT UPDATE(confirmed_at) ON TABLE files.page_mask TO rcm_owner_files;
-
-
---
--- Name: COLUMN page_mask.change_request_id; Type: ACL; Schema: files; Owner: rcm_owner_tables
---
-
-GRANT UPDATE(change_request_id) ON TABLE files.page_mask TO rcm_owner_files;
-
-
---
--- Name: COLUMN page_mask.state; Type: ACL; Schema: files; Owner: rcm_owner_tables
---
-
-GRANT UPDATE(state) ON TABLE files.page_mask TO rcm_owner_files;
-
-
---
 -- Name: TABLE received_file_live_key; Type: ACL; Schema: files; Owner: rcm_owner_tables
 --
 
@@ -10847,7 +11342,7 @@ GRANT UPDATE(last_checked_at) ON TABLE files.stored_object TO rcm_application;
 --
 
 GRANT UPDATE(state) ON TABLE files.stored_object TO rcm_application;
-GRANT SELECT(state) ON TABLE files.stored_object TO rcm_owner_files;
+GRANT SELECT(state),UPDATE(state) ON TABLE files.stored_object TO rcm_owner_files;
 
 
 --
