@@ -12,6 +12,7 @@ import {
   type StepKindRow,
 } from '@rcm/catalogue';
 import { isBuild } from '@rcm/logger';
+import { notices as productNotices, recipientRules, type NoticeCatalogue } from '@rcm/notices';
 import {
   addressIn,
   applyRows,
@@ -36,13 +37,20 @@ export interface Lists {
   stepKinds: readonly unknown[];
   /** The permissions and roles: a release never goes without them. */
   access: Access;
+  /** The kinds of notice, of which the ready ones say whom they tell. */
+  notices: NoticeCatalogue;
 }
 
 /** The rows of the lists, or no rows and only how many problems: a problem quotes its entry. */
-function rowsOf({ operations, actions, stepKinds, access }: Lists): Required<ReleaseRows> {
-  const registry = catalogue(operations, actions);
+function rowsOf(lists: Lists): Required<ReleaseRows> {
+  const registry = catalogue(lists.operations, lists.actions);
   if (registry.ok) {
-    return { ...rows(registry), stepKinds: kindRowsOf(stepKinds), access: checkedAccess(access) };
+    return {
+      ...rows(registry),
+      stepKinds: kindRowsOf(lists.stepKinds),
+      access: checkedAccess(lists.access),
+      recipients: recipientRules(lists.notices),
+    };
   }
   throw new Stopped(
     exit.misused,
@@ -102,6 +110,7 @@ export function runRelease(
     actions: productActions,
     stepKinds: productStepKinds,
     access: productAccess,
+    notices: productNotices,
   },
 ): Promise<number> {
   const known: Words = new Map([
@@ -111,10 +120,11 @@ export function runRelease(
         const [release, wanted] = [commitIn(given), rowsOf(lists)];
         const url = addressIn(given, migrationAddress);
         const did = await applyRows(url, wanted, release, { signal, waitForRunMs: limitMs / 2 });
-        const { access, actions, operations, stepKinds } = did;
-        return Object.entries({ ...access, actions, operations, 'step kinds': stepKinds }).map(
-          ([list, counts]) => told(list, counts),
-        );
+        const { access, actions, operations, stepKinds, recipients } = did;
+        return Object.entries({
+          ...{ ...access, actions, operations, 'step kinds': stepKinds },
+          ...(recipients !== undefined && { 'notice recipients': recipients }),
+        }).map(([list, counts]) => told(list, counts));
       },
     ],
     [

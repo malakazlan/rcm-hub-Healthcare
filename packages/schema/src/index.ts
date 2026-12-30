@@ -32,6 +32,7 @@ export {
   type Applied,
   type Difference,
   type OperationRow,
+  type RecipientRow,
   type ReleaseRows,
   type StepKindRow,
 } from './release-rows.ts';

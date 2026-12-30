@@ -93,9 +93,9 @@ export function dispatcher(
   /** Logs what a call came to, and gives its answer. */
   function ended(error: unknown, op?: string): Result {
     const { answer, code, reason } = endingOf(error);
-    const fields = { ...(op !== undefined && { op }), answer };
+    const fields = { ...(op !== undefined && { op }), answer, ...(reason && { reason }) };
     // A refusal is an answer, not an error of ours, whoever gave it.
-    if (code === 'operation.refused') told(code, { ...fields, ...(reason && { reason }) });
+    if (code === 'operation.refused') told(code, fields);
     else told(code, fields, { error });
     return { answer };
   }

@@ -25,6 +25,17 @@ const handlerReasons = Object.freeze([
 export type HandlerReason = (typeof handlerReasons)[number];
 
 /**
+ * What a function of the database says of a defect of ours, as the name of a constraint: for the
+ * log alone too. Another name is not told.
+ */
+const databaseReasons = Object.freeze([
+  // The kind of a notice has no rule in force, or tells a user and is about none (FR-P5-005).
+  'notice_not_ready',
+  'notice_user',
+] as const);
+type DatabaseReason = (typeof databaseReasons)[number];
+
+/**
  * Thrown by a handler to say no with an answer of the list. A row that it does not find is
  * `not_found`, whether there is none or row security shows none: it cannot tell, and
  * neither can its caller.
@@ -61,7 +72,7 @@ export class NotAuthorized extends RefusedWith {
 export interface Ending {
   answer: RefusalAnswer;
   code: Code;
-  reason?: Reason | HandlerReason;
+  reason?: Reason | HandlerReason | DatabaseReason;
 }
 
 /** Any other error is ours, whatever it says of itself. */
@@ -87,9 +98,11 @@ export function endingOf(error: unknown): Ending {
     if (error instanceof DatabaseError) {
       const answer = answerOf(error.kind);
       if (!isRefusal(answer)) return failed;
+      const reason = databaseReasons.find((name) => name === error.constraint);
       return {
         answer,
         code: error.kind === 'deadlock' ? 'operation.deadlock' : 'operation.failed',
+        ...(reason !== undefined && { reason }),
       };
     }
     return failed;
