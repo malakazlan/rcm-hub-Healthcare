@@ -763,7 +763,7 @@ test('reading: what a file says and its picture does not show, or shows otherwis
   assert.deepEqual(lines, []);
 });
 
-test('reading: the number of a card under a black box is kept as the word withheld, and a person is asked [LD-F-75, FR-P4-072, FR-P4-145]', async () => {
+test('reading: the number of a card under a filled box is kept as the word withheld, and a person is asked [LD-F-75, FR-P4-072, FR-P4-145]', async () => {
   const [card] = cards;
   const seen = textPage([row({ text: 'BALANCE DUE' }), row({ text: `CARD ${card}`, y: 500 })]);
   const part = await placed([{ ...seen, content: `${seen.content ?? ''}\n60 480 400 45 re f` }]);
