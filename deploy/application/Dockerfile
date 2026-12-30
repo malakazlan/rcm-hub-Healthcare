@@ -1,15 +1,14 @@
 # The application image: the product's code as the repository lays it out, run by plain
 # `node`. Nothing is fetched while building: `pnpm deploy:context application` writes the
 # folder this file is built in, with the installed packages in it.
-FROM node@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e
+FROM node@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214
 
 # What the base has to fetch and to install with, the one folder that `node` owns, and all
 # that runs with the rights of its owner or its group. The list of the base's packages stays
 # (/var/lib/dpkg): a scan of the image reads it.
 RUN set -eu; \
-    rm /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack; \
-    rm /usr/local/bin/yarn /usr/local/bin/yarnpkg; \
-    rm -r /usr/local/lib/node_modules /opt/yarn-v1.22.22; \
+    rm /usr/local/bin/npm /usr/local/bin/npx; \
+    rm -r /usr/local/lib/node_modules; \
     rm /usr/bin/apt /usr/bin/apt-get /usr/bin/dpkg /usr/bin/dpkg-deb; \
     rm -r /usr/lib/apt /home/node; \
     rm /usr/bin/su /usr/bin/mount /usr/bin/umount /usr/bin/passwd /usr/bin/chsh /usr/bin/chfn; \

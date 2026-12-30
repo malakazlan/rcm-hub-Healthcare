@@ -9,6 +9,8 @@ import {
   containers,
   databaseOptions as optionsOfDatabase,
   inside,
+  nodeImage,
+  pins,
   poolerOptions as optionsOfPooler,
   until,
   type Ended,
@@ -152,17 +154,21 @@ const entry = (config: ClientConfig): Promise<string> =>
  * The database command comes on the socket, as the user the map names, with these addresses:
  * the socket stands behind `host`, where the driver takes it over the name before it.
  */
-const command = (user: string, word: string, variable: string, role: string): Ended =>
+const command = (
+  user: 'postgres' | 'rcm_release',
+  word: string,
+  variable: string,
+  role: string,
+): Ended =>
   once(
     [
-      `--user=${user}`,
+      `--user=${String(pins.users[user])}:${String(pins.groups.rcm_socket)}`,
       '--network=none',
       `--volume=${volumes.socket}:${inside.socket}`,
-      `--volume=${process.execPath}:/usr/local/bin/node:ro`,
       `--volume=${root}:/work:ro`,
       `--env=${variable}=postgres://${role}@localhost/rcm?host=${inside.socket}`,
     ],
-    image,
+    nodeImage,
     ['node', '/work/packages/schema/src/command.ts', word],
   );
 const superuser = ['RCM_DATABASE_SUPERUSER_URL', 'postgres'] as const;
@@ -211,6 +217,7 @@ chown -R pgbouncer pooler
 before(async () => {
   context = buildContext('database');
   image = buildImage('database', context);
+  run(['pull', '--quiet', nodeImage]);
   network = makeNetwork();
   volumes = {
     data: makeVolume('data'),

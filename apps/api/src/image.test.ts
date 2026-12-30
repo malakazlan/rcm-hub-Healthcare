@@ -302,10 +302,12 @@ test('image: the base and Node are the pinned ones, and nothing is fetched while
   assert.equal(ExposedPorts, undefined);
   assert.deepEqual(Labels, { 'org.opencontainers.image.revision': build });
   // Nothing of the machine that built it, and no secret: every variable is here.
-  assert.deepEqual(
-    (Env as string[]).filter((one) => !/^(PATH|NODE_VERSION|YARN_VERSION)=/.test(one)).sort(),
-    [`BUILD=${build}`, 'LISTEN_HOST=0.0.0.0', 'NODE_ENV=production', 'PORT=4100'],
-  );
+  assert.deepEqual((Env as string[]).filter((one) => !/^(PATH|NODE_VERSION)=/.test(one)).sort(), [
+    `BUILD=${build}`,
+    'LISTEN_HOST=0.0.0.0',
+    'NODE_ENV=production',
+    'PORT=4100',
+  ]);
   assert.deepEqual(configured(unnamed).Labels, { 'org.opencontainers.image.revision': 'dev' });
 
   // Written twice from the same commit, the folder is the same.

@@ -20,3 +20,10 @@ export const pins = JSON.parse(
   users: { postgres: number; pgbouncer: number; rcm_release: number; rcm_keys_release: number };
   groups: { rcm_socket: number };
 };
+
+/** The base of the application's image: the Node that a command is run by where it is deployed. */
+export const nodeImage = (
+  JSON.parse(
+    readFileSync(join(import.meta.dirname, '../../../deploy/application/pins.json'), 'utf8'),
+  ) as { node: { image: string } }
+).node.image;

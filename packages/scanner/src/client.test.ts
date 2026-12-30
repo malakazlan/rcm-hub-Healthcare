@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 import { canaryBytes, scanner, testSignature, type ScanAnswer } from './index.ts';
-import { startFakeScanner, type Behaviour } from './test-support/fake-scanner.ts';
+import { startFakeScanner, type Behaviour, type Connection } from './test-support/fake-scanner.ts';
 
 const mebibyte = 1_048_576;
 const some = new TextEncoder().encode('some invented bytes');
@@ -302,7 +302,7 @@ test('scanner: a size over the limit of a file is refused without a connection, 
     assert.deepEqual(await client.scan(source, size), cutOff, what);
     // The client is done with a connection before the stand-in has seen it.
     while (connections.length === before) await wait(1);
-    const connection = connections[before];
+    const connection: Connection | undefined = connections[before];
     assert.ok(connection);
     await connection.closed;
     assert.ok(!connection.frames.includes(0), `${what}: the stream was ended as whole`);

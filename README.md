@@ -12,7 +12,7 @@ TypeScript on Node.js, Fastify, and React with Vite; ESLint, Prettier and Node's
 
 ## Requirements
 
-- Node.js 22.18 or later in the 22 line
+- Node.js 26.15 or later in the 26 line
 - pnpm 10.34.5 or later in the 10 line
 - [uv](https://docs.astral.sh/uv/) 0.11.32 or later: run `uv sync --locked` once in `workers/page-draw` and once in `workers/page-read`, which fetches the pinned Python and the packages of each
 - git

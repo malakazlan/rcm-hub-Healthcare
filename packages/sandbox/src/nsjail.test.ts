@@ -114,6 +114,24 @@ test('sandbox: the configuration of the jail holds its walls [SR-P4-002] [SR-P4-
   ]) {
     assert.doesNotMatch(policy, new RegExp(`\\b${call}\\b`), call);
   }
+  // Every call that is allowed, by hand: one more is one more way out.
+  const [, allowed = '', after] = /ALLOW \{(.*)\} (.*)$/.exec(policy) ?? [];
+  assert.equal(after, 'DEFAULT KILL_PROCESS');
+  assert.deepEqual(
+    allowed.split(',').map((call) => call.trim()),
+    [
+      'clone { (clone_flags & NEW_NAMESPACES) == 0 }',
+      ...['execve', 'exit', 'exit_group', 'arch_prctl', 'prctl', 'prlimit64', 'capget'],
+      ...['newuname', 'sysinfo', 'getpid', 'gettid', 'getuid', 'geteuid', 'getgid', 'getegid'],
+      ...['getcwd', 'getrandom', 'ioctl', 'fcntl', 'brk', 'mmap', 'munmap', 'mprotect', 'madvise'],
+      ...['futex', 'set_robust_list', 'set_tid_address', 'rseq', 'sched_getaffinity'],
+      ...['sched_yield', 'sched_getparam', 'sched_getscheduler', 'clock_nanosleep'],
+      ...['rt_sigaction', 'rt_sigprocmask', 'rt_sigreturn', 'tgkill', 'restart_syscall'],
+      ...['clock_gettime', 'epoll_create1', 'epoll_ctl', 'epoll_pwait', 'eventfd2', 'pipe2'],
+      ...['access', 'openat', 'close', 'read', 'pread64', 'readlink', 'write', 'newfstat'],
+      ...['newfstatat', 'statx', 'getdents64', 'mkdir', 'rename', 'rmdir', 'unlink'],
+    ],
+  );
 });
 
 test('sandbox: without nsjail only a developer gets a sandbox, the plain one [SR-P4-007]', () =>
@@ -301,7 +319,7 @@ test(
       assert.ok((await run(nests, {})).ok);
       assert.deepEqual(readdirSync(runs), []);
 
-      const memory = { memoryBytes: 1024 ** 3 };
+      const memory = { memoryBytes: 2 * 1024 ** 3 };
       const bytes = await run('const all = []; for (;;) all.push(Buffer.alloc(5e7, 1));', memory);
       assert.equal(!bytes.ok && bytes.reason, 'crashed');
       const file = await run(`writeFileSync(output + '/x', Buffer.alloc(2e6)); answer(1);`, {});

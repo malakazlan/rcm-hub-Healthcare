@@ -170,7 +170,7 @@ test('publish: each image is pushed and can be pulled by the digest it reports [
   // They were pulled by it, in `before`, and they run.
   const [database = '', application = ''] = pulled;
   assert.match(once([], database, ['postgres', '--version']).stdout, /^postgres .*\b18\.\d/);
-  assert.match(once([], application, ['node', '--version']).stdout, /^v22\./);
+  assert.match(once([], application, ['node', '--version']).stdout, /^v26\./);
 
   assert.equal(
     first.summary,
