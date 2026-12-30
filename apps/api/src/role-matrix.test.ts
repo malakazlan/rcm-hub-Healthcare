@@ -65,7 +65,7 @@ function reachOfRole(operation: Operation, ...roles: string[]): string {
 }
 
 test('role matrix: what each role of a firm may call, operation by operation [FR-P2-021, SR-P2-050, SR-P2-052]', () => {
-  assert.equal(operations.length, 36);
+  assert.equal(operations.length, 37);
   const wide = Math.max(...operations.map(({ name }) => name.length)) + 2;
   const line = (first: string, words: string[], ...asked: string[]): string =>
     [first.padEnd(wide), ...words.map((one) => one.padEnd(6)), ...asked].join('').trimEnd();
@@ -118,6 +118,7 @@ file.upload.view        P1    P1    -     -     -     P1    P1    -     -     se
 file.upload.complete    P1    P1    -     -     -     P1    P1    -     -     session  file.upload
 file.upload.cancel      P1    P1    -     -     -     P1    P1    -     -     session  file.upload
 file.check              -     -     -     -     -     -     -     -     -     job      file.upload
+file.read               -     -     -     -     -     -     -     -     -     job      file.upload
 document.open           both  both  both  both  both  both  both  both  both  session  file.view, feeschedule.view, coverage.answer.open, playbook.view
 document.list           both  both  both  both  both  both  both  both  both  session  file.view, feeschedule.view, coverage.answer.open, playbook.view
 document.kind.decide    P1    P1    -     -     -     P1    P1    -     -     session  file.classify.confirm

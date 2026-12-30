@@ -1415,6 +1415,8 @@ test('catalogue: a key without the firm, or an id without its default, is report
      CREATE UNIQUE INDEX work_item_cover ON sample.work_item (note) INCLUDE (firm_id);
      CREATE UNIQUE INDEX work_item_id_wide ON sample.work_item (id) INCLUDE (note);
      ALTER TABLE sample.work_item ADD CONSTRAINT work_item_apart EXCLUDE USING btree (firm_id WITH =, note WITH =);
+     ALTER TABLE sample.work_item ADD CONSTRAINT work_item_bare EXCLUDE USING btree (note WITH =);
+     CREATE TABLE sample.odd (firm_id inet, CONSTRAINT odd_near EXCLUDE USING gist (firm_id inet_ops WITH &&));
      ALTER TABLE sample.line ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
      ALTER TABLE sample.bare ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;`,
   );
@@ -1433,7 +1435,10 @@ test('catalogue: a key without the firm, or an id without its default, is report
       'sample.line: the foreign key line_item does not pair firm_id with firm_id',
       'sample.line: the foreign key line_later is not validated',
       'sample.work_item: the unique index work_item_cover does not hold firm_id',
-      'sample.work_item: the index work_item_apart is an exclusion constraint, which is not used',
+      'sample.work_item: the exclusion constraint work_item_bare does not hold firm_id with =',
+      'sample.odd: not declared in tables.ts',
+      'sample.odd: firm_id is not part of a foreign key to a firm',
+      'sample.odd: the exclusion constraint odd_near does not hold firm_id with =',
       'sample.line: the foreign key line_loose is not enforced',
       'sample.line: the foreign key line_swapped does not pair firm_id with firm_id',
       'sample.work_item: the unique index work_item_note does not hold firm_id',

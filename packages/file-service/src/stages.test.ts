@@ -384,7 +384,7 @@ test('stages: the refusal of one of two receipts of the same bytes takes its own
 
 test("stages: check_seal with two parts makes two rows of the upload's practice, each waiting for the reader, and the file sealed with its kind [FR-P4-050]", async () => {
   const { file, key } = placed({ state: 'checking', practice: a2, who: 'neighbour' });
-  const [one, two] = [part(1, lettersOf(3), a2), part(2, { file_name: null }, a2)];
+  const [one, two] = [part(1, lettersOf(3), a2), part(2, { file_name: null, kind: 'csv' }, a2)];
   assert.deepEqual(
     await ask('seal', file, ['zip', JSON.stringify([two, one])], {
       who: 'neighbour',
@@ -434,6 +434,7 @@ test("stages: check_seal with two parts makes two rows of the upload's practice,
         content_hash: plainHash(1),
         byte_ranges: { method: 'stored', ranges: [[0, 50]] },
         page_count: 3,
+        file_kind: 'pdf',
         file_name: 'invented 1.pdf',
         object: one.object,
       },
@@ -444,6 +445,7 @@ test("stages: check_seal with two parts makes two rows of the upload's practice,
         content_hash: plainHash(2),
         byte_ranges: { method: 'stored', ranges: [[50, 100]] },
         page_count: null,
+        file_kind: 'csv',
         file_name: null,
         object: two.object,
       },
@@ -485,6 +487,9 @@ test('stages: a seal is of parts that are there, of the firm and each of its own
     [sealing(part(1, lettersOf(2001))), 'check 23514 part_page_count'],
     [sealing(part(1, { file_name: 'x'.repeat(256) })), 'check 23514 part_file_name'],
     [sealing(part(1, { received_file_hash: plainHash(1) })), 'check 23514 part_received_file_hash'],
+    // A document that does not tell its kind could not be drawn.
+    [sealing(part(1, { kind: null })), 'check 23514'],
+    [sealing(part(1, { kind: 'doc' })), 'check 23514 part_file_kind'],
     [['doc', JSON.stringify([part(1)])], 'check 23514 received_file_file_kind'],
     [[null, JSON.stringify([part(1)])], 'check 23514'],
   ] as const) {
@@ -1439,13 +1444,13 @@ test('stages: file.check on the generic path answers conflict and logs file.chec
   );
 });
 
-test('stages: the step kind of the check comes with a release, of the class and the login it needs [LD-F-19]', () => {
+test('stages: the step kinds of the check and of the reading come with a release, each of the class and the login it needs [LD-F-19, LD-F-26]', () => {
   assert.equal(
     server.sql(
       name,
       `SELECT concat_ws(' ', code, of, class, runtime, role, max_crashes, max_failures, purpose_from,
-                        owner_table, owner_key) FROM queue.step_kind`,
+                        owner_table, owner_key) FROM queue.step_kind ORDER BY code`,
     ),
-    'file.check firm reading node job_normal 3 3 job files.received_file id',
+    'file.check firm reading node job_normal 3 3 job files.received_file id\nfile.read firm reading python job_normal 3 3 job files.part id',
   );
 });

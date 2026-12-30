@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import type { Lease, StepDatabase } from '@rcm/data';
 import type { Halves } from '../index.ts';
+import { kindsOfSteps, type KindOfStep } from './stages.ts';
 
 /** What is asked of the server of a test. */
 interface Server {
@@ -25,7 +26,9 @@ export function halvesOf(
   database: string,
   jobs: StepDatabase,
   file: string,
+  kind: KindOfStep = 'file.check',
 ): TestHalves {
+  const { runtime, subject } = kindsOfSteps[kind];
   const [step, firm, job] = server
     .sql(
       database,
@@ -38,7 +41,7 @@ export function halvesOf(
     database,
     `UPDATE queue.step SET due_at = clock_timestamp(), lease_until = NULL, lease_hash = NULL
       WHERE id = '${step}';
-     SELECT queue.step_add('${firm}', '${job}', 'file.check', 'received_file', '${file}',
+     SELECT queue.step_add('${firm}', '${job}', '${kind}', '${subject}', '${file}',
                            clock_timestamp(), 5::smallint)`,
   );
   const taken = server
@@ -46,7 +49,7 @@ export function halvesOf(
       database,
       'rcm_queue',
       `SELECT t.id || ' ' || encode(t.token, 'hex')
-         FROM queue.take('reading', 'node', '{file.check}', 100, 1000) AS t WHERE t.job = '${job}';`,
+         FROM queue.take('reading', '${runtime}', '{${kind}}', 100, 1000) AS t WHERE t.job = '${job}';`,
     )
     .split('\n')
     .map((row): Lease => {

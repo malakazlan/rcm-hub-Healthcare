@@ -680,6 +680,48 @@ const judged: Record<
     none: notPermitted,
     run: notPermitted,
   },
+  // A document is read by a step of a job of its firm, and let go by a person of its staff.
+  'files.read_begin(uuid)': {
+    verdict: 'refuses',
+    as: 'rcm_job_normal',
+    call: `(SELECT outcome FROM files.read_begin('${uuid(1)}'))`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'files.read_fail(uuid,text)': {
+    verdict: 'refuses',
+    as: 'rcm_job_normal',
+    call: `(SELECT outcome FROM files.read_fail('${uuid(1)}', 'worker_failed'))`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'files.read_object(uuid)': {
+    verdict: 'refuses',
+    as: 'rcm_job_normal',
+    call: `(SELECT state FROM files.read_object('${uuid(1)}'))`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'files.read_release(uuid)': {
+    verdict: 'refuses',
+    call: `(SELECT outcome FROM files.read_release('${uuid(1)}'))`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'files.read_store(uuid,jsonb)': {
+    verdict: 'refuses',
+    as: 'rcm_job_normal',
+    call: `(SELECT outcome FROM files.read_store('${uuid(1)}', '{}'))`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'files.text_object_record(uuid,uuid,uuid,bigint,bytea,uuid)': {
+    verdict: 'refuses',
+    as: 'rcm_job_normal',
+    call: `files.text_object_record('${uuid(1)}', '${uuid(2)}', '${uuid(3)}', 1, sha256('a'), '${uuid(4)}')`,
+    none: notPermitted,
+    run: notPermitted,
+  },
   // The kind of a document is decided by a person, and proposed by a step of a job of its firm.
   'files.kind_decide(uuid,text,text)': {
     verdict: 'refuses',

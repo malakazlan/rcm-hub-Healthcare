@@ -540,6 +540,51 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     definer: false,
     execute: [],
   })),
+  // The reading of a document (ST-P4-024): the login of its step begins it, opens its object,
+  // keeps what was read or what failed; and what the functions share.
+  ...(
+    [
+      ['read_begin', 'uuid'],
+      ['read_object', 'uuid'],
+      ['read_fail', 'uuid', 'text'],
+      ['read_store', 'uuid', 'jsonb'],
+      ['text_object_record', 'uuid', 'uuid', 'uuid', 'bigint', 'bytea', 'uuid'],
+    ] as const
+  ).map(([name, ...types]) => ({
+    name: `files.${name}`,
+    arguments: [...types],
+    owner: files,
+    definer: true,
+    execute: ['rcm_job_normal'],
+  })),
+  ...(
+    [
+      ['read_held', 'uuid', 'boolean'],
+      ['area_turned', 'jsonb', 'integer', 'integer', 'integer'],
+    ] as const
+  ).map(([name, ...types]) => ({
+    name: `files.${name}`,
+    arguments: [...types],
+    owner: files,
+    definer: false,
+    execute: [],
+  })),
+  // Lets a document go that was held for a card (FR-P4-145), by a member of the staff.
+  {
+    name: 'files.read_release',
+    arguments: ['uuid'],
+    owner: files,
+    definer: true,
+    execute: ['rcm_application'],
+  },
+  // The trigger that says which version of a text is in force.
+  {
+    name: 'files.text_version_in_force',
+    arguments: [],
+    owner: 'rcm_owner_tables',
+    definer: false,
+    execute: [],
+  },
   // The documents (SR-P4-029, FR-P4-130): what a member of the staff may see of them and
   // decides, what a step proposes, and what these share.
   ...(

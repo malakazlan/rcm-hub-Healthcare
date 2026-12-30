@@ -354,7 +354,9 @@ export function seedRows(
     // can hold a row.
     let refusedWith: string | undefined;
     try {
-      server.sql(database, insert(table, rows));
+      // A trigger of a table before it may have made its rows: the generated ones take their place.
+      const making = isPlaced(table) ? `DELETE FROM ${table.name}; ` : '';
+      server.sql(database, making + insert(table, rows));
     } catch (error) {
       refusedWith = /ERROR:\s+(.*)/.exec(String(error))?.[1] ?? 'the insert failed';
     }

@@ -3,11 +3,7 @@ import {
   DatabaseError,
   type Act,
   type ActStepTransaction,
-  type StepEnd,
-  type StepPrincipal,
-  type StepRecord,
   type StepRefusal,
-  type StepResult,
   type StepTransaction,
 } from '@rcm/data';
 import type { Entry } from '@rcm/file-child-contract';
@@ -27,6 +23,18 @@ import {
 } from './file-service.ts';
 import type { ObjectKeys, Why } from './keys.ts';
 import {
+  again,
+  barOf,
+  givenUp,
+  LeaseEnded,
+  onceMore,
+  stepEnds,
+  underLease,
+  type Bar,
+  type Halves,
+  type StepOutcome,
+} from './step-halves.ts';
+import {
   hasPages,
   refusalOfSurvey,
   runSurvey,
@@ -43,27 +51,6 @@ export interface CheckPorts extends FileServicePorts, ChildPorts, SurveyPorts {
   logger: Logger;
 }
 
-type Stored<T> = { value: T } & StepEnd & { recorded?: StepRecord };
-
-/**
- * The two transactions of a step whose work lies outside of any, under the one lease of it
- * (record 014). Whoever takes the step gives them.
- */
-export interface Halves {
-  /** Runs work in the scope of the step and commits it. The lease stays. */
-  begin: <T>(
-    work: (tx: StepTransaction) => Promise<T>,
-  ) => Promise<{ answer: 'begun'; value: T } | { answer: StepRefusal }>;
-  /** Keeps the lease. `checkFile` asks for it itself, before each long call and during it. */
-  extend: () => Promise<'extended' | 'ended'>;
-  /** Runs work in the scope of the step and ends the step with it, as `actStep` does. */
-  store: <T>(
-    act: Act,
-    work: (tx: ActStepTransaction) => Promise<Stored<T>>,
-    whenUsedUp?: (tx: ActStepTransaction) => Promise<void>,
-  ) => Promise<StepResult<T>>;
-}
-
 /** What one runner knows of its scanner from the files before. */
 export interface ScannerCounters {
   /** The files that were scanned since the scanner last found our own test signature. */
@@ -77,14 +64,11 @@ export type CheckOutcome =
   | { outcome: 'waiting'; reason: WaitReason }
   /** The check failed. With `isLast` a person has to look at the file. */
   | { outcome: 'failed'; isLast: boolean }
-  /** Nothing was decided of the file: the step comes again. */
-  | { outcome: 'again' }
   | { outcome: 'not_now' }
   | { outcome: 'needs_person' }
-  /** Whoever brought the file may not upload any more. The step has failed. */
-  | { outcome: 'denied' }
-  /** The step did not open, or its end was not kept. */
-  | { outcome: 'not_opened' | 'not_stored'; because: StepRefusal }
+  /** The step did not open. */
+  | { outcome: 'not_opened'; because: StepRefusal }
+  | StepOutcome
   /** What went wrong is in the log. The lease of the step runs out. */
   | { outcome: 'crashed' };
 
@@ -93,29 +77,9 @@ type WaitReason = 'scanner_down' | 'signatures_old';
 /** A test of the scanner is due after so many files. */
 const filesToCanary = 100;
 const oldestSignatures = 72 * 3600;
-/** How often the lease is kept while a call takes its time. */
-const leaseKeptMs = 30_000;
-const waits = { needed: 300, failed: 60, firm: 900 };
+const waits = { needed: 300, failed: 60 };
 /** The longest word that the detail of an event takes. A signature can have a longer name. */
 const longestWord = 64;
-
-/** The lease ended while the work outside ran: nothing more is written of it. */
-class LeaseEnded extends Error {}
-
-type Bar = 'firm_state' | 'denied';
-/** The step opened for its end, and may not do what it came for. */
-class Barred extends Error {
-  readonly by: Bar;
-  constructor(by: Bar) {
-    super(by);
-    this.by = by;
-  }
-}
-/** Why a step may not check a file now. Both halves ask (ADR 014). */
-function barOf({ firmState, permissions }: StepPrincipal): Bar | null {
-  if (firmState !== 'active') return 'firm_state';
-  return permissions.some(({ name }) => name === 'file.upload') ? null : 'denied';
-}
 
 interface BegunRow {
   outcome: 'begun' | 'not_now' | 'needs_person';
@@ -317,41 +281,6 @@ async function checked(work: Work): Promise<CheckOutcome> {
   }
 }
 
-/**
- * Runs a long call with the lease kept before it and while it runs. The call is waited for in
- * any case, so that nothing of it goes on when its directory is removed.
- */
-async function underLease<T>({ halves }: Work, run: () => Promise<T>): Promise<T> {
-  if ((await halves.extend()) === 'ended') throw new LeaseEnded();
-  const lease: { hasEnded: boolean; asked: Promise<void> | null } = {
-    ...{ hasEnded: false, asked: null },
-  };
-  const timer = setInterval(() => {
-    // Two at once would meet each other at the step.
-    lease.asked ??= halves
-      .extend()
-      .then(
-        (answer) => {
-          lease.hasEnded ||= answer === 'ended';
-        },
-        // Not known: the next one asks again, and the end of the step tests the lease itself.
-        () => undefined,
-      )
-      .finally(() => {
-        lease.asked = null;
-      });
-  }, leaseKeptMs);
-  let value: T;
-  try {
-    value = await run();
-  } finally {
-    clearInterval(timer);
-    await lease.asked;
-  }
-  if (lease.hasEnded) throw new LeaseEnded();
-  return value;
-}
-
 /** What a file is and the parts that it gives, or how its check ends without any. */
 type Content = { kind: string; parts: PagedPart[] } | Ending;
 interface Ending {
@@ -511,57 +440,17 @@ async function scannerFault(
 
 type Ends = ReturnType<typeof endsOf>;
 
-/** Work that decides nothing of the file: its step comes again, or has failed. */
-const again = (waitSeconds: number) => (): Promise<Stored<null>> =>
-  Promise.resolve({
-    ...{ value: null, end: 'retry', waitSeconds, counted: false },
-    recorded: 'nothing',
-  });
-const givenUp = (): Promise<Stored<null>> =>
-  Promise.resolve({ value: null, end: 'fail', recorded: 'failed' });
-
 /** The second half: every way in which a check ends, each in one transaction with its event. */
 function endsOf({ store, keys, logger }: CheckPorts, halves: Halves, step: Step) {
   const { file, about, firm, actor, log } = step;
 
-  /** Ends the step, and says what became of that when it was not kept. */
-  async function endedWith<T>(
-    action: string,
-    work: (tx: ActStepTransaction) => Promise<Stored<T>>,
-    outcomeOf: (value: T, isLast: boolean) => CheckOutcome,
-    whenUsedUp?: (tx: ActStepTransaction) => Promise<void>,
-  ): Promise<CheckOutcome> {
-    const act = { action, subject: about };
-    const result = await onceMore(() => halves.store(act, work, whenUsedUp));
-    return 'value' in result
-      ? outcomeOf(result.value, result.answer === 'failed')
-      : { outcome: 'not_stored', because: result.answer };
-  }
-
-  /** The same for a step that may check the file still, or its end when it may not. */
-  const stored: typeof endedWith = async (action, work, outcomeOf, whenUsedUp) => {
-    const tested: typeof work = (tx) => {
-      const bar = barOf(tx.principal);
-      if (bar !== null) throw new Barred(bar);
-      return work(tx);
-    };
-    try {
-      return await endedWith(action, tested, outcomeOf, whenUsedUp);
-    } catch (error) {
-      if (error instanceof Barred) return barred(error.by);
-      throw error;
-    }
-  };
-
-  /** The file stays as it is. A firm can come back, and a permission is for a person to give. */
-  const barred = (by: Bar): Promise<CheckOutcome> => {
-    if (by === 'firm_state') {
-      const wait = again(waits.firm);
-      return endedWith('file.check_waiting', wait, () => ({ outcome: 'again' }));
-    }
-    logger.warn('file.check.failed', { ...log, reason: 'not_permitted' });
-    return endedWith('file.check_failed', givenUp, () => ({ outcome: 'denied' }));
-  };
+  const { stored, barred } = stepEnds<CheckOutcome>(halves, {
+    about,
+    acts: { waiting: 'file.check_waiting', failed: 'file.check_failed' },
+    onDenied: () => {
+      logger.warn('file.check.failed', { ...log, reason: 'not_permitted' });
+    },
+  });
 
   /** Best effort: what is left has no row, or none that anything refers to, and no reader. */
   async function discard(
@@ -656,7 +545,7 @@ function endsOf({ store, keys, logger }: CheckPorts, halves: Halves, step: Step)
               [file, id, objectToken, size, contentHash, keyReference],
             );
             rows.push({
-              ...{ id, number: part.number, object: row?.object },
+              ...{ id, number: part.number, kind: part.kind, object: row?.object },
               content_hash: bytea(contentHash),
               received_file_hash: bytea(keyedHash),
               byte_ranges: { method: part.method, ranges: [part.range] },
@@ -675,9 +564,3 @@ function endsOf({ store, keys, logger }: CheckPorts, halves: Halves, step: Step)
 }
 
 const bytea = (bytes: Uint8Array): string => `\\x${Buffer.from(bytes).toString('hex')}`;
-
-/** What changed while a step was opened is asked for again, at once and once. */
-async function onceMore<T extends { answer: string }>(run: () => Promise<T>): Promise<T> {
-  const result = await run();
-  return result.answer === 'changed' ? run() : result;
-}

@@ -76,6 +76,14 @@ const ofTheCheck = [
   'files.check_wait(uuid,text)',
   'files.object_record(uuid,uuid,uuid,bigint,bytea,uuid)',
 ];
+/** The reading of a document, by the same login. */
+const ofTheReading = [
+  'files.read_begin(uuid)',
+  'files.read_fail(uuid,text)',
+  'files.read_object(uuid)',
+  'files.read_store(uuid,jsonb)',
+  'files.text_object_record(uuid,uuid,uuid,bigint,bytea,uuid)',
+];
 /** The proposal of a document's kind, by the login of the steps that read documents. */
 const ofTheReader = ['files.kind_propose(uuid,text,numeric)'];
 const asked = [
@@ -123,6 +131,7 @@ const mayExecute: Record<string, string[]> = {
     'files.part_restore(uuid)',
     'files.parts_count(uuid,text[],text[])',
     'files.parts_list(uuid,text[],text[],uuid,integer)',
+    'files.read_release(uuid)',
     'files.receive_file(uuid,uuid,uuid,bytea,bytea,bigint,text)',
     'files.removals_of(uuid,integer)',
     'files.retention_lengthen(text,integer)',
@@ -149,7 +158,7 @@ const mayExecute: Record<string, string[]> = {
   rcm_emergency: [...dates, ...readers, ...asked, ...ofSessions],
   rcm_queue: ofTheTaker,
   rcm_job_interactive: ofAJob,
-  rcm_job_normal: [...ofTheCheck, ...ofTheReader, ...ofAJob],
+  rcm_job_normal: [...ofTheCheck, ...ofTheReader, ...ofTheReading, ...ofAJob],
   rcm_job_bulk: ofAJob,
 };
 
