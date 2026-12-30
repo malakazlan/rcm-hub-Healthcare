@@ -575,6 +575,8 @@ test('masks: a request pays for one reduction, and is written with it alone [FR-
   // What it made smaller it neither removes nor makes smaller once more.
   assert.equal(byOwner(moved(less, 'removed')), two);
   assert.equal(byOwner(moved(less, 'removed', request)), two);
+  const without = `UPDATE files.page_mask SET state = 'removed', change_request_id = NULL WHERE id = '${less}'`;
+  assert.equal(byOwner(without), two);
   assert.equal(byOwner(moved(less, 'removed', another)), 'done');
   const least = (by: string) =>
     maskSql(page, { at: area(111, 211, 2, 2), state: 'in_force', replaces: less, request: by });
@@ -684,6 +686,29 @@ test('masks: a proposal that a mask in force covers already is answered with tha
   const answer = made(await call('correct', { page: more, mask: proposal, ...covers(beyond) }));
   assert.deepEqual(statesOf(more), ['replaced', 'in_force', 'in_force']);
   assert.deepEqual([maskRows(more)[2]?.id, maskRows(more)[2]?.area], [answer.mask, beyond]);
+  // So it is where another proposal covers it, or a mask in force that does not cover the proposal.
+  for (const [inForce, beside, at] of [
+    [wider, null, beyond],
+    [area(110, 210, 10, 10), null, area(111, 211, 2, 2)],
+    [area(110, 210, 10, 10), number, area(111, 211, 2, 2)],
+  ] as const) {
+    masked(placed(), { state: 'in_force', at: null });
+    const one = placed();
+    const wrong = masked(one, { reason: 'card' });
+    masked(one, { at: beside });
+    made(await mark(one, inForce));
+    made(await call('correct', { page: one, mask: wrong, ...covers(at) }));
+    assert.deepEqual(statesOf(one), ['replaced', 'proposed', 'in_force', 'in_force']);
+    assert.deepEqual([maskRows(one)[3]?.area, maskRows(one)[3]?.replaces_id], [at, wrong]);
+  }
+  // And what names the whole page and an area is no mask, whoever calls the function.
+  const odd = placed();
+  const ofOdd = masked(odd);
+  masked(odd, { state: 'in_force', at: wider });
+  assert.equal(
+    asLogin(`SELECT FROM files.mask_correct('${a1}', '${odd}', '${ofOdd}', true, ${json(number)})`),
+    'page_mask_whole_or_area',
+  );
   // Where two masks do it, the one that covers what was asked for is told.
   const both = placed();
   const small = masked(both, { at: area(5, 5, 5, 5) });
