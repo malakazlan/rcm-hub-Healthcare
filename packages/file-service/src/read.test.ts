@@ -845,7 +845,7 @@ test('reading: a document is read from its pictures where the words of its file 
     ['ends with an error', childOf('process.exit(1);'), 'crashed'],
     ['refuses', saying(refusal), 'refused'],
     ['answers a survey', saying(survey), malformed],
-    ['another page', layeredAs([{ number: 2, words: 1 }], { 2: file }), malformed],
+    ['another page', layeredAs([{ number: 2, words: 1 }], { 1: file, 2: file }), malformed],
     ['a page more', layeredAs([...told, { number: 2, words: 1 }], { 1: file, 2: file }), malformed],
     ['a word more', layeredAs([{ number: 1, words: 2 }], { 1: file }), malformed],
     ['no file', layeredAs(told, {}), malformed],

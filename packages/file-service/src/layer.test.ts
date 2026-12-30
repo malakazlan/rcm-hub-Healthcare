@@ -119,6 +119,15 @@ test('layer: a word is only that of the box that holds its middle and half of th
   assert.equal(outcome(at(50, 25, 140, 70)), '');
   // Its middle is there, and only a fifth of the smaller one lies over the other.
   assert.equal(outcome(at(115, 10, 10, 100)), 'word hidden');
+  // One that lies around two others, and whose middle is between them, is that of neither.
+  const [left, right] = [at(100, 50, 40, 20), at(160, 50, 40, 20)];
+  const both = compared(
+    read(['one', left], ['word', right]),
+    [said('word', at(100, 50, 100, 20))],
+    page([left, right]),
+    dpi,
+  );
+  assert.deepEqual([statesOf(both), both.source], [['word hidden'], 'scan']);
   // The same with another text, which no word of that box says.
   assert.equal(outcome(at(80, 50, 40, 20), 'other'), 'other differing');
   assert.equal(outcome(at(78, 50, 40, 20), 'other'), 'other hidden');
@@ -224,8 +233,8 @@ test('layer: the object of a page holds its words in one form and what is flagge
       '"line":{"block":1,"paragraph":2,"line":3},"doubtful":false}],' +
       '"layer":[{"text":"x","box":{"left":1,"top":2,"width":3,"height":4},"state":"hidden"}]}',
   );
-  const layerOf = (count: number, long = 1): unknown[] => {
-    const layer = Array.from({ length: count }, () => ({ ...issue, text: 'x'.repeat(long) }));
+  const layerOf = (count: number, long = 1, sign = 'x'): unknown[] => {
+    const layer = Array.from({ length: count }, () => ({ ...issue, text: sign.repeat(long) }));
     const object = objectOf({ ...text, layer });
     assert.ok(object.length <= limits.wordsBytes, String(object.length));
     return (JSON.parse(object.toString()) as { layer: unknown[] }).layer;
@@ -239,6 +248,9 @@ test('layer: the object of a page holds its words in one form and what is flagge
   const wide = layerOf(5_000, 600);
   assert.ok(wide.length > 3_000 && wide.length < 3_200, String(wide.length));
   assert.deepEqual(wide.at(-1), { truncated: true });
+  // The room is counted in bytes, of which this sign has three.
+  const signs = layerOf(5_000, 200, '\u{4e00}');
+  assert.ok(signs.length > 3_000 && signs.length < 3_200, String(signs.length));
   // Words that leave no room at all are as long as they are: whoever keeps them looks.
   const many = Array.from({ length: 20_000 }, () => ({ ...words[0], text: 'x'.repeat(200) }));
   const full = objectOf({ ...text, words: many as Word[], layer: [issue] });

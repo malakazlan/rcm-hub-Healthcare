@@ -171,6 +171,10 @@ test('layer child: words keep the order of the file, break at white space and at
       'ABCD',
       'EF',
     ]);
+    // The library makes one word of signs that are set evenly apart. By hand: a sign of this word
+    // is 6.7 points wide or 8, so that 3 points between them are little and 5 are wide.
+    assert.deepEqual(texts(await spaced('3 Tc 72 700 Td (PAPA) Tj')), ['PAPA']);
+    assert.deepEqual(texts(await spaced('5 Tc 72 700 Td (PAPA) Tj')), ['P', 'A', 'P', 'A']);
     // The size as it is drawn, whatever the file calls it.
     assert.deepEqual(
       (await spaced('.75 0 0 .75 72 700 Tm (small) Tj')).map(({ fontSize }) => fontSize),
