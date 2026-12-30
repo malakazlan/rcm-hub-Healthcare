@@ -8,6 +8,8 @@ import {
   containers,
   databaseOptions,
   inside,
+  nodeImage,
+  pins,
   poolerOptions,
   until,
   type Ended,
@@ -104,19 +106,18 @@ const sql = (text: string, name = 'postgres'): string => {
 const command = (
   program: string,
   word: string,
-  user: string,
+  user: 'postgres' | 'rcm_keys_release',
   [variable, role, name]: [string, string, string],
 ): Ended =>
   once(
     [
-      `--user=${user}`,
+      `--user=${String(pins.users[user])}:${String(pins.groups.rcm_socket)}`,
       '--network=none',
       `--volume=${volumes.socket}:${inside.socket}`,
-      `--volume=${process.execPath}:/usr/local/bin/node:ro`,
       `--volume=${root}:/work:ro`,
       `--env=${variable}=postgres://${role}@localhost/${name}?host=${inside.socket}`,
     ],
-    image,
+    nodeImage,
     ['node', `/work/packages/${program}/src/command.ts`, word],
   );
 const keys = {
@@ -209,6 +210,7 @@ const startedAt = (container: string): string =>
 
 before(async () => {
   image = buildImage('database', buildContext('database'));
+  run(['pull', '--quiet', nodeImage]);
   network = makeNetwork();
   volumes = {
     data: makeVolume('data'),
