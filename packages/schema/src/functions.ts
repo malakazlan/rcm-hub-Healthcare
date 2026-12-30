@@ -40,6 +40,7 @@ const audit = 'rcm_owner_audit';
 const queue = 'rcm_owner_queue';
 const files = 'rcm_owner_files';
 const sessions = 'rcm_owner_session';
+const access = 'rcm_owner_access';
 const opening = [
   ...['uuid', 'uuid', 'text', 'text', 'boolean', 'uuid[]', 'text[]', 'text[]'],
   ...['uuid', 'text'],
@@ -134,18 +135,18 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
   // The function of audit events reads who acts and where from these (LD 159), and the
   // functions of the queue who opens a job or queues a step, and for what (record 014). The
   // functions of files read whose file it is, and which documents its caller may see; those of
-  // sessions whose they are, and that a person asks.
-  reader('scope_firm', [], [audit, queue, files, sessions]),
-  reader('scope_account', [], [audit, queue, files, sessions]),
+  // sessions whose they are, and that a person asks; those of access who gives and may.
+  reader('scope_firm', [], [audit, queue, files, sessions, access]),
+  reader('scope_account', [], [audit, queue, files, sessions, access]),
   // Which session the scope was opened with, if a person is there.
   reader('scope_session', [], [audit, queue, files, sessions]),
-  reader('scope_kind', [], [audit, queue, files, sessions]),
-  reader('scope_origin', [], [audit, queue, sessions]),
+  reader('scope_kind', [], [audit, queue, files, sessions, access]),
+  reader('scope_origin', [], [audit, queue, sessions, access]),
   reader('scope_all', [], [audit, queue, files]),
   reader('scope_practices', [], [audit, queue, files]),
   reader('scope_has', ['text'], [queue, files]),
   // The one to ask at a gate: how far a permission reaches, and not only that it is held.
-  reader('scope_reaches', ['text', 'uuid'], [queue, files]),
+  reader('scope_reaches', ['text', 'uuid'], [queue, files, access]),
   reader('scope_purpose'),
   reader('scope_is_of_staff', [], [files]),
   // Local dates (record 038): the two converters, which read no table, and the two that ask for
@@ -190,6 +191,28 @@ const declared: Omit<DeclaredFunction, 'body'>[] = [
     name: 'platform.session_scope_checked',
     arguments: [],
     owner: sessions,
+    definer: false,
+    execute: [],
+  },
+  // The only writers of who may see which practice (record 003), and what each asks first.
+  ...(
+    [
+      ['practice_assign', 'uuid', 'uuid'],
+      ['practices_assign_all', 'uuid'],
+      ['practice_unassign', 'uuid', 'uuid'],
+      ['practices_unassign_all', 'uuid'],
+    ] as const
+  ).map(([name, ...types]) => ({
+    name: `platform.${name}`,
+    arguments: [...types],
+    owner: access,
+    definer: true,
+    execute: ['rcm_application'],
+  })),
+  {
+    name: 'platform.assignee_held',
+    arguments: ['uuid'],
+    owner: access,
     definer: false,
     execute: [],
   },

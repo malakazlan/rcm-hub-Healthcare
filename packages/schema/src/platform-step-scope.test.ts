@@ -955,6 +955,31 @@ const judged: Record<
     none: notPermitted,
     run: notPermitted,
   },
+  // As do those that say who may see which practice.
+  'platform.practice_assign(uuid,uuid)': {
+    verdict: 'refuses',
+    call: `(SELECT assignment FROM platform.practice_assign('${uuid(1)}', '${uuid(1)}'))`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'platform.practice_unassign(uuid,uuid)': {
+    verdict: 'refuses',
+    call: `(SELECT assignment FROM platform.practice_unassign('${uuid(1)}', '${uuid(1)}'))`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'platform.practices_assign_all(uuid)': {
+    verdict: 'refuses',
+    call: `(SELECT assignment FROM platform.practices_assign_all('${uuid(1)}'))`,
+    none: notPermitted,
+    run: notPermitted,
+  },
+  'platform.practices_unassign_all(uuid)': {
+    verdict: 'refuses',
+    call: `(SELECT assignment FROM platform.practices_unassign_all('${uuid(1)}'))`,
+    none: notPermitted,
+    run: notPermitted,
+  },
   // These two ask for a member of the staff.
   [enqueue]: {
     verdict: 'refuses',

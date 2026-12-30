@@ -1669,6 +1669,39 @@ CREATE FUNCTION platform.answering_version(list_key text, fact_day date, as_of_d
 ALTER FUNCTION platform.answering_version(list_key text, fact_day date, as_of_day date) OWNER TO rcm_owner_scope;
 
 --
+-- Name: assignee_held(uuid); Type: FUNCTION; Schema: platform; Owner: rcm_owner_access
+--
+
+CREATE FUNCTION platform.assignee_held(account uuid) RETURNS boolean
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF (platform.scope_kind() = 'staff' AND platform.scope_origin() = 'person'
+      AND platform.scope_reaches('practice.assign', NULL)) IS NOT TRUE THEN
+    RAISE EXCEPTION 'practices are assigned by a person of the staff who may for the whole firm'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF assignee_held.account IS NULL THEN
+    RAISE EXCEPTION 'the user is named' USING ERRCODE = 'null_value_not_allowed';
+  END IF;
+  -- Nobody changes their own (FR-P2-085).
+  IF (assignee_held.account <> platform.scope_account()) IS NOT TRUE THEN
+    RAISE EXCEPTION 'own_rights' USING ERRCODE = 'check_violation', CONSTRAINT = 'own_rights';
+  END IF;
+  -- A state that was changed while this waited is the one that counts.
+  PERFORM FROM identity.account AS a
+    WHERE a.id = assignee_held.account AND a.firm_id = (SELECT platform.scope_firm())
+      AND a.kind = 'firm_user' AND a.state <> 'deactivated'
+      FOR NO KEY UPDATE;
+  RETURN FOUND;
+END
+$$;
+
+
+ALTER FUNCTION platform.assignee_held(account uuid) OWNER TO rcm_owner_access;
+
+--
 -- Name: audit_action_kept(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_tables
 --
 
@@ -2385,6 +2418,133 @@ $$;
 
 
 ALTER FUNCTION platform.platform_job_kept() OWNER TO rcm_owner_tables;
+
+--
+-- Name: practice_assign(uuid, uuid); Type: FUNCTION; Schema: platform; Owner: rcm_owner_access
+--
+
+CREATE FUNCTION platform.practice_assign(account uuid, practice uuid, OUT assignment uuid, OUT changed boolean) RETURNS record
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  held constant boolean := platform.assignee_held(practice_assign.account);
+BEGIN
+  changed := false;
+  IF practice_assign.practice IS NULL THEN
+    RAISE EXCEPTION 'the practice is named' USING ERRCODE = 'null_value_not_allowed';
+  END IF;
+  IF NOT held OR NOT EXISTS (
+    SELECT FROM identity.practice AS p
+     WHERE p.id = practice_assign.practice AND p.firm_id = (SELECT platform.scope_firm())
+  ) THEN
+    RETURN;
+  END IF;
+  INSERT INTO identity.practice_assignment AS a
+    (firm_id, account_id, all_practices, practice_id, state, given_by, given_at)
+  VALUES (platform.scope_firm(), practice_assign.account, false, practice_assign.practice, 'in_force',
+          platform.scope_account(), clock_timestamp())
+  ON CONFLICT (firm_id, account_id, practice_id) WHERE state = 'in_force' AND NOT all_practices DO NOTHING
+  RETURNING a.id INTO assignment;
+  changed := FOUND;
+  IF NOT changed THEN
+    SELECT a.id INTO assignment
+      FROM identity.practice_assignment AS a
+     WHERE a.firm_id = (SELECT platform.scope_firm()) AND a.account_id = practice_assign.account
+       AND a.practice_id = practice_assign.practice AND a.state = 'in_force' AND NOT a.all_practices;
+  END IF;
+END
+$$;
+
+
+ALTER FUNCTION platform.practice_assign(account uuid, practice uuid, OUT assignment uuid, OUT changed boolean) OWNER TO rcm_owner_access;
+
+--
+-- Name: practice_unassign(uuid, uuid); Type: FUNCTION; Schema: platform; Owner: rcm_owner_access
+--
+
+CREATE FUNCTION platform.practice_unassign(account uuid, practice uuid, OUT assignment uuid, OUT changed boolean) RETURNS record
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  held constant boolean := platform.assignee_held(practice_unassign.account);
+BEGIN
+  changed := false;
+  IF practice_unassign.practice IS NULL THEN
+    RAISE EXCEPTION 'the practice is named' USING ERRCODE = 'null_value_not_allowed';
+  END IF;
+  IF NOT held THEN
+    RETURN;
+  END IF;
+  UPDATE identity.practice_assignment AS a
+     SET state = 'ended', ended_at = clock_timestamp(), version = a.version + 1
+   WHERE a.firm_id = (SELECT platform.scope_firm()) AND a.account_id = practice_unassign.account
+     AND a.practice_id = practice_unassign.practice AND a.state = 'in_force' AND NOT a.all_practices
+  RETURNING a.id INTO assignment;
+  changed := FOUND;
+END
+$$;
+
+
+ALTER FUNCTION platform.practice_unassign(account uuid, practice uuid, OUT assignment uuid, OUT changed boolean) OWNER TO rcm_owner_access;
+
+--
+-- Name: practices_assign_all(uuid); Type: FUNCTION; Schema: platform; Owner: rcm_owner_access
+--
+
+CREATE FUNCTION platform.practices_assign_all(account uuid, OUT assignment uuid, OUT changed boolean) RETURNS record
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  changed := false;
+  IF NOT platform.assignee_held(practices_assign_all.account) THEN
+    RETURN;
+  END IF;
+  INSERT INTO identity.practice_assignment AS a
+    (firm_id, account_id, all_practices, state, given_by, given_at)
+  VALUES (platform.scope_firm(), practices_assign_all.account, true, 'in_force',
+          platform.scope_account(), clock_timestamp())
+  ON CONFLICT (firm_id, account_id) WHERE state = 'in_force' AND all_practices DO NOTHING
+  RETURNING a.id INTO assignment;
+  changed := FOUND;
+  IF NOT changed THEN
+    SELECT a.id INTO assignment
+      FROM identity.practice_assignment AS a
+     WHERE a.firm_id = (SELECT platform.scope_firm()) AND a.account_id = practices_assign_all.account
+       AND a.state = 'in_force' AND a.all_practices;
+  END IF;
+END
+$$;
+
+
+ALTER FUNCTION platform.practices_assign_all(account uuid, OUT assignment uuid, OUT changed boolean) OWNER TO rcm_owner_access;
+
+--
+-- Name: practices_unassign_all(uuid); Type: FUNCTION; Schema: platform; Owner: rcm_owner_access
+--
+
+CREATE FUNCTION platform.practices_unassign_all(account uuid, OUT assignment uuid, OUT changed boolean) RETURNS record
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  changed := false;
+  IF NOT platform.assignee_held(practices_unassign_all.account) THEN
+    RETURN;
+  END IF;
+  UPDATE identity.practice_assignment AS a
+     SET state = 'ended', ended_at = clock_timestamp(), version = a.version + 1
+   WHERE a.firm_id = (SELECT platform.scope_firm()) AND a.account_id = practices_unassign_all.account
+     AND a.state = 'in_force' AND a.all_practices
+  RETURNING a.id INTO assignment;
+  changed := FOUND;
+END
+$$;
+
+
+ALTER FUNCTION platform.practices_unassign_all(account uuid, OUT assignment uuid, OUT changed boolean) OWNER TO rcm_owner_access;
 
 --
 -- Name: scope_account(); Type: FUNCTION; Schema: platform; Owner: rcm_owner_scope
@@ -5282,9 +5442,11 @@ CREATE TABLE identity.practice_assignment (
     given_at timestamp with time zone DEFAULT now() NOT NULL,
     ended_at timestamp with time zone,
     version integer DEFAULT 1 NOT NULL,
+    given_by uuid,
     CONSTRAINT practice_assignment_account_kind_check CHECK ((account_kind = 'firm_user'::text)),
     CONSTRAINT practice_assignment_check CHECK ((all_practices = (practice_id IS NULL))),
     CONSTRAINT practice_assignment_check1 CHECK (((state = 'ended'::text) = (ended_at IS NOT NULL))),
+    CONSTRAINT practice_assignment_given_by_another CHECK ((given_by IS DISTINCT FROM account_id)),
     CONSTRAINT practice_assignment_state_check CHECK ((state = ANY (ARRAY['in_force'::text, 'ended'::text]))),
     CONSTRAINT practice_assignment_version_check CHECK ((version > 0))
 );
@@ -7313,6 +7475,14 @@ ALTER TABLE ONLY identity.practice_assignment
 
 
 --
+-- Name: practice_assignment practice_assignment_given_by; Type: FK CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
+--
+
+ALTER TABLE ONLY identity.practice_assignment
+    ADD CONSTRAINT practice_assignment_given_by FOREIGN KEY (firm_id, given_by) REFERENCES identity.account(firm_id, id);
+
+
+--
 -- Name: practice practice_firm_id_fkey; Type: FK CONSTRAINT; Schema: identity; Owner: rcm_owner_tables
 --
 
@@ -8037,6 +8207,48 @@ CREATE POLICY rcm_application_select ON identity.role_grant FOR SELECT TO rcm_ap
 
 
 --
+-- Name: practice_assignment rcm_owner_access_insert; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_access_insert ON identity.practice_assignment FOR INSERT TO rcm_owner_access WITH CHECK ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
+
+
+--
+-- Name: account rcm_owner_access_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_access_select ON identity.account FOR SELECT TO rcm_owner_access USING ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
+
+
+--
+-- Name: practice rcm_owner_access_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_access_select ON identity.practice FOR SELECT TO rcm_owner_access USING ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
+
+
+--
+-- Name: practice_assignment rcm_owner_access_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_access_select ON identity.practice_assignment FOR SELECT TO rcm_owner_access USING ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
+
+
+--
+-- Name: account rcm_owner_access_update; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_access_update ON identity.account FOR UPDATE TO rcm_owner_access USING ((firm_id = ( SELECT platform.scope_firm() AS scope_firm))) WITH CHECK ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
+
+
+--
+-- Name: practice_assignment rcm_owner_access_update; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
+--
+
+CREATE POLICY rcm_owner_access_update ON identity.practice_assignment FOR UPDATE TO rcm_owner_access USING ((firm_id = ( SELECT platform.scope_firm() AS scope_firm))) WITH CHECK ((firm_id = ( SELECT platform.scope_firm() AS scope_firm)));
+
+
+--
 -- Name: job rcm_owner_audit_select; Type: POLICY; Schema: identity; Owner: rcm_owner_tables
 --
 
@@ -8474,6 +8686,7 @@ GRANT USAGE ON SCHEMA identity TO rcm_owner_scope;
 GRANT USAGE ON SCHEMA identity TO rcm_owner_audit;
 GRANT USAGE ON SCHEMA identity TO rcm_owner_queue;
 GRANT USAGE ON SCHEMA identity TO rcm_owner_session;
+GRANT USAGE ON SCHEMA identity TO rcm_owner_access;
 
 
 --
@@ -8485,6 +8698,7 @@ GRANT ALL ON SCHEMA platform TO rcm_owner_audit;
 GRANT ALL ON SCHEMA platform TO rcm_owner_queue;
 GRANT ALL ON SCHEMA platform TO rcm_owner_files;
 GRANT ALL ON SCHEMA platform TO rcm_owner_session;
+GRANT ALL ON SCHEMA platform TO rcm_owner_access;
 GRANT USAGE ON SCHEMA platform TO rcm_migration;
 GRANT USAGE ON SCHEMA platform TO rcm_application;
 GRANT USAGE ON SCHEMA platform TO rcm_emergency;
@@ -8533,6 +8747,7 @@ GRANT ALL ON LANGUAGE plpgsql TO rcm_owner_audit;
 GRANT ALL ON LANGUAGE plpgsql TO rcm_owner_queue;
 GRANT ALL ON LANGUAGE plpgsql TO rcm_owner_files;
 GRANT ALL ON LANGUAGE plpgsql TO rcm_owner_session;
+GRANT ALL ON LANGUAGE plpgsql TO rcm_owner_access;
 
 
 --
@@ -8760,6 +8975,7 @@ GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_job_normal;
 GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_job_bulk;
 GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_owner_files;
 GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_owner_session;
+GRANT ALL ON FUNCTION platform.scope_kind() TO rcm_owner_access;
 
 
 --
@@ -8827,6 +9043,7 @@ GRANT ALL ON FUNCTION platform.scope_reaches(code text, practice uuid) TO rcm_jo
 GRANT ALL ON FUNCTION platform.scope_reaches(code text, practice uuid) TO rcm_job_bulk;
 GRANT ALL ON FUNCTION platform.scope_reaches(code text, practice uuid) TO rcm_owner_queue;
 GRANT ALL ON FUNCTION platform.scope_reaches(code text, practice uuid) TO rcm_owner_files;
+GRANT ALL ON FUNCTION platform.scope_reaches(code text, practice uuid) TO rcm_owner_access;
 
 
 --
@@ -9259,6 +9476,13 @@ GRANT ALL ON FUNCTION platform.answering_version(list_key text, fact_day date, a
 
 
 --
+-- Name: FUNCTION assignee_held(account uuid); Type: ACL; Schema: platform; Owner: rcm_owner_access
+--
+
+REVOKE ALL ON FUNCTION platform.assignee_held(account uuid) FROM PUBLIC;
+
+
+--
 -- Name: FUNCTION audit_action_kept(); Type: ACL; Schema: platform; Owner: rcm_owner_tables
 --
 
@@ -9426,6 +9650,38 @@ REVOKE ALL ON FUNCTION platform.platform_job_kept() FROM PUBLIC;
 
 
 --
+-- Name: FUNCTION practice_assign(account uuid, practice uuid, OUT assignment uuid, OUT changed boolean); Type: ACL; Schema: platform; Owner: rcm_owner_access
+--
+
+REVOKE ALL ON FUNCTION platform.practice_assign(account uuid, practice uuid, OUT assignment uuid, OUT changed boolean) FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.practice_assign(account uuid, practice uuid, OUT assignment uuid, OUT changed boolean) TO rcm_application;
+
+
+--
+-- Name: FUNCTION practice_unassign(account uuid, practice uuid, OUT assignment uuid, OUT changed boolean); Type: ACL; Schema: platform; Owner: rcm_owner_access
+--
+
+REVOKE ALL ON FUNCTION platform.practice_unassign(account uuid, practice uuid, OUT assignment uuid, OUT changed boolean) FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.practice_unassign(account uuid, practice uuid, OUT assignment uuid, OUT changed boolean) TO rcm_application;
+
+
+--
+-- Name: FUNCTION practices_assign_all(account uuid, OUT assignment uuid, OUT changed boolean); Type: ACL; Schema: platform; Owner: rcm_owner_access
+--
+
+REVOKE ALL ON FUNCTION platform.practices_assign_all(account uuid, OUT assignment uuid, OUT changed boolean) FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.practices_assign_all(account uuid, OUT assignment uuid, OUT changed boolean) TO rcm_application;
+
+
+--
+-- Name: FUNCTION practices_unassign_all(account uuid, OUT assignment uuid, OUT changed boolean); Type: ACL; Schema: platform; Owner: rcm_owner_access
+--
+
+REVOKE ALL ON FUNCTION platform.practices_unassign_all(account uuid, OUT assignment uuid, OUT changed boolean) FROM PUBLIC;
+GRANT ALL ON FUNCTION platform.practices_unassign_all(account uuid, OUT assignment uuid, OUT changed boolean) TO rcm_application;
+
+
+--
 -- Name: FUNCTION scope_account(); Type: ACL; Schema: platform; Owner: rcm_owner_scope
 --
 
@@ -9439,6 +9695,7 @@ GRANT ALL ON FUNCTION platform.scope_account() TO rcm_job_normal;
 GRANT ALL ON FUNCTION platform.scope_account() TO rcm_job_bulk;
 GRANT ALL ON FUNCTION platform.scope_account() TO rcm_owner_files;
 GRANT ALL ON FUNCTION platform.scope_account() TO rcm_owner_session;
+GRANT ALL ON FUNCTION platform.scope_account() TO rcm_owner_access;
 
 
 --
@@ -9480,6 +9737,7 @@ GRANT ALL ON FUNCTION platform.scope_firm() TO rcm_job_normal;
 GRANT ALL ON FUNCTION platform.scope_firm() TO rcm_job_bulk;
 GRANT ALL ON FUNCTION platform.scope_firm() TO rcm_owner_files;
 GRANT ALL ON FUNCTION platform.scope_firm() TO rcm_owner_session;
+GRANT ALL ON FUNCTION platform.scope_firm() TO rcm_owner_access;
 
 
 --
@@ -9537,6 +9795,7 @@ GRANT ALL ON FUNCTION platform.scope_origin() TO rcm_job_interactive;
 GRANT ALL ON FUNCTION platform.scope_origin() TO rcm_job_normal;
 GRANT ALL ON FUNCTION platform.scope_origin() TO rcm_job_bulk;
 GRANT ALL ON FUNCTION platform.scope_origin() TO rcm_owner_session;
+GRANT ALL ON FUNCTION platform.scope_origin() TO rcm_owner_access;
 
 
 --
@@ -10168,6 +10427,7 @@ GRANT SELECT ON TABLE identity.account TO rcm_application;
 
 GRANT SELECT(id) ON TABLE identity.account TO rcm_owner_scope;
 GRANT SELECT(id) ON TABLE identity.account TO rcm_owner_session;
+GRANT SELECT(id) ON TABLE identity.account TO rcm_owner_access;
 
 
 --
@@ -10176,6 +10436,7 @@ GRANT SELECT(id) ON TABLE identity.account TO rcm_owner_session;
 
 GRANT SELECT(firm_id) ON TABLE identity.account TO rcm_owner_scope;
 GRANT SELECT(firm_id) ON TABLE identity.account TO rcm_owner_session;
+GRANT SELECT(firm_id) ON TABLE identity.account TO rcm_owner_access;
 
 
 --
@@ -10183,6 +10444,7 @@ GRANT SELECT(firm_id) ON TABLE identity.account TO rcm_owner_session;
 --
 
 GRANT SELECT(kind) ON TABLE identity.account TO rcm_owner_scope;
+GRANT SELECT(kind) ON TABLE identity.account TO rcm_owner_access;
 
 
 --
@@ -10190,6 +10452,14 @@ GRANT SELECT(kind) ON TABLE identity.account TO rcm_owner_scope;
 --
 
 GRANT SELECT(state) ON TABLE identity.account TO rcm_owner_scope;
+GRANT SELECT(state) ON TABLE identity.account TO rcm_owner_access;
+
+
+--
+-- Name: COLUMN account.version; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT UPDATE(version) ON TABLE identity.account TO rcm_owner_access;
 
 
 --
@@ -10380,6 +10650,7 @@ GRANT SELECT ON TABLE identity.practice TO rcm_application;
 GRANT SELECT(id) ON TABLE identity.practice TO rcm_owner_audit;
 GRANT SELECT(id) ON TABLE identity.practice TO rcm_owner_queue;
 GRANT SELECT(id) ON TABLE identity.practice TO rcm_owner_scope;
+GRANT SELECT(id) ON TABLE identity.practice TO rcm_owner_access;
 
 
 --
@@ -10389,6 +10660,7 @@ GRANT SELECT(id) ON TABLE identity.practice TO rcm_owner_scope;
 GRANT SELECT(firm_id) ON TABLE identity.practice TO rcm_owner_audit;
 GRANT SELECT(firm_id) ON TABLE identity.practice TO rcm_owner_queue;
 GRANT SELECT(firm_id) ON TABLE identity.practice TO rcm_owner_scope;
+GRANT SELECT(firm_id) ON TABLE identity.practice TO rcm_owner_access;
 
 
 --
@@ -10403,6 +10675,14 @@ GRANT SELECT(state) ON TABLE identity.practice TO rcm_owner_scope;
 --
 
 GRANT SELECT ON TABLE identity.practice_assignment TO rcm_application;
+GRANT INSERT ON TABLE identity.practice_assignment TO rcm_owner_access;
+
+
+--
+-- Name: COLUMN practice_assignment.id; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(id) ON TABLE identity.practice_assignment TO rcm_owner_access;
 
 
 --
@@ -10410,6 +10690,7 @@ GRANT SELECT ON TABLE identity.practice_assignment TO rcm_application;
 --
 
 GRANT SELECT(firm_id) ON TABLE identity.practice_assignment TO rcm_owner_scope;
+GRANT SELECT(firm_id) ON TABLE identity.practice_assignment TO rcm_owner_access;
 
 
 --
@@ -10417,6 +10698,7 @@ GRANT SELECT(firm_id) ON TABLE identity.practice_assignment TO rcm_owner_scope;
 --
 
 GRANT SELECT(account_id) ON TABLE identity.practice_assignment TO rcm_owner_scope;
+GRANT SELECT(account_id) ON TABLE identity.practice_assignment TO rcm_owner_access;
 
 
 --
@@ -10424,6 +10706,7 @@ GRANT SELECT(account_id) ON TABLE identity.practice_assignment TO rcm_owner_scop
 --
 
 GRANT SELECT(all_practices) ON TABLE identity.practice_assignment TO rcm_owner_scope;
+GRANT SELECT(all_practices) ON TABLE identity.practice_assignment TO rcm_owner_access;
 
 
 --
@@ -10431,6 +10714,7 @@ GRANT SELECT(all_practices) ON TABLE identity.practice_assignment TO rcm_owner_s
 --
 
 GRANT SELECT(practice_id) ON TABLE identity.practice_assignment TO rcm_owner_scope;
+GRANT SELECT(practice_id) ON TABLE identity.practice_assignment TO rcm_owner_access;
 
 
 --
@@ -10438,6 +10722,21 @@ GRANT SELECT(practice_id) ON TABLE identity.practice_assignment TO rcm_owner_sco
 --
 
 GRANT SELECT(state) ON TABLE identity.practice_assignment TO rcm_owner_scope;
+GRANT SELECT(state),UPDATE(state) ON TABLE identity.practice_assignment TO rcm_owner_access;
+
+
+--
+-- Name: COLUMN practice_assignment.ended_at; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT UPDATE(ended_at) ON TABLE identity.practice_assignment TO rcm_owner_access;
+
+
+--
+-- Name: COLUMN practice_assignment.version; Type: ACL; Schema: identity; Owner: rcm_owner_tables
+--
+
+GRANT SELECT(version),UPDATE(version) ON TABLE identity.practice_assignment TO rcm_owner_access;
 
 
 --
@@ -10951,6 +11250,13 @@ GRANT INSERT(weakens) ON TABLE settings.setting TO rcm_application;
 --
 
 GRANT INSERT(reason) ON TABLE settings.setting TO rcm_application;
+
+
+--
+-- Name: DEFAULT PRIVILEGES FOR FUNCTIONS; Type: DEFAULT ACL; Schema: -; Owner: rcm_owner_access
+--
+
+ALTER DEFAULT PRIVILEGES FOR ROLE rcm_owner_access REVOKE ALL ON FUNCTIONS FROM PUBLIC;
 
 
 --

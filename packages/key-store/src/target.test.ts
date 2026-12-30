@@ -36,6 +36,7 @@ test('key target: each database knows the roles of the other, all of them and no
     'rcm_owner_queue',
     'rcm_owner_files',
     'rcm_owner_session',
+    'rcm_owner_access',
     'rcm_migration',
     'rcm_application',
     'rcm_resolve',

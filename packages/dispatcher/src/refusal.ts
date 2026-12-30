@@ -11,6 +11,16 @@ const isRefusal = (answer: unknown): answer is RefusalAnswer =>
   typeof answer === 'string' && answer !== 'ok' && Object.hasOwn(answers, answer);
 
 /**
+ * Why a handler said no, where its answer alone would not tell us: for the log, and never for
+ * the caller or the audit event. A new reason is a change to this list.
+ */
+const handlerReasons = Object.freeze([
+  // A change of one's own rights (FR-P2-085).
+  'own_rights',
+] as const);
+export type HandlerReason = (typeof handlerReasons)[number];
+
+/**
  * Thrown by a handler to say no with an answer of the list. A row that it does not find is
  * `not_found`, whether there is none or row security shows none: it cannot tell, and
  * neither can its caller.
@@ -18,12 +28,18 @@ const isRefusal = (answer: unknown): answer is RefusalAnswer =>
 export class RefusedWith extends Refused {
   /** Not written again: an assignment throws. The instance stays open for what is put beside. */
   declare readonly answer: RefusalAnswer;
+  /** Not written again either, and there without a reason too. */
+  declare readonly why: HandlerReason | undefined;
 
   /** Past the types it throws, so that the act is failed for its caller and in its event. */
-  constructor(answer: RefusalAnswer) {
+  constructor(answer: RefusalAnswer, why?: HandlerReason) {
     if (!isRefusal(answer)) throw new TypeError('a refusal has an answer of the list, but not ok');
+    if (why !== undefined && !handlerReasons.includes(why)) {
+      throw new TypeError('the reason of a refusal is one of the list');
+    }
     super(`refused: ${answer}`);
     Object.defineProperty(this, 'answer', { value: answer, enumerable: true });
+    Object.defineProperty(this, 'why', { value: why, enumerable: why !== undefined });
   }
 }
 
@@ -41,7 +57,7 @@ export class NotAuthorized extends RefusedWith {
 export interface Ending {
   answer: RefusalAnswer;
   code: Code;
-  reason?: Reason;
+  reason?: Reason | HandlerReason;
 }
 
 /** Any other error is ours, whatever it says of itself. */
@@ -56,10 +72,12 @@ export function endingOf(error: unknown): Ending {
     }
     if (error instanceof Refused) {
       // A refusal of no stated kind says that it is not allowed, and no more.
+      const told = error instanceof RefusedWith ? error : null;
+      const reason = told instanceof NotAuthorized ? told.reason : told?.why;
       return {
-        answer: error instanceof RefusedWith ? error.answer : 'refused',
+        answer: told?.answer ?? 'refused',
         code: 'operation.refused',
-        ...(error instanceof NotAuthorized && { reason: error.reason }),
+        ...(reason !== undefined && { reason }),
       };
     }
     if (error instanceof DatabaseError) {

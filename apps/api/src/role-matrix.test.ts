@@ -64,7 +64,7 @@ function reachOfRole(operation: Operation, ...roles: string[]): string {
 }
 
 test('role matrix: what each role of a firm may call, operation by operation [FR-P2-021, SR-P2-050, SR-P2-052]', () => {
-  assert.equal(operations.length, 26);
+  assert.equal(operations.length, 28);
   const wide = Math.max(...operations.map(({ name }) => name.length)) + 2;
   const line = (first: string, words: string[], ...asked: string[]): string =>
     [first.padEnd(wide), ...words.map((one) => one.padEnd(6)), ...asked].join('').trimEnd();
@@ -101,6 +101,8 @@ session.list_own        firm  firm  firm  firm  firm  firm  firm  firm  firm  se
 session.sign_out        firm  firm  firm  firm  firm  firm  firm  firm  firm  session  everybody
 session.end_own         firm  firm  firm  firm  firm  firm  firm  firm  firm  session  everybody
 user.sessions.end       -     -     -     -     -     -     -     firm  -     session  user.session.end
+practice.assign         -     -     -     -     -     -     -     firm  -     session  practice.assign
+practice.unassign       -     -     -     -     -     -     -     firm  -     session  practice.assign
 file.upload.begin       P1    P1    -     -     -     P1    P1    -     -     session  file.upload
 file.upload.chunk       P1    P1    -     -     -     P1    P1    -     -     session  file.upload
 file.upload.view        P1    P1    -     -     -     P1    P1    -     -     session  file.upload
@@ -176,4 +178,45 @@ test('role matrix: what nobody may do alone declares its second person, or waits
   for (const [code, { alone, ofTwo }] of mixed) {
     t.diagnostic(`${code}: of two for ${ofTwo.join(', ')}; alone for ${alone.join(', ')}`);
   }
+});
+
+/**
+ * The permissions of the acts that ask for a new proof of identity, by the requirements (P1,
+ * table A): a change of a role, of a custom role or of a practice assignment. Written here by
+ * hand: what an operation says of itself is held to it.
+ */
+const asksForNewProof: readonly string[] = [
+  'user.role.assign',
+  'role.custom.manage',
+  'practice.assign',
+];
+
+/**
+ * The operations of such an act that do not ask for the proof yet, because `authorize` refuses
+ * every one that does until a proof can be shown. No sign-in exists, so none reaches a server.
+ * Module 15 builds the proof, lets each say `new`, and empties the list.
+ */
+const waitsForModule15: Readonly<Record<string, string>> = {
+  'practice.assign': 'who may see a practice is changed without a new proof until one can be shown',
+  'practice.unassign':
+    'who may see a practice is changed without a new proof until one can be shown',
+};
+
+test('role matrix: what asks for a new proof of identity says so, or waits on the list [FR-P2-004, SR-P2-052, LD-221]', () => {
+  const known = new Set(access.cells.map(({ permission }) => permission));
+  assert.deepEqual(
+    asksForNewProof.filter((code) => !known.has(code)),
+    [],
+  );
+  const asking = operations.filter(
+    (operation) =>
+      operation.kind !== 'read' &&
+      codesOf(operation)?.some((code) => asksForNewProof.includes(code)),
+  );
+  // Both ways: one that says `new` is taken off the list, and one that does not is put on it.
+  assert.deepEqual(
+    asking.filter(({ freshness }) => freshness !== 'new').map(({ name }) => name),
+    Object.keys(waitsForModule15),
+    'declare the new proof of the operation, or say why it waits',
+  );
 });
