@@ -499,6 +499,7 @@ test('stages: a run leaves the directory of another run of its step alone, and r
   assert.deepEqual(await check(file, { sandbox }), { outcome: 'sealed', parts: 1 });
   assert.match(String(seen), new RegExp(`^${sandboxRoot}/${step}/[0-9a-f-]{36}/file$`));
   assert.deepEqual(clearFilesNow().sort(), left.sort());
+  assert.deepEqual(codes(), []);
   for (const path of left) assert.equal(readFileSync(path, 'utf8'), `${marker} of before`);
   rmSync(join(sandboxRoot, step), { recursive: true });
 });
